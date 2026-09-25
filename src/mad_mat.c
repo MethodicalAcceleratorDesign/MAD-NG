@@ -2777,7 +2777,8 @@ mad_mat_rtbar (num_t Rb[NN],       num_t Tb[N], num_t el, num_t ang, num_t tlt,
 
   } else {                                    // -- curved --------------------o
     num_t rho = el/ang;
-    num_t Ve[N] = {rho*(cos(ang)-1), 0, rho*sin(ang)};
+    num_t sh  = sin(0.5*ang);
+    num_t Ve[N] = {-2*rho*sh*sh, 0, rho*sin(ang)}; // cos(ang)-1 = -2*sin(ang/2)^2 (avoids cancellation for small ang)
     num_t We[NN]; mad_mat_roty(We, -ang);
     num_t Wt[NN];
 

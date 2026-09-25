@@ -1,0 +1,86 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment round-trip helper
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Shared round-trip checker used by the test_*.mad files in this directory.
+
+  A correct survey is a true involution: tracking forward from $start to
+  $end, then tracking backward from $end (fed the forward end frame as
+  X0/A0) all the way back to $start, must retrace the exact same frame at
+  every point along the line, up to floating-point noise (~1e-15). Any real
+  bug in the misalignment or assembly bookkeeping shows up as a residual
+  many orders of magnitude above that noise floor.
+
+  Rows are compared by reversed index (row i forward <-> row n+1-i
+  backward), NOT by element name: implicit/auto-generated elements (e.g.
+  the drifts MAD-NG inserts around a thin element) get names from a
+  counter that is not stable across two separate survey{} calls, so
+  name-based matching can silently compare unrelated physical points.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local survey in MAD
+local abs, max in math
+
+local M = { tol = 1e-9 } -- generous vs ~2e-16 fp noise: catches real bugs, not roundoff
+
+local ntest, nfail = 0, 0
+
+local function maxresidual (tf, tb)
+  local mxpos, mxang = 0, 0
+  local n = #tf
+  if #tb ~= n then return 1/0, 1/0, 1/0 end
+  for i=1,n do
+    local j = n+1-i
+    mxpos = max(mxpos, abs(tb.x[i]-tf.x[j]), abs(tb.y[i]-tf.y[j]), abs(tb.z[i]-tf.z[j]))
+    mxang = max(mxang, abs(tb.theta[i]-tf.theta[j]),
+                        abs(tb.phi[i]  -tf.phi[j]),
+                        abs(tb.psi[i]  -tf.psi[j]))
+  end
+  return max(mxpos, mxang), mxpos, mxang
+end
+
+-- check(label, seq_forward, seq_backward): survey seq_forward, feed its
+-- $end frame back as X0/A0 into a backward survey of seq_backward (a fresh
+-- sequence built the same way -- reusing one sequence object for both
+-- directions is not supported), and compare.
+function M.check (label, seq_forward, seq_backward)
+  ntest = ntest+1
+  local ok, tf = pcall(survey, { sequence=seq_forward, misalign=true, save="atall", dir=1 })
+  if not ok then
+    nfail = nfail+1
+    print(("[FAIL] %-48s forward error: %s"):format(label, tostring(tf)))
+    return
+  end
+  local nf = #tf
+  local X0 = {tf.x[nf], tf.y[nf], tf.z[nf]}
+  local A0 = {tf.theta[nf], tf.phi[nf], tf.psi[nf]}
+  local ok2, tb = pcall(survey, { sequence=seq_backward, misalign=true, save="atall", dir=-1, X0=X0, A0=A0 })
+  if not ok2 then
+    nfail = nfail+1
+    print(("[FAIL] %-48s backward error: %s"):format(label, tostring(tb)))
+    return
+  end
+  local mx, mxpos, mxang = maxresidual(tf, tb)
+  if mx > M.tol then
+    nfail = nfail+1
+    print(("[FAIL] %-48s residual=%.3e (pos=%.3e ang=%.3e)"):format(label, mx, mxpos, mxang))
+  else
+    print(("[ OK ] %-48s residual=%.3e"):format(label, mx))
+  end
+end
+
+function M.summary (title)
+  print(("\n=== %s: %d/%d passed ===\n"):format(title, ntest-nfail, ntest))
+  return nfail
+end
+
+return M

@@ -44,12 +44,6 @@ local _C, vector, matrix in MAD
 local minlen, minang     in MAD.constant
 local is_number          in MAD.typeid
 
-local Ve = vector(3) -- displacement vector of element
-local We = matrix(3) -- orientation  matrix of element
-
-local U  = vector(3) -- extra vector for calculation (avoid copy)
-local S  = matrix(3) -- extra matrix for calculation (avoid copy)
-
 -- patches --------------------------------------------------------------------o
 
 -- X-rotation
@@ -62,6 +56,7 @@ function M.xrotation (elm, m, lw_, dphi_) -- Rx(ax)
 
   local W, sdir, edir in m
   local lw = (lw_ or sdir) * edir
+  local We = m._We or matrix(3); m._We = We
   We:rotx(ax*lw)
   W:mul(We, W)            -- W = W*We
 
@@ -78,6 +73,7 @@ function M.yrotation (elm, m, lw_, dthe_) -- Ry(ay)
 
   local W, sdir, edir in m
   local lw = (lw_ or sdir)*edir
+  local We = m._We or matrix(3); m._We = We
   We:roty(ay*lw)
   W:mul(We, W)            -- W = W*We
 
@@ -94,6 +90,7 @@ function M.srotation (elm, m, lw_, dpsi_) -- Rz(az)
 
   local W, sdir, edir in m
   local lw = (lw_ or sdir)*edir
+  local We = m._We or matrix(3); m._We = We
   We:rotz(az*lw)
   W:mul(We, W)            -- W = W*We
 
@@ -118,8 +115,10 @@ function M.translate (elm, m, lw_, dx_, dy_, ds_)
 
   local sdir, edir, V, W in m
   local lw = lw_ or sdir
+  local Ve = m._Ve or vector(3); m._Ve = Ve
   Ve:fill{dx*lw*edir, dy*lw*edir, ds*lw}
-  V:add(W:mul(Ve, U), V)  -- V = W*Ve+V
+  m._U = W:mul(Ve, m._U)
+  V:add(m._U, V)  -- V = W*Ve+V
 
   m.atdebug(elm, m, 'translate:1')
 end
@@ -136,23 +135,27 @@ function M.changeref (elm, m)
   m.atdebug(elm, m, 'changeref:0')
 
   local sdir, edir, V, W in m
+  local Ve = m._Ve or vector(3); m._Ve = Ve
+  local We = m._We or matrix(3); m._We = We
 
   -- translate (forward entry or backward exit)
   if trn and sdir > 0 then
     Ve:fill{dx*edir, dy*edir, ds}
-    V:add(W:mul(Ve, U), V)  -- V = V+W*Ve
+    m._U = W:mul(Ve, m._U)
+    V:add(m._U, V)  -- V = V+W*Ve
   end
 
   -- rotate orientation matrix
   if rot then
     We:rotzxy(-dphi, dthe, dpsi, edir*sdir<0)
-    W:mul(We, W)            -- W = W*We or W*We:t()
+    W:mul(We, W)    -- W = W*We or W*We:t()
   end
 
   -- translate (forward exit or backward entry)
   if trn and sdir < 0 then
     Ve:fill{dx*edir, dy*edir, ds}
-    V:sub(W:mul(Ve, U), V)  -- V = V-W*Ve
+    m._U = W:mul(Ve, m._U)
+    V:sub(m._U, V)  -- V = V-W*Ve
   end
 
   m.atdebug(elm, m, 'changeref:1')
@@ -176,16 +179,47 @@ end
 
 -- misalignments --------------------------------------------------------------o
 
-local _T  = vector(3) -- misalignment translation
-local _R  = matrix(3) -- misalignment rotation
-local _Tb = vector(3) -- misalignment translation at exit (Tbar)
-local _Rb = matrix(3) -- misalignment rotation    at exit (Rbar)
+function M.misassment (m)
+  m._V0 = m.V:copy(m._V0)
+  m._W0 = m.W:copy(m._W0)
+end
+
+function M.misassmset (m, sm)
+  m._Va = sm.V:copy(m._Va)
+  m._Wa = sm.W:copy(m._Wa)
+end
+
+function M.misassmexi (m)
+  local V, W, _V0, _W0 in m
+  m._Wa = _W0:tmul(W, m._Wa)          -- Wa = W0^t*W
+  m._dV =   V:sub (_V0, m._dV)        -- dV = V-V0
+  m._Va = _W0:tmul(m._dV, m._Va)      -- Va = W0^t*(V-V0)
+  m._W0   = nil
+end
+
+local function misassm_rtbar (m, rot)
+  -- Rb = Wa^t*R*Wa ; Tb = Wa^t*(R*Va-Va+T)  (R=I if not rot)
+  local _R, _T, _Wa, _Va in m
+  if rot then
+    m._S  =  _Wa:tmul(_R , m._S)      -- S  = Wa^t*R
+    m._Rb = m._S:mul (_Wa, m._Rb)     -- Rb = Wa^t*R*Wa
+    m._U  =   _R:mul (_Va, m._U)      -- U  = R*Va
+    m._U  = m._U:sub (_Va, m._U)      -- U  = R*Va-Va
+    m._U  = m._U:add (_T , m._U)      -- U  = R*Va-Va+T
+    m._Tb =  _Wa:tmul(m._U, m._Tb)    -- Tb = Wa^t*(R*Va-Va+T)
+  else
+    m._Rb = m._Rb or matrix(3); m._Rb:eye()
+    m._Tb = _Wa:tmul(_T, m._Tb)       -- Tb = Wa^t*T
+  end
+end
 
 local function misalignent (elm, m, lw)
   m.atdebug(elm, m, 'misalign:0')
 
   local sdir, edir, algn, V, W in m
   local dthe, dphi, dpsi, dx, dy, ds, rot, trn in algn
+  local _T = m._T or vector(3); m._T = _T
+  local _R = m._R or matrix(3); m._R = _R
 
   -- misalignment at entry and global frame
   -- forward : x1' = R*x1+T      => V = V+W*T   ; W = W*R
@@ -194,19 +228,21 @@ local function misalignent (elm, m, lw)
   -- translate
   if trn and sdir > 0 then
     _T:fill{edir*dx, edir*dy, ds}
-    V:add(W:mul(_T, U), V)  -- V = V+W*T
+    m._U = W:mul(_T, m._U)
+    V:add(m._U, V)  -- V = V+W*T
   end
 
   -- rotate
   if rot then
     _R:rotzxy(-dphi, dthe, dpsi, edir*sdir<0)
-    W:mul(_R, W)            -- W = W*R or W*R:t()
+    W:mul(_R, W)    -- W = W*R or W*R:t()
   end
 
   -- translate
   if trn and sdir < 0 then
     _T:fill{edir*dx, edir*dy, ds}
-    V:sub(W:mul(_T, U), V)  -- V = V-W*T
+    m._U = W:mul(_T, m._U)
+    V:sub(m._U, V)  -- V = V-W*T
   end
 
   m.atdebug(elm, m, 'misalign:1')
@@ -219,31 +255,40 @@ local function misalignexi (elm, m, lw)
   local dthe, dphi, dpsi, dx, dy, ds, rot, trn in algn
   local mang = ang*edir
 
+  m._R = m._R or matrix(3)
+  m._T = m._T or vector(3)
+
   -- misalignment at exit and global frame
   -- forward : x2  = Rb^t*(x2'-Tb) => W = W*Rb:t() ; V = V-W*Tb
   -- backward: x2' = Rb*x2+Tb      => V = V+W*Tb   ; W = W*Rb
 
   -- translation
   if trn
-  then _T:fill{edir*dx, edir*dy, ds}
-  else _T:zeros() end
+  then m._T:fill{edir*dx, edir*dy, ds}
+  else m._T:zeros() end
 
   -- rotation
-  if rot then _R:rotzxy(-dphi, dthe, dpsi, edir<0) end
+  if rot then m._R:rotzxy(-dphi, dthe, dpsi, edir<0) end
 
   -- compute Rbar, Tbar
-  _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, el, mang, edir*tlt, rot and _R._dat or nil, _T._dat)
+  if elm.kind == 'assembly' then
+    misassm_rtbar(m, rot)
+  else
+    m._Rb = m._Rb or matrix(3)
+    m._Tb = m._Tb or vector(3)
+    _C.mad_mat_rtbar(m._Rb._dat, m._Tb._dat, el, mang, edir*tlt,
+                     rot and m._R._dat or nil, m._T._dat)
+  end
 
-  -- _T:print("T")
-  -- _R:print("R")
-  -- _Tb:print("Tb")
-  -- _Rb:print("Rb")
+  local _Rb, _Tb in m
 
   if sdir > 0 then
     W:mult(_Rb, W)          -- W = W*Rb:t()
-    V:sub(W:mul(_Tb, U), V) -- V = V - W*Tb
+    m._U = W:mul(_Tb, m._U)
+    V:sub(m._U, V)          -- V = V - W*Tb
   else
-    V:add(W:mul(_Tb, U), V) -- V = V + W*Tb
+    m._U = W:mul(_Tb, m._U)
+    V:add(m._U, V)          -- V = V + W*Tb
     W:mul(_Rb, W)           -- W = W*Rb
   end
 
@@ -266,9 +311,10 @@ function M.curex_thin (elm, m, lw_)
 
   local ang, sdir, edir, W in m
   local lw = (lw_ or sdir)*edir
+  local We = m._We or matrix(3); m._We = We
 
   We:roty(-ang*lw)
-  W:mul(We, W)                   -- W = W*We
+  W:mul(We, W)           -- W = W*We
 
   m.atdebug(elm, m, 'curex_thin:1')
 end
@@ -277,9 +323,11 @@ function M.strex_thick (elm, m, lw)
   m.atdebug(elm, m, 'strex_thick:0')
 
   local el, V, W in m
+  local Ve = m._Ve or vector(3); m._Ve = Ve
 
   Ve:fill{0, 0, el*lw}
-  V:add(W:mul(Ve, U), V)         -- V = W*Ve+V
+  m._U = W:mul(Ve, m._U)
+  V:add(m._U, V)         -- V = W*Ve+V
 
   m.atdebug(elm, m, 'strex_thick:1')
 end
@@ -289,11 +337,14 @@ function M.curex_thick (elm, m, lw)
   local el, ang, V, W in m
   local rho = el/ang
   local ang = ang*lw
+  local Ve = m._Ve or vector(3); m._Ve = Ve
+  local We = m._We or matrix(3); m._We = We
 
-  Ve:fill{rho*(cos(ang)-1), 0, rho*sin(ang)}
+  Ve:fill{-2*rho*sin(0.5*ang)^2, 0, rho*sin(ang)} -- cos(ang)-1 = -2*sin(ang/2)^2 (avoids cancellation for small ang)
   We:roty(-ang)
-  V:add(W:mul(Ve, U), V)         -- V = W*Ve+V
-  W:mul(We, W)                   -- W = W*We
+  m._U = W:mul(Ve, m._U)
+  V:add(m._U, V)         -- V = W*Ve+V
+  W:mul(We, W)           -- W = W*We
 
   m.atdebug(elm, m, 'curex_thick:1')
 end
