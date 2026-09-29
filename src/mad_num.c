@@ -154,7 +154,7 @@ num_t mad_num_sincrt (num_t x) // sinc(sqrt(x)), analytic in x
   }
 }
 
-num_t mad_num_cosmrt (num_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x (cancellation-free)
+num_t mad_num_cosmrt (num_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x
 {
   if (x == 0) return -0.5;
 

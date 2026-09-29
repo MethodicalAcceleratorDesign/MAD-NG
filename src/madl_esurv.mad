@@ -33,7 +33,7 @@ Notes about directions and quantities:
 
 local abs, sin, cos in math
 
-local element                in MAD
+local element, _C            in MAD
 local fnil, bind3rd          in MAD.gfunc
 local errorf                 in MAD.utility
 local minlen, minang, twopi  in MAD.constant
@@ -256,11 +256,9 @@ local function track_translate (elm, m)
   trackone(elm, m, thinonly, translate)
 end
 
-local function track_changeref (elm, m, skp_)
-  if not skp_ then
-    m.dx  , m.dy  , m.ds   = elm.dx    , elm.dy  , elm.ds
-    m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
-  end
+local function track_changeref (elm, m)
+  m.dx  , m.dy  , m.ds   = elm.dx    , elm.dy  , elm.ds
+  m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
   trackone(elm, m, thinonly, changeref)
 end
 
@@ -273,10 +271,8 @@ local function track_assembly (elm, m)
   local sref = aref and aref.misalign
 
   if sref then
-    m.dx  , m.dy  , m.ds   = sref.dx    , sref.dy  , sref.ds
-    m.dthe, m.dphi, m.dpsi = sref.dtheta, sref.dphi, sref.dpsi
-    local trn = abs(m.dx  )+abs(m.dy  )+abs(m.ds  ) >= minlen
-    local rot = abs(m.dthe)+abs(m.dphi)+abs(m.dpsi) >= minang
+    local trn = abs(sref.dx    )+abs(sref.dy  )+abs(sref.ds  ) >= minlen
+    local rot = abs(sref.dtheta)+abs(sref.dphi)+abs(sref.dpsi) >= minang
     if not (trn or rot) then sref = nil end
   end
 
@@ -296,12 +292,21 @@ local function track_assembly (elm, m)
                                  usrdef={__asmref=true} }
       misassmset(m, sm)
     end
+
+    if sref then
+      local dx, dy, ds, dtheta, dphi, dpsi in sref
+      local _Ve, _We in m
+      _Ve:fill{(dx or 0)*m.edir, (dy or 0)*m.edir, ds or 0}
+      _We:rotzxy(-(dphi or 0), dtheta or 0, dpsi or 0, m.edir<0)
+      _C.mad_mat_rtbar(m._Wa._dat, m._Va._dat, _Ve._dat, _We._dat, 0,
+                       m._Wa._dat, m._Va._dat)
+    end
   end
 
   if sref then
     assert(sref.kind == 'changeref')
     m.sdir = 1
-    track_changeref(sref, m, true)
+    track_changeref(sref, m)
     m.sdir = sdir
   end
 
@@ -309,7 +314,7 @@ local function track_assembly (elm, m)
 
   if sref then
     m.sdir = -1
-    track_changeref(sref, m, false)
+    track_changeref(sref, m)
     m.sdir = sdir
   end
 
@@ -364,10 +369,7 @@ end
 -- rbend special --------------------------------------------------------------o
 
 local function fng_e (elm, m, s)
-  if s == 1
-  then yrotation(elm, m, -m.sdir, 0.5*m.ang+m.e1)
-  else yrotation(elm, m, -m.sdir, 0.5*m.ang+m.e2)
-  end
+  yrotation(elm, m, nil, -0.5*m.ang)
 end
 
 local function fng_e1 (elm, m, s)
@@ -413,6 +415,7 @@ local function track_rbend (elm, m)
   if is_number(e2) and abs(e2) > twopi then e2 = false end
 
   m.elc = arc2cord(l, angle)
+  m.eld = l
 
   local fng
 
@@ -423,16 +426,22 @@ local function track_rbend (elm, m)
   elseif e1 then                                                              -- True parallel with exit patch
     m.e1, m.e2 = e1, angle - e1
     m.el = m.elc * cos(angle/2 - e1)
+    local d = m.elc * sin((m.e2-m.e1)/2)
+    m.ex = m.edir * (-d - m.el*sin(m.e2))
+    m.ez =                m.el*cos(m.e2)
     fng = fng_e1
   elseif e2 then                                                              -- True parallel with entry patch
     m.e1, m.e2 = angle - e2, e2
     m.el = m.elc * cos(angle/2 - e2)
+    local d = m.elc * sin((m.e2-m.e1)/2)
+    m.ex = m.edir * (-d*cos(m.e1) - m.el*sin(m.e1))
+    m.ez =           -d*sin(m.e1) + m.el*cos(m.e1)
     fng = fng_e2
   else errorf("True parallel rbend '%s' must set e1 or e2", elm.name)
   end
 
   track_thick(elm, m, fng)
-  m.e1, m.e2 = nil, nil
+  m.e1, m.e2, m.eld, m.ex, m.ez = nil, nil, nil, nil, nil
 end
 
 -- load maps into elements ----------------------------------------------------o

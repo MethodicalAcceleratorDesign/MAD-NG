@@ -152,7 +152,8 @@ void  mad_mat_rotq     (      num_t x[3*3], const num_t q[4], log_t inv);
 void  mad_mat_torotq   (const num_t x[3*3],       num_t q[4], log_t inv);
 
 // misalignments
-void  mad_mat_rtbar    (      num_t Rb[3*3],       num_t Tb[3], num_t el, num_t ang, num_t tlt,
+void  mad_mat_rtbar    (      num_t Rb[3*3],       num_t Tb[3],
+                        const num_t Ve[3], const num_t We[3*3], num_t tlt,
                         const num_t R_[3*3], const num_t T [3]);
 
 // matrix functions -----------------------------------------------------------o

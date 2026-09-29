@@ -2752,56 +2752,43 @@ mad_mat_nsolve(const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n,
 #define N 3
 
 // Fast computation of Rbar and Tbar for misalignments at element exit (forward)
-// Tbar = W^t (RV+T-V)
-// Rbar = W^t R W
+// Tbar = We^t (R*Ve+T-Ve)
+// Rbar = We^t*R*We   (Rbar=I, Tbar=We^t*T if R=0)
+// Ve,We is the element's own reference (straight, curved, patched, or
+// measured) -- the caller builds it, this function only closes the
+// misalignment around it.
 
 #include "mad_cst.h"
 
 void
-mad_mat_rtbar (num_t Rb[NN],       num_t Tb[N], num_t el, num_t ang, num_t tlt,
-         const num_t R_[NN], const num_t T [N])
+mad_mat_rtbar (num_t Rb[NN], num_t Tb[N],
+               const num_t Ve_[N], const num_t We_[NN], num_t tlt,
+               const num_t R_[NN], const num_t T[N])
 {
-  assert(Rb && Tb && T);
+  assert(Rb && Tb && Ve_ && We_ && T);
 
-  if (fabs(ang) < mad_cst_MINANG) {           // -- straight ------------------o
-    if (R_) {
-      num_t Ve[N] = {0, 0, el};               // We = I
-      mad_mat_mul (R_, Ve, Tb, N, 1, N);
-      mad_vec_sub (Tb, Ve, Tb, N);
-      mad_vec_add (Tb, T , Tb, N);            // Tb = R*Ve + T - Ve
-      mad_vec_copy(R_,     Rb, NN);           // Rb = R
-    } else { // R = I
-      mad_vec_copy(T, Tb, N);                 // Tb = T
-      mad_mat_eye (Rb, 1, N, N, N);           // Rb = I
-    }
+  num_t Ve[N];  mad_vec_copy(Ve_, Ve, N);
+  num_t We[NN]; mad_vec_copy(We_, We, NN);
 
-  } else {                                    // -- curved --------------------o
-    num_t rho = el/ang;
-    num_t sh  = sin(0.5*ang);
-    num_t Ve[N] = {-2*rho*sh*sh, 0, rho*sin(ang)}; // cos(ang)-1 = -2*sin(ang/2)^2 (avoids cancellation for small ang)
-    num_t We[NN]; mad_mat_roty(We, -ang);
-    num_t Wt[NN];
+  if (fabs(tlt) >= mad_cst_MINANG) {
+    num_t Rz[NN], Wt[NN];
+    mad_mat_rotz(Rz, tlt);
+    mad_mat_mul (Rz, Ve, Ve, N, 1, N);      // Ve = Rz*Ve
+    mad_mat_mul (Rz, We, Wt, N, N, N);
+    mad_mat_mult(Wt, Rz, We, N, N, N);      // We = Rz*We*Rz:t()
+  }
 
-    // tilt
-    if (fabs(tlt) >= mad_cst_MINANG) {
-      num_t Rz[NN]; mad_mat_rotz(Rz, tlt);
-      mad_mat_mul (Rz, Ve, Ve, N, 1, N);      // Ve = Rz*Ve
-      mad_mat_mul (Rz, We, Wt, N, N, N);
-      mad_mat_mult(Wt, Rz, We, N, N, N);      // We = Rz*We*Rz:t()
-    }
-
-    if (R_) {
-      num_t Vt[N];
-      mad_mat_mul (R_, Ve, Vt, N, 1, N);
-      mad_vec_sub (Vt, Ve, Vt, N);
-      mad_vec_add (Vt, T , Vt, N);
-      mad_mat_tmul(We, Vt, Tb, N, 1, N);      // Tb = We:t()*(R*Ve + T - Ve)
-      mad_mat_tmul(We, R_, Wt, N, N, N);
-      mad_mat_mul (Wt, We, Rb, N, N, N);      // Rb = We:t()*R*We
-    } else { // R = I
-      mad_mat_tmul(We, T , Tb, N, 1, N);      // Tb = We:t()*T
-      mad_mat_eye (Rb,      1, N, N, N);      // Rb = I
-    }
+  if (R_) {
+    num_t Vt[N], Wt[NN];
+    mad_mat_mul (R_, Ve, Vt, N, 1, N);
+    mad_vec_sub (Vt, Ve, Vt, N);
+    mad_vec_add (Vt, T , Vt, N);
+    mad_mat_tmul(We, Vt, Tb, N, 1, N);      // Tb = We:t()*(R*Ve + T - Ve)
+    mad_mat_tmul(We, R_, Wt, N, N, N);
+    mad_mat_mul (Wt, We, Rb, N, N, N);      // Rb = We:t()*R*We
+  } else { // R = I
+    mad_mat_tmul(We, T , Tb, N, 1, N);      // Tb = We:t()*T
+    mad_mat_eye (Rb,      1, N, N, N);      // Rb = I
   }
 }
 
