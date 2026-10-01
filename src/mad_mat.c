@@ -2760,6 +2760,20 @@ mad_mat_nsolve(const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n,
 
 #include "mad_cst.h"
 
+// Single iteration of Newton-Schulz
+// S = R^t*R ; R' = 1.5*R - 0.5*R*S
+
+void
+mad_mat_ortho (num_t R[NN])
+{
+  num_t S[NN], RS[NN];
+  mad_mat_tmul(R, R, S , N, N, N);
+  mad_mat_mul (R, S, RS, N, N, N);
+  mad_vec_muln(R ,  1.5, R , NN);
+  mad_vec_muln(RS, -0.5, RS, NN);
+  mad_vec_add (R ,   RS, R , NN);
+}
+
 void
 mad_mat_rtbar (num_t Rb[NN], num_t Tb[N],
                const num_t Ve_[N], const num_t We_[NN], num_t tlt,
@@ -2789,6 +2803,35 @@ mad_mat_rtbar (num_t Rb[NN], num_t Tb[N],
   } else { // R = I
     mad_mat_tmul(We, T , Tb, N, 1, N);      // Tb = We:t()*T
     mad_mat_eye (Rb,      1, N, N, N);      // Rb = I
+  }
+}
+
+// Rb,Tb for the straight/curved element case, tlt=0 only: We=roty(-mang)
+// stays sparse, closed in closed-form scalar arithmetic.
+
+void
+mad_mat_rtbar_scal (num_t Rb[NN], num_t Tb[N], num_t ex, num_t ez,
+                     num_t mang, const num_t R_[NN], const num_t T[N])
+{
+  num_t c = cos(mang), s = -sin(mang); // We = roty(-mang) = [[c,0,s],[0,1,0],[-s,0,c]]
+
+  if (R_) {
+    num_t A0=c*R_[0]-s*R_[6], A1=c*R_[1]-s*R_[7], A2=c*R_[2]-s*R_[8];
+    num_t A3=R_[3], A4=R_[4], A5=R_[5];
+    num_t A6=s*R_[0]+c*R_[6], A7=s*R_[1]+c*R_[7], A8=s*R_[2]+c*R_[8];
+
+    Rb[0]=c*A0-s*A2; Rb[1]=A1; Rb[2]=s*A0+c*A2;
+    Rb[3]=c*A3-s*A5; Rb[4]=A4; Rb[5]=s*A3+c*A5;
+    Rb[6]=c*A6-s*A8; Rb[7]=A7; Rb[8]=s*A6+c*A8;
+
+    num_t Vt0=R_[0]*ex+R_[2]*ez-ex+T[0];
+    num_t Vt1=R_[3]*ex+R_[5]*ez   +T[1];
+    num_t Vt2=R_[6]*ex+R_[8]*ez-ez+T[2];
+
+    Tb[0]=c*Vt0-s*Vt2; Tb[1]=Vt1; Tb[2]=s*Vt0+c*Vt2;
+  } else {
+    Tb[0]=c*T[0]-s*T[2]; Tb[1]=T[1]; Tb[2]=s*T[0]+c*T[2];
+    mad_mat_eye(Rb, 1, N, N, N);
   }
 }
 

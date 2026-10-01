@@ -1,0 +1,157 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment tutorial and regression suite: sub-elements (tracksub)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  What this suite is about
+  -------------------------
+  A "sub-element" is an element installed INSIDE another element's own body
+  (seq:install{elm, subelem=true}), rather than as its own entry in the
+  sequence -- e.g. a small corrector or monitor embedded inside a longer
+  magnet. tracksub (madl_esurv.mad) tracks the parent's body in pieces
+  around each sub-element, in-line, so the parent's OWN misalignment still
+  brackets (and correctly closes around) everything: parent body + every
+  sub-element inside it, as a single unit.
+
+  Read ex-survey-elem's tutorial header first (round-trip vs downstream
+  invariance, the edir/sdir/tdir/tilt sweep, the 126-case exhaustive
+  sweep) -- everything there still applies; this suite adds one more
+  dimension: does the sub-element construction itself preserve the
+  parent's own geometry.
+
+  The one construction rule: matched curvature
+  ----------------------------------------------
+  A sub-element inside a parent's body must share the parent's own
+  curvature (same rho = l/angle), not just fit inside its length:
+    - straight parent (drift/quadrupole/sextupole/octupole) + straight
+      sub-elements (angle=0): matches trivially, no curvature anywhere.
+    - curved parent (sbend) + curved sub-elements, proportioned to the
+      SAME rho: the "gap" steps between sub-elements are themselves
+      curved (curex_thick), and naturally give up exactly the fraction of
+      curvature the sub-elements carry, so the total bend angle is
+      preserved automatically.
+    - curved parent (true_rbend) + STRAIGHT sub-elements: a true_rbend's
+      body is straight (all its curvature lives in the two pole-face
+      patches, fng_e/fng_e1/fng_e2 -- see ex-survey-elem's rbend section),
+      so its "gap" steps never rotate and cannot give up curvature the
+      way sbend's can. A straight sub-element (zero curvature) matches
+      this zero-curvature body exactly.
+  Mixing the wrong way round -- straight sub-elements diluting a curved
+  sbend parent's angle, or curved sub-elements ADDING to a true_rbend
+  parent's patch angle (verified: total angle came out as
+  angle_parent + 2*angle_sub, not angle_parent) -- changes the total bend
+  angle and is not a supported construction: not tested here.
+
+  Sections
+  --------
+    straight parents  -- drift/quadrupole/sextupole/octupole, with straight
+                         sub-elements
+    curved parent (sbend)  -- matched-curvature sub-elements
+    curved parent (true_rbend, symmetric and e1-only) -- straight
+                         sub-elements
+
+  Every one of the 63 non-empty misalignment subsets, at both magnitudes,
+  crossed with edir=+-1 and tilt=0/0.15.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence in MAD
+local quadrupole, sextupole, octupole, drift, sbend, rbend in MAD.element
+
+local common = dofile('common.mad')
+local cases = common.all_cases()
+local rad in math
+local edirs = {1, -1}
+local tilts = {}
+for deg = 0, 90, 15 do tilts[#tilts+1] = rad(deg) end
+
+-- straight parents, every straight kind, with a straight sub-chain ------------o
+
+local straight_kinds = {
+  {label="drift",      build=drift},
+  {label="quadrupole", build=quadrupole, attr="k1", val=0.2},
+  {label="sextupole",  build=sextupole,  attr="k2", val=0.3},
+  {label="octupole",   build=octupole,   attr="k3", val=0.4},
+}
+
+for _, kind in ipairs(straight_kinds) do
+  local function build_straight_sub (misalign, edir, tilt)
+    local attrs = {l=1, tilt=tilt, at=0.5, misalign=misalign}
+    if kind.attr then attrs[kind.attr] = kind.val end
+    local seq = sequence 'SEQ' { l=1, dir=edir, (kind.build 'p1')(attrs) }
+    seq:install { quadrupole 'qsub1' { l=0.1, k1=0.1, at=0.3 }, subelem=true }
+    seq:install { drift      'dsub'  { l=0.1,          at=0.7 }, subelem=true }
+    return seq
+  end
+
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("straight tracksub[%s] %-40s edir=%+d tilt=%s"):format(kind.label, c.label, edir, tilt),
+                     build_straight_sub, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+-- curved parent (sbend), sub-elements at the SAME curvature ------------------o
+-- (proportional l/angle slices, so the total bend angle is not diluted)
+
+local l_parent, ang_parent = 1, 0.3
+local l_sub = 0.1
+local ang_sub = ang_parent * (l_sub/l_parent)
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("curved tracksub[sbend] %-40s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   function(misalign, edir)
+        local seq = sequence 'SEQ' { l=1, dir=edir,
+          sbend 'p1' { l=l_parent, angle=ang_parent, tilt=tilt, at=0.5, misalign=misalign } }
+        seq:install { sbend 'sub1' { l=l_sub, angle=ang_sub, at=0.3 }, subelem=true }
+        seq:install { sbend 'sub2' { l=l_sub, angle=ang_sub, at=0.7 }, subelem=true }
+        return seq
+      end, c.mis, edir)
+    end
+  end
+end
+
+-- curved parent (true_rbend): its own body is straight, ALL the curvature is
+-- concentrated in the entry/exit patches (fng_e) -- unlike sbend, the "gap"
+-- steps between sub-elements never rotate, so they cannot absorb a
+-- sub-element's own curvature. Matched geometry here means STRAIGHT
+-- sub-elements (zero + zero curvature stays zero), same construction as the
+-- straight-parent family above, just with a curved outer envelope.
+
+local rbend_kinds = {
+  {label="rbend[symmetric]", true_rbend=true, e1=ang_parent/2, e2=ang_parent/2},
+  {label="rbend[e1-only]",   true_rbend=true, e1=0.10, e2=false},
+}
+
+for _, kind in ipairs(rbend_kinds) do
+  local function build_curved_sub (misalign, edir, tilt)
+    local attrs = {l=l_parent, angle=ang_parent, tilt=tilt, at=0.5, misalign=misalign,
+                   true_rbend=kind.true_rbend, e1=kind.e1, e2=kind.e2}
+    local seq = sequence 'SEQ' { l=1, dir=edir, (rbend 'p1')(attrs) }
+    seq:install { quadrupole 'qsub1' { l=l_sub, k1=0.1, at=0.3 }, subelem=true }
+    seq:install { drift      'dsub'  { l=l_sub,          at=0.7 }, subelem=true }
+    return seq
+  end
+
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("curved tracksub[%s] %-40s edir=%+d tilt=%s"):format(kind.label, c.label, edir, tilt),
+                     build_curved_sub, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+os.exit(common.summary("EX-SURVEY-SUBELEM") > 0 and 1 or 0)

@@ -189,6 +189,7 @@ end
 function M.misassmexi (m)
   local V, W, _V0, _W0 in m
   m._Wa = _W0:tmul(W, m._Wa)          -- Wa = W0^t*W
+  _C.mad_mat_ortho(m._Wa._dat)
   m._dV =   V:sub (_V0, m._dV)        -- dV = V-V0
   m._Va = _W0:tmul(m._dV, m._Va)      -- Va = W0^t*(V-V0)
   m._W0 = nil
@@ -226,24 +227,32 @@ local function misalignexi (elm, m)
   -- rotation
   if rot then _R:rotzxy(-dphi, dthe, dpsi, edir<0) end
 
-  local Ve, We = _Ve, _We
-  if elm.kind == 'assembly' then
-    Ve, We = _Va, _Wa
-  elseif ex then
-    Ve:fill{ex, 0, ez}
-    We:roty(-mang)
-  elseif abs(mang) < minang then
-    Ve:fill{0, 0, el}
-    We:eye()
-  else
-    local rho = el/mang
-    local shr = -2*rho*sin(0.5*mang)^2
-    Ve:fill{shr, 0, rho*sin(mang)}
-    We:roty(-mang)
-  end
+  local straight = not ex and abs(mang) < minang -- We=I, Ve=(0,0,el): tlt-invariant
 
-  _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, Ve._dat, We._dat,
-                   edir*tlt, rot and _R._dat or nil, _T._dat)
+  if elm.kind == 'assembly' then
+    _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, _Va._dat, _Wa._dat,
+                     edir*tlt, rot and _R._dat or nil, _T._dat)
+  elseif straight or abs(tlt) < minang then
+    if straight then
+      ex, ez, mang = 0, el, 0
+    elseif not ex then
+      local rho = el/mang
+      ex, ez = -2*rho*sin(0.5*mang)^2, rho*sin(mang)
+    end
+    _C.mad_mat_rtbar_scal(_Rb._dat, _Tb._dat, ex, ez, mang,
+                          rot and _R._dat or nil, _T._dat)
+  else -- ang and tlt
+    if ex then
+      _Ve:fill{ex, 0, ez}
+    else
+      local rho = el/mang
+      local shr = -2*rho*sin(0.5*mang)^2
+      _Ve:fill{shr, 0, rho*sin(mang)}
+    end
+    _We:roty(-mang)
+    _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, _Ve._dat, _We._dat,
+                     edir*tlt, rot and _R._dat or nil, _T._dat)
+  end
 
   if sdir > 0 then
     W:mult(_Rb, W)          -- W = W*Rb:t()

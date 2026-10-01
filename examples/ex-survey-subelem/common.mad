@@ -1,0 +1,163 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment checker (round-trip + downstream invariance)
+ | + exhaustive case generator
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Shared checker used by the test_*.mad files in this directory. Two
+    INDEPENDENT properties are checked for every case, because they catch
+    different classes of bug:
+
+    1. Round-trip: tracking forward from $start to $end, then backward
+       from $end (fed the forward end frame as X0/A0) all the way back to
+       $start, must retrace the exact same frame at every point. This
+       catches anything that breaks the forward/backward symmetry of the
+       survey itself.
+
+    2. Downstream invariance: the whole point of a misalignment's closing
+       transform (Rbar/Tbar) is that $end must not depend on the
+       misalignment at all -- survey with the case's misalignment must
+       give the exact same $end as survey with no misalignment. THIS IS
+       THE STRONGER CHECK: a deterministic bug in the closing-transform
+       formula, applied symmetrically at entry and exit, can be perfectly
+       self-consistent under round-trip (backward exactly retraces
+       forward, both using the same wrong formula) while still being
+       physically wrong -- round-trip alone missed exactly this class of
+       bug once already (assembly + sref + curved body). Both checks are
+       mandatory; do not drop either.
+
+  Rows in the round-trip comparison are matched by reversed index (row i
+  forward <-> row n+1-i backward), NOT by element name: implicit/
+  auto-generated elements (e.g. the drifts MAD-NG inserts around a thin
+  element) get names from a counter that is not stable across two
+  separate survey{} calls, so name-based matching can silently compare
+  unrelated physical points.
+
+  all_cases(): every non-empty subset of the 6 misalignment quantities
+  (dx, dy, ds, dtheta, dphi, dpsi) -- 63 combinations -- at both a small
+  (sub-mm / sub-mrad, realistic survey-error scale) and a large (dm-scale,
+  ~17 deg) magnitude: 126 cases total. This is the exhaustive sweep
+  requested -- not a hand-picked subset.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local survey in MAD
+local abs, max in math
+
+local M = { tol = 1e-9 } -- generous vs ~2e-16 fp noise: catches real bugs, not roundoff
+
+local ntest, nfail = 0, 0
+local worst, worst_label = 0, nil
+
+local function roundtrip_residual (tf, tb)
+  local mxpos, mxang = 0, 0
+  local n = #tf
+  if #tb ~= n then return 1/0 end
+  for i=1,n do
+    local j = n+1-i
+    mxpos = max(mxpos, abs(tb.x[i]-tf.x[j]), abs(tb.y[i]-tf.y[j]), abs(tb.z[i]-tf.z[j]))
+    mxang = max(mxang, abs(tb.theta[i]-tf.theta[j]),
+                        abs(tb.phi[i]  -tf.phi[j]),
+                        abs(tb.psi[i]  -tf.psi[j]))
+  end
+  return max(mxpos, mxang)
+end
+
+local function invariance_residual (tf, tref)
+  local nf, nref = #tf, #tref
+  if nf ~= nref then return 1/0 end
+  return max(abs(tf.x[nf]-tref.x[nref]), abs(tf.y[nf]-tref.y[nref]), abs(tf.z[nf]-tref.z[nref]),
+             abs(tf.theta[nf]-tref.theta[nref]), abs(tf.phi[nf]-tref.phi[nref]), abs(tf.psi[nf]-tref.psi[nref]))
+end
+
+-- check(label, build, misalign, edir, ...): build(misalign, edir, ...)
+-- must return a fresh sequence each call (it is called up to 3 times: a
+-- forward survey, an independent backward survey for the round-trip, and
+-- -- when misalign is non-nil -- a forward survey with misalign replaced
+-- by nil for the downstream-invariance reference).
+function M.check (label, build, misalign, edir, ...)
+  ntest = ntest+1
+  local extra = {...}
+
+  local ok, tf = pcall(survey, { sequence=build(misalign, edir, table.unpack(extra)),
+                                  misalign=true, save="atall", dir=1 })
+  if not ok then
+    nfail = nfail+1
+    print(("[FAIL] %-56s forward error: %s"):format(label, tostring(tf)))
+    return
+  end
+  local nf = #tf
+  local X0 = {tf.x[nf], tf.y[nf], tf.z[nf]}
+  local A0 = {tf.theta[nf], tf.phi[nf], tf.psi[nf]}
+  local ok2, tb = pcall(survey, { sequence=build(misalign, edir, table.unpack(extra)),
+                                   misalign=true, save="atall", dir=-1, X0=X0, A0=A0 })
+  if not ok2 then
+    nfail = nfail+1
+    print(("[FAIL] %-56s backward error: %s"):format(label, tostring(tb)))
+    return
+  end
+  local rt = roundtrip_residual(tf, tb)
+
+  local inv = 0
+  if misalign then
+    local ok3, tref = pcall(survey, { sequence=build(nil, edir, table.unpack(extra)),
+                                       misalign=true, save="atall", dir=1 })
+    if not ok3 then
+      nfail = nfail+1
+      print(("[FAIL] %-56s reference error: %s"):format(label, tostring(tref)))
+      return
+    end
+    inv = invariance_residual(tf, tref)
+  end
+
+  local mx = max(rt, inv)
+  if mx > M.tol then
+    nfail = nfail+1
+    print(("[FAIL] %-56s residual=%.3e (round-trip=%.3e invariance=%.3e)"):format(label, mx, rt, inv))
+  end
+  if mx > worst then worst, worst_label = mx, label end
+  return mx
+end
+
+function M.summary (title)
+  print(("\n=== %s: %d/%d passed -- worst residual %.3e (%s) ===\n")
+        :format(title, ntest-nfail, ntest, worst, tostring(worst_label)))
+  return nfail
+end
+
+-- exhaustive misalignment case generator ---------------------------------o
+
+local qty   = {"dx", "dy", "ds", "dtheta", "dphi", "dpsi"}
+local scale = {
+  small = {dx=1e-4,  dy=1e-4,  ds=1e-4,  dtheta=1e-5, dphi=1e-5, dpsi=1e-5},
+  large = {dx=0.15,  dy=0.15,  ds=0.15,  dtheta=0.3,  dphi=0.3,  dpsi=0.3 },
+}
+
+-- every non-empty subset of the 6 quantities (63), at both scales (126
+-- total); each case: {label=string, mis={...}}
+function M.all_cases ()
+  local cases = {}
+  for _, sname in ipairs{"small", "large"} do
+    local s = scale[sname]
+    for mask = 1, 63 do
+      local mis, label = {}, {}
+      for i, q in ipairs(qty) do
+        if math.floor(mask / 2^(i-1)) % 2 == 1 then
+          mis[q] = s[q]
+          label[#label+1] = q
+        end
+      end
+      cases[#cases+1] = { label = sname..":"..table.concat(label, "+"), mis = mis }
+    end
+  end
+  return cases
+end
+
+return M

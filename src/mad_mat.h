@@ -155,6 +155,10 @@ void  mad_mat_torotq   (const num_t x[3*3],       num_t q[4], log_t inv);
 void  mad_mat_rtbar    (      num_t Rb[3*3],       num_t Tb[3],
                         const num_t Ve[3], const num_t We[3*3], num_t tlt,
                         const num_t R_[3*3], const num_t T [3]);
+void  mad_mat_rtbar_scal (    num_t Rb[3*3],       num_t Tb[3],
+                        num_t ex, num_t ez, num_t mang,
+                        const num_t R_[3*3], const num_t T [3]);
+void  mad_mat_ortho(      num_t R [3*3]);
 
 // matrix functions -----------------------------------------------------------o
 
