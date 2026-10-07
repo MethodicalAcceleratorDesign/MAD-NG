@@ -40,7 +40,7 @@
   independent sign convention in mistilt/srotation).
 
   Every section sweeps all 63 non-empty subsets of the 6 misalignment
-  quantities (dx, dy, ds, dtheta, dphi, dpsi), at a small (survey-error,
+  quantities (dx, dy, dz, dtheta, dphi, dpsi), at a small (survey-error,
   sub-mm/sub-mrad) and a large (dm-scale, ~17deg) magnitude -- 126 cases --
   so a sign or scale bug in any one quantity, or in a combination, cannot
   hide behind the others.
@@ -78,6 +78,7 @@ local sequence in MAD
 local drift, quadrupole, sextupole, octupole, sbend, multipole, rbend in MAD.element
 
 local common = dofile('common.mad')
+common.place = true
 local cases = common.all_cases()
 local rad in math
 local edirs = {1, -1}
@@ -192,7 +193,7 @@ end
 -- align: elm.misalign vs the sequence's own align/ealign API -----------------o
 -- (see the tutorial header above; one representative curved element, sbend,
 -- is enough here -- the closing algebra itself is already exhaustively
--- checked above, this is only about the alternate *sources* of dx,dy,ds,
+-- checked above, this is only about the alternate *sources* of dx,dy,dz,
 -- dtheta,dphi,dpsi reaching that algebra unchanged)
 
 local function build_align_place (misalign, edir)
@@ -229,6 +230,41 @@ for _, edir in ipairs(edirs) do
                  build_align_error, c.mis, edir)
     common.check(("sbend align+ealign split %-24s edir=%+d"):format(c.label, edir),
                  build_align_split, c.mis, edir)
+  end
+end
+
+-- nominal geometry: the exit of every bend model is the end of its chord ------o
+-- (the exit frame of a bend of angle a and arc length l, whatever the way its
+-- pole faces are defined, is at LC*(-sin(a/2), cos(a/2)) rotated by -a, with
+-- LC = 2*l*sin(a/2)/a, signs flipped by edir)
+
+local survey, sequence in MAD
+local sin, cos, abs, max in math
+
+for _, a in ipairs{0.2618, -0.2618, 0.05, -0.4} do
+  local lc = 2*1.5*sin(a/2)/a
+  local variants = {
+    {"sbend",       sbend, {}},
+    {"rbend LD",    rbend, {true_rbend=false}},
+    {"rbend LC",    rbend, {true_rbend=true, e1=0, e2=0}},
+    {"rbend e1=0",  rbend, {true_rbend=true, e1=0, e2=false}},
+    {"rbend e2=0",  rbend, {true_rbend=true, e1=false, e2=0}},
+    {"rbend e1=a/3",rbend, {true_rbend=true, e1=a/3, e2=false}},
+    {"rbend e2=a/3",rbend, {true_rbend=true, e1=false, e2=a/3}},
+    {"rbend e1&e2", rbend, {true_rbend=true, e1=a/4, e2=a/8}},
+  }
+  for _, edir in ipairs(edirs) do
+    for _, v in ipairs(variants) do
+      local attr = {l=1.5, angle=a, at=0.75}
+      for k, x in pairs(v[3]) do attr[k] = x end
+      local seq = sequence 'SEQ' { l=1.5, dir=edir, v[2] 'r' (attr) }
+      local t = survey { sequence=seq, save="atall" }
+      local i
+      for j=1,#t do if t.ename[j] == 'r' and t.slc[j] == -2 then i = j end end
+      common.expect(("chord %-14s angle=%+.4f edir=%+d"):format(v[1], a, edir),
+                    max(abs(t.x[i] + edir*lc*sin(a/2)), abs(t.z[i] - lc*cos(a/2)),
+                        abs(t.theta[i] + edir*a)))
+    end
   end
 end
 

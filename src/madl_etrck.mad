@@ -47,12 +47,16 @@ local is_implicit                                               in element.drift
 local minvolt = 1e-6
 
 local getanbnr in require("madl_curvmul")
+local vec, mat in require("madl_tmat")
 
 -- integrator schemes ---------------------------------------------------------o
 
 local thinonly, thickonly, driftonly, DKD, TKT, KMK                in MAD.symint
 
 -- dynamic maps ---------------------------------------------------------------o
+
+-- frames in assembly
+local frame, frame_add                                             in MAD.dynmap
 
 -- straight elements (DKD)
 local strex_drift, strex_kick             , strex_fringe           in MAD.dynmap
@@ -516,13 +520,13 @@ local function get_algn (elm, m)
   if al then -- element abolute/permanent misalignments
     dx, dthe = dx+(al.dx or 0), dthe+(al.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(al.dy or 0), dphi+(al.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(al.ds or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(al.dz or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
   end
 
   if el then -- element relative/error misalignments
     dx, dthe = dx+(el.dx or 0), dthe+(el.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(el.dy or 0), dphi+(el.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(el.ds or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(el.dz or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
   end
 
   local trn = fchk(dx  , minlen) or fchk(dy  , minlen) or fchk(ds  , minlen)
@@ -536,7 +540,7 @@ local function get_algn (elm, m)
     m.cmap = 'p'
   end
 
-  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,ds=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
+  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,dz=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
   return m.algn
 end
 
@@ -621,7 +625,7 @@ local function cmisalign (elm, m, dir)
     c.rot  = a.rot
     c.dx   = xcpy(c.dx  , a.dx   )
     c.dy   = xcpy(c.dy  , a.dy   )
-    c.ds   = xcpy(c.ds  , a.ds   )
+    c.ds   = xcpy(c.ds  , a.dz   )
     c.dthe = xcpy(c.dthe, a.dthe )
     c.dphi = xcpy(c.dphi, a.dphi )
     c.dpsi = xcpy(c.dpsi, a.dpsi )
@@ -739,6 +743,9 @@ end
 local function trackelm (elm, m, inter, thick, thin, fringe)
   local sdir, atentry, atexit in m
   local tlt = get_tilt(elm, m)
+  if m.cmap and tlt then -- eager copy, needed before misalignexi on a fresh
+    xflw(m).tlt = xcpy(xflw(m).tlt, m.tlt) -- backward track (dir<0 from start)
+  end
   local alg = get_algn(elm, m)
   local frg = get_frng(elm, m, fringe)
   local rot = tlt and ctilt     or fnil
@@ -785,6 +792,9 @@ local function tracksub (elm, m, inter, thick, thin, fringe)
 
   local eidx, sdir, atentry, atexit, __sdat in m
   local tlt = get_tilt(elm, m)
+  if m.cmap and tlt then -- eager copy, needed before misalignexi on a fresh
+    xflw(m).tlt = xcpy(xflw(m).tlt, m.tlt) -- backward track (dir<0 from start)
+  end
   local alg = get_algn(elm, m)
   local frg = get_frng(elm, m, fringe)
   local rot = tlt and ctilt     or fnil
@@ -896,16 +906,16 @@ local function xflw_trn (m, clr)
     local c = xflw(m)
     c.dx = xcpy(c.dx, m.dx)
     c.dy = xcpy(c.dy, m.dy)
-    c.ds = xcpy(c.ds, m.ds)
+    c.ds = xcpy(c.ds, m.dz)
   end
 end
 
 local function track_translate (elm, m)
-  m.dx, m.dy, m.ds = elm.dx, elm.dy, elm.ds
+  m.dx, m.dy, m.dz = elm.dx, elm.dy, elm.dz
 
   if m.cmap then
     if m.cmap == 't' and not (
-       is_number(m.dx) and is_number(m.dy) and is_number(m.ds)) then
+       is_number(m.dx) and is_number(m.dy) and is_number(m.dz)) then
       m.cmap = 'p'
     end
     m.xflw = xflw_trn
@@ -919,22 +929,20 @@ local function xflw_cref (m, clr)
     local c = xflw(m)
     c.dx   = xcpy(c.dx  , m.dx  )
     c.dy   = xcpy(c.dy  , m.dy  )
-    c.ds   = xcpy(c.ds  , m.ds  )
+    c.ds   = xcpy(c.ds  , m.dz )
     c.dthe = xcpy(c.dthe, m.dthe)
     c.dphi = xcpy(c.dphi, m.dphi)
     c.dpsi = xcpy(c.dpsi, m.dpsi)
   end
 end
 
-local function track_changeref (elm, m, skp_)
-  if not skp_ then
-    m.dx  , m.dy  , m.ds   = elm.dx    , elm.dy  , elm.ds
-    m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
-  end
+local function track_changeref (elm, m)
+  m.dx  , m.dy  , m.dz  = elm.dx    , elm.dy  , elm.dz
+  m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
 
   if m.cmap then
     if m.cmap == 't' and not (
-       is_number(m.dx)   and is_number(m.dy)   and is_number(m.ds)    and
+       is_number(m.dx)   and is_number(m.dy)   and is_number(m.dz)   and
        is_number(m.dthe) and is_number(m.dphi) and is_number(m.dpsi)) then
       m.cmap = 'p'
     end
@@ -946,43 +954,78 @@ end
 
 local xflw_dft -- fwd decl
 
+-- body frame (Va,Wa) of an assembly: track has no global frame (V,W). (Va,Wa) are
+-- propagated through the body by the survey element maps, applied to a survey
+-- mflow (same fields as survey's make_mflow) where (V,W) are (Va,Wa); it is
+-- created at first use, nothing is saved nor tracked.
+
+local function make_geoflow (m)
+  local sequ = m.sequ
+  local geo = {
+    sequ=sequ, sdir=1, edir=sequ.dir, eidx=0,
+    redo=false, nslc=1, nslice=1, implicit=false, misalign=false, nosub=true, nomis=true,
+    debug=0, usrdef={__asmref=true},
+    atentry=fnil, atslice=fnil, atexit=fnil, atdebug=fnil,
+    el=0, tlt=0, ang=0, clw=0, nsl=0,
+  }
+  geo.V, geo.W = vec(), mat()
+  geo._Ve, geo._We, geo._U = vec(), mat(), vec()
+  m.__geo = geo
+  return geo
+end
+
+local function misassm (m, ent, elm)
+  local sequ in m
+  local geo = m.__geo or make_geoflow(m)
+  geo.V:zeros() ; geo.W:eye()
+  m._Va, m._Wa = geo.V, geo.W
+  local iter, state, start = sequ:siter({sequ:index_of(ent), sequ:index_of(elm), 'idx'}, 1, 1)
+  for ei, e in iter, state, start do
+    geo.eidx, geo.clw = ei, 0
+    e:survey(geo)
+  end
+end
+
 local function track_assembly (elm, m)
   local entexi in elm
   local sdir   in m
-  local sref = elm[m.sequ.name]
+  local aref = elm[m.sequ.name]
+  local sref = aref and aref.misalign
 
   if sref then
-    m.dx  , m.dy  , m.ds   = sref.dx    , sref.dy  , sref.ds
-    m.dthe, m.dphi, m.dpsi = sref.dtheta, sref.dphi, sref.dpsi
-    local trn = fchk(m.dx  , minlen) or fchk(m.dy  , minlen) or fchk(m.ds  , minlen)
-    local rot = fchk(m.dthe, minang) or fchk(m.dphi, minang) or fchk(m.dpsi, minang)
+    local trn = fchk(sref.dx    , minlen) or fchk(sref.dy  , minlen) or fchk(sref.dz  , minlen)
+    local rot = fchk(sref.dtheta, minang) or fchk(sref.dphi, minang) or fchk(sref.dpsi, minang)
     if not (trn or rot) then sref = nil end
   end
 
-  if sref then
-    assert(sref.kind == 'changeref')
-    m.sdir = sdir*entexi
-    track_changeref(sref, m, true)
-    m.sdir = sdir
-  end
-
-  if entexi == -sdir then
+  if entexi < 0 then
     local lrad in elm
     if lrad <= 0 then
       errorf("invalid assembly '%s' length=%.4e [m] (>0 expected)", elm.name, lrad)
     end
     m.el = lrad
-    if m.cmap then
-      if not is_number(m.el) then m.cmap = 'p' end
-      m.xflw = xflw_dft
-    end
+    misassm(m, elm.lnk_, elm)
+    m._sref = sref
+  end
+
+  if m.cmap and entexi == -sdir then
+    m.el = elm.lrad
+    if not is_number(m.el) then m.cmap = 'p' end
+    m.xflw = xflw_dft
+  end
+
+  if sref then
+    assert(sref.kind == 'changeref')
+    m.sdir = 1
+    track_changeref(sref, m)
+    m.sdir = sdir
   end
 
   trackmis(elm, m)
 
   if sref then
-    m.sdir = -sdir*entexi
-    track_changeref(sref, m, false)
+    m.sdir = -1
+    track_changeref(sref, m)
     m.sdir = sdir
   end
 end
@@ -1053,8 +1096,9 @@ local function track_multipole (elm, m)
     m.xflw = xflw_mult
   end
 
+  m.el, m.mang = 0, elm.angle or 0
   trackelm(elm, m, thinonly, kick, nil, fnil)
-  m.ks, m.ksi = 0, nil
+  m.ks, m.ksi, m.mang = 0, nil, 0
 end
 
 local track_strexgen -- fwd decl
@@ -1185,6 +1229,9 @@ local function track_rbend (elm, m)
   elseif e2 then                                                              -- True parallel with entry patch
     m.e1, m.e2, m.pdir = angle - e2, e2,  1
     m.el = m.elc * cos(angle/2 - e2)
+    local d = m.elc * sin((m.e2-m.e1)/2)
+    m.ex = m.edir * (-d*cos(m.e1) - m.el*sin(m.e1))                           -- patch for misalign
+    m.ez =           -d*sin(m.e1) + m.el*cos(m.e1)
   else errorf("True parallel rbend '%s' must set e1 or e2", elm.name)
   end
 
@@ -1228,8 +1275,8 @@ local function track_rbend (elm, m)
 
   local track = is_nil(elm[1]) and trackelm or tracksub
   track(elm, m, inter, thick, kick, strex_fringe)
-  m.e1, m.e2, m.elc, m.eld, m.ehd, m.mang, m.pdir =
-   nil,  nil,     0,   nil,   nil,      0,    nil
+  m.e1, m.e2, m.elc, m.eld, m.ehd, m.mang, m.pdir, m.ex, m.ez =
+   nil,  nil,     0,   nil,   nil,      0,    nil,  nil,  nil
 end
 
 local function xflw_quad (m, clr)

@@ -77,7 +77,7 @@ Notes and questions:
 local assert in _G
 local abs, min, max in math
 
-local _C, vector, matrix, option                                 in MAD
+local _C, vector, option                                         in MAD
 local is_nil, is_number, is_damap                                in MAD.typeid
 local minlen, minang, minstr, clight, qelect, pi, twopi, pi_2    in MAD.constant
 local printf                                                     in MAD.utility
@@ -86,6 +86,8 @@ local pt2beta                                                    in MAD.gphys
 local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin, acos,
       atan, atan2, sinh, cosh, sinc, sinhc, asinc, fval, fabs, fchk,
       sincosq, sincoshq, sincosmq, sincoshmq                     in MAD.gmath
+
+local vec, mat in require("madl_tmat")
 
 local    pi_clight =    pi/clight
 local twopi_clight = twopi/clight
@@ -141,13 +143,9 @@ M.bxbyh = bxbyh
 
 -- X-rotation
 
-local function xrotation (elm, m, lw_, dphi_)  -- Rx(ax) [ROT_YZ]             -- checked
-  local ax = dphi_ or m.ang
-  if not fchk(ax, minang) then return end
-
+local function xrot (elm, m, ax)                                              -- checked
   m.atdebug(elm, m, 'xrotation:0')
 
-  local ax = ax*(lw_ or m.sdir)*m.edir
   local sa, ca, ta = sin(ax), cos(ax), tan(ax)
   local beta = m.beam.beta
 
@@ -169,17 +167,18 @@ local function xrotation (elm, m, lw_, dphi_)  -- Rx(ax) [ROT_YZ]             --
   m.atdebug(elm, m, 'xrotation:1')
 end
 
+local function xrotation (elm, m, lw_, dphi_)  -- Rx(ax) [ROT_YZ]             -- checked
+  local ax = dphi_ or m.ang
+  if fchk(ax, minang) then xrot(elm, m, ax*(lw_ or m.sdir)*m.edir) end
+end
+
 M.xrotation = xrotation
 
 -- Y-rotation
 
-local function yrotation (elm, m, lw_, dthe_)  -- Ry(ay) [ROT_XZ]             -- checked
-  local ay = dthe_ or m.ang
-  if not fchk(ay, minang) then return end
-
+local function yrot (elm, m, ay)                                              -- checked
   m.atdebug(elm, m, 'yrotation:0')
 
-  local ay = -ay*(lw_ or m.sdir)*m.edir -- minus sign, eq. 127 is for clockwise yrotation
   local sa, ca, ta = sin(ay), cos(ay), tan(ay)
   local beta = m.beam.beta
 
@@ -201,17 +200,18 @@ local function yrotation (elm, m, lw_, dthe_)  -- Ry(ay) [ROT_XZ]             --
   m.atdebug(elm, m, 'yrotation:1')
 end
 
+local function yrotation (elm, m, lw_, dthe_)  -- Ry(ay) [ROT_XZ]             -- checked
+  local ay = dthe_ or m.ang -- minus sign, eq. 127 is for clockwise yrotation
+  if fchk(ay, minang) then yrot(elm, m, -ay*(lw_ or m.sdir)*m.edir) end
+end
+
 M.yrotation = yrotation
 
 -- S-rotation
 
-local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             -- checked
-  local az = dpsi_ or m.ang
-  if not fchk(az, minang) then return end
-
+local function srot (elm, m, az)                                              -- checked
   m.atdebug(elm, m, 'srotation:0')
 
-  local az = az*(lw_ or m.sdir)*m.edir
   local sa, ca = sin(az), cos(az)
 
   for i=1,m.npar do
@@ -228,6 +228,11 @@ local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             --
   m.atdebug(elm, m, 'srotation:1')
 end
 
+local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             -- checked
+  local az = dpsi_ or m.ang
+  if fchk(az, minang) then srot(elm, m, az*(lw_ or m.sdir)*m.edir) end
+end
+
 M.srotation = srotation
 
 M.tilt = \elm, m, lw_ -> srotation(elm, m, lw_*m.sdir, m.tlt) -- to get opposite angle of the exit when sdir = 1 compared to entry of sdir = -1
@@ -237,8 +242,8 @@ M.tilt = \elm, m, lw_ -> srotation(elm, m, lw_*m.sdir, m.tlt) -- to get opposite
 local function translate (elm, m, lw_, dx_, dy_, ds_) -- [TRANS]              -- checked
   local dx = dx_ or m.dx
   local dy = dy_ or m.dy
-  local ds = ds_ or m.ds
-  if not (fchk(dx, minlen) or fchk(dy, minlen) or fchk(ds, minlen)) then return end
+  local ds = ds_ or m.dz
+  if not (fchk(dx, 0) or fchk(dy, 0) or fchk(ds, 0)) then return end
 
   m.atdebug(elm, m, 'translate:0')
 
@@ -248,7 +253,7 @@ local function translate (elm, m, lw_, dx_, dy_, ds_) -- [TRANS]              --
   dy = dy*lw*edir
   ds = ds*lw
 
-  if not fchk(ds, minlen) then
+  if not fchk(ds, 0) then
     for i=1,m.npar do
       local x, y in m[i]
       m[i].x = x - dx
@@ -271,41 +276,48 @@ end
 
 M.translate = translate
 
--- Changeref (generic patch, lw_>0: RT, lw_<0: TR)
+-- Changeref (generic patch) ---------------------------------------------------o
+
+-- particle rotation x' = R(a)*x for the standard rotation matrices Rx,Ry,Rz
+local function rotx (elm, m, a) if fchk(a, 0) then xrot(elm, m, -a) end end
+local function roty (elm, m, a) if fchk(a, 0) then yrot(elm, m,  a) end end
+local function rotz (elm, m, a) if fchk(a, 0) then srot(elm, m, -a) end end
+
+-- x' = R*x or R^t*x with R = Ry(dthe)*Rx(-dphi)*Rz(dpsi) (angles may be tpsa)
+local function rotrf (elm, m, dthe, dphi, dpsi, inv)
+  if inv then
+    roty(elm, m, -dthe) ; rotx(elm, m, dphi) ; rotz(elm, m, -dpsi)
+  else
+    rotz(elm, m,  dpsi) ; rotx(elm, m, -dphi) ; roty(elm, m, dthe)
+  end
+end
+
+-- particle-side of survey's changeref (V = V+W*T, W = W*Rf | V = V-W*T, W = W*Rf)
+-- sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, with Rf^t = rotzxy(..., edir*sdir>0)
+
+local function changeref (elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot)
+  local sdir, edir in m
+  local inv = edir*sdir > 0
+
+  if sdir > 0 then
+    if trn then translate(elm, m, sdir, dx, dy, ds) end
+    if rot then rotrf(elm, m, dthe, dphi, dpsi, inv) end
+  else
+    if rot then rotrf(elm, m, dthe, dphi, dpsi, inv) end
+    if trn then translate(elm, m, sdir, dx, dy, ds) end
+  end
+end
 
 function M.changeref (elm, m)                                                 -- checked
-  local dx, dy, ds, dthe, dphi, dpsi in m
+  local dx, dy, dthe, dphi, dpsi in m
+  local ds = m.dz
   local trn = fchk(dx  , minlen) or fchk(dy  , minlen) or fchk(ds  , minlen)
   local rot = fchk(dthe, minang) or fchk(dphi, minang) or fchk(dpsi, minang)
 
   if not (trn or rot) then return end
 
   m.atdebug(elm, m, 'changeref:0')
-
-  -- forward : x1' = R*x1+T
-  -- backward: x1  = R^-1*(x1'-T)
-
-  local sdir, edir in m
-
-  -- rotate
-  if rot and sdir > 0 then
-    yrotation(elm, m,  1,  dthe)
-    xrotation(elm, m,  1, -dphi)
-    srotation(elm, m,  1,  dpsi)
-  end
-
-  -- translate
-  if trn then -- translate does everything
-    translate(elm, m, m.sdir, dx, dy, ds)
-  end
-
-  -- rotate
-  if rot and sdir < 0 then
-    srotation(elm, m, -1,  dpsi)
-    xrotation(elm, m, -1, -dphi)
-    yrotation(elm, m, -1,  dthe)
-  end
-
+  changeref(elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot)
   m.atdebug(elm, m, 'changeref:1')
 end
 
@@ -348,123 +360,95 @@ end
 
 -- misalignments --------------------------------------------------------------o
 
-local _T  = vector(3) -- misalignment translation
-local _R  = matrix(3) -- misalignment rotation
-local _Tb = vector(3) -- misalignment translation at exit (Tbar)
-local _Rb = matrix(3) -- misalignment rotation    at exit (Rbar)
-
-local misalignent, misalignexi -- forward declaration
-
--- Misalign (lw_>0: entry, lw_<0: exit)
-
-function M.misalign (elm, m, lw_)                                             -- checked
-  if (lw_ or 1) >= 0
-  then misalignent(elm, m,  1)
-  else misalignexi(elm, m, -1)
-  end
-end
-
-function misalignent (elm, m, lw)                                             -- checked
+local function misalignent (elm, m)                                           -- checked
   m.atdebug(elm, m, 'misalignent:0')
 
-  local sdir, edir, algn, ptcmodel in m
-  local dthe, dphi, dpsi, dx, dy, ds, rot, trn in algn
+  local algn in m
+  local dthe, dphi, dpsi, dx, dy, rot, trn in algn
+  local ds = algn.dz
 
-  -- misalignment at entry and local/global frames
-  -- forward : x1' = R*x1+T
-  -- backward: x1  = R^-1*(x1'-T)
-
-  -- rotate
-  if rot and sdir > 0 then -- MADX survey does Ry(theta) o Rx(-phi) o Rz(psi) (X)
-    if not ptcmodel then
-      yrotation(elm, m,  1,  dthe)
-      xrotation(elm, m,  1, -dphi)
-      srotation(elm, m,  1,  dpsi)
-    else
-      xrotation(elm, m,  1, -dphi)
-      yrotation(elm, m,  1,  dthe)
-      srotation(elm, m,  1,  dpsi)
-    end
-  end
-
-  -- translate
-  if trn then
-    if rot then -- rotate T
-      _T:fill{edir*dx, edir*dy, ds}
-      if not ptcmodel
-      then _R:rotzxy(-edir*dphi, edir*dthe, edir*dpsi, true):mul(_T, _T)
-      else _R:rotzyx(-edir*dphi, edir*dthe, edir*dpsi, true):mul(_T, _T)
-      end
-      translate(elm, m, sdir, edir*_T[1], edir*_T[2], _T[3])
-    else
-      translate(elm, m, sdir, dx, dy, ds)
-    end
-  end
-
-  -- rotate
-  if rot and sdir < 0 then
-    srotation(elm, m, -1,  dpsi)
-    xrotation(elm, m, -1, -dphi)
-    yrotation(elm, m, -1,  dthe)
-  end
+  changeref(elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot)
 
   m.atdebug(elm, m, 'misalignent:1')
 end
 
-function misalignexi (elm, m, lw)                                             -- checked
+-- survey misalignexi (Rbar,Tbar from mad_mat_rtbar), generic in number and tpsa
+-- sdir>0: x' = Rb*x+Tb  ; sdir<0: x' = Rb^t*(x-Tb)
+-- Rb = We^t*R*We, Tb = We^t*(R*Ve+T-Ve), (Ve,We) = exit of the element in its frame
+
+-- atan2 for numbers or tpsa (a tpsa and a number cannot be mixed in atan2)
+local function atan2g (y, x)
+  if is_number(y) and is_number(x) then return atan2(y, x) end
+  local a = atan(y/x)
+  if fval(x) < 0 then a = a + (fval(y) >= 0 and pi or -pi) end
+  return a
+end
+
+-- x' = M*x for M = Ry(ay)*Rx(ax)*Rz(az), same angles as torotzxy
+local function rotateg (elm, m, W)
+  local ax = -atan2g(W[6], sqrt(W[4]^2 + W[5]^2))
+  local ay = -atan2g(-W[3], W[9])
+  local az = -atan2g(-W[4], W[5])
+  rotz(elm, m, az) ; rotx(elm, m, ax) ; roty(elm, m, ay)
+end
+
+local function misalignexi (elm, m)                                           -- checked
   m.atdebug(elm, m, 'misalignexi:0')
 
-  local el, eld, mang, tlt, sdir, edir, algn, ptcmodel in m
-  local dthe, dphi, dpsi, dx, dy, ds, rot, trn in algn
+  local el, eld, mang, tlt, sdir, edir, algn, ex, ez in m
+  local dthe, dphi, dpsi, dx, dy, rot, trn in algn
+  local dz = algn.dz
 
-  -- translation
-  if trn
-  then _T:fill{edir*dx, edir*dy, ds}
-  else _T:zeros()
-  end
-
-  -- rotation
-  if rot then
-    if not ptcmodel
-    then _R:rotzxy(-edir*dphi, edir*dthe, edir*dpsi)
-    else _R:rotzyx(-edir*dphi, edir*dthe, edir*dpsi)
+  local Ve, We
+  if elm.kind == 'assembly' then -- body (Va,Wa) of the survey, sref conjugates it
+    local _Va, _Wa, _sref in m
+    Ve, We = _Va, _Wa
+    if _sref then
+      local Ws = mat():rotzxy(-(_sref.dphi or 0), _sref.dtheta or 0, _sref.dpsi or 0, edir < 0)
+      local Vs = vec{edir*(_sref.dx or 0), edir*(_sref.dy or 0), _sref.dz or 0}
+      Ve, We = Ws:t()*(We*Vs + Ve - Vs), Ws:t()*We*Ws
     end
-  end
-
-  -- compute Rbar, Tbar
-  _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, fabs(eld or el), edir*mang, edir*tlt, rot and _R._dat or nil, _T._dat)
-
-  -- misalignment at exit and local/global frames
-  -- forward : x2  = Rb^-1*(x2'-Tb)
-  -- backward: x2' = Rb*x2+Tb
-
-  -- rotate
-  if rot and sdir > 0 then
-    if not ptcmodel then
-      local ax, ay, az = _Rb:torotzxy()
-      srotation(elm, m, -edir, az)
-      xrotation(elm, m, -edir, ax)
-      yrotation(elm, m, -edir, ay)
-    else
-      local ax, ay, az = _Rb:torotzyx(true)
-      xrotation(elm, m,  edir, ax)
-      yrotation(elm, m,  edir, ay)
-      srotation(elm, m,  edir, az)
+  else
+    local el = eld or el
+    if fval(el) < 0 then el = -el end
+    local emang = edir*mang
+    if not ex then
+      if not fchk(emang, minang) then
+        ex, ez = 0, el
+      else
+        local h = 0.5*emang
+        ex, ez = -el*h*sinc(h)^2, el*sinc(emang)
+      end
     end
+    Ve, We = vec{ex, 0, ez}, mat():roty(-emang)
   end
 
-  -- translate
-  translate(elm, m, -sdir, edir*_Tb[1], edir*_Tb[2], _Tb[3])
+  local t = edir*tlt
+  if fchk(t, minang) then
+    local Rt = mat():rotz(t)
+    Ve, We = Rt*Ve, Rt*We*Rt:t()
+  end
 
-  -- rotate
-  if rot and sdir < 0 then
-    local ax, ay, az = _Rb:torotzxy()
-    yrotation(elm, m, edir, ay)
-    xrotation(elm, m, edir, ax)
-    srotation(elm, m, edir, az)
+  local R = rot and mat():rotzxy(-dphi, dthe, dpsi, edir < 0) or mat():eye()
+  local T = trn and vec{edir*dx, edir*dy, dz} or vec()
+  local Rb, Tb = We:tmul(R*We), We:tmul(R*Ve + T - Ve)
+
+  if sdir > 0 then
+    rotateg(elm, m, Rb)
+    translate(elm, m, -sdir, edir*Tb[1], edir*Tb[2], Tb[3])
+  else
+    translate(elm, m, -sdir, edir*Tb[1], edir*Tb[2], Tb[3])
+    rotateg(elm, m, Rb:t())
   end
 
   m.atdebug(elm, m, 'misalignexi:1')
+end
+
+function M.misalign (elm, m, lw_)                                             -- checked
+  if (lw_ or 1) >= 0
+  then misalignent(elm, m)
+  else misalignexi(elm, m)
+  end
 end
 
 -- [INTER_STREX, INTER_TEAPOT, H3 adjustment] ---------------------------------o

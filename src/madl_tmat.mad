@@ -1,0 +1,104 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Small 3-vectors and 3x3 matrices of numbers or tpsa
+ |
+ | Methodical Accelerator Design - Copyright (c) 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - TODO
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sin, cos in MAD.gmath
+
+-- vector ---------------------------------------------------------------------o
+
+local V = {} ; V.__index = V
+local M = {} ; M.__index = M
+
+local function vec (t) t = t or {} return setmetatable({t[1] or 0, t[2] or 0, t[3] or 0}, V) end
+local function mat (t) t = t or {} local m = {} for i=1,9 do m[i] = t[i] or 0 end return setmetatable(m, M) end
+
+function V:fill  (t)    self[1], self[2], self[3] = t[1], t[2], t[3] return self end
+function V:zeros ()     return self:fill{0, 0, 0} end
+function V:copy  (r)    return (r or vec()):fill(self) end
+function V:add   (x, r) r = r or self ; r[1], r[2], r[3] = self[1]+x[1], self[2]+x[2], self[3]+x[3] return r end
+function V:sub   (x, r) r = r or self ; r[1], r[2], r[3] = self[1]-x[1], self[2]-x[2], self[3]-x[3] return r end
+
+V.__add = \a,b -> vec{a[1]+b[1], a[2]+b[2], a[3]+b[3]}
+V.__sub = \a,b -> vec{a[1]-b[1], a[2]-b[2], a[3]-b[3]}
+
+-- matrix (row major) ---------------------------------------------------------o
+
+function M:fill (t) for i=1,9 do self[i] = t[i] end return self end
+function M:get   (i, j) return self[3*(i-1)+j] end
+function M:eye   ()     for i=1,9 do self[i] = (i-1)%4 == 0 and 1 or 0 end return self end
+function M:copy  (r)    r = r or mat() for i=1,9 do r[i] = self[i] end return r end
+function M:t     ()     return mat{self[1],self[4],self[7], self[2],self[5],self[8], self[3],self[6],self[9]} end
+
+-- x = vector or matrix, r = result (can be self or x)
+function M:mul (x, r)
+  local A = self
+  if getmetatable(x) == V then
+    local a, b, c = A[1]*x[1]+A[2]*x[2]+A[3]*x[3], A[4]*x[1]+A[5]*x[2]+A[6]*x[3], A[7]*x[1]+A[8]*x[2]+A[9]*x[3]
+    r = r or setmetatable({}, V)
+    r[1], r[2], r[3] = a, b, c
+    return r
+  end
+  local a1, a2, a3, a4, a5, a6, a7, a8, a9 = A[1], A[2], A[3], A[4], A[5], A[6], A[7], A[8], A[9]
+  local b1, b2, b3, b4, b5, b6, b7, b8, b9 = x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9]
+  r = r or setmetatable({}, M)
+  r[1], r[2], r[3] = a1*b1+a2*b4+a3*b7, a1*b2+a2*b5+a3*b8, a1*b3+a2*b6+a3*b9
+  r[4], r[5], r[6] = a4*b1+a5*b4+a6*b7, a4*b2+a5*b5+a6*b8, a4*b3+a5*b6+a6*b9
+  r[7], r[8], r[9] = a7*b1+a8*b4+a9*b7, a7*b2+a8*b5+a9*b8, a7*b3+a8*b6+a9*b9
+  return r
+end
+
+M.__mul = \a,b -> a:mul(b)
+
+-- standard rotations (angles can be tpsa)
+function M:rotx (a) local c, s = cos(a), sin(a) return self:fill{1,0,0, 0,c,-s, 0,s,c} end
+function M:roty (a) local c, s = cos(a), sin(a) return self:fill{c,0,s, 0,1,0, -s,0,c} end
+function M:rotz (a) local c, s = cos(a), sin(a) return self:fill{c,-s,0, s,c,0, 0,0,1} end
+
+
+-- Ry(ay)*Rx(ax)*Rz(az), or its transpose if inv
+function M:rotzxy (ax, ay, az, inv)
+  local sx, cx, sy, cy, sz, cz = sin(ax), cos(ax), sin(ay), cos(ay), sin(az), cos(az)
+  local a, b, c = cy*cz + sz*sy*sx, -cy*sz + cz*sy*sx, sy*cx
+  local d, e, f = sz*cx, cz*cx, -sx
+  local g, h, i = -sy*cz + sz*cy*sx, sy*sz + cz*cy*sx, cy*cx
+  if inv then return self:fill{a,d,g, b,e,h, c,f,i} end
+  return self:fill{a,b,c, d,e,f, g,h,i}
+end
+
+-- A^t*x for a vector or a matrix x
+function M:tmul (x)
+  local A = self
+  if getmetatable(x) == V then
+    return setmetatable({A[1]*x[1]+A[4]*x[2]+A[7]*x[3],
+                         A[2]*x[1]+A[5]*x[2]+A[8]*x[3],
+                         A[3]*x[1]+A[6]*x[2]+A[9]*x[3]}, V)
+  end
+  local a1, a2, a3, a4, a5, a6, a7, a8, a9 = A[1], A[2], A[3], A[4], A[5], A[6], A[7], A[8], A[9]
+  local b1, b2, b3, b4, b5, b6, b7, b8, b9 = x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9]
+  return setmetatable({
+    a1*b1+a4*b4+a7*b7, a1*b2+a4*b5+a7*b8, a1*b3+a4*b6+a7*b9,
+    a2*b1+a5*b4+a8*b7, a2*b2+a5*b5+a8*b8, a2*b3+a5*b6+a8*b9,
+    a3*b1+a6*b4+a9*b7, a3*b2+a6*b5+a9*b8, a3*b3+a6*b6+a9*b9}, M)
+end
+
+-- end ------------------------------------------------------------------------o
+return { vec=vec, mat=mat }

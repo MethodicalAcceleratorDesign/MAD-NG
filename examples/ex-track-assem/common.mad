@@ -1,0 +1,207 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track misalignment checker (continuity of the physical ray across patches)
+ | + exhaustive case generator
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Shared checker used by the ex-track-*.mad file of this directory. It is the
+    counterpart of ex-survey-*'s common.mad: survey computes the GLOBAL frame
+    (V,W) with the misalignment patches (entry changeref, exit closing
+    Rbar/Tbar); track must apply the INVERSE of these frame changes to the
+    LOCAL coordinates (x,px,y,py,t,pt) with translate/rotations, so that the
+    local orbit is discontinuous at each patch (the frame jumped) while the
+    orbit seen in the global frame is continuous.
+
+  What is checked, for every case, tracking forward (sdir=+1) and backward
+  (sdir=-1), for a particle on the design orbit (the origin of the local
+  frame) and for an off-axis particle with slopes:
+
+    global ray = ( V + W*(x,y,0) , W*(px,py,pz)/|.| )   at each saved row
+
+  (the point where the particle crosses the s-plane and its direction, built
+  from the survey row and the track row of the SAME patch). Across a patch the
+  ray must not change: same direction and same line. This is independent of
+  the physics of the element (kicks only happen in the body, never inside a
+  patch), so it needs no reference: survey is the reference. Rows of survey and
+  track mtables are paired by (ename, eidx, kind, slc):
+
+    elements      slc -1>-3 (entry patch) and -4>-2 (exit patch)   [-2>-4, -3>-1 backward]
+    changeref/    every pair of consecutive rows of the patch (assembly markers,
+    assembly      sref changeref before/after the markers, patch elements)
+
+  Do not replace it by "the design particle comes back to x=y=0": it does not,
+  the local frame itself has moved. Do not rebuild z from t either: a rotation
+  slides the particle along its own ray, which is exactly what the ray keeps.
+
+  all_cases(): every non-empty subset of the 6 misalignment quantities
+  (dx, dy, dz, dtheta, dphi, dpsi) -- 63 combinations -- at both a small
+  (0.1 mm / 10 urad) and a large (2 mm / 1 mrad) magnitude: 126 cases total.
+  The large one is the biggest the design orbit can take through the longest
+  magnets (LHC dipoles, 14 m) and stay inside the default aperture.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local survey, track, beam, matrix, vector in MAD
+local abs, max, sqrt in math
+
+local M = { tol = 1e-12 } -- vs ~1e-15 fp noise
+
+local ntest, nfail = 0, 0
+local worst, worst_label = 0, nil
+local rmax, rlabel = 0, nil
+
+-- track needs a beam: every sequence built through M.sequence gets a proton one
+local BEAM = beam { particle='proton', energy=7000 }
+local BETA = BEAM.beta
+
+function M.sequence (name)
+  return function (attr)
+    if attr.beam == nil then attr.beam = BEAM end
+    return MAD.sequence(name)(attr)
+  end
+end
+
+local X0s = { {0,0,0,0,0,0}, {0.001,0.0001,-0.0005,0.00005,0,0} }
+
+-- global ray of the particle at survey row i / track row j
+local function ray (tf, tk, i, j)
+  local W = matrix(3):rotzxy(-tf.phi[i], tf.theta[i], tf.psi[i])
+  local pt, px, py = tk.pt[j], tk.px[j], tk.py[j]
+  local pz = sqrt(1 + 2*pt/BETA + pt^2 - px^2 - py^2)
+  local P = W*vector(3):fill{tk.x[j], tk.y[j], 0} + vector(3):fill{tf.x[i], tf.y[i], tf.z[i]}
+  local d = W*vector(3):fill{px, py, pz}
+  return P, d/d:norm()
+end
+
+local function cross (a, b)
+  return vector(3):fill{a[2]*b[3]-a[3]*b[2], a[3]*b[1]-a[1]*b[3], a[1]*b[2]-a[2]*b[1]}
+end
+
+local function jump (tf, tk, pf, pt)
+  local P0, d0 = ray(tf, tk, pf[1], pt[1])
+  local P1, d1 = ray(tf, tk, pf[2], pt[2])
+  return (d1-d0):norm() + cross(P1-P0, d0):norm()
+end
+
+-- patches of a table: pairs of consecutive rows (same ename,eidx,kind) that
+-- are a patch, keyed by (ename,eidx,kind,slc pair,occurrence)
+local patchkind = { changeref=true, translate=true, xrotation=true,
+                    yrotation=true, srotation=true, assembly=true }
+local entpair   = { ["-1>-3"]=true, ["-4>-2"]=true, ["-2>-4"]=true, ["-3>-1"]=true }
+
+local function patches (t)
+  local r, seen = {}, {}
+  for i=1,#t-1 do
+    local j = i+1
+    if t.ename[i] == t.ename[j] and t.eidx[i] == t.eidx[j] and t.kind[i] == t.kind[j] then
+      local pair = t.slc[i]..">"..t.slc[j]
+      if patchkind[t.kind[i]] or entpair[pair] then
+        local key = t.ename[i].."|"..t.eidx[i].."|"..t.kind[i].."|"..pair
+        seen[key] = (seen[key] or 0)+1
+        r[key.."#"..seen[key]] = {i, j}
+      end
+    end
+  end
+  return r
+end
+
+local function residual (tf, tk)
+  local af, at = patches(tf), patches(tk)
+  local mx = 0
+  for key, pf in pairs(af) do
+    local pt = at[key]
+    if not pt then return 1/0, key.." missing in track" end
+    mx = max(mx, jump(tf, tk, pf, pt))
+  end
+  for key in pairs(at) do
+    if not af[key] then return 1/0, key.." missing in survey" end
+  end
+  return mx
+end
+
+-- check(label, build, misalign, edir, ...): build(misalign, edir, ...) must
+-- return a fresh sequence each call (a forward survey, a backward survey, and a
+-- forward and a backward track for each of the two particles use one each).
+function M.check (label, build, misalign, edir, ...)
+  ntest = ntest+1
+  local extra = {...}
+  local function seq () return build(misalign, edir, table.unpack(extra)) end
+
+  local function fail (what, err)
+    nfail = nfail+1
+    print(("[FAIL] %-56s %s: %s"):format(label, what, tostring(err)))
+  end
+
+  local ok, tf = pcall(survey, { sequence=seq(), misalign=true, save="atall" })
+  if not ok then return fail("forward survey error", tf) end
+  local n = #tf
+  local okb, tb = pcall(survey, { sequence=seq(), misalign=true, save="atall", dir=-1,
+                                  X0={tf.x[n], tf.y[n], tf.z[n]},
+                                  A0={tf.theta[n], tf.phi[n], tf.psi[n]} })
+  if not okb then return fail("backward survey error", tb) end
+
+  local mx, where = 0, nil
+  for _, sd in ipairs{ {1, tf}, {-1, tb} } do
+    for _, X0 in ipairs(X0s) do
+      local okt, tk = pcall(track, { sequence=seq(), misalign=true, save="atall", observe=0,
+                                     fringe=false, dir=sd[1], X0=X0 })
+      if not okt then return fail(("track error (sdir=%+d)"):format(sd[1]), tk) end
+      for i=1,#tk do
+        local r = patchkind[tk.kind[i]] and 0 or sqrt(tk.x[i]^2+tk.y[i]^2)
+        if r > rmax then rmax, rlabel = r, label.." sdir="..sd[1].." X0="..table.concat(X0,",").." row "..tk.ename[i].."/"..tk.slc[i] end
+      end
+      local r, why = residual(sd[2], tk)
+      if r > mx then mx, where = r, ("sdir=%+d X0=%s %s"):format(sd[1], table.concat(X0, ","), why or "") end
+    end
+  end
+
+  if mx > M.tol then
+    nfail = nfail+1
+    print(("[FAIL] %-56s residual=%.3e (%s)"):format(label, mx, where))
+  end
+  if mx > worst then worst, worst_label = mx, label end
+  return mx
+end
+
+function M.summary (title)
+  print(("\n=== %s: %d/%d passed -- worst residual %.3e (%s) -- max radius %.1f mm (%s) ===\n")
+        :format(title, ntest-nfail, ntest, worst, tostring(worst_label), rmax*1e3, tostring(rlabel)))
+  return nfail
+end
+
+-- exhaustive misalignment case generator ---------------------------------o
+
+local qty   = {"dx", "dy", "dz", "dtheta", "dphi", "dpsi"}
+local scale = {
+  small = {dx=1e-4,  dy=1e-4,  dz=1e-4,  dtheta=1e-5, dphi=1e-5, dpsi=1e-5},
+  large = {dx=2e-3,  dy=2e-3,  dz=2e-3,  dtheta=1e-3, dphi=1e-3, dpsi=1e-3},
+}
+
+-- every non-empty subset of the 6 quantities (63), at both scales (126
+-- total); each case: {label=string, mis={...}}
+function M.all_cases ()
+  local cases = {}
+  for _, sname in ipairs{"small", "large"} do
+    local s = scale[sname]
+    for mask = 1, 63 do
+      local mis, label = {}, {}
+      for i, q in ipairs(qty) do
+        if math.floor(mask / 2^(i-1)) % 2 == 1 then
+          mis[q] = s[q]
+          label[#label+1] = q
+        end
+      end
+      cases[#cases+1] = { label = sname..":"..table.concat(label, "+"), mis = mis }
+    end
+  end
+  return cases
+end
+
+return M

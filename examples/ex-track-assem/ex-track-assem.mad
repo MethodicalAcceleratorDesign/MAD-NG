@@ -1,0 +1,335 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track misalignment tutorial and regression suite: assemblies
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  What this suite is about
+  -------------------------
+  An "assembly" is a physical package (e.g. a girder) that can host several
+  independent beam lines at once, at a fixed offset from each other (the two
+  counter-rotating LHC beams in one cryostat, 194mm apart). The assembly's
+  own misalignment is a rigid motion of the whole body, and its body is
+  arbitrary user content, not a closed-form element: track needs the body
+  frame (Va,Wa), propagated through the body like survey does with (V,W)
+  (track_assembly, madl_etrck.mad), then conjugated by the line's own sref
+  changeref (Wa'=We^t*Wa*We, Va'=We^t*(Va+(Wa-I)*Ve), the same mad_mat_rtbar
+  algebra) before the exit closing.
+
+  How track relates to survey
+  ----------------------------
+  survey computes the GLOBAL frame (V,W) of every element and applies the
+  misalignment as frame changes: an entry patch (changeref with the element's
+  dx,dy,dz,dtheta,dphi,dpsi) and an exit closing (Rbar,Tbar, from
+  mad_mat_rtbar, the same C core for every element) so that the layout
+  downstream is untouched. track works on LOCAL coordinates, so it applies
+  the INVERSE of these frame changes with translate and rotations: the
+  local orbit is discontinuous at each patch (the frame jumped), the orbit
+  seen in the global frame is continuous. Same entry/exit formulas as
+  survey, same sdir/edir conventions:
+    entry  sdir>0: x' = Rf^t*(x-T)   sdir<0: x' = Rf^t*x+T
+    exit   sdir>0: x' = Rb*x+Tb      sdir<0: x' = Rb^t*(x-Tb)
+  Nothing else than translate and rotations is needed, except for the
+  assembly (its body (Va,Wa) has no closed form: it is propagated through
+  the body by the survey element maps, see track_assembly in madl_etrck.mad)
+  and the true rbend (its patch vector ex,ez, set by track_rbend).
+
+  What is checked (see common.mad): for every case, tracking forward AND
+  backward (sdir=+-1), for the design orbit particle and for an off-axis one,
+  the physical ray (global point and direction, from the survey row and the
+  track row of the same patch) is continuous across every misalignment patch.
+  survey is the reference, no other reference is needed.
+
+  Sections: single assembly (straight body, curved body, multi-element
+  bodies), sref passage (straight and curved, both beam lines, multi-element
+  bodies mirroring the LHC cell), two assemblies with an element between them
+  (no leak from one to the other), and the assembly's own misalign set through
+  seq:align/seq:ealign.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local quadrupole, sextupole, octupole, drift, sbend, rbend, assembly in MAD.element
+
+local common = dofile('common.mad')
+local sequence = common.sequence
+local cases = common.all_cases()
+local rad in math
+local edirs = {1, -1}
+local tilts = {}
+for deg = 0, 90, 15 do tilts[#tilts+1] = rad(deg) end
+
+-- single assembly, straight body (mang=0), every straight element kind -------o
+
+local straight_kinds = {
+  {label="drift",      build=drift},
+  {label="quadrupole", build=quadrupole, attr="k1", val=0.2},
+  {label="sextupole",  build=sextupole,  attr="k2", val=0.3},
+  {label="octupole",   build=octupole,   attr="k3", val=0.4},
+}
+
+for _, kind in ipairs(straight_kinds) do
+  local function build_straight (misalign, edir, tilt)
+    local attrs = {l=0.6, tilt=tilt, at=0.3}
+    if kind.attr then attrs[kind.attr] = kind.val end
+    return sequence 'SEQ' { l=1, dir=edir,
+      assembly 'g1' { l=1, misalign=misalign,
+        (kind.build 'e1')(attrs),
+        drift 'd1' { l=0.4, at=0.8 },
+      } }
+  end
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("straight assembly[%s] %-40s edir=%+d tilt=%s"):format(kind.label, c.label, edir, tilt),
+                     build_straight, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+-- single assembly, curved body (mang~=0), sbend and true_rbend ---------------o
+
+local curved_kinds = {
+  {label="sbend"},
+  {label="rbend", true_rbend=true, e1=0.1, e2=0.1},
+}
+
+for _, kind in ipairs(curved_kinds) do
+  local build = kind.label == "sbend" and sbend or rbend
+  local function build_curved (misalign, edir, tilt)
+    local attrs = {l=1, angle=0.2, tilt=tilt, at=0.5,
+                   true_rbend=kind.true_rbend, e1=kind.e1, e2=kind.e2}
+    return sequence 'SEQ' { l=1, dir=edir,
+      assembly 'g1' { l=1, misalign=misalign, (build 'b1')(attrs) } }
+  end
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("curved assembly[%s] %-40s edir=%+d tilt=%s"):format(kind.label, c.label, edir, tilt),
+                     build_curved, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+-- single assembly, MULTI-element body (straight and curved) -----------------o
+-- everything above uses a 1-2 element body; the LHC cell (ex-survey-lhc-cell)
+-- assemblies have 3-5 elements each (e.g. sssa: bpm+octupole+quadrupole+
+-- sextupole+kicker; lba: octupole+sbend+sextupole) -- misassment/misassmexi
+-- only measure the NET (Va,Wa) between the assembly's own entry and exit
+-- markers, regardless of how many elements sit in between, so this is
+-- expected to need nothing new -- but that is exactly the kind of
+-- assumption worth checking explicitly here, in isolation, rather than
+-- resting on the LHC cell alone to exercise it.
+
+local function build_multi_straight (misalign, edir, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, misalign=misalign,
+      drift      'd1' { l=0.2, tilt=tilt, at=0.1 },
+      octupole   'o1' { l=0.2, k3=0.4,    at=0.3 },
+      quadrupole 'q1' { l=0.2, k1=0.2,    at=0.5 },
+      sextupole  's1' { l=0.2, k2=0.3,    at=0.7 },
+      drift      'd2' { l=0.2, tilt=tilt, at=0.9 },
+    } }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("multi-elem straight assembly %-40s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   build_multi_straight, c.mis, edir, tilt)
+    end
+  end
+end
+
+local function build_multi_curved (misalign, edir, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, misalign=misalign,
+      octupole  'o1' { l=0.1, k3=0.4, tilt=tilt, at=0.05 },
+      sbend     'b1' { l=0.6, angle=0.2,         at=0.5 },
+      sextupole 's1' { l=0.1, k2=0.3, tilt=tilt, at=0.95 },
+    } }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("multi-elem curved assembly %-40s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   build_multi_curved, c.mis, edir, tilt)
+    end
+  end
+end
+
+-- assembly with sref passage, straight body -----------------------------------o
+
+local sep = 0.194
+
+-- sref carries a full rigid changeref (translation AND rotation), not just a
+-- lateral offset: the sref/misassm_rtbar conjugation must be algebraically
+-- correct for any changeref, not merely the translation-only special case.
+for _, kind in ipairs(straight_kinds) do
+  local function build_straight_sref (beam, misalign, edir, tilt)
+    local attrsa = {l=1, tilt=tilt}; local attrsb = {l=1, tilt=tilt}
+    if kind.attr then attrsa[kind.attr], attrsb[kind.attr] = kind.val, kind.val end
+    local g1 = assembly 'g1' { l=1, misalign=misalign,
+      linea = { (kind.build 'ea')(attrsa), misalign={dx=-sep, dtheta=0.12, dphi=0.07} },
+      lineb = { (kind.build 'eb')(attrsb), misalign={dx=+sep, dtheta=-0.12, dphi=0.07} },
+    }
+    return sequence (beam) { l=1, dir=edir, g1 }
+  end
+  for _, tilt in ipairs(tilts) do
+    for _, beam in ipairs{'linea', 'lineb'} do
+      for _, edir in ipairs(edirs) do
+        for _, c in ipairs(cases) do
+          common.check(("sref straight[%s] [%s] %-32s edir=%+d tilt=%s"):format(kind.label, beam, c.label, edir, tilt),
+                       function(mis,ed) return build_straight_sref(beam,mis,ed,tilt) end, c.mis, edir)
+        end
+      end
+    end
+  end
+end
+
+-- assembly with sref passage, curved body --------------------------------------o
+
+for _, kind in ipairs(curved_kinds) do
+  local build = kind.label == "sbend" and sbend or rbend
+  local function build_curved_sref (beam, misalign, edir, tilt)
+    local attrsa = {l=1, angle=0.2, tilt=tilt, true_rbend=kind.true_rbend, e1=kind.e1, e2=kind.e2}
+    local attrsb = {l=1, angle=0.2, tilt=tilt, true_rbend=kind.true_rbend, e1=kind.e1, e2=kind.e2}
+    local g1 = assembly 'g1' { l=1, misalign=misalign,
+      linea = { (build 'ba')(attrsa), misalign={dx=-sep, dtheta=0.12, dphi=0.07} },
+      lineb = { (build 'bb')(attrsb), misalign={dx=+sep, dtheta=-0.12, dphi=0.07} },
+    }
+    return sequence (beam) { l=1, dir=edir, g1 }
+  end
+  for _, tilt in ipairs(tilts) do
+    for _, beam in ipairs{'linea', 'lineb'} do
+      for _, edir in ipairs(edirs) do
+        for _, c in ipairs(cases) do
+          common.check(("sref curved[%s] [%s] %-32s edir=%+d tilt=%s"):format(kind.label, beam, c.label, edir, tilt),
+                       function(mis,ed) return build_curved_sref(beam,mis,ed,tilt) end, c.mis, edir)
+        end
+      end
+    end
+  end
+end
+
+-- sref passage, MULTI-element body per line (mirrors the LHC cell exactly:
+-- sssa/sssb have 5 elements per line, lba/lbb have 2-3) -------------------o
+
+local function build_multi_straight_sref (beam, misalign, edir, tilt)
+  local g1 = assembly 'g1' { l=1, misalign=misalign,
+    linea = { drift 'd1' { l=0.2, at=0.1 }, octupole 'o1' { l=0.2, k3=0.4, at=0.3 },
+              quadrupole 'q1' { l=0.2, k1=0.2, at=0.5, tilt=tilt }, sextupole 's1' { l=0.2, k2=0.3, at=0.7 },
+              drift 'd2' { l=0.2, at=0.9 }, misalign={dx=-sep, dtheta=0.12, dphi=0.07} },
+    lineb = { drift 'd1' { l=0.2, at=0.1 }, octupole 'o1' { l=0.2, k3=0.4, at=0.3 },
+              quadrupole 'q1' { l=0.2, k1=0.2, at=0.5, tilt=tilt }, sextupole 's1' { l=0.2, k2=0.3, at=0.7 },
+              drift 'd2' { l=0.2, at=0.9 }, misalign={dx=+sep, dtheta=-0.12, dphi=0.07} },
+  }
+  return sequence (beam) { l=1, dir=edir, g1 }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, beam in ipairs{'linea', 'lineb'} do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("sref multi-elem straight [%s] %-32s edir=%+d tilt=%s"):format(beam, c.label, edir, tilt),
+                     function(mis,ed) return build_multi_straight_sref(beam,mis,ed,tilt) end, c.mis, edir)
+      end
+    end
+  end
+end
+
+local function build_multi_curved_sref (beam, misalign, edir, tilt)
+  local g1 = assembly 'g1' { l=1, misalign=misalign,
+    linea = { octupole 'o1' { l=0.1, k3=0.4, at=0.05 }, sbend 'b1' { l=0.6, angle=0.2, at=0.5 },
+              sextupole 's1' { l=0.1, k2=0.3, at=0.95, tilt=tilt }, misalign={dx=-sep, dtheta=0.12, dphi=0.07} },
+    lineb = { octupole 'o1' { l=0.1, k3=0.4, at=0.05 }, sbend 'b1' { l=0.6, angle=0.2, at=0.5 },
+              sextupole 's1' { l=0.1, k2=0.3, at=0.95, tilt=tilt }, misalign={dx=+sep, dtheta=-0.12, dphi=0.07} },
+  }
+  return sequence (beam) { l=1, dir=edir, g1 }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, beam in ipairs{'linea', 'lineb'} do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("sref multi-elem curved [%s] %-32s edir=%+d tilt=%s"):format(beam, c.label, edir, tilt),
+                     function(mis,ed) return build_multi_curved_sref(beam,mis,ed,tilt) end, c.mis, edir)
+      end
+    end
+  end
+end
+
+-- two assemblies + intermediate element (cross-assembly contamination) --------o
+
+local function build_two (mis1, mis2, edir, tilt)
+  return sequence 'SEQ' { l=0.6+0.4+0.6, dir=edir,
+    assembly 'g1' { l=0.6, misalign=mis1,
+      quadrupole 'q1' { l=0.6, k1=0.2, tilt=tilt } },
+    quadrupole 'qmid' { l=0.4, k1=0.15 },
+    assembly 'g2' { l=0.6, misalign=mis2,
+      sbend 'b1' { l=0.6, angle=0.12, tilt=tilt } } }
+end
+
+local zero = {}
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("two assemblies, g1: %-32s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   function(mis,ed) return build_two(mis,zero,ed,tilt) end, c.mis, edir)
+      common.check(("two assemblies, g2: %-32s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   function(mis,ed) return build_two(zero,mis,ed,tilt) end, c.mis, edir)
+    end
+  end
+end
+
+-- align: the assembly's own misalign vs seq:align/seq:ealign ------------------o
+-- (mirrors ex-survey-elem's align section, for the assembly wrapper itself
+-- instead of a plain element -- the assembly is just another element as far
+-- as get_algn/misalignexi are concerned, so no assembly-specific surprise is
+-- expected; one representative curved body (sbend) is enough)
+
+local function build_align_place (misalign, edir)
+  local seq = sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, sbend 'b1' { l=1, angle=0.2, at=0.5 } } }
+  if misalign then seq:misalign('place', misalign, 'g1') end
+  return seq
+end
+
+local function build_align_error (misalign, edir)
+  local seq = sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, sbend 'b1' { l=1, angle=0.2, at=0.5 } } }
+  if misalign then seq:misalign('error', misalign, 'g1') end
+  return seq
+end
+
+local function build_align_split (misalign, edir)
+  local seq = sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, sbend 'b1' { l=1, angle=0.2, at=0.5 } } }
+  if misalign then
+    local half, other = {}, {}
+    for k, v in pairs(misalign) do half[k], other[k] = 0.5*v, 0.5*v end
+    seq:misalign('place', half , 'g1')
+    seq:misalign('error', other, 'g1')
+  end
+  return seq
+end
+
+for _, edir in ipairs(edirs) do
+  for _, c in ipairs(cases) do
+    common.check(("assembly seq:align  %-32s edir=%+d"):format(c.label, edir),
+                 build_align_place, c.mis, edir)
+    common.check(("assembly seq:ealign %-32s edir=%+d"):format(c.label, edir),
+                 build_align_error, c.mis, edir)
+    common.check(("assembly align+ealign split %-24s edir=%+d"):format(c.label, edir),
+                 build_align_split, c.mis, edir)
+  end
+end
+
+os.exit(common.summary("EX-TRACK-ASSEM") > 0 and 1 or 0)

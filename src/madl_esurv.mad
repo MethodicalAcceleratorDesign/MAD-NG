@@ -31,7 +31,8 @@ Notes about directions and quantities:
 
 -- locals ---------------------------------------------------------------------o
 
-local abs, sin, cos in math
+local abs in math
+local sin, cos, fchk in MAD.gmath
 
 local element, _C            in MAD
 local fnil, bind3rd          in MAD.gfunc
@@ -57,12 +58,13 @@ local xrotation, yrotation, srotation, translate,
 
 local function get_tilt (elm, m)
   local tlt = elm.tilt
-  if abs(tlt) < minang then tlt = 0 end
+  if not fchk(tlt, minang) then tlt = 0 end
   m.tlt = tlt
   return m.tlt
 end
 
 local function get_algn (elm, m)
+  if m.nomis then m.algn = nil ; return nil end
   local al = elm.misalign or  m.sequ:align (m.eidx)
   local el = m  .misalign and m.sequ:ealign(m.eidx) or nil
 
@@ -73,13 +75,13 @@ local function get_algn (elm, m)
   if al then -- element abolute/permanent misalignments
     dx, dthe = dx+(al.dx or 0), dthe+(al.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(al.dy or 0), dphi+(al.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(al.ds or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(al.dz or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
   end
 
   if el then -- element relative/error misalignments
     dx, dthe = dx+(el.dx or 0), dthe+(el.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(el.dy or 0), dphi+(el.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(el.ds or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(el.dz or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
   end
 
   local trn = abs(dx  )+abs(dy  )+abs(ds  ) >= minlen
@@ -87,7 +89,7 @@ local function get_algn (elm, m)
 
   if not (trn or rot) then m.algn = nil ; return nil end
 
-  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,ds=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
+  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,dz=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
   return m.algn
 end
 
@@ -252,12 +254,12 @@ local function track_rotation (elm, m, rot)
 end
 
 local function track_translate (elm, m)
-  m.dx, m.dy, m.ds = elm.dx, elm.dy, elm.ds
+  m.dx, m.dy, m.dz = elm.dx, elm.dy, elm.dz
   trackone(elm, m, thinonly, translate)
 end
 
 local function track_changeref (elm, m)
-  m.dx  , m.dy  , m.ds   = elm.dx    , elm.dy  , elm.ds
+  m.dx  , m.dy  , m.dz  = elm.dx    , elm.dy  , elm.dz
   m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
   trackone(elm, m, thinonly, changeref)
 end
@@ -271,7 +273,7 @@ local function track_assembly (elm, m)
   local sref = aref and aref.misalign
 
   if sref then
-    local trn = abs(sref.dx    )+abs(sref.dy  )+abs(sref.ds  ) >= minlen
+    local trn = abs(sref.dx    )+abs(sref.dy  )+abs(sref.dz  ) >= minlen
     local rot = abs(sref.dtheta)+abs(sref.dphi)+abs(sref.dpsi) >= minang
     if not (trn or rot) then sref = nil end
   end
@@ -294,9 +296,9 @@ local function track_assembly (elm, m)
     end
 
     if sref then
-      local dx, dy, ds, dtheta, dphi, dpsi in sref
+      local dx, dy, dz, dtheta, dphi, dpsi in sref
       local _Ve, _We in m
-      _Ve:fill{(dx or 0)*m.edir, (dy or 0)*m.edir, ds or 0}
+      _Ve:fill{(dx or 0)*m.edir, (dy or 0)*m.edir, dz or 0}
       _We:rotzxy(-(dphi or 0), dtheta or 0, dpsi or 0, m.edir<0)
       _C.mad_mat_rtbar(m._Wa._dat, m._Va._dat, _Ve._dat, _We._dat, 0,
                        m._Wa._dat, m._Va._dat)
@@ -331,8 +333,8 @@ local function track_drift (elm, m)
     local inter = m.implicit and thickonly or driftonly
     trackone(elm, m, inter, strex_thick)
   else
-    local inter = l >= minlen and thickonly or driftonly
-    local track = is_nil(elm[1]) and trackelm or tracksub
+    local inter = fchk(l, minlen) and thickonly or driftonly
+    local track = (is_nil(elm[1]) or m.nosub) and trackelm or tracksub
     track(elm, m, inter, strex_thick, fnil, fnil)
   end
 end
@@ -341,27 +343,27 @@ local function track_thin (elm, m)
   local angle in elm
   m.el, m.ang = 0, angle
 
-  local kick = abs(angle) >= minang and curex_thin or fnil
+  local kick = fchk(angle, minang) and curex_thin or fnil
   trackelm(elm, m, thinonly, kick, nil, fnil)
   m.ang = 0
 end
 
 local function track_thick (elm, m, fng_)
   local l, angle in elm
-  local no_ang = abs(angle) < minang or fng_
+  local no_ang = not fchk(angle, minang) or fng_
 
   if not fng_ and elm.kill_body then l = elm.lrad end
 
   m.el, m.ang = fng_ and m.el or l, angle
 
   local inter, track, thick
-  if l >= minlen then -- trick: driftonly+thick <=> thinonly+thin
+  if fchk(l, minlen) then -- trick: driftonly+thick <=> thinonly+thin
     inter, thick = thickonly, no_ang and strex_thick or curex_thick
   else
     inter, thick = driftonly, no_ang and fnil        or curex_thin
   end
 
-  local track = is_nil(elm[1]) and trackelm or tracksub
+  local track = (is_nil(elm[1]) or m.nosub) and trackelm or tracksub
   track(elm, m, inter, thick, fnil, fng_ or fnil)
   m.ang = 0
 end
@@ -374,7 +376,7 @@ end
 
 local function fng_e1 (elm, m, s)
   local e1, e2, elc, sdir in m
-  if s == 1 then -- physical entry, independent of sdir
+  if s == -1 then -- physical exit, independent of sdir
     if sdir > 0 then
       translate(elm, m, -sdir, elc*sin((e2-e1)/2), 0, 0)
       yrotation(elm, m, -sdir, e2)
@@ -426,9 +428,6 @@ local function track_rbend (elm, m)
   elseif e1 then                                                              -- True parallel with exit patch
     m.e1, m.e2 = e1, angle - e1
     m.el = m.elc * cos(angle/2 - e1)
-    local d = m.elc * sin((m.e2-m.e1)/2)
-    m.ex = m.edir * (-d - m.el*sin(m.e2))
-    m.ez =                m.el*cos(m.e2)
     fng = fng_e1
   elseif e2 then                                                              -- True parallel with entry patch
     m.e1, m.e2 = angle - e2, e2
