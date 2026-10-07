@@ -416,8 +416,7 @@ inline void translate (cflw<M> &m, num_t lw)
   translate<M>(m, lw, R(m.dx), R(m.dy), R(m.ds));
 }
 
-// standard rotations of the particles, x' = R(a)*x for Rx, Ry, Rz (a is copied
-// in a P, a temporary tpsa would be consumed by the first sin or cos)
+// standard rotations of the particles, x' = R(a)*x for Rx, Ry, Rz
 template <typename M, typename P=M::P, typename R=M::R, typename V>
 inline void rot_x (cflw<M> &m, const V &a_)
 { if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; xrotation<M>(m, a); } }
