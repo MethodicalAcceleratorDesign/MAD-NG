@@ -34,6 +34,9 @@ Notes about directions and quantities:
   track direction (s) sdir: affects lengths    (sdir = cmd.dir).
   time direction  (t) tdir: affects angles     (tdir = edir x sdir).
   beam direction      bdir: affects strengths  (bdir = edir x sdir x chg).
+  misalignments (dx, dy, dz, dtheta, dphi, dpsi) are not sensitive to edir (physical placement
+  in the common frame, also for an assembly and its named lines); sdir inverts them (traversal
+  order); the tilt and the patches (translate, changeref, rotations) are sensitive to edir.
 --]=]
 
 -- locals ---------------------------------------------------------------------o
@@ -120,26 +123,28 @@ function M.translate (elm, m, lw_, dx_, dy_, ds_)
   m.atdebug(elm, m, 'translate:1')
 end
 
--- changeref or entry misalignment.
+-- changeref or entry misalignment (e = edir for a patch, which scales the lengths dx, dy and the
+-- angles, e = 1 for a misalignment; sdir < 0 inverts the transformation).
 -- forward : x' = R*x+T      => V = V+W*T   ; W = W*R
 -- backward: x  = R^t*(x'-T) => W = W*R:t() ; V = V-W*T
 
-local function changeref (m, Ve, We, dx, dy, ds, dthe, dphi, dpsi, trn, rot)
-  local sdir, edir, V, W, _U in m
+local function changeref (m, Ve, We, dx, dy, ds, dthe, dphi, dpsi, trn, rot, e_)
+  local sdir, V, W, _U in m
+  local e = e_ or m.edir -- e = 1 for a misalignment, which is not sensitive to edir
 
   if trn and sdir > 0 then
-    Ve:fill{dx*edir, dy*edir, ds}
+    Ve:fill{dx*e, dy*e, ds}
     W:mul(Ve, _U)
     V:add(_U, V)  -- V = V+W*Ve
   end
 
   if rot then
-    We:rotzxy(-dphi, dthe, dpsi, edir*sdir<0)
+    We:rotzxy(-e*dphi, e*dthe, e*dpsi, sdir<0)
     W:mul(We, W)    -- W = W*We or W*We:t()
   end
 
   if trn and sdir < 0 then
-    Ve:fill{dx*edir, dy*edir, ds}
+    Ve:fill{dx*e, dy*e, ds}
     W:mul(Ve, _U)
     V:sub(_U, V)  -- V = V-W*Ve
   end
@@ -204,7 +209,7 @@ local function misalignent (elm, m)
   local dthe, dphi, dpsi, dx, dy, rot, trn in algn
   local ds = algn.dz
 
-  changeref(m, _T, _R, dx, dy, ds, dthe, dphi, dpsi, trn, rot)
+  changeref(m, _T, _R, dx, dy, ds, dthe, dphi, dpsi, trn, rot, 1)
 
   m.atdebug(elm, m, 'misalign:1')
 end
@@ -225,11 +230,11 @@ local function misalignexi (elm, m)
 
   -- translation
   if trn
-  then _T:fill{edir*dx, edir*dy, ds}
+  then _T:fill{dx, dy, ds}
   else _T:zeros() end
 
   -- rotation
-  if rot then _R:rotzxy(-dphi, dthe, dpsi, edir<0) end
+  if rot then _R:rotzxy(-dphi, dthe, dpsi, false) end
 
   local straight = not ex and abs(mang) < minang -- We=I, Ve=(0,0,el): tlt-invariant
 

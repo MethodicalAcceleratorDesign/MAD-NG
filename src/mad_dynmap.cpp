@@ -430,18 +430,18 @@ inline void rot_z (cflw<M> &m, const V &a_)
 { if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; srotation<M>(m, a); } }
 
 // particle-side of survey's changeref (V = V+W*T, W = W*Rf)
-// sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, with Rf^t = rotzxy(..., edir*sdir>0)
+// sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, Rf = rotzxy(-e*dphi, e*dthe, e*dpsi), e = edir for a patch, 1 for a misalignment
 template <typename M, typename R=M::R>
 inline void rotrf (cflw<M> &m, bool inv)
 {
-  if (inv) { rot_y<M>(m, -R(m.dthe)); rot_x<M>(m,  R(m.dphi)); rot_z<M>(m, -R(m.dpsi)); }
-  else     { rot_z<M>(m,  R(m.dpsi)); rot_x<M>(m, -R(m.dphi)); rot_y<M>(m,  R(m.dthe)); }
+  if (inv) { rot_y<M>(m, -(m.edir*R(m.dthe))); rot_x<M>(m,  m.edir*R(m.dphi)); rot_z<M>(m, -(m.edir*R(m.dpsi))); }
+  else     { rot_z<M>(m,  m.edir*R(m.dpsi)); rot_x<M>(m, -(m.edir*R(m.dphi))); rot_y<M>(m,  m.edir*R(m.dthe)); }
 }
 
 template <typename M, typename R=M::R>
 inline void changeref (cflw<M> &m, bool trn, bool rot)
 {
-  bool inv = m.edir*m.sdir > 0;
+  bool inv = m.sdir > 0;
 
   if (m.sdir > 0) {
     if (trn) translate<M>(m, m.sdir);
@@ -487,7 +487,10 @@ template <typename M>
 inline void misalignent (cflw<M> &m)
 {
   mdump(0);
+  const int edir = m.edir;
+  m.edir = 1; // a misalignment is not sensitive to edir
   changeref<M>(m, m.trn, m.rot);
+  m.edir = edir;
   mdump(1);
 }
 
@@ -538,17 +541,17 @@ inline void misalignexi (cflw<M> &m)
     mat_mult (We, A , Rt);
   }
 
-  // R = Ry(dthe)*Rx(-dphi)*Rz(dpsi) or its transpose if edir < 0, T = (dx,dy,dz)
+  // R = Ry(dthe)*Rx(-dphi)*Rz(dpsi), T = (dx,dy,dz) (not sensitive to edir)
   if (m.rot) {
     P ax(pr), ay(pr), az(pr);
     ax = -R(m.dphi); ay = R(m.dthe); az = R(m.dpsi);
-    mat_rotzxy(Rm, ax, ay, az, edir < 0);
+    mat_rotzxy(Rm, ax, ay, az, false);
   } else
     mat_eye(Rm);
 
   if (m.trn) {
-    T.a[0] = edir*R(m.dx);
-    T.a[1] = edir*R(m.dy);
+    T.a[0] = R(m.dx);
+    T.a[1] = R(m.dy);
     T.a[2] = R(m.ds);
   } else
     vec_set(T, 0, 0, 0);

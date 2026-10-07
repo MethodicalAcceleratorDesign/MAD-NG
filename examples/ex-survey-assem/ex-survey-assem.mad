@@ -349,4 +349,41 @@ for _, edir in ipairs(edirs) do
   end
 end
 
+-- The frame of an assembly and of its named lines has no edir: the misalignment of the assembly
+-- applies in the same sense in two lines of opposite direction (e.g. LHCB1 and LHCB2), and the
+-- offsets of the named lines relative to its reference point are the lever arms of its rotations.
+
+local survey in MAD
+local sin, abs = math.sin, math.abs
+
+local function body_position (name, edir, line_dx, mis) -- global position of the quadrupole of the body
+  local seq = sequence(name) { l=1, dir=edir,
+    assembly 'A' { l=1, misalign=mis,
+      [name] = { quadrupole 'q' { l=0.6, k1=0.1, at=0.3 }, drift 'd' { l=0.4, at=0.8 },
+                 misalign={ dx=line_dx } } } }
+  local sv = survey { sequence=seq, misalign=true, save='atall' }
+  for i=1,#sv do
+    if sv.ename[i] == 'q' and sv.slc[i] == 0 then return sv.x[i], sv.y[i], sv.z[i] end
+  end
+end
+
+for _, key in ipairs{'dx', 'dy', 'dz', 'dtheta', 'dphi', 'dpsi'} do
+  local mis = { [key]=0.01 }
+  local x1, y1, z1 = body_position('L1',  1, 0, mis)
+  local x2, y2, z2 = body_position('L2', -1, 0, mis)
+  common.expect(("assembly misalign %-6s same in both directions"):format(key),
+                math.max(abs(x1-x2), abs(y1-y2), abs(z1-z2)))
+end
+
+-- roll of the assembly: a line at x = -s (edir=+1) or x = +s (edir=-1) of the reference point is
+-- displaced by (x*(1-cos(psi)), -x*sin(psi))
+local s, psi = 0.194, 0.01
+local function lever (name, edir, x)
+  local px, py = body_position(name, edir, x, { dpsi=psi })
+  return math.max(abs(px - x*(1-math.cos(psi))), abs(py + x*sin(psi)))
+end
+common.expect("named line at -s, assembly roll (lever arm)", lever('L1',  1, -s))
+common.expect("named line at +s, assembly roll (lever arm)", lever('L2', -1,  s))
+common.expect("named line at -s, assembly roll, edir=-1"   , lever('L2', -1, -s))
+
 os.exit(common.summary("EX-SURVEY-ASSEM") > 0 and 1 or 0)
