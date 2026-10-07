@@ -102,7 +102,7 @@ local acdip_kick, acquad_kick                                      in MAD.dynmap
 
 -- patches
 local xrotation, yrotation, srotation, translate,
-      changeref, changedir, changenrj, misalign, tilt              in MAD.dynmap
+      changeref, changedir, changenrj, misalign, tilt, asmframe    in MAD.dynmap
 
 -- fringe flags
 local fringe                                                       in MAD.dynmap
@@ -125,6 +125,10 @@ struct cflw_r { // must be identical to def in mad_dynmap.cpp with M=par_t !!
 
   // internal sine & cosine
   num_t sa, ca;
+
+  // assembly body frame (exit position and orientation, sref included)
+  bool  asmb;
+  num_t Va[3], Wa[9];
 
 // start of polymorphic section
 
@@ -174,6 +178,10 @@ struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
   // internal sine & cosine
   num_t sa, ca;
 
+  // assembly body frame (exit position and orientation, sref included)
+  bool  asmb;
+  num_t Va[3], Wa[9];
+
 // start of polymorphic section
 
   // element data
@@ -221,6 +229,10 @@ struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
 
   // internal sine & cosine
   num_t sa, ca;
+
+  // assembly body frame (exit position and orientation, sref included)
+  bool  asmb;
+  num_t Va[3], Wa[9];
 
 // start of polymorphic section
 
@@ -279,7 +291,7 @@ local txflw  = { r = 'rflw' , t = 'tflw' , p = 'pflw'  } --, T = 'tflw'
 local txflw_ = { r = 'rflw_', t = 'tflw_', p = 'pflw_' } --, T = 'tflw_'
 local  xflw  = \m -> assert(m[txflw [m.cmap]], "invalid cmap")
 local  xflw_ = \m -> assert(m[txflw_[m.cmap]], "invalid cmap")
-local  kflw  = \m => local tm = xflw(m) ; tm.knd = string.byte(m.cmap) ; return tm end
+local  kflw  = \m => local tm = xflw(m) ; tm.knd, tm.sdir, tm.edir = string.byte(m.cmap), m.sdir, m.edir ; return tm end
 
 local function xcpy (a, b)
       if type(a) == "number" then return b
@@ -618,7 +630,7 @@ local function cmisalign (elm, m, dir)
 --n_cmisalign = n_cmisalign+1
 --io.write("cmisalign: ", n_cmisalign, "\n")
 
-  if dir == m.sdir then -- copy only once
+  if dir == m.sdir or elm.kind == 'assembly' then -- copy only once (assembly: one call)
     local a = m.algn
     local c = xflw(m)
     c.trn  = a.trn
@@ -629,6 +641,22 @@ local function cmisalign (elm, m, dir)
     c.dthe = xcpy(c.dthe, a.dthe )
     c.dphi = xcpy(c.dphi, a.dphi )
     c.dpsi = xcpy(c.dpsi, a.dpsi )
+    c.tlt  = xcpy(c.tlt , m.tlt  )
+    c.el   = xcpy(c.el  , m.el   )
+    c.eld  = xcpy(c.eld , m.eld  or 0)
+    c.mang = xcpy(c.mang, m.mang or 0)
+  end
+
+  if elm.kind == 'assembly' and dir < 0 then -- exit closure: body frame (numbers only, else Lua maps)
+    local Ve, We = asmframe(m)
+    for i=1,3 do if not is_number(Ve[i]) then return misalign(elm, m, dir) end end
+    for i=1,9 do if not is_number(We[i]) then return misalign(elm, m, dir) end end
+    local c = xflw(m)
+    c.asmb = true
+    for i=1,3 do c.Va[i-1] = Ve[i] end
+    for i=1,9 do c.Wa[i-1] = We[i] end
+  else
+    xflw(m).asmb = false
   end
 
   maps[m.cmap][misalign](xflw_(m), dir)

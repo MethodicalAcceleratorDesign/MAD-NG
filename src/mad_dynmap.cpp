@@ -26,6 +26,7 @@
 #include <tuple>
 #include <type_traits>
 #include "mad_tpsa.hpp"
+#include "mad_tmat.hpp"
 
 extern "C" {
 #include "mad_log.h"
@@ -55,6 +56,10 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
 
   // internal sine & cosine
   num_t sa, ca;
+
+  // assembly body frame (exit position and orientation, sref included)
+  bool asmb;
+  num_t Va[3], Wa[9];
 
 // start of polymorphic section
 
@@ -285,14 +290,11 @@ inline void bxbyh (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
 
 // --- patches ----------------------------------------------------------------o
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void xrotation (cflw<M> &m, num_t lw, const V &dphi_)
+// rotation of the angle a (no threshold, a may be a number, a tpsa or a ref)
+template <typename M, typename T=M::T, typename P=M::P, typename V>
+inline void xrotation (cflw<M> &m, const V &a)
 {
-  if (!(fchk(dphi_, minang) || fchk(m.ang, minang))) return;
   mdump(0);
-  lw *= m.edir;
-  P a(R(m.ang));
-  if (fval(dphi_)) a = lw*dphi_; else a = lw*R(m.ang);
   P sa=sin(a), ca=cos(a), ta=tan(a);
 
   FOR(i,m.npar) {
@@ -310,14 +312,10 @@ inline void xrotation (cflw<M> &m, num_t lw, const V &dphi_)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void yrotation (cflw<M> &m, num_t lw, const V &dthe_)
+template <typename M, typename T=M::T, typename P=M::P, typename V>
+inline void yrotation (cflw<M> &m, const V &a)
 {
-  if (!(fchk(dthe_, minang) || fchk(m.ang, minang))) return;
   mdump(0);
-  lw *= -m.edir;
-  P a(R(m.ang));
-  if (fval(dthe_)) a = lw*dthe_; else a = lw*R(m.ang);
   P sa=sin(a), ca=cos(a), ta=tan(a);
 
   FOR(i,m.npar) {
@@ -335,14 +333,10 @@ inline void yrotation (cflw<M> &m, num_t lw, const V &dthe_)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
+template <typename M, typename T=M::T, typename P=M::P, typename V>
+inline void srotation (cflw<M> &m, const V &a)
 {
-  if (!(fchk(dpsi_, minang) || fchk(m.ang, minang))) return;
   mdump(0);
-  lw *= m.edir;
-  P a(R(m.ang));
-  if (fval(dpsi_)) a = lw*dpsi_; else a = lw*R(m.ang);
   P sa=sin(a), ca=cos(a);
 
   FOR(i,m.npar) {
@@ -358,19 +352,47 @@ inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void translate (cflw<M> &m, num_t lw, const V &dx_, const V &dy_, const V &ds_)
+// rotation of the element angle or of the angle given, weighted by lw and edir
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void xrotation (cflw<M> &m, num_t lw, const V &dphi_)
 {
-  if (!(fchk(dx_, minlen) || fchk(m.dx, minlen) ||
-        fchk(dy_, minlen) || fchk(m.dy, minlen) ||
-        fchk(ds_, minlen) || fchk(m.ds, minlen))) return;
-  mdump(0);
-  P dx(R(m.dx)), dy(R(m.dy)), ds(R(m.ds));
-  if (fval(dx_)) dx = lw*m.edir*dx_; else dx = lw*m.edir*R(m.dx);
-  if (fval(dy_)) dy = lw*m.edir*dy_; else dy = lw*m.edir*R(m.dy);
-  if (fval(ds_)) ds = lw       *ds_; else ds = lw*       R(m.ds);
+  if (!(fchk(dphi_, minang) || fchk(m.ang, minang))) return;
+  P a(R(m.ang));
+  if (fchk(dphi_, minang)) a = lw*m.edir*dphi_; else a = lw*m.edir*R(m.ang);
+  xrotation<M>(m, a);
+}
 
-  if (!fchk(ds, minlen))
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void yrotation (cflw<M> &m, num_t lw, const V &dthe_)
+{
+  if (!(fchk(dthe_, minang) || fchk(m.ang, minang))) return;
+  P a(R(m.ang));
+  if (fchk(dthe_, minang)) a = -lw*m.edir*dthe_; else a = -lw*m.edir*R(m.ang);
+  yrotation<M>(m, a);
+}
+
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
+{
+  if (!(fchk(dpsi_, minang) || fchk(m.ang, minang))) return;
+  P a(R(m.ang));
+  if (fchk(dpsi_, minang)) a = lw*m.edir*dpsi_; else a = lw*m.edir*R(m.ang);
+  srotation<M>(m, a);
+}
+
+// translation (drift without time of flight correction if dz is not null)
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R,
+          typename X, typename Y, typename Z>
+inline void translate (cflw<M> &m, num_t lw, const X &dx_, const Y &dy_, const Z &dz_)
+{
+  if (!(fchk(dx_, 0.0) || fchk(dy_, 0.0) || fchk(dz_, 0.0))) return;
+  mdump(0);
+  P dx(R(m.dx)), dy(R(m.dy)), dz(R(m.ds));
+  dx = lw*m.edir*dx_;
+  dy = lw*m.edir*dy_;
+  dz = lw       *dz_;
+
+  if (!fchk(dz, 0.0))
     FOR(i,m.npar) {
       M p(m,i);
       p.x -= dx;
@@ -379,13 +401,56 @@ inline void translate (cflw<M> &m, num_t lw, const V &dx_, const V &dy_, const V
   else
     FOR(i,m.npar) {
       M p(m,i);
-      T l_pz = ds*invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
+      T l_pz = dz*invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
 
       p.x += l_pz*p.px - dx;
       p.y += l_pz*p.py - dy;
       p.t -= l_pz*(1/m.beta+p.pt);
     }
   mdump(1);
+}
+
+template <typename M, typename R=M::R>
+inline void translate (cflw<M> &m, num_t lw)
+{
+  translate<M>(m, lw, R(m.dx), R(m.dy), R(m.ds));
+}
+
+// standard rotations of the particles, x' = R(a)*x for Rx, Ry, Rz (a is copied
+// in a P, a temporary tpsa would be consumed by the first sin or cos)
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void rot_x (cflw<M> &m, const V &a_)
+{ if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; xrotation<M>(m, a); } }
+
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void rot_y (cflw<M> &m, const V &a_)
+{ if (fchk(a_, 0.0)) { P a(R(m.ang)); a =  a_; yrotation<M>(m, a); } }
+
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void rot_z (cflw<M> &m, const V &a_)
+{ if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; srotation<M>(m, a); } }
+
+// particle-side of survey's changeref (V = V+W*T, W = W*Rf)
+// sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, with Rf^t = rotzxy(..., edir*sdir>0)
+template <typename M, typename R=M::R>
+inline void rotrf (cflw<M> &m, bool inv)
+{
+  if (inv) { rot_y<M>(m, -R(m.dthe)); rot_x<M>(m,  R(m.dphi)); rot_z<M>(m, -R(m.dpsi)); }
+  else     { rot_z<M>(m,  R(m.dpsi)); rot_x<M>(m, -R(m.dphi)); rot_y<M>(m,  R(m.dthe)); }
+}
+
+template <typename M, typename R=M::R>
+inline void changeref (cflw<M> &m, bool trn, bool rot)
+{
+  bool inv = m.edir*m.sdir > 0;
+
+  if (m.sdir > 0) {
+    if (trn) translate<M>(m, m.sdir);
+    if (rot) rotrf<M>(m, inv);
+  } else {
+    if (rot) rotrf<M>(m, inv);
+    if (trn) translate<M>(m, m.sdir);
+  }
 }
 
 template <typename M, typename R=M::R>
@@ -396,90 +461,112 @@ inline void changeref (cflw<M> &m, num_t lw)
 
   if (!trn && !rot) return;
   mdump(0);
-
-  if (rot && lw > 0) {
-    yrotation<M>(m,  1, R(m.dthe));
-    xrotation<M>(m, -1, R(m.dphi));
-    srotation<M>(m,  1, R(m.dpsi));
-  }
-
-  if (trn) translate<M>(m, m.sdir, R(m.dx), R(m.dy), R(m.ds));
-
-  if (rot && lw < 0) {
-    srotation<M>(m, -1, R(m.dpsi));
-    xrotation<M>(m,  1, R(m.dphi));
-    yrotation<M>(m, -1, R(m.dthe));
-  }
+  changeref<M>(m, trn, rot); (void)lw;
   mdump(1);
 }
 
 // --- misalignments ----------------------------------------------------------o
 
-template <typename M, typename R=M::R>
+// x' = M*x for M = Ry(ay)*Rx(ax)*Rz(az) (or its transpose), same angles as survey
+template <typename M, typename P=M::P>
+inline void rotateg (cflw<M> &m, const mat3<P> &W, bool inv)
+{
+  const P &w3 = W.a[inv ? 6 : 2], &w4 = W.a[inv ? 1 : 3], &w5 = W.a[4],
+          &w6 = W.a[inv ? 7 : 5], &w9 = W.a[8];
+
+  P ax(W.a[0]), ay(W.a[0]), az(W.a[0]);
+  ax = -atan2( w6, sqrt(sqr(w4)+sqr(w5)));
+  ay = -atan2(-w3, w9);
+  az = -atan2(-w4, w5);
+
+  rot_z<M>(m, az);
+  rot_x<M>(m, ax);
+  rot_y<M>(m, ay);
+}
+
+template <typename M>
 inline void misalignent (cflw<M> &m)
 {
   mdump(0);
-  num_t tb[3], t[3]={m.edir*fval(m.dx), m.edir*fval(m.dy), fval(m.ds)}; // t needs to be weighted before rotation
-
-  if (m.rot && m.trn){
-    num_t r[3*3];
-    mad_mat_rotyxz(r, m.edir*fval(m.dphi),-m.edir*fval(m.dthe),-m.edir*fval(m.dpsi), false);
-    mad_mat_mul(r, t, tb, 3, 1, 3);
-  }
-
-  if (m.rot && m.sdir > 0) {
-    yrotation<M>(m,  1, R(m.dthe));
-    xrotation<M>(m, -1, R(m.dphi));
-    srotation<M>(m,  1, R(m.dpsi));
-  }
-
-  if (m.rot && m.trn) {
-    translate<M>(m, m.sdir,
-      R(m.dx)-m.edir*(t[0]-tb[0]), R(m.dy)-m.edir*(t[1]-tb[1]), R(m.ds)-(t[2]-tb[2]));
-  }
-  else if (m.trn) {
-    translate<M>(m, m.sdir, R(m.dx), R(m.dy), R(m.ds));
-  }
-
-  if (m.rot && m.sdir < 0) {
-    srotation<M>(m, -1, R(m.dpsi));
-    xrotation<M>(m,  1, R(m.dphi));
-    yrotation<M>(m, -1, R(m.dthe));
-  }
+  changeref<M>(m, m.trn, m.rot);
   mdump(1);
 }
 
-template <typename M, typename R=M::R>
+// Rb = We^t*R*We, Tb = We^t*(R*Ve+T-Ve), (Ve,We) = exit of the element in its frame
+// sdir>0: x' = Rb*x+Tb  ; sdir<0: x' = Rb^t*(x-Tb)
+template <typename M, typename P=M::P, typename R=M::R>
 inline void misalignexi (cflw<M> &m)
 {
   mdump(0);
-  num_t rb[3*3], r[3*3],
-        tb[3]  , t[3]={m.edir*fval(m.dx)  , m.edir*fval(m.dy)  , fval(m.ds)  },
-                 a[3]={m.edir*fval(m.dphi), m.edir*fval(m.dthe), m.edir*fval(m.dpsi)};
+  const int edir = m.edir;
+  P pr(R(m.dx)); // prototype of the shape
+  vec3<P> Ve(pr), T(pr), V(pr), Tb(pr);
+  mat3<P> We(pr), Rm(pr), A(pr), Rb(pr);
 
-  if (m.rot)
-    mad_mat_rotyxz(r, a[0], -a[1], -a[2], true);
+  // (Ve,We): body of the assembly (sref included) or chord and angle of the element
+  if (m.asmb) {
+    FOR(i,3) Ve.a[i] = m.Va[i];
+    FOR(i,9) We.a[i] = m.Wa[i];
+  } else {
+    P el(pr), emang(pr);
+    el = R(m.el);
+    if (fchk(R(m.eld), 0.0)) el = R(m.eld);
+    if (fval(el) < 0) el = -el;
+    emang = edir*R(m.mang);
 
-  // compute Rbar, Tbar
-  mad_mat_rtbar(rb, tb, mad::fabs(m.el), m.edir*fval(m.mang), fval(m.tlt), m.rot ? r:0, t);
-
-  if (m.rot && m.sdir > 0) {
-    num_t v[3];
-    mad_mat_torotyxz(rb, v, true);
-    srotation<M>(m,  1, R(m.dpsi)-m.edir*(a[2]-v[2]));
-    xrotation<M>(m,  1,-R(m.dphi)+m.edir*(a[0]+v[0]));
-    yrotation<M>(m,  1, R(m.dthe)-m.edir*(a[1]-v[1]));
+    Ve.a[1] = 0.0;
+    if (!fchk(emang, minang)) {
+      Ve.a[0] = 0.0;
+      Ve.a[2] = el;
+    } else {
+      P h = 0.5*emang, sh = sinc(h);
+      Ve.a[0] = -el*h*sh*sh;
+      Ve.a[2] =  el*sinc(emang);
+    }
+    emang = -emang;
+    mat_roty(We, emang);
   }
 
-  translate<M>(m, -m.sdir,
-     R(m.dx)-m.edir*(t[0]-tb[0]), R(m.dy)-m.edir*(t[1]-tb[1]), R(m.ds)-(t[2]-tb[2]));
+  // tilt: conjugation by Rz(tilt)
+  P t(pr);
+  t = edir*R(m.tlt);
+  if (fchk(t, minang)) {
+    mat3<P> Rt(pr);
+    mat_rotz (Rt, t);
+    mat_mulv (V , Rt, Ve);
+    FOR(i,3) Ve.a[i] = V.a[i];
+    mat_mul  (A , Rt, We);
+    mat_mult (We, A , Rt);
+  }
 
-  if (m.rot && m.sdir < 0) {
-    num_t v[3];
-    mad_mat_torotyxz(rb, v, true);
-    yrotation<M>(m,  1,-R(m.dthe)+m.edir*(a[1]-v[1]));
-    xrotation<M>(m,  1, R(m.dphi)-m.edir*(a[0]+v[0]));
-    srotation<M>(m,  1,-R(m.dpsi)+m.edir*(a[2]-v[2]));
+  // R = Ry(dthe)*Rx(-dphi)*Rz(dpsi) or its transpose if edir < 0, T = (dx,dy,dz)
+  if (m.rot) {
+    P ax(pr), ay(pr), az(pr);
+    ax = -R(m.dphi); ay = R(m.dthe); az = R(m.dpsi);
+    mat_rotzxy(Rm, ax, ay, az, edir < 0);
+  } else
+    mat_eye(Rm);
+
+  if (m.trn) {
+    T.a[0] = edir*R(m.dx);
+    T.a[1] = edir*R(m.dy);
+    T.a[2] = R(m.ds);
+  } else
+    vec_set(T, 0, 0, 0);
+
+  mat_mul  (A , Rm, We);
+  mat_tmul (Rb, We, A );
+  mat_mulv (V , Rm, Ve);
+  vec_add  (V , V , T );
+  vec_sub  (V , V , Ve);
+  mat_tmulv(Tb, We, V );
+
+  if (m.sdir > 0) {
+    rotateg<M>(m, Rb, false);
+    translate<M>(m, -m.sdir, edir*Tb.a[0], edir*Tb.a[1], Tb.a[2]);
+  } else {
+    translate<M>(m, -m.sdir, edir*Tb.a[0], edir*Tb.a[1], Tb.a[2]);
+    rotateg<M>(m, Rb, true);
   }
   mdump(1);
 }
@@ -1869,7 +1956,7 @@ void mad_trk_srotation_r (mflw_t *m, num_t lw, int is) {
 }
 void mad_trk_translate_r (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->rflw.knd) == 'r');
-  translate<par_t>(m->rflw, lw, 0., 0., 0.); (void)is;
+  translate<par_t>(m->rflw, lw); (void)is;
 }
 void mad_trk_changeref_r (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->rflw.knd) == 'r');
@@ -1890,7 +1977,7 @@ void mad_trk_srotation_t (mflw_t *m, num_t lw, int is) {
 }
 void mad_trk_translate_t (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->tflw.knd) == 't');
-  translate<map_t>(m->tflw, lw, 0., 0., 0.); (void)is;
+  translate<map_t>(m->tflw, lw); (void)is;
 }
 void mad_trk_changeref_t (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->tflw.knd) == 't');
@@ -1911,7 +1998,7 @@ void mad_trk_srotation_p (mflw_t *m, num_t lw, int is) {
 }
 void mad_trk_translate_p (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->pflw.knd) == 'p');
-  translate<prm_t>(m->pflw, lw, 0., 0., 0.); (void)is;
+  translate<prm_t>(m->pflw, lw); (void)is;
 }
 void mad_trk_changeref_p (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->pflw.knd) == 'p');
