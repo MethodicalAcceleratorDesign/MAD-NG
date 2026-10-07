@@ -29,6 +29,14 @@
 
 #include "mad_tpsa.hpp"
 
+// GCC fuses a*b+c*d in double (-mfma) while the Lua maps do not: the exit closure must give
+// the same bits in both, so contraction is off for the code written with plain doubles.
+#if defined(__GNUC__) && !defined(__clang__)
+#define MAD_NOFMA __attribute__((optimize("fp-contract=off")))
+#else
+#define MAD_NOFMA
+#endif
+
 // --- types ------------------------------------------------------------------o
 
 template <typename P>
@@ -45,26 +53,26 @@ struct mat3 { // row major
 
 // --- vectors ----------------------------------------------------------------o
 
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void vec_set (vec3<P> &r, num_t x, num_t y, num_t z)
 { r.a[0] = x; r.a[1] = y; r.a[2] = z; }
 
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void vec_add (vec3<P> &r, const vec3<P> &x, const vec3<P> &y)
 { r.a[0] = x.a[0]+y.a[0]; r.a[1] = x.a[1]+y.a[1]; r.a[2] = x.a[2]+y.a[2]; }
 
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void vec_sub (vec3<P> &r, const vec3<P> &x, const vec3<P> &y)
 { r.a[0] = x.a[0]-y.a[0]; r.a[1] = x.a[1]-y.a[1]; r.a[2] = x.a[2]-y.a[2]; }
 
 // --- matrices ---------------------------------------------------------------o
 
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_eye (mat3<P> &r)
 { for (int i=0; i<9; i++) r.a[i] = (i%4 == 0) ? 1.0 : 0.0; }
 
 // standard rotations
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_rotx (mat3<P> &r, const P &ang)
 {
   P c=cos(ang), s=sin(ang);
@@ -73,7 +81,7 @@ inline void mat_rotx (mat3<P> &r, const P &ang)
   r.a[6] = 0.0; r.a[7] = s  ; r.a[8] = c  ;
 }
 
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_roty (mat3<P> &r, const P &ang)
 {
   P c=cos(ang), s=sin(ang);
@@ -82,7 +90,7 @@ inline void mat_roty (mat3<P> &r, const P &ang)
   r.a[6] =-s  ; r.a[7] = 0.0; r.a[8] = c  ;
 }
 
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_rotz (mat3<P> &r, const P &ang)
 {
   P c=cos(ang), s=sin(ang);
@@ -92,7 +100,7 @@ inline void mat_rotz (mat3<P> &r, const P &ang)
 }
 
 // Ry(ay)*Rx(ax)*Rz(az), or its transpose if inv
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_rotzxy (mat3<P> &r, const P &ax, const P &ay, const P &az, bool inv)
 {
   P sx=sin(ax), cx=cos(ax), sy=sin(ay), cy=cos(ay), sz=sin(az), cz=cos(az);
@@ -112,7 +120,7 @@ inline void mat_rotzxy (mat3<P> &r, const P &ax, const P &ay, const P &az, bool 
 }
 
 // r = A*x
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_mulv (vec3<P> &r, const mat3<P> &A, const vec3<P> &x)
 {
   r.a[0] = A.a[0]*x.a[0]+A.a[1]*x.a[1]+A.a[2]*x.a[2];
@@ -121,7 +129,7 @@ inline void mat_mulv (vec3<P> &r, const mat3<P> &A, const vec3<P> &x)
 }
 
 // r = A^t*x
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_tmulv (vec3<P> &r, const mat3<P> &A, const vec3<P> &x)
 {
   r.a[0] = A.a[0]*x.a[0]+A.a[3]*x.a[1]+A.a[6]*x.a[2];
@@ -130,7 +138,7 @@ inline void mat_tmulv (vec3<P> &r, const mat3<P> &A, const vec3<P> &x)
 }
 
 // r = A*B
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_mul (mat3<P> &r, const mat3<P> &A, const mat3<P> &B)
 {
   for (int i=0; i<9; i+=3) for (int j=0; j<3; j++)
@@ -138,7 +146,7 @@ inline void mat_mul (mat3<P> &r, const mat3<P> &A, const mat3<P> &B)
 }
 
 // r = A^t*B
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_tmul (mat3<P> &r, const mat3<P> &A, const mat3<P> &B)
 {
   for (int i=0; i<3; i++) for (int j=0; j<3; j++)
@@ -146,7 +154,7 @@ inline void mat_tmul (mat3<P> &r, const mat3<P> &A, const mat3<P> &B)
 }
 
 // r = A*B^t
-template <typename P>
+template <typename P> MAD_NOFMA
 inline void mat_mult (mat3<P> &r, const mat3<P> &A, const mat3<P> &B)
 {
   for (int i=0; i<9; i+=3) for (int j=0; j<9; j+=3)

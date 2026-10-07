@@ -403,8 +403,8 @@ inline void translate (cflw<M> &m, num_t lw, const X &dx_, const Y &dy_, const Z
       M p(m,i);
       T l_pz = dz*invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
 
-      p.x += l_pz*p.px - dx;
-      p.y += l_pz*p.py - dy;
+      p.x = p.x + l_pz*p.px - dx; // same order as the Lua map
+      p.y = p.y + l_pz*p.py - dy;
       p.t -= l_pz*(1/m.beta+p.pt);
     }
   mdump(1);
@@ -467,7 +467,7 @@ inline void changeref (cflw<M> &m, num_t lw)
 // --- misalignments ----------------------------------------------------------o
 
 // x' = M*x for M = Ry(ay)*Rx(ax)*Rz(az) (or its transpose), same angles as survey
-template <typename M, typename P=M::P>
+template <typename M, typename P=M::P> MAD_NOFMA
 inline void rotateg (cflw<M> &m, const mat3<P> &W, bool inv)
 {
   const P &w3 = W.a[inv ? 6 : 2], &w4 = W.a[inv ? 1 : 3], &w5 = W.a[4],
@@ -493,7 +493,7 @@ inline void misalignent (cflw<M> &m)
 
 // Rb = We^t*R*We, Tb = We^t*(R*Ve+T-Ve), (Ve,We) = exit of the element in its frame
 // sdir>0: x' = Rb*x+Tb  ; sdir<0: x' = Rb^t*(x-Tb)
-template <typename M, typename P=M::P, typename R=M::R>
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void misalignexi (cflw<M> &m)
 {
   mdump(0);
@@ -519,7 +519,7 @@ inline void misalignexi (cflw<M> &m)
       Ve.a[2] = el;
     } else {
       P h = 0.5*emang, sh = sinc(h);
-      Ve.a[0] = -el*h*sh*sh;
+      Ve.a[0] = -el*h*(sh*sh);
       Ve.a[2] =  el*sinc(emang);
     }
     emang = -emang;
@@ -753,7 +753,7 @@ inline void curex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
-  if (!m.charge) return curex_drift<M>(m, lw, is);
+  if (!m.charge || !fchk(R(m.knl[0]), 0.0)) return curex_drift<M>(m, lw, is);
 
   mdump(0);
   P ld  = R(m.el)*lw;
@@ -791,7 +791,7 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 {                                               (void)is;
-  if (!m.charge) return curex_drift<M>(m, lw, is);
+  if (!m.charge || !fchk(R(m.knl[0]), 0.0)) return curex_drift<M>(m, lw, is);
 
   mdump(0);
   P ld  = R(m.el)*lw;
