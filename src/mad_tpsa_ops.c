@@ -33,11 +33,18 @@ hpoly_diag_mul(const NUM *ca, const NUM *cb, NUM *cc, ssz_t nb,
                  const idx_t l[], const idx_t *idx[])
 {
   // asymm: c[2 2] = a[2 0]*b[0 2] + a[0 2]*b[2 0]
-  FOR(ib,nb) if (cb[ib] || ca[ib])
-    FOR(ia, idx[0][ib], idx[1][ib]) {
+  FOR(ib,nb) if (cb[ib] || ca[ib]) {
+    idx_t first = idx[0][ib], last = idx[1][ib];
+    FOR(ia, first, MIN(last,ib)) {
       idx_t ic = l[hpoly_idx(ib,ia,nb)];
-      if (ic >= 0) cc[ic] += ca[ia]*cb[ib] + (ia != ib)*ca[ib]*cb[ia];
+      if (ic >= 0) cc[ic] += ca[ia]*cb[ib] + ca[ib]*cb[ia];
     }
+    // The diagonal must belong to this slice and to the valid monomial basis.
+    if (first <= ib && ib < last) {
+      idx_t ic = l[hpoly_idx(ib,ib,nb)];
+      if (ic >= 0) cc[ic] += ca[ib]*cb[ib];
+    }
+  }
 }
 
 static inline void
@@ -72,8 +79,6 @@ hpoly_mul(const T *a, const T *b, T *c, const ord_t *ocs, log_t in_parallel)
   const NUM *ca = a->coef, *cb = b->coef;
   NUM   *cc = c->coef;
   idx_t hod = d->mo/2;
-  bit_t nza = mad_bit_mask(~0ull, a->lo, a->hi);
-  bit_t nzb = mad_bit_mask(~0ull, b->lo, b->hi);
   ord_t lo = MAX(c->lo,3);
 
   for (ord_t i = 0; ocs[i] >= lo; ++i) {
@@ -88,6 +93,11 @@ hpoly_mul(const T *a, const T *b, T *c, const ord_t *ocs, log_t in_parallel)
 
     for (ord_t j=1; j <= (oc-1)/2; ++j) {
       ord_t oa = oc-j, ob = j;            // oa > ob >= 1
+      log_t ab = a->lo <= oa && oa <= a->hi &&
+                 b->lo <= ob && ob <= b->hi;
+      log_t ba = a->lo <= ob && ob <= a->hi &&
+                 b->lo <= oa && oa <= b->hi;
+      if (!ab && !ba) continue;
       ssz_t na = o2i[oa+1] - o2i[oa];
       ssz_t nb = o2i[ob+1] - o2i[ob];
       const idx_t *lc = d->L[oa*hod + ob];
@@ -95,22 +105,23 @@ hpoly_mul(const T *a, const T *b, T *c, const ord_t *ocs, log_t in_parallel)
                               d->L_idx[oa*hod + ob][idx1] };
       assert(lc); assert(idx[0] && idx[1]);
 
-      if (mad_bit_tst(nza & nzb,oa) && mad_bit_tst(nza & nzb,ob)) {
+      if (ab && ba) {
         //printf("hpoly__sym_mul (%d) %2d+%2d=%2d\n", ocs[0], oa,ob,oc);
         hpoly_sym_mul(ca+o2i[oa],cb+o2i[ob],ca+o2i[ob],cb+o2i[oa],cc,na,nb,lc,idx);
       }
-      else if (mad_bit_tst(nza,oa) && mad_bit_tst(nzb,ob)) {
+      else if (ab) {
         //printf("hpoly_asym_mul1(%d) %2d+%2d=%2d\n", ocs[0], oa,ob,oc);
         hpoly_asym_mul(ca+o2i[oa],cb+o2i[ob],cc,na,nb,lc,idx);
       }
-      else if (mad_bit_tst(nza,ob) && mad_bit_tst(nzb,oa)) {
+      else if (ba) {
         //printf("hpoly_asym_mul2(%d) %2d+%2d=%2d\n", ocs[0], ob,oa,oc);
         hpoly_asym_mul(cb+o2i[oa],ca+o2i[ob],cc,na,nb,lc,idx);
       }
     }
     // even oc, diagonal case
-    if (!(oc & 1) && mad_bit_tst(nza & nzb,oc/2)) {
-      ord_t hoc = oc/2;
+    ord_t hoc = oc/2;
+    if (!(oc & 1) && a->lo <= hoc && hoc <= a->hi &&
+                     b->lo <= hoc && hoc <= b->hi) {
       ssz_t nb = o2i[hoc+1] - o2i[hoc];
       const idx_t *lc = d->L[hoc*hod + hoc];
       const idx_t *idx[2] = { d->L_idx[hoc*hod + hoc][idx0],
@@ -127,6 +138,7 @@ static inline void
 hpoly_mul_par(const T *a, const T *b, T *c) // parallel version
 {
   const D *d = c->d;
+  assert(d->nth > 1);
 
   // fprintf(stderr, "pmul: c.lo=%d, c.hi=%d, c.mo=%d\n", c->lo, c->hi, c->mo);
   #pragma omp parallel for schedule(guided)
@@ -436,12 +448,19 @@ FUN(mul) (const T *a, const T *b, T *r)
   // order 0
   if (!chi) { FUN(setval)(r, a->coef[0]*b->coef[0]); DBGFUN(<-); return; }
 
+  if (!a->hi || !b->hi) {
+    if (!a->hi) FUN(scl)(b,a->coef[0],r);
+    else        FUN(scl)(a,b->coef[0],r);
+    DBGFUN(<-); return;
+  }
+
   T *c = (a == r || b == r) ? GET_TMPX(r) : FUN(reset0)(r);
 
   if (a->lo > b->lo) { const T *t; SWAP(a,b,t); }
 
   // order 1+ and linear
-  axpbypc(b->coef[0],a,a->coef[0],b,0,c), c->coef[0] *= 0.5;
+  axpbypc(b->coef[0],a,a->coef[0],b,0,c);
+  c->coef[0] = a->coef[0]*b->coef[0];
 
   // order 2+
   if (chi > 1) {
@@ -466,7 +485,7 @@ FUN(mul) (const T *a, const T *b, T *r)
 #endif
 
 #ifdef _OPENMP // TODO: find pmul heuristic at desc init...
-      if (d->pmul && c->hi >= 8 &&
+      if (d->nth > 1 && d->pmul && c->hi >= 8 &&
           (o2i[a->hi+1]-o2i[a->lo]) >= d->pmul &&
           (o2i[b->hi+1]-o2i[b->lo]) >= d->pmul)
         hpoly_mul_par(a,b,c);
