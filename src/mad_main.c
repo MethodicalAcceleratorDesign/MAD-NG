@@ -154,8 +154,9 @@ LUALIB_API void (mad_error) (str_t fn, str_t fmt, ...)
   vfprintf(stderr, fmt, va);
   va_end(va);
   fputc('\n', stderr);
-  dojitcmd(globalL, "flush");
-  lua_pushstring(globalL, "");  // NOT SAFE! (but let's try...)
+  // no jit.flush() here: when the error comes from an FFI call made by a compiled trace, flushing
+  // frees the machine code that lua_error has to unwind through ("PANIC: unprotected error")
+  lua_pushstring(globalL, "");
   lua_error(globalL);
   exit(EXIT_FAILURE); /* never reached */
 }
