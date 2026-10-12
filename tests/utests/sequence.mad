@@ -482,24 +482,6 @@ function TestSequence:testIsSequence()
   assertFalse(is_sequence(mtable {}))
 end
 
-function TestSequence:testIsView()
-  local seq1 = sequence "seq1" { marker {} }
-  local seq2 = seq1     "seq2" { }
-  local seq3 = seq2     "seq3" { owner=true }
-  assertFalse (sequence:is_view())
-  assertFalse (seq1    :is_view())
-  assertTrue  (seq2    :is_view())
-  assertFalse (seq3    :is_view())
-end
-
-function TestSequence:testView()
-  local seq1 = getIdxSeq()
-  local seq2 = seq1 "seq2" { owner=false }
-  seq2:check_sequ()
-  for i=1,#seq1 do assertIs(seq2[i], seq1[i]) end
-  assertEquals(#seq2, #seq1)
-end
-
 function TestSequence:testInit()
   local seq1 = sequence "seq1" {
     marker { eid = 1 },
@@ -521,16 +503,6 @@ function TestSequence:testInit()
     assertTrue  (seq2[i].is_marker)
     assertEquals(seq2[i].eid, i-1)
   end
-end
-
-function TestSequence:testInitOwner()
-  local seq1 = sequence { owner = true }
-  local seq2 = sequence { marker { } }
-  local seq3 = seq2 { owner = true }
-  assertFalse(seq1:is_view())
-  assertFalse(seq3:is_view())
-  assertEquals(#seq1, 2)
-  assertEquals(#seq3, 2)
 end
 
 function TestSequence:testInitSimpleSpos()
@@ -597,7 +569,7 @@ function TestSequence:testInitElemFromPos()
   local nxt   = drift "nxt" { l = 1 }
   local froms = {
     start      = 2,
-    prev       = 1,
+    prev       = 0,    -- 'prev' is the exit of the previous element
     next       =-1,
     ["end"]    =-2,
     prv        = 1,
@@ -1504,12 +1476,11 @@ end
 function TestSequence:testIterEmptySeq()
   local seq = sequence "seq" { }
 
-  for j,elm,s in seq:iter() do
-    error("Empty sequence iterator should iter for 0 step")
-  end
-
-  for j,elm,s in seq:iter(nil,nil,-1) do
-    error("Empty sequence iterator should iter for 0 step")
+  -- an empty sequence holds the two markers $start and $end
+  for _,dir in ipairs{1,-1} do
+    local n = 0
+    for j,elm,s in seq:iter(nil,nil,dir) do n = n + 1 end
+    assertEquals(n, 2)
   end
 end
 
@@ -1830,25 +1801,20 @@ function TestSequence:testCycleInvalid()
   local seq = getIdxSeq()
   local msg = {
     "invalid argument #2 (valid reference expected)",
-    "invalid write access to readonly sequence",
   }
   assertErrorMsgContains(msg[1], sequence.cycle, seq, 5.1   )
   assertErrorMsgContains(msg[1], sequence.cycle, seq,-5.1   )
   assertErrorMsgContains(msg[1], sequence.cycle, seq, "none")
-
-  seq:set_readonly()
-  assertErrorMsgContains(msg[2], sequence.cycle, seq, 1)
 end
 
 function TestSequence:testSiterEmptySeq()
   local seq = sequence "seq" { }
 
-  for j,elm,s in seq:siter() do
-    error("Empty sequence iterator should iter for 0 step")
-  end
-
-  for j,elm,s in seq:siter(nil,nil,-1) do
-    error("Empty sequence iterator should iter for 0 step")
+  -- an empty sequence holds the two markers $start and $end
+  for _,dir in ipairs{1,-1} do
+    local n = 0
+    for j,elm,s in seq:siter(nil,nil,dir) do n = n + 1 end
+    assertEquals(n, 2)
   end
 end
 
@@ -2757,48 +2723,6 @@ function TestSequence:testCopy()
   for i=1,6 do
     assertElem(cpy[i], seq[i])
   end
-  assertFalse(cpy:is_view())
-end
-
-function TestSequence:testCopyView()
-  local seq = getIdxSeq()
-  local viw = seq "view" { var1=42, var2="test", var3=true, var4=false }
-  local cpy = viw:copy()
-  assertTrue  (viw:is_view())
-  assertTrue  (cpy:is_view())
-  assertEquals(cpy.var1, 42    )
-  assertEquals(cpy.var2, "test")
-  assertEquals(cpy.var3, true  )
-  assertEquals(cpy.var4, false )
-  for i=1,6 do
-    assertElem(cpy[i], viw[i])
-    assertElem(cpy[i], seq[i])
-  end
-end
-
-function TestSequence:testCopyViewName()
-  local seq  = getIdxSeq()
-  local cpy1 = seq:copy()
-  local cpy2 = seq:copy("seq2")
-  assertEquals(cpy1.name, seq.name)
-  assertEquals(cpy2.name, "seq2")
-end
-
-function TestSequence:testCopyViewOwner()
-  local seq  = getIdxSeq()
-  local view = seq "view" { }
-  local cpy1 = view:copy()
-  local cpy2 = view:copy(nil, true)
-  local cpy3 = view:copy(true)      -- shift right
-  for _,cpy in ipairs{cpy1, cpy2, cpy3} do
-    assertEquals(#cpy, #seq)
-    for i=1,4 do
-      assertElem(cpy[i], seq[i])
-    end
-  end
-  assertTrue (cpy1:is_view())
-  assertFalse(cpy2:is_view())
-  assertFalse(cpy3:is_view())
 end
 
 function TestSequence:testCopyDict()
@@ -2861,7 +2785,6 @@ end
 
 function TestSequence:testFlags()
   local clr, flgs = object.clear_flags, {}
-  local fbit in MAD.operator
   local seq = getIdxSeq()
   for i=1,#seq do clr(seq[i],-1) seq[i]:set_flags(  fbit(2) ) end flgs[1] = seq:save_flags()
   for i=1,#seq do clr(seq[i],-1) seq[i]:set_flags(  fbit(3) ) end flgs[2] = seq:save_flags()
@@ -3550,70 +3473,6 @@ function TestSequence:testSharedElementInvalid()
   assertErrorMsgContains(msg[1], seqrepl, seq2, df { l = 1 }, {1,1})
 end
 
-function TestSequence:testSetReadOnlyOwner()
-  local seq1 = sequence "seq1" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local seq2 = sequence "seq2" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local msg = {
-    "invalid write access to readonly sequence",
-  }
-  -- seq1 (owner) is readonly
-  seq1:set_readonly()
-  assertErrorMsgContains(msg[1], sequence.remove , seq1)
-  assertErrorMsgContains(msg[1], sequence.replace, seq1)
-  assertErrorMsgContains(msg[1], sequence.install, seq1)
-  assertErrorMsgContains(msg[1], sequence.unique , seq1)
-  assertErrorMsgContains(msg[1], sequence.share  , seq1, seq2)
-  assertErrorMsgContains(msg[1], sequence.share  , seq2, seq1)
-end
-
-function TestSequence:testSetReadOnlyView()
-  local seq1 = sequence "seq1" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local seq2 = sequence "seq2" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local view1 = seq1 "view1" { }
-  local view2 = seq2 "view2" { }
-  local msg = {
-    "invalid write access to readonly sequence",
-  }
-  -- view1 (view) is readonly, seq1 (owner) is not readonly
-  view1:set_readonly()
-  assertErrorMsgContains(msg[1], sequence.remove , view1)
-  assertErrorMsgContains(msg[1], sequence.replace, view1)
-  assertErrorMsgContains(msg[1], sequence.install, view1)
-  assertErrorMsgContains(msg[1], sequence.unique , view1)
-  assertErrorMsgContains(msg[1], sequence.share  , view1, view2)
-  assertErrorMsgContains(msg[1], sequence.share  , view2, view1)
-end
-
-function TestSequence:testSetReadOnlyOwnerView()
-  local seq1 = sequence "seq1" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local seq2 = sequence "seq2" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local view1 = seq1 "view1" { }
-  local view2 = seq2 "view2" { }
-  local msg = {
-    "invalid write access to readonly sequence",
-  }
-  -- view1 (view) is not readonly, seq1 (owner) is readonly
-  seq1:set_readonly()
-  assertErrorMsgContains(msg[1], sequence.remove , view1)
-  assertErrorMsgContains(msg[1], sequence.replace, view1)
-  assertErrorMsgContains(msg[1], sequence.install, view1)
-  assertErrorMsgContains(msg[1], sequence.unique , view1)
-  assertErrorMsgContains(msg[1], sequence.share  , view1, view2)
-  assertErrorMsgContains(msg[1], sequence.share  , view2, view1)
-end
-
 function TestSequence:testSetUnsetReadOnly()
   local seq = sequence "seq" { l = 2, refer = "entry",
     drift "df" { at = 1, l = 1 },
@@ -3652,7 +3511,7 @@ function Test_Sequence:testIterNTurnForwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm in lhcb1:iter(nil, 7.5e2, 1) do
-    assert(elm.is_element, elm.name)
+    assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3662,7 +3521,7 @@ function Test_Sequence:testIterNTurnBackwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm in lhcb1:iter(nil, 2e2,-1) do
-    assert(elm.is_element, elm.name)
+    assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3673,7 +3532,7 @@ function Test_Sequence:testIterNTimesForwardLHC()
   local t0 = os.clock()
   for i=1,7e2 do
     for i, elm in lhcb1:iter(nil, nil, 1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
@@ -3685,7 +3544,7 @@ function Test_Sequence:testIterNTimesBackwardLHC()
   local t0 = os.clock()
   for i=1,2e2 do
     for i, elm in lhcb1:iter(nil, nil,-1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
@@ -3696,7 +3555,7 @@ function Test_Sequence:testSiterNTurnForwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm, s in lhcb1:siter(nil, 1.2e2, 1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3706,7 +3565,7 @@ function Test_Sequence:testSiterNTurnBackwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm, s in lhcb1:siter(nil, 70,-1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3717,7 +3576,7 @@ function Test_Sequence:testSiterNTimesForwardLHC()
   local t0 = os.clock()
   for i=1,1e2 do
     for i, elm, s in lhcb1:siter(nil, nil, 1) do
-        assert(elm.is_element, elm.name)
+        assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
@@ -3729,7 +3588,7 @@ function Test_Sequence:testSiterNTimesBackwardLHC()
   local t0 = os.clock()
   for i=1,55 do
     for i, elm, s in lhcb1:siter(nil, nil,-1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
