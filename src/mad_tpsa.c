@@ -144,8 +144,9 @@ FUN(mo) (T *t, ord_t mo)
 {
   assert(t);
   ord_t ret = t->mo;
-  if (mo < t->mo) t->hi = MIN(t->hi,mo), t->lo = MIN(t->lo,MAX(mo,1)), t->mo=mo;
-  else            t->mo = MIN(t->ao,mo);
+  t->mo = MIN(t->ao,mo);
+  t->hi = MIN(t->hi,t->mo);
+  if (t->lo > t->hi) t->lo = 1, t->hi = 0;
   return ret;
 }
 
@@ -187,7 +188,7 @@ FUN(isnul) (const T *t)
 #if TPSA_STRICT
   return  !t->coef[0] &&  !t->hi;
 #else
-  return  !t->coef[0] && (!t->hi || FUN(nzero0)((T*)t,t->lo,t->hi,1) < 0);
+  return  !t->coef[0] && (!t->hi || FUN(nzero0)((T*)t,t->lo,t->hi,0) < 0);
 #endif
 }
 
@@ -198,7 +199,7 @@ FUN(isval) (const T *t)
 #if TPSA_STRICT
   return !t->hi;
 #else
-  return !t->hi || FUN(nzero0)((T*)t,t->lo,t->hi,1) < 0;
+  return !t->hi || FUN(nzero0)((T*)t,t->lo,t->hi,0) < 0;
 #endif
 }
 
@@ -348,12 +349,16 @@ FUN(sclord) (const T *t, T *r, log_t inv, log_t prm)
 
   FUN(copy)(t,r);
 
-  const ord_t *co = r->d->ords, *po = r->d->prms, lo = MAX(r->lo,2);
+  // a monomial of weight 0 (parameters only if !prm) is cleared, also when inverting
+  const ord_t *co = r->d->ords, *po = r->d->prms;
   if (inv) { // scale coefs by 1/order
-    TPSA_SCAN(r,lo,r->hi) r->coef[i] /= co[i] - po[i] * !prm;
+    TPSA_SCAN(r) { int w = co[i] - po[i] * !prm; r->coef[i] = w ? r->coef[i] / w : 0; }
   } else {   // scale coefs by order
-    TPSA_SCAN(r,lo,r->hi) r->coef[i] *= co[i] - po[i] * !prm;
+    TPSA_SCAN(r) r->coef[i] *= co[i] - po[i] * !prm;
   }
+#if TPSA_STRICT
+  FUN(update)(r);
+#endif
   DBGTPSA(r); DBGFUN(<-);
 }
 
@@ -392,7 +397,7 @@ FUN(cutord) (const T *t, T *r, int o)
   ensure(IS_COMPAT(t,r), "incompatibles GTPSA (descriptors differ)");
 
   if (o <= 0) {    // cut 0..|o|, see copy0 with t->lo = |o|+1
-    r->lo = 1-o;                    // min 1 -> keep 1..
+    r->lo = MAX(t->lo, 1-o);        // min 1 -> keep 1.., orders below t->lo are not valid
     r->hi = MIN(t->hi, r->mo);
     r->coef[0] = 0;
   } else {         // cut |o|..mo, see copy0 with t->hi = |o|-1
@@ -408,15 +413,15 @@ FUN(cutord) (const T *t, T *r, int o)
 }
 
 idx_t
-FUN(maxord) (const T *t, ssz_t n, idx_t idx_[n])
+FUN(maxord) (const T *t, ssz_t n, idx_t idx_[])
 {
   assert(t); DBGFUN(->);
 
-  if (idx_) { FOR(i,n) idx_[i] = -1; idx_[0] = 0; }
+  if (idx_ && n > 0) { FOR(i,n) idx_[i] = -1; idx_[0] = 0; }
 
   idx_t mi = 0;                       // idx of mv
   num_t mv = fabs(t->coef[0]);        // max of all values
-  ord_t hi = MIN(n-1, t->hi);
+  ord_t hi = n > 0 ? MIN(n-1, t->hi) : 0;      // no order above 0 to scan if n <= 1
   TPSA_SCAN_O(t,t->lo,hi) {
     num_t mo = 0;                     // max of this order
     TPSA_SCAN(t,o,o) {
@@ -431,7 +436,7 @@ FUN(maxord) (const T *t, ssz_t n, idx_t idx_[n])
 }
 
 idx_t
-FUN(cycle) (const T *t, idx_t i, ssz_t n, ord_t m_[n], NUM *v_)
+FUN(cycle) (const T *t, idx_t i, ssz_t n, ord_t m_[], NUM *v_)
 {
   assert(t); DBGFUN(->);
   if (++i <= 0 && t->coef[0]) { i = 0; goto ret; }
@@ -447,7 +452,7 @@ ret:
 }
 
 void
-FUN(convert) (const T *t, T *r_, ssz_t n, idx_t t2r_[n], int pb)
+FUN(convert) (const T *t, T *r_, ssz_t n, idx_t t2r_[], int pb)
 {
   assert(t && r_); DBGFUN(->);
   ensure(pb >= -1 && pb <= 1,
@@ -488,7 +493,10 @@ FUN(convert) (const T *t, T *r_, ssz_t n, idx_t t2r_[n], int pb)
     mad_mono_fill(rn, rm, 0);
     int sgn = 0;
     FOR(j,tn) {                                     // set rm mono
-      if (t2r[j] < 0 && tm[j]) goto skip;           // discard coef
+      if (t2r[j] < 0) {                             // discarded var
+        if (tm[j]) goto skip;                       // discard coef
+        continue;
+      }
       rm[t2r[j]] = tm[j];                           // translate tm to rm
       sgn = sgn - pbs[j] * (tm[j] & 1);             // poisson bracket
     }
@@ -514,7 +522,7 @@ FUN(convert) (const T *t, T *r_, ssz_t n, idx_t t2r_[n], int pb)
 // --- indexing / monomials ---------------------------------------------------o
 
 ord_t
-FUN(mono) (const T *t, idx_t i, ssz_t n, ord_t m_[n], ord_t *p_)
+FUN(mono) (const T *t, idx_t i, ssz_t n, ord_t m_[], ord_t *p_)
 {
   assert(t); DBGFUN(->);
   ord_t ret = mad_desc_mono(t->d, i, n, m_, p_);
@@ -530,7 +538,7 @@ FUN(idxs) (const T *t, ssz_t n, str_t s)
 }
 
 idx_t
-FUN(idxm) (const T *t, ssz_t n, const ord_t m[n])
+FUN(idxm) (const T *t, ssz_t n, const ord_t m[])
 {
   assert(t && m); DBGFUN(->);
   idx_t ret = mad_desc_idxm(t->d, n, m);
@@ -538,7 +546,7 @@ FUN(idxm) (const T *t, ssz_t n, const ord_t m[n])
 }
 
 idx_t
-FUN(idxsm) (const T *t, ssz_t n, const idx_t m[n])
+FUN(idxsm) (const T *t, ssz_t n, const idx_t m[])
 {
   assert(t && m); DBGFUN(->);
   idx_t ret = mad_desc_idxsm(t->d, n, m);
@@ -576,7 +584,7 @@ FUN(gets) (const T *t, ssz_t n, str_t s)
 }
 
 NUM
-FUN(getm) (const T *t, ssz_t n, const ord_t m[n])
+FUN(getm) (const T *t, ssz_t n, const ord_t m[])
 {
   assert(t && m); DBGFUN(->);
   idx_t i = mad_desc_idxm(t->d,n,m);
@@ -586,7 +594,7 @@ FUN(getm) (const T *t, ssz_t n, const ord_t m[n])
 }
 
 NUM
-FUN(getsm) (const T *t, ssz_t n, const idx_t m[n])
+FUN(getsm) (const T *t, ssz_t n, const idx_t m[])
 { // --- mono is sparse; represented as [(i,o)]
   assert(t && m); DBGFUN(->);
   idx_t i = mad_desc_idxsm(t->d,n,m);
@@ -611,31 +619,23 @@ FUN(getsm) (const T *t, ssz_t n, const idx_t m[n])
 */
 
 void
-FUN(getv) (const T *t, idx_t i, ssz_t n, NUM v[n])
+FUN(getv) (const T *t, idx_t i, ssz_t n, NUM v[])
 {
   if (n <= 0) return;
   assert(t && v); DBGFUN(->);
   ssz_t nn = i+n;
   ensure(0 <= i && nn <= t->d->nc, "indexes %d:%d out of bounds", i, nn);
 
-  const ord_t *ord = t->d->ords;
   const idx_t *o2i = t->d->ord2idx;
-  ord_t lo = t->lo;
-  ord_t hi = MIN(ord[nn-1], t->hi);
-  ssz_t n0 = MIN(o2i[lo  ], nn);
-  ssz_t ni = MIN(o2i[hi+1], nn);
+  idx_t first = MAX(i, MIN(nn, o2i[t->lo]));
+  idx_t last  = MAX(first, MIN(nn, o2i[t->hi+1]));
+  NUM v0 = t->coef[0];
 
-//ord_t mo = t->mo, go = MIN(t->ao, mad_tpsa_dbgo);
-//printf("getv: i=%2d, n=%2d, lo=%d, hi=%d, mo=%d(%d), n0=%2d, ni=%2d, nn=%2d %c\n",
-//              i    , n    , lo   , hi   , mo,   go , n0    , ni    , nn,
-//              ni == i+n ? ' ' : '*');
-
-  idx_t j = i;
-  for(; j < n0; j++) v[j-i] = 0;
-  for(; j < ni; j++) v[j-i] = t->coef[j];
-  for(; j < nn; j++) v[j-i] = 0;
-
-  if (!i) v[0] = t->coef[0];
+  // Move defined coefficients before clearing: v may overlap t->coef.
+  if (first < last) memmove(v+first-i, t->coef+first, (last-first)*sizeof *v);
+  FOR(j,i,first) v[j-i] = 0;
+  FOR(j,last,nn) v[j-i] = 0;
+  if (!i) v[0] = v0;
 
   DBGFUN(<-);
 }
@@ -681,7 +681,7 @@ FUN(sets) (T *t, ssz_t n, str_t s, NUM a, NUM b)
 }
 
 void
-FUN(setm) (T *t, ssz_t n, const ord_t m[n], NUM a, NUM b)
+FUN(setm) (T *t, ssz_t n, const ord_t m[], NUM a, NUM b)
 {
   assert(t && m); DBGFUN(->);
   idx_t i = mad_desc_idxm(t->d,n,m);
@@ -691,7 +691,7 @@ FUN(setm) (T *t, ssz_t n, const ord_t m[n], NUM a, NUM b)
 }
 
 void
-FUN(setsm) (T *t, ssz_t n, const idx_t m[n], NUM a, NUM b)
+FUN(setsm) (T *t, ssz_t n, const idx_t m[], NUM a, NUM b)
 {
   assert(t && m); DBGFUN(->);
   const idx_t i = mad_desc_idxsm(t->d,n,m);
@@ -716,7 +716,7 @@ FUN(setsm) (T *t, ssz_t n, const idx_t m[n], NUM a, NUM b)
 */
 
 void
-FUN(setv) (T *t, idx_t i, ssz_t n, const NUM v[n])
+FUN(setv) (T *t, idx_t i, ssz_t n, const NUM v[])
 {
   if (n <= 0) return;
   assert(t && v); DBGFUN(->);
@@ -725,26 +725,29 @@ FUN(setv) (T *t, idx_t i, ssz_t n, const NUM v[n])
 
   const ord_t *ord = t->d->ords;
   const idx_t *o2i = t->d->ord2idx;
-  ord_t lo = MAX(ord[i],1);
-  ord_t hi = MIN(ord[nn-1], t->mo);
 
-  ssz_t n0 = t->lo > lo ? o2i[lo  ] : i;
-  ssz_t ni = MIN(o2i[hi+1], nn);
-  ssz_t nj = t->hi < hi ? o2i[hi+1] : MAX(o2i[lo], nn);
+  // the values beyond the orders held by t are discarded
+  nn = MIN(nn, o2i[MIN(ord[nn-1], t->mo)+1]);
 
-//ord_t mo = t->mo, go = MIN(t->ao, mad_tpsa_dbgo);
-//printf("setv: i=%2d, n=%2d, lo=%d, hi=%d, mo=%d(%d), n0=%2d, ni=%2d, nj=%2d, nn=%2d %c\n",
-//              i    , n    , lo   , hi   , mo,   go , n0    , ni    , nj    , nn,
-//              ni == i+n ? ' ' : '*');
+  if (i >= nn) { DBGFUN(<-); return; }
 
-  FOR(j,n0, i) t->coef[j] = 0;
-  FOR(j, i,ni) t->coef[j] = v[j-i];
-  FOR(j,ni,nj) t->coef[j] = 0;
+  // Copy before clearing new orders: v may overlap any part of t->coef.
+  memmove(t->coef+i, v, (nn-i) * sizeof *v);
 
-  if (!i) t->coef[0] = v[0];
+  ssz_t is = MAX(i,1);
+  if (is >= nn) { DBGFUN(<-); return; }
 
-  if (t->lo > lo) t->lo = lo;
-  if (t->hi < hi) t->hi = hi;
+  ord_t lo = ord[is], hi = ord[nn-1];
+
+  // the coefs outside [lo,hi] of t are not valid (stale), an order which is not
+  // yet valid must be cleared before it becomes part of the new [lo,hi]
+  ord_t nlo = t->hi ? MIN(t->lo,lo) : lo;
+  ord_t nhi = t->hi ? MAX(t->hi,hi) : hi;
+  for (ord_t o = nlo; o <= nhi; ++o)
+    if (!t->hi || o < t->lo || o > t->hi)
+      FOR(j,o2i[o],o2i[o+1]) if (j < is || j >= nn) t->coef[j] = 0;
+
+  t->lo = nlo, t->hi = nhi;
 
 #if TPSA_STRICT
   FUN(update)(t); // v may contain zeros...
@@ -777,7 +780,7 @@ FUN(cpys) (const T *t, T *r, ssz_t n, str_t s)
 }
 
 void
-FUN(cpym) (const T *t, T *r, ssz_t n, const ord_t m[n])
+FUN(cpym) (const T *t, T *r, ssz_t n, const ord_t m[])
 {
   assert(t && r && m); DBGFUN(->);
   ensure(IS_COMPAT(t,r), "incompatibles GTPSA (descriptors differ)");
@@ -788,7 +791,7 @@ FUN(cpym) (const T *t, T *r, ssz_t n, const ord_t m[n])
 }
 
 void
-FUN(cpysm) (const T *t, T *r, ssz_t n, const idx_t m[n])
+FUN(cpysm) (const T *t, T *r, ssz_t n, const idx_t m[])
 {
   assert(t && m); DBGFUN(->);
   ensure(IS_COMPAT(t,r), "incompatibles GTPSA (descriptors differ)");
@@ -808,10 +811,10 @@ void FUN(geti_r) (const T *t, idx_t i, NUM *r)
 void FUN(gets_r) (const T *t, ssz_t n, str_t s, NUM *r)
 { assert(r); *r = FUN(gets)(t, n, s); }
 
-void FUN(getm_r) (const T *t, ssz_t n, const ord_t m[n], NUM *r)
+void FUN(getm_r) (const T *t, ssz_t n, const ord_t m[], NUM *r)
 { assert(r); *r = FUN(getm)(t, n, m); }
 
-void FUN(getsm_r) (const T *t, ssz_t n, const idx_t m[n], NUM *r)
+void FUN(getsm_r) (const T *t, ssz_t n, const idx_t m[], NUM *r)
 { assert(r); *r = FUN(getsm)(t, n, m); }
 
 void FUN(seti_r) (T *t, idx_t i, num_t a_re, num_t a_im, num_t b_re, num_t b_im)
@@ -820,10 +823,10 @@ void FUN(seti_r) (T *t, idx_t i, num_t a_re, num_t a_im, num_t b_re, num_t b_im)
 void FUN(sets_r) (T *t, ssz_t n, str_t s, num_t a_re, num_t a_im, num_t b_re, num_t b_im)
 { FUN(sets)(t, n, s, CPX(a), CPX(b)); }
 
-void FUN(setm_r) (T *t, ssz_t n, const ord_t m[n], num_t a_re, num_t a_im, num_t b_re, num_t b_im)
+void FUN(setm_r) (T *t, ssz_t n, const ord_t m[], num_t a_re, num_t a_im, num_t b_re, num_t b_im)
 { FUN(setm)(t, n, m, CPX(a), CPX(b)); }
 
-void FUN(setsm_r) (T *t, ssz_t n, const idx_t m[n], num_t a_re, num_t a_im, num_t b_re, num_t b_im)
+void FUN(setsm_r) (T *t, ssz_t n, const idx_t m[], num_t a_re, num_t a_im, num_t b_re, num_t b_im)
 { FUN(setsm)(t, n, m, CPX(a), CPX(b)); }
 
 void FUN(setvar_r) (T *t, num_t v_re, num_t v_im, idx_t iv, num_t scl_re, num_t scl_im)

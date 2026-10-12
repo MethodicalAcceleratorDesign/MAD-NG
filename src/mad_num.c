@@ -26,7 +26,7 @@
 
 // --- helpers ----------------------------------------------------------------o
 
-static num_t f_[171] = {1, 1, 0};
+static num_t f_[301] = {1, 1, 0};
 static _Atomic int fact_init_done = 0;
 
 static inline void fact_ini (void)
@@ -35,7 +35,7 @@ static inline void fact_ini (void)
     #pragma omp critical(mad_fact_init)
 #endif
   if (!atomic_load_explicit(&fact_init_done, memory_order_relaxed)) {
-    for (int i = 2; i < 171; ++i) f_[i] = i * f_[i-2];
+    for (int i = 2; i < 301; ++i) f_[i] = i * f_[i-2];
     atomic_store_explicit(&fact_init_done, 1, memory_order_release);
   }
 }
@@ -56,7 +56,7 @@ fact2 (u32_t n) // n!!
   if (!atomic_load_explicit(&fact_init_done, memory_order_acquire))
     fact_ini();
 
-  return n < 171 ? f_[n] : INFINITY;
+  return n < 301 ? f_[n] : INFINITY;
 }
 
 // --- implementation ---------------------------------------------------------o

@@ -35,7 +35,7 @@
 enum { MANUAL_EXPANSION_ORD = 6 };
 
 static inline void
-fun_taylor_h (const T *a, T *c, ord_t n, const NUM ord_coef[n+1])
+fun_taylor_h (const T *a, T *c, ord_t n, const NUM ord_coef[])
 {
   assert(a && c && ord_coef);
   assert(n >= 1); // ord 0 treated outside
@@ -54,7 +54,7 @@ fun_taylor_h (const T *a, T *c, ord_t n, const NUM ord_coef[n+1])
 }
 
 static inline void
-fun_taylor (const T *a, T *c, ord_t n, const NUM ord_coef[n+1])
+fun_taylor (const T *a, T *c, ord_t n, const NUM ord_coef[])
 {
   assert(a && c && ord_coef);
   assert(n >= 1); // ord 0 treated outside
@@ -90,14 +90,14 @@ fun_taylor (const T *a, T *c, ord_t n, const NUM ord_coef[n+1])
 
 static inline void
 sincos_taylor (const T *a, T *s, T *c,
-               ord_t n_s, const NUM sin_coef[n_s+1],
-               ord_t n_c, const NUM cos_coef[n_c+1])
+               ord_t n_s, const NUM sin_coef[],
+               ord_t n_c, const NUM cos_coef[])
 {
   assert(a && s && c && sin_coef && cos_coef);
   assert(n_s >= 1 && n_c >= 1);
 
   ord_t n = MAX(n_s,n_c);
-  T *acp = GET_TMPX(c); FUN(copy)(a,acp);
+  T *acp = GET_TMPX(s->mo > c->mo ? s : c); FUN(copy)(a,acp);
 
   // n=1
   FUN(scl)(acp, sin_coef[1], s); FUN(seti)(s, 0, 0, sin_coef[0]);
@@ -105,7 +105,7 @@ sincos_taylor (const T *a, T *s, T *c,
 
   // n=2
   if (n >= 2) {
-    T *pow = GET_TMPX(c);
+    T *pow = GET_TMPX(acp);
     FUN(seti)(acp,0,0,0);
     FUN(mul)(acp,acp,pow);
     if (n_s >= 2) FUN(acc)(pow,sin_coef[2],s);
@@ -113,7 +113,7 @@ sincos_taylor (const T *a, T *s, T *c,
 
     // i=3..n
     if (n >= 3) {
-      T *tmp = GET_TMPX(c), *t;
+      T *tmp = GET_TMPX(acp), *t;
 
       for (ord_t i = 3; i <= n; ++i) {
         FUN(mul)(acp,pow,tmp);
@@ -130,10 +130,22 @@ sincos_taylor (const T *a, T *s, T *c,
   REL_TMPX(acp);
 }
 
+static inline void // Taylor coefs of u(a0+x) for u' = a + b u^2, ord_coef[0] = u(a0) given
+riccati_coef (NUM ord_coef[], ord_t n, NUM a, NUM b)
+{
+  assert(ord_coef && n >= 1);
+  ord_coef[1] = a + b*ord_coef[0]*ord_coef[0];
+  for (ord_t o = 1; o < n; ++o) {    // (o+1) c_{o+1} = b sum_{k=0}^{o} c_k c_{o-k}
+    NUM s = 0;
+    FOR(k,o+1) s += ord_coef[k]*ord_coef[o-k];
+    ord_coef[o+1] = b*s/(o+1);
+  }
+}
+
 // --- public -----------------------------------------------------------------o
 
 void
-FUN(taylor_h) (const T *a, ssz_t n, const NUM coef[n], T *c)
+FUN(taylor_h) (const T *a, ssz_t n, const NUM coef[], T *c)
 {
   assert(a && c && coef); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
@@ -147,7 +159,7 @@ FUN(taylor_h) (const T *a, ssz_t n, const NUM coef[n], T *c)
 }
 
 void
-FUN(taylor) (const T *a, ssz_t n, const NUM coef[n], T *c)
+FUN(taylor) (const T *a, ssz_t n, const NUM coef[], T *c)
 {
   assert(a && c && coef); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
@@ -512,7 +524,7 @@ FUN(sincoshq) (const T *a, T *s, T *c) // sinh(sqrt(x))/sqrt(x) and cosh(sqrt(x)
   assert(a && s && c); DBGFUN(->);
   ensure(IS_COMPAT(a,s,c), "incompatibles GTPSA (descriptors differ)");
 
-  T *t = GET_TMPX(c);
+  T *t = GET_TMPX(s->mo > c->mo ? s : c);
   FUN(scl)(a,-1,t);
   FUN(sincosq)(t,s,c);
   REL_TMPX(t);
@@ -525,7 +537,7 @@ FUN(sincoshmq) (const T *a, T *s, T *c) // (sinh(sqrt(x))/sqrt(x)-1)/x and (cosh
   assert(a && s && c); DBGFUN(->);
   ensure(IS_COMPAT(a,s,c), "incompatibles GTPSA (descriptors differ)");
 
-  T *t = GET_TMPX(c);
+  T *t = GET_TMPX(s->mo > c->mo ? s : c);
   FUN(scl)(a,-1,t);
   FUN(sincosmq)(t,s,c);
   FUN(scl)(s,-1,s);
@@ -587,10 +599,11 @@ FUN(tan) (const T *a, T *c)                      // checked for real and complex
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
   if (to > MANUAL_EXPANSION_ORD) {
-    T *t = GET_TMPX(c);
-    FUN(sincos)(a,t,c);
-    FUN(div)(t,c,c);
-    REL_TMPX(t); DBGFUN(<-); return;
+    NUM ord_coef[to+1];
+    ord_coef[0] = f0;
+    riccati_coef(ord_coef,to, 1,1);   // tan' = 1 + tan^2
+    fun_taylor(a,c,to,ord_coef);
+    DBGFUN(<-); return;
   }
 
   NUM ord_coef[to+1], f2 = f0*f0;
@@ -622,10 +635,11 @@ FUN(cot) (const T *a, T *c)                      // checked for real and complex
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
   if (to > MANUAL_EXPANSION_ORD) {
-    T *t = GET_TMPX(c);
-    FUN(sincos)(a,t,c);
-    FUN(div)(c,t,c);
-    REL_TMPX(t); DBGFUN(<-); return;
+    NUM ord_coef[to+1];
+    ord_coef[0] = f0;
+    riccati_coef(ord_coef,to, -1,-1); // cot' = -(1 + cot^2)
+    fun_taylor(a,c,to,ord_coef);
+    DBGFUN(<-); return;
   }
 
   NUM ord_coef[to+1], f2 = f0*f0;
@@ -641,6 +655,7 @@ FUN(cot) (const T *a, T *c)                      // checked for real and complex
   }
 
   fun_taylor(a,c,to,ord_coef);
+  DBGFUN(<-);
 }
 
 void
@@ -789,10 +804,11 @@ FUN(tanh) (const T *a, T *c)                     // checked for real and complex
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
   if (to > MANUAL_EXPANSION_ORD) {
-    T *t = GET_TMPX(c);
-    FUN(sincosh)(a,t,c);
-    FUN(div)(t,c,c);
-    REL_TMPX(t); DBGFUN(<-); return;
+    NUM ord_coef[to+1];
+    ord_coef[0] = f0;
+    riccati_coef(ord_coef,to, 1,-1);  // tanh' = 1 - tanh^2
+    fun_taylor(a,c,to,ord_coef);
+    DBGFUN(<-); return;
   }
 
   NUM ord_coef[to+1], f2 = f0*f0;
@@ -824,10 +840,11 @@ FUN(coth) (const T *a, T *c)                     // checked for real and complex
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
   if (to > MANUAL_EXPANSION_ORD) {
-    T *t = GET_TMPX(c);
-    FUN(sincosh)(a,t,c);
-    FUN(div)(c,t,c);
-    REL_TMPX(t); DBGFUN(<-); return;
+    NUM ord_coef[to+1];
+    ord_coef[0] = f0;
+    riccati_coef(ord_coef,to, 1,-1);  // coth' = 1 - coth^2
+    fun_taylor(a,c,to,ord_coef);
+    DBGFUN(<-); return;
   }
 
   NUM ord_coef[to+1], f2 = f0*f0;
@@ -860,7 +877,7 @@ FUN(sinhc) (const T *a, T *c)
     FUN(setval)(c,f0); DBGFUN(<-); return;
   }
 
-  if (fabs(a0) > 0.75) { // sinhc(x), |x| > 0.75
+  if (fabs(a0) >= 1) { // sinhc(x), |x| >= 1
     T *t = GET_TMPX(c);
     FUN(sinh)(a,t);
     FUN(div)(t,a,c);
@@ -869,26 +886,17 @@ FUN(sinhc) (const T *a, T *c)
   }
 
   NUM ord_coef[to+1];
-  if (fabs(a0) > 1e-12) { // sinhc(x), 1e-12 < |x| <= 0.75
-    num_t odd_coef[7] = {
-      3, 30, 840, 45360, 3991680, 518918400, 93405312000
-    };
-    num_t fact = 1;
-    for (ord_t o = 1; o <= to; o += 2) {
-      NUM v1 = 0, v2 = 0;
-      FOR(i,7) {
-        v1 += 1 / odd_coef[i] * NUMF(powi)(a0,2*i+1);
-        v2 += 1 / odd_coef[i] * NUMF(powi)(a0,2*i)*(2*i+1);
+  if (fabs(a0) > 1e-12) { // sinhc(x), 1e-12 < |x| < 1
+    // c_o = sum_{2k>=o} binom(2k,o) x^(2k-o) / (2k+1)!, no cancellation for real x
+    NUM a2 = a0*a0;
+    for (ord_t o = 0; o <= to; ++o) {
+      NUM t = (o & 1) ? (o+1)*a0 / mad_num_fact(o+2) : 1 / mad_num_fact(o+1), s = t;
+      for (int m = o + (o & 1), n = 0; n < 200; m += 2, ++n) {
+        t *= (m+1.)*a2 / ((m+2.-o)*(m+1.-o)*(m+3.));
+        s += t;
+        if (fabs(t) <= 1e-18*fabs(s)) break;
       }
-      fact *= o*(o+1.);
-      ord_coef[ o          ] = v1 / fact*(o+1);
-      ord_coef[(o+1)%(to+1)] = v2 / fact;
-      if (o+2 <= to) {
-        static const num_t stp_coef[7] = {
-          2, 12, 240, 10080, 725760, 79833600, 12454041600
-        };
-        FOR(i,7) odd_coef[i] += stp_coef[i];
-      }
+      ord_coef[o] = s;
     }
     ord_coef[0] = f0;
   } else { // sinhc(x), |x| <= 1e-12
@@ -1061,9 +1069,9 @@ FUN(acot) (const T *a, T *c)                     // checked for real and complex
   NUM f0 = atan(NUMF(inv)(a0));
   ord_t to = c->mo;
 
-#if OLD_SERIES
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
+#if OLD_SERIES
   if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
     // acot(x) = i/2 ln((x-i) / (x+i))
 #ifdef MAD_CTPSA_IMPL
@@ -1116,6 +1124,30 @@ FUN(acot) (const T *a, T *c)                     // checked for real and complex
   DBGFUN(<-);
 }
 
+// (x*f(x))' = 1/sqrt(1+s*x*x), s=-1 for asinc, +1 for asinhc.
+// Backward substitution avoids cancellation in the shifted power series.
+static log_t
+asinc_coef (NUM a0, int s, ord_t to, NUM coef[])
+{
+  NUM q = 1+s*a0*a0;
+  num_t radius = s < 0 ? MIN(fabs(a0-1),fabs(a0+1))
+                      : SELECT(sqrt(1+a0*a0), MIN(fabs(a0-I),fabs(a0+I)));
+  if (to <= MANUAL_EXPANSION_ORD || fabs(a0) > 0.7*radius) return FALSE;
+
+  // The omitted tail is damped by at least 0.7^128 < 2e-20.
+  int n = to+128;
+  NUM g[n+1], v = 0;
+  g[0] = 1/sqrt(q);
+  g[1] = -s*a0*g[0]/q;
+  for (int i = 2; i <= n; ++i)
+    g[i] = -s*((2.*i-1)*a0*g[i-1] + (i-1.)*g[i-2])/(i*q);
+  for (int i = n; i >= 0; --i) {
+    v = g[i]/(i+1.) - a0*v;
+    if (i <= to) coef[i] = v;
+  }
+  return TRUE;
+}
+
 void
 FUN(asinc) (const T *a, T *c)
 {
@@ -1140,25 +1172,24 @@ FUN(asinc) (const T *a, T *c)
 
   NUM ord_coef[to+1];
 
-  if (fabs(a0) > 1e-12) { // asinc(x), 1e-12 < |x| <= 0.58
+  if (asinc_coef(a0,-1,to,ord_coef)) {
+    ord_coef[0] = f0;
+  } else if (fabs(a0) > 1e-12) { // asinc(x), 1e-12 < |x| <= 0.58
     FOR(i,to+1) ord_coef[i] = 0;
 
     enum { ord = DESC_MAX_ORD+1 };
-    static num_t scl_coef[ord+1] = {0};
-    if (!scl_coef[0]) {
-      scl_coef[0] = 1./3;
-      FOR(i,1,ord+1) scl_coef[i] = scl_coef[i-1] * SQR(2*i+1.)/(i*(4*i+6.));
-    }
+    num_t tmp_coef[ord+1];
+    tmp_coef[0] = 1./6;
+    FOR(i,1,ord+1) tmp_coef[i] = tmp_coef[i-1] * SQR(2*i+1.)/(i*(4*i+6.));
 
-    num_t fact = 1;
-    num_t tmp_coef[ord+1]; FOR(i,ord+1) tmp_coef[i] = scl_coef[i];
     for (ord_t o = 1; o <= to; o += 2) {
       NUM a0pi = 1, dc1, dc2;
-      fact *= o*(o+1.);
+      // Normalize before summation to avoid growing factorial intermediates.
+      if (o > 1) FOR(i,ord+1)
+        tmp_coef[i] *= CUB(2.*i+o) / ((2*i+o+2)*o*(o+1.));
       FOR(i,ord+1) {
-        tmp_coef[i] *= o > 1 ? CUB(2.*i+o) / (2*i+o+2) : 1;
-        ord_coef [ o          ] += (dc1=a0*SQR(a0pi)*tmp_coef[i]*(  o+1) / fact);
-        ord_coef [(o+1)%(to+1)] += (dc2=   SQR(a0pi)*tmp_coef[i]*(2*i+1) / fact);
+        ord_coef [ o          ] += (dc1=a0*SQR(a0pi)*tmp_coef[i]*(  o+1));
+        ord_coef [(o+1)%(to+1)] += (dc2=   SQR(a0pi)*tmp_coef[i]*(2*i+1));
         if (fabs(dc1)/fabs(ord_coef[o])            < SQR(DBL_EPSILON) &&
             fabs(dc2)/fabs(ord_coef[(o+1)%(to+1)]) < SQR(DBL_EPSILON)) {
           if (DBG_SERIES)
@@ -1236,7 +1267,7 @@ FUN(acosh) (const T *a, T *c)                    // checked for real and complex
   }
 #endif // OLD_SERIES
 
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/sqrt(a2-1), f2 = f1*f1, f4 = f2*f2;
+  NUM ord_coef[to+1], a2 = a0*a0, q = (a0-1)*(a0+1), f1 = SELECT(1/sqrt(q), 1/(sqrt(a0-1)*sqrt(a0+1))), f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = -a0*(5./16 + a2*(5./6 + 1./6*a2)) *f4*f4*f2*f1; /* FALLTHRU */
@@ -1248,25 +1279,10 @@ FUN(acosh) (const T *a, T *c)                    // checked for real and complex
   case 0: ord_coef[0] = f0;                                             break;
   assert(!"unexpected missing coefficients");
   }
-  // fill orders > MANUAL_EXPANSION_ORD
-  if (to > MANUAL_EXPANSION_ORD) {
-    NUM _a0p1 = 1/(a0+1);
-    NUM _a0m1 = 1/(a0-1);
-    NUM   den = NUMF(powi)(-2,MANUAL_EXPANSION_ORD-1) * sqrt((a0+1)*(a0-1));
-
-    for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o) {
-      int n = (o-1)/2+1;
-      NUM num = 0; den *= -2;
-      FOR(i,n) {
-        int d = o-2*i-1 ? 1 : 2;
-        num_t c = (i ? mad_num_fact2(2*i-1) : 1.) / d;
-        num += c * mad_num_fact2(2*o-2*i-3) * mad_num_binom(o-1,i) *
-              (NUMF(powi)(_a0p1,o-i-1) * NUMF(powi)(_a0m1,i) +
-               NUMF(powi)(_a0m1,o-i-1) * NUMF(powi)(_a0p1,i) );
-      }
-      ord_coef[o] = num/den/mad_num_fact(o);
-    }
-  }
+  // (x*x-1) f'' + x f' = 0, using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = -((2.*o-3)*a0*ord_coef[o-1] +
+                   (o-2.)*(o-2)/(o-1)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -1278,7 +1294,7 @@ FUN(atanh) (const T *a, T *c)                    // checked for real and complex
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  ensure(fabs(a0) SELECT(< 1, != 1), "invalid domain atanh("FMT")", VAL(a0));
+  ensure(SELECT(fabs(a0) < 1, a0 != 1 && a0 != -1), "invalid domain atanh("FMT")", VAL(a0));
   NUM f0 = atanh(a0);
 
   ord_t to = c->mo;
@@ -1331,7 +1347,7 @@ FUN(acoth) (const T *a, T *c)                    // checked for real and complex
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  ensure(fabs(a0) SELECT(> 1, != 1 && a0 != 0), "invalid domain acoth("FMT")", VAL(a0));
+  ensure(SELECT(fabs(a0) > 1, a0 != 1 && a0 != -1 && a0 != 0), "invalid domain acoth("FMT")", VAL(a0));
 
   NUM f0 = atanh(NUMF(inv)(a0));
   ord_t to = c->mo;
@@ -1403,25 +1419,24 @@ FUN(asinhc) (const T *a, T *c)
 
   NUM ord_coef[to+1];
 
-  if (fabs(a0) > 1e-12) { // asinhc(x), 1e-12 < |x| <= 0.62
+  if (asinc_coef(a0,1,to,ord_coef)) {
+    ord_coef[0] = f0;
+  } else if (fabs(a0) > 1e-12) { // asinhc(x), 1e-12 < |x| <= 0.62
     FOR(i,to+1) ord_coef[i] = 0;
 
     enum { ord = DESC_MAX_ORD+1 };
-    static num_t scl_coef[ord+1] = {0};
-    if (!scl_coef[0]) {
-      scl_coef[0] = -1./3;
-      FOR(i,1,ord+1) scl_coef[i] = -scl_coef[i-1] * SQR(2*i+1.)/(i*(4*i+6.));
-    }
+    num_t tmp_coef[ord+1];
+    tmp_coef[0] = -1./6;
+    FOR(i,1,ord+1) tmp_coef[i] = -tmp_coef[i-1] * SQR(2*i+1.)/(i*(4*i+6.));
 
-    num_t fact=1;
-    num_t tmp_coef[ord+1]; FOR(i,ord+1) tmp_coef[i] = scl_coef[i];
     for (ord_t o = 1; o <= to; o += 2) {
       NUM a0pi = 1, dc1, dc2;
-      fact *= o*(o+1.);
+      // Normalize before summation to avoid growing factorial intermediates.
+      if (o > 1) FOR(i,ord+1)
+        tmp_coef[i] *= -CUB(2.*i+o) / ((2*i+o+2)*o*(o+1.));
       FOR(i,ord+1) {
-        tmp_coef[i] *= o > 1 ? -CUB(2.*i+o) / (2*i+o+2) : 1;
-        ord_coef [ o          ] += (dc1=a0*SQR(a0pi)*tmp_coef[i]*(  o+1) / fact);
-        ord_coef [(o+1)%(to+1)] += (dc2=   SQR(a0pi)*tmp_coef[i]*(2*i+1) / fact);
+        ord_coef [ o          ] += (dc1=a0*SQR(a0pi)*tmp_coef[i]*(  o+1));
+        ord_coef [(o+1)%(to+1)] += (dc2=   SQR(a0pi)*tmp_coef[i]*(2*i+1));
         if (fabs(dc1)/fabs(ord_coef[o])            < SQR(DBL_EPSILON) &&
             fabs(dc2)/fabs(ord_coef[(o+1)%(to+1)]) < SQR(DBL_EPSILON)) {
           if (DBG_SERIES)
@@ -1475,8 +1490,10 @@ FUN(erfc) (const T *a, T *c)
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
+  NUM f0 = NUMF(erfc)(a->coef[0]);
   FUN(erf)(a,c);
-  FUN(axpb)(-1,c,1,c);
+  FUN(scl)(c,-1,c);
+  FUN(seti)(c,0,0,f0);
   DBGFUN(<-);
 }
 
@@ -1555,13 +1572,13 @@ FUN(wf) (const T *a, T *c)
 #ifdef MAD_CTPSA_IMPL
     NUM a02 = a0*a0, a04=a02*a02, a06=a04*a02, a08=a04*a04;
     NUM coef[7] = {
-      -I*M_SQRTPI/(a04),
-      -I*M_SQRTPI/(a06)       *5,
-      -I*M_SQRTPI/(a06*a02)/4 *105,
-      -I*M_SQRTPI/(a06*a04)/4 *630,
-      -I*M_SQRTPI/(a08*a04)/16*17325,
-      -I*M_SQRTPI/(a08*a06)/16*135135,
-      -I*M_SQRTPI/(a08*a08)/64*4729725 };
+      -I/M_SQRTPI/(a04),
+      -I/M_SQRTPI/(a06)       *5,
+      -I/M_SQRTPI/(a06*a02)/4 *105,
+      -I/M_SQRTPI/(a06*a04)/4 *630,
+      -I/M_SQRTPI/(a08*a04)/16*17325,
+      -I/M_SQRTPI/(a08*a06)/16*135135,
+      -I/M_SQRTPI/(a08*a08)/64*4729725 };
 #endif
 
     NUM p[to+1];
@@ -1569,9 +1586,10 @@ FUN(wf) (const T *a, T *c)
     NUM ez2 = exp(-a0r*a0r);
     p[0] = 1;
     p[1] = -2*a0r;
-    p[2] = a0r ? 4*a0r*a0r -2 : 0;
-
-    ord_coef[2] = -a0*(-2*a0*f0 + I*M_2_SQRTPI) - f0;
+    if (to >= 2) {
+      p[2] = a0r ? 4*a0r*a0r -2 : 0;
+      ord_coef[2] = -a0*(-2*a0*f0 + I*M_2_SQRTPI) - f0;
+    }
 
     for (ord_t o = 3; o <= to; ++o) {
       p[o] = -2*(o-1)*p[o-2] - 2*a0r*p[o-1];

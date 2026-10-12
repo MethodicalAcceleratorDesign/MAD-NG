@@ -21,9 +21,9 @@
  o-----------------------------------------------------------------------------o
 ]=]
 
-local vector, cvector, ivector, tpsa, ctpsa, gtpsad, tpsa_eqn, monomial            in MAD
+local vector, cvector, ivector, tpsa, ctpsa, gtpsad, tpsa_eqn, monomial, range          in MAD
 local eps, abs, pi, inf                                               in MAD.constant
-local abs                                                        in MAD.gmath
+local abs, sqrt                                                  in MAD.gmath
 local ident                                                      in MAD.gfunc
 local assertTrue, assertEquals, assertAlmostEquals, 
       assrtIsFalse, assertErrorMsgContains, 
@@ -164,8 +164,8 @@ end
 function TestTPSA:testGetIdx()
   for _,d in ipairs{d1v,d2v,d3v,d5v} do
     local n  = d:maxlen()
-    local t  = tpsa (d):fill(1..n)
-    local ct = ctpsa(d):fill(1..n)*1i
+    local t  = tpsa (d):fill(range(1,n))
+    local ct = ctpsa(d):fill(range(1,n))*1i
   
     for i=1,n do
       assertEquals(t :get(i),  i   )
@@ -184,8 +184,8 @@ function TestTPSA:testGetIdxMo()
   for _,d in ipairs{d1v,d2v,d3v,d5v} do
     for o=0, d:maxord() + 1 do
       local n  =  tpsa(d,o):mlen()
-      local t  =  tpsa (d,o):fill(1..n)
-      local ct =  ctpsa(d,o):fill(1..n)*1i
+      local t  =  tpsa (d,o):fill(range(1,n))
+      local ct =  ctpsa(d,o):fill(range(1,n))*1i
 
       for i=1, n do
         assertEquals(t :get(i), i   )
@@ -215,11 +215,11 @@ function TestTPSA:testGetVec ()
     local idx = {[0]=0} for o=0,mo do idx[o+1] = d5v:maxlen(o)+1 end
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> (s, v(e-s+1):fill(s..e))
-    local mkv = \s,e -> (s..e, s..e)
+    local mkt = \s,e -> (s, v(e-s+1):fill(range(s,e)))
+    local mkv = \s,e -> (range(s,e), range(s,e))
 
     -- ref tpsa, see cases in mad_tpsa.c
-    local r = t(d5v):setvec(idx[2], idx[2]..idx[4]-1)
+    local r = t(d5v):setvec(idx[2], range(idx[2],idx[4]-1))
 
   --   0   1     lo=2      hi=3        mo=4
   --  [.|?????|........|..........|????????????]
@@ -306,11 +306,11 @@ function TestTPSA:testSetVec ()
   local idx = {[0]=0} for o=0,mo do idx[o+1] = d5v:maxlen(o)+1 end
 
   -- helpers to setvec tpsas and vectors within start..end
-  local mkt = \s,e -> (s, v(e-s+1):fill(s..e))
-  local mkv = \s,e -> (s..e, s..e)
+  local mkt = \s,e -> (s, v(e-s+1):fill(range(s,e)))
+  local mkv = \s,e -> (range(s,e), range(s,e))
 
   -- ref tpsa, see cases in mad_tpsa.c
-  local r = t(d5v):setvec(idx[2], idx[2]..idx[4]-1)
+  local r = t(d5v):setvec(idx[2], range(idx[2],idx[4]-1))
 
 --   0   1     lo=2      hi=3        mo=4
 --  [.|?????|........|..........|????????????]
@@ -344,6 +344,327 @@ function TestTPSA:testSetVec ()
 --  [ |     |        |          |i..........n]
   assertTrue( r:copy():setvec(mkt(idx[4]  , idx[5]-1)):getvec(1,nc)
               == v(nc):setvec(mkv(idx[2]  , idx[5]-1)) )
+end
+
+
+-- setvec: values beyond the orders held by the tpsa are discarded (no overflow)
+function TestTPSA:testSetVecTooLong ()
+  local d = gtpsad(5,8)
+  local t = tpsa(d,1):set('10000',0,1)
+  local nc = d:maxlen()
+  local v = vector(nc-1) for i=1,nc-1 do v[i] = i end
+  t:setvec(1, v)
+  assertEquals( t:get('00000'), 1 ) -- index 1 is the constant
+  assertEquals( t:get('10000'), 2 )
+  assertEquals( t:get('01000'), 3 )
+  assertEquals( tpsa(d,2):set('20000',0,1):get('20000'), 1 ) -- heap is sane
+end
+
+-- setvec: stale coefficients of a scalar must not become valid
+function TestTPSA:testSetVecStale ()
+  local d = gtpsad(3,6)
+  local t = tpsa(d):set('100',0,5):set('010',0,6):clrord(1)
+  t:setvec(3, vector{7})            -- index 3 is '010'
+  assertEquals( t:get('100'), 0 )
+  assertEquals( t:get('010'), 7 )
+  assertEquals( t:get('001'), 0 )
+  -- orders 1 and 2 are stale, order 3 is valid
+  local u = tpsa(d):set('300',0,1):set('100',0,5):set('020',0,7):clrord(1):clrord(2)
+  local i3 = 1 -- index of '300'
+  while tpsa(d):set('300',0,1):getvec(i3,1)[1] == 0 do i3 = i3+1 end
+  u:setvec(i3, vector{9})
+  assertEquals( u:get('100'), 0 )
+  assertEquals( u:get('020'), 0 )
+  assertEquals( u:get('300'), 9 )
+end
+
+-- cutord: orders below lo are stale, they must not reappear
+function TestTPSA:testCutOrdStale ()
+  local d = gtpsad(3,6)
+  local t = tpsa(d):set('300',0,1):set('201',0,2):set('400',0,3):set('100',0,5):set('020',0,7)
+  t:clrord(1):clrord(2)             -- lo=3, orders 1 and 2 are stale
+  local r = t:cutord(-1)
+  assertEquals( r:get('100'), 0 )
+  assertEquals( r:get('020'), 0 )
+  assertEquals( r:get('300'), 1 )
+  assertEquals( r:get('400'), 3 )
+end
+
+-- add: operand with lo above the max order of the result and a stale order
+function TestTPSA:testAddStaleBeyondMo ()
+  local d = gtpsad(3,6)
+  local a = tpsa(d):set('100',0,1):set('200',0,1)
+  local b = tpsa(d):set('300',0,9):set('400',0,2):clrord(3) -- lo=4, stale order 3
+  local c = tpsa(d,3)
+  MAD._C.mad_tpsa_add(a, b, c)
+  assertEquals( c:get('300'), 0 )
+  assertEquals( c:get('100'), 1 )
+  assertEquals( c:get('200'), 1 )
+  MAD._C.mad_tpsa_add(b, a, c)      -- operands swapped
+  assertEquals( c:get('300'), 0 )
+  assertEquals( c:get('100'), 1 )
+end
+
+-- convert: dropped variables with a zero exponent must not write out of rm
+function TestTPSA:testConvertDropVariable ()
+  local d3, d2 = gtpsad(3,4), gtpsad(2,4)
+  local t = tpsa(d3):set('100',0,1):set('020',0,2):set('101',0,3):set('210',0,4):set('003',0,5)
+  local r = t:convert(tpsa(d2), {1,2,0})  -- drop the 3rd variable
+  assertEquals( r:get('10'), 1 )
+  assertEquals( r:get('02'), 2 )
+  assertEquals( r:get('21'), 4 )          -- '101' and '003' are discarded
+  local r2 = t:convert(tpsa(d2), {0,1,2}) -- drop the 1st variable
+  assertEquals( r2:get('20'), 2 )
+  assertEquals( r2:get('03'), 5 )
+end
+
+
+-- dif is the difference relative to max(|a|,1) at every order, order 0 included
+function TestTPSA:testDif ()
+  local d = gtpsad(2,4)
+  local a = tpsa(d):set('00',100):set('10',1000):set('01',0.5):set('20',3)
+  local b = tpsa(d):set('00',101):set('10',1002):set('01',0.75):set('20',3):set('12',8)
+  local ref = \r -> assertTrue(
+        abs(r:get('00') + 0.01 ) < 1e-15 and abs(r:get('10') + 0.002) < 1e-15
+    and abs(r:get('01') + 0.25 ) < 1e-15 and abs(r:get('20')       ) < 1e-15
+    and abs(r:get('12') + 8    ) < 1e-15 ) -- order of b only: divided by 1
+  ref(a:dif(b))
+  ref(a:dif(b, tpsa(d)))
+  local c = a:copy()                       -- a == c
+  c:dif(b, c)
+  ref(c)
+  -- the result is truncated to its max order, a has orders above it
+  local r = tpsa(d,1)
+  MAD._C.mad_tpsa_dif(a, b, r)
+  assertEquals(r:get('20'), 0)
+  assertTrue(abs(r:get('00') + 0.01) < 1e-15)
+end
+
+
+-- atan2: the result may alias x or y (branch near +-pi/2 uses x^2+y^2)
+function TestTPSA:testAtan2Alias ()
+  local d = gtpsad(2,5)
+  local mk = \-> (tpsa(d):set('00',0.05):set('10',1):set('01',0.3), tpsa(d):set('00',1.2):set('10',0.4):set('01',-0.5))
+  local x, y = mk()
+  local r = tpsa(d)
+  MAD._C.mad_tpsa_atan2(y, x, r)
+  -- independent check: tan(r) = y/x, i.e. x sin(r) = y cos(r)
+  assertTrue( (x*r:sin() - y*r:cos()):norm() < 1e-12 )
+  local rx = x:copy() ; MAD._C.mad_tpsa_atan2(y, rx, rx)  -- r == x
+  local ry = y:copy() ; MAD._C.mad_tpsa_atan2(ry, x, ry)  -- r == y
+  assertTrue( (rx-r):norm() < 1e-14 )
+  assertTrue( (ry-r):norm() < 1e-14 )
+end
+
+-- sclord: monomials of weight 0 (parameters only without prm) are cleared, also when inverting
+function TestTPSA:testSclOrdParam ()
+  local d = gtpsad(2,4,2,2)         -- monomials x y p q
+  local t = tpsa(d):set('2010',6):set('1100',8):set('0011',5):set('0020',3):set('1001',4)
+  local s = t:sclord(false, false)  -- coef * (order without parameters)
+  assertEquals( s:get('2010'), 12 ) -- order 2 + 1 param
+  assertEquals( s:get('1100'), 16 )
+  assertEquals( s:get('1001'), 4  ) -- weight 1
+  assertEquals( s:get('0011'), 0  )
+  local i = t:sclord(true, false)
+  assertEquals( i:get('2010'), 3  )
+  assertEquals( i:get('1100'), 4  )
+  assertEquals( i:get('1001'), 4  )
+  assertEquals( i:get('0011'), 0  ) -- no division by zero
+  assertEquals( i:get('0020'), 0  )
+  local p = t:sclord(true, true)    -- parameters count in the order
+  assertEquals( p:get('2010'), 2  )
+  assertEquals( p:get('0011'), 2.5)
+end
+
+-- equ: orders out of [lo,hi] are stale and count as zero
+function TestTPSA:testEquStale ()
+  local d = gtpsad(3,6)
+  local a = tpsa(d):set('100',1e-20)                            -- valid order 1
+  local b = tpsa(d):set('200',5):set('300',1e-20):clrord(2)     -- valid order 3, stale order 2
+  assertTrue( MAD._C.mad_tpsa_equ(a, b, 1e-12) )
+  assertTrue( MAD._C.mad_tpsa_equ(b, a, 1e-12) )
+  local c = tpsa(d):set('100',5):set('300',1e-20):clrord(1)     -- stale order 1, valid order 3
+  assertTrue( MAD._C.mad_tpsa_equ(a, c, 1e-12) )
+  b:set('200',5)                                                -- order 2 valid and different
+  assertFalse( MAD._C.mad_tpsa_equ(a, b, 1e-12) )
+  local s1, s2 = tpsa(d):set0(1), tpsa(d):set('100',3):set0(1):clrord(1)
+  assertTrue( s1 == s2 )                                        -- scalar vs scalar with stale order
+end
+
+-- maxord with no order to scan
+function TestTPSA:testMaxOrdZero ()
+  local d = gtpsad(2,4)
+  local t = tpsa(d):set('00',1):set('10',7):set('20',9)
+  assertEquals( MAD._C.mad_tpsa_maxord(t, 0, nil), 0 )
+  assertEquals( MAD._C.mad_tpsa_maxord(t, 1, nil), 0 )
+  assertEquals( t:get(MAD._C.mad_tpsa_maxord(t, 4, nil)+1), 9 ) -- largest coef of orders 0..3
+end
+
+-- integ with respect to a parameter (and in place)
+function TestTPSA:testIntegParam ()
+  local d = gtpsad(2,5,2,3)
+  local a = tpsa(d):set('1000',1.5):set('0100',2):set('1010',3):set('0201',4):set('2011',5):set('0020',6):set('0111',7):set('0011',8)
+  for iv=1,4 do
+    local i = a:integ(iv)
+    assertTrue( i:deriv(iv) == a, "variable/parameter "..iv )
+    local b = a:copy() ; b:integ(iv, b)
+    assertTrue( b == i, "in place "..iv )
+  end
+  -- explicit: integ of p (4th index) coefficient 3*x*p -> 3/2 x p^2
+  local c = tpsa(d):set('1010',3)
+  assertEquals( c:integ(3):get('1020'), 1.5 )
+end
+
+
+-- mo: shrinking the max order must not expose stale orders below lo
+function TestTPSA:testMoStale ()
+  local d = gtpsad(3,6)
+  local t = tpsa(d):set('100',5):set('300',7):clrord(1)   -- valid order 3, stale order 1
+  MAD._C.mad_tpsa_mo(t, 1)
+  assertEquals( t:get('100'), 0 )
+  assertEquals( t:get('300'), 0 )
+  MAD._C.mad_tpsa_mo(t, 6)                                  -- growing does not bring them back
+  assertEquals( t:get('100'), 0 )
+  assertEquals( t:get('300'), 0 )
+end
+
+-- deriv/derivm with respect to a parameter
+function TestTPSA:testDerivParam ()
+  local d = gtpsad(1,5,1,3)                                 -- monomials x p
+  local a = tpsa(d):set('12',3)                             -- 3 x p^2
+  assertEquals( a:deriv(2):get('11'), 6 )                   -- d/dp
+  assertEquals( a:deriv(1):get('02'), 3 )                   -- d/dx
+  assertEquals( a:deriv('01'):get('11'), 6 )                -- d/dp = 6 x p
+  assertEquals( a:deriv('02'):get('10'), 6 )                -- d2/dp2 = 6 x
+  assertEquals( a:deriv('11'):get('01'), 6 )                -- d2/dxdp = 6 p
+  assertEquals( a:deriv('12'):get('00'), 6 )                -- d3/dxdp2 = 6
+end
+
+-- dif: the result may be b
+function TestTPSA:testDifAliasB ()
+  local d = gtpsad(2,4)
+  local a = tpsa(d):set('00',100):set('10',1000)
+  local b = tpsa(d):set('00',101):set('10',1002)
+  a:dif(b, b)
+  assertTrue( abs(b:get('00') + 0.01) < 1e-15 and abs(b:get('10') + 0.002) < 1e-15 )
+end
+
+-- powi with the most negative integer
+function TestTPSA:testPowiIntMin ()
+  local d = gtpsad(1,2)
+  local a = tpsa(d):set('0',1):set('1',1e-10)
+  local r = tpsa(d)
+  local n = -2147483647-1
+  MAD._C.mad_tpsa_powi(a, n, r)                             -- (1+e x)^n = 1 + n e x + n(n-1)/2 e^2 x^2
+  assertEquals( r:get('0'), 1 )
+  assertTrue( abs(r:get('1') - n*1e-10) < 1e-15 )
+  assertTrue( abs(r:get('2') - n*(n-1)/2*1e-20) < 1e-15 )
+end
+
+-- integ with a result of order 0
+function TestTPSA:testIntegZeroOrder ()
+  local d = gtpsad(1,3)
+  local a = tpsa(d):set('1',2)
+  local r = tpsa(d,0)
+  MAD._C.mad_tpsa_integ(a, r, 1)
+  assertEquals( r:get0(), 0 )
+end
+
+-- poisbra: the result has more orders than a and b, [q^3,p^3] = 9 q^2 p^2
+function TestTPSA:testPoisbraLargerResult ()
+  local d = gtpsad(2,5)
+  local a, b = tpsa(d,3):set('30',1), tpsa(d,3):set('03',1)
+  local r = tpsa(d)
+  MAD._C.mad_tpsa_poisbra(a, b, r, 2)
+  assertEquals( r:get('22'), 9 )
+end
+
+-- setv: v may overlap the coefs of t
+function TestTPSA:testSetVOverlap ()
+  local d = gtpsad(2,4)
+  local nc = d:maxlen()
+  local v = vector(nc) for i=1,nc do v[i] = i end
+  local t = tpsa(d):setvec(1, v)
+  MAD._C.mad_tpsa_setv(t, 4, nc-6, t.coef+2)                -- shift by 2 towards the end
+  for j=4,nc-3 do assertEquals( t.coef[j], j-1 ) end
+end
+
+-- minv: map inverse with sparse supports (orders without any term)
+function TestTPSA:testMinvSparse ()
+  local damap = MAD.damap
+  local cases = {
+    { 2, 8, \m -> m[1] + 0.1*m[1]^3 , 1 },
+    { 2, 8, \m -> m[2] + 0.2*m[1]^2*m[2]^3 + 0.05*m[1]^5 , 2 },
+    { 4, 7, \m -> m[1] + 0.1*m[3]^2*m[1] + 0.02*m[4]^5 , 1 },
+  }
+  for k,c in ipairs(cases) do
+    local nv, mo, f, i = table.unpack(c)
+    local m = damap{nv=nv, mo=mo}
+    m[i] = f(m)
+    local id = damap{nv=nv, mo=mo}
+    local comp = m:compose(m:inv())
+    for j=1,nv do assertTrue( (comp[j]-id[j]):norm() < 1e-14, "case "..k.." var "..j ) end
+  end
+  -- explicit: x' = x + a x^3  =>  x = x' - a x'^3 + 3 a^2 x'^5 - ...
+  local m = damap{nv=2, mo=7} ; m[1] = m[1] + 0.1*m[1]^3
+  local x = m:inv()[1]
+  assertTrue( abs(x:get('30') + 0.1) < 1e-15 and abs(x:get('50') - 0.03) < 1e-15
+              and abs(x:get('20')) < 1e-15 and abs(x:get('40')) < 1e-15 )
+end
+
+
+-- acot: order 0 result or scalar argument must not reach the Taylor expansion
+function TestTPSA:testAcotZeroOrder ()
+  local d = gtpsad(2,5)
+  assertTrue( abs(tpsa(d,0):set0(2):acot():get0() - math.atan(1/2)) < 1e-15 )
+  assertTrue( abs(tpsa(d,5):set0(2):acot():get0() - math.atan(1/2)) < 1e-15 )
+  local a = tpsa(d,5):set('00',2):set('10',0.3)
+  assertTrue( (a:acot():tan()*a - 1):norm() < 1e-13 )     -- tan(acot(a)) = 1/a
+end
+
+-- divc: division by cancellation, b0 = 0 (Lua binding, tolerance and status)
+function TestTPSA:testDivC ()
+  local d = gtpsad(2,6,1,4)                                  -- x y p
+  local X, Y, P = tpsa(d):set('100',1), tpsa(d):set('010',1), tpsa(d):set('001',1)
+  local r, ok = (X*P):divc(P)
+  assertTrue( ok )
+  assertTrue( (r-X):norm() < 1e-14 )                         -- (p x)/p = x
+  local r2, ok2 = (X*P):divc(P*(1+Y))                        -- x/(1+y) up to order mo-1
+  assertTrue( ok2 )
+  assertTrue( abs(r2:get('100') - 1) < 1e-14 and abs(r2:get('110') + 1) < 1e-14
+          and abs(r2:get('120') - 1) < 1e-14 and abs(r2:get('130') + 1) < 1e-14 )
+  local _, ok3 = P:divc(X)                                   -- p/x has no polynomial quotient
+  assertFalse( ok3 )
+end
+
+
+-- read: a file which is not a GTPSA gives nil (and a warning), not an error
+function TestTPSA:testReadNotTpsa ()
+  local d = gtpsad(2,4)
+  local t = tpsa(d):set('10',1.5):set('21',-2)
+  local fn = os.tmpname()
+  local f = assert(io.open(fn..".dat", "w")) ; f:write("not a tpsa: some text\n1 2 3\n") ; f:close()
+  assertNil( t:read(fn..".dat") )
+  t:write(fn, "T1")                                          -- written as fn.dat
+  assertTrue( (t:read(fn)-t):norm() == 0 )
+  os.remove(fn..".dat") ; os.remove(fn)
+end
+
+
+-- tan, cot, tanh, coth at high order (Riccati recurrence) against sin/cos identities
+function TestTPSA:testTanFamilyIdentities ()
+  local d = gtpsad(2,13)
+  for _,x0 in ipairs{0.8, 1.2, 1.4, -0.9, 2.5} do      -- away from the poles of cot and coth
+    local a = tpsa(d):set('00',x0):set('10',0.1):set('01',-0.05)
+    local ca = ctpsa(d):set('00',x0+0.4i):set('10',0.1):set('01',-0.05i)
+    for _,t in ipairs{a, ca} do
+      local n = 1 + t:norm()
+      assertTrue( (t:tan()*t:cos()  - t:sin()):norm()  < 1e-13*n, "tan "..x0 )
+      assertTrue( (t:cot()*t:sin()  - t:cos()):norm()  < 1e-13*n, "cot "..x0 )
+      assertTrue( (t:tanh()*t:cosh() - t:sinh()):norm() < 1e-13*n, "tanh "..x0 )
+      assertTrue( (t:coth()*t:sinh() - t:cosh()):norm() < 1e-13*n, "coth "..x0 )
+    end
+  end
 end
 
 
@@ -486,8 +807,8 @@ function TestTPSAArithmetic:testAxpbypcR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill(s..e))
-    local mkv = \a,b,c,s1,e1,s2,e2 -> a*v(nc):setvec(s1..e1,s1..e1) + b*v(nc):setvec(s2..e2,s2..e2) + v(nc):set(1,1,c)
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill(range(s,e)))
+    local mkv = \a,b,c,s1,e1,s2,e2 -> a*v(nc):setvec(range(s1,e1),range(s1,e1)) + b*v(nc):setvec(range(s2,e2),range(s2,e2)) + v(nc):set(1,1,c)
 
     for _,ords  in ipairs(self.data) do
       local v=mkv(2,3,4,self.idx[i][ords.so1],self.idx[i][ords.eo1]-1,self.idx[i][ords.so2],self.idx[i][ords.eo2]-1)
@@ -507,8 +828,8 @@ function TestTPSAArithmetic:testAxpbypC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
-    local mkv = \a,b,c,s1,e1,s2,e2 -> a*cv(nc):setvec(s1..e1,(s1..e1))*1i + b*cv(nc):setvec(s2..e2,(s2..e2))*1i + cv(nc):set(1,1,c)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
+    local mkv = \a,b,c,s1,e1,s2,e2 -> a*cv(nc):setvec(range(s1,e1),(range(s1,e1)))*1i + b*cv(nc):setvec(range(s2,e2),(range(s2,e2)))*1i + cv(nc):set(1,1,c)
 
     for _,ords  in ipairs(self.data) do
       local v=mkv(2i,3i,4i,self.idx[i][ords.so1],self.idx[i][ords.eo1]-1,self.idx[i][ords.so2],self.idx[i][ords.eo2]-1)
@@ -527,7 +848,7 @@ function TestTPSAArithmetic:testAddR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
   
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
   
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -547,7 +868,7 @@ function TestTPSAArithmetic:testAddC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -569,7 +890,7 @@ function TestTPSAArithmetic:testSubR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -589,7 +910,7 @@ function TestTPSAArithmetic:testSubC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -655,7 +976,7 @@ function TestTPSAArithmetic:testMulR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
     
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -676,7 +997,7 @@ function TestTPSAArithmetic:testMulC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -699,7 +1020,7 @@ function TestTPSAArithmetic:testPowR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
     
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1):set0(1)
@@ -723,7 +1044,7 @@ function TestTPSAArithmetic:testPowC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1):set0(1)
@@ -746,7 +1067,7 @@ function TestTPSAArithmetic:testDifR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
     
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -764,7 +1085,7 @@ function TestTPSAArithmetic:testDifC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -782,7 +1103,7 @@ function TestTPSAArithmetic:testLtR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
     
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -812,7 +1133,7 @@ function TestTPSAArithmetic:testLeR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
     
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -843,7 +1164,7 @@ function TestTPSA:testInversionR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e))):set("0",1)
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e)))):set("0",1)
 
     assertTrue((mkt(idx[0],idx[1]-1)*mkt(idx[0],idx[1]-1):inv()) == 1)
     assertTrue((mkt(idx[1],idx[2]-1)*mkt(idx[1],idx[2]-1):inv()) == 1)
@@ -864,7 +1185,7 @@ function TestTPSA:testInversionC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helpers to setvec tpsas and vectors within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i):set("0",1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i):set("0",1i)
 
     assertTrue((mkt(idx[0],idx[1]-1)*mkt(idx[0],idx[1]-1):inv()) == 1)
     assertTrue((mkt(idx[1],idx[2]-1)*mkt(idx[1],idx[2]-1):inv()) == 1)
@@ -884,7 +1205,7 @@ function TestTPSAArithmetic:testDivR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e))):set("0",1)
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e)))):set("0",1)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -905,7 +1226,7 @@ function TestTPSAArithmetic:testDivC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i):set("0",1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i):set("0",1i)
   
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -934,7 +1255,7 @@ function TestTPSAArithmetic:testPoissbraR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e))):set("0",1)
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e)))):set("0",1)
 
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -952,7 +1273,7 @@ function TestTPSAArithmetic:testPoissbraC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i):set("0",1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i):set("0",1i)
   
     for _,ords  in ipairs(self.data) do
       local t1=mkt(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
@@ -1052,7 +1373,7 @@ function TestTPSADerivPlusMisc:testDerivIdxR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1072,7 +1393,7 @@ function TestTPSADerivPlusMisc:testDerivIdxnC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
   
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1092,7 +1413,7 @@ function TestTPSADerivPlusMisc:testDerivMonoR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local  tpsa = mkt(idx.si,idx.ei)
@@ -1112,7 +1433,7 @@ function TestTPSADerivPlusMisc:testDerivMononC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
   
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local  tpsa = mkt(idx.si,idx.ei)
@@ -1132,7 +1453,7 @@ function TestTPSADerivPlusMisc:testIntegR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1151,7 +1472,7 @@ function TestTPSADerivPlusMisc:testIntegC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1174,8 +1495,8 @@ end
 function TestTPSADerivPlusMisc:testcutOrd()
   for _,d in ipairs({d1v,d2v,d3v,d5v}) do
     local mo,nc = d:maxord(),d:maxlen()
-    local t     =  tpsa(d):setvec(1,1..nc)
-    local ct    = ctpsa(d):setvec(1,1..nc)*1i
+    local t     =  tpsa(d):setvec(1,range(1,nc))
+    local ct    = ctpsa(d):setvec(1,range(1,nc))*1i
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     for ord = 0,mo+1 do
@@ -1195,7 +1516,7 @@ function TestTPSADerivPlusMisc:testSameR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
     
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e))):set("0",1)
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e)))):set("0",1)
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1212,7 +1533,7 @@ function TestTPSADerivPlusMisc:testSameC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
     
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
   
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1229,7 +1550,7 @@ function TestTPSADerivPlusMisc:testCopyR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
     
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1246,7 +1567,7 @@ function TestTPSADerivPlusMisc:testCopyC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1263,7 +1584,7 @@ function TestTPSADerivPlusMisc:testClearR()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((s..e)))
+    local mkt = \s,e -> t(d):setvec(s, v(e-s+1):fill((range(s,e))))
   
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1281,7 +1602,7 @@ function TestTPSADerivPlusMisc:testClearC()
     local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ct(d):setvec(s, cv(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local tpsa = mkt(idx.si,idx.ei)
@@ -1296,8 +1617,8 @@ function TestTPSA:testClrOrd()
   for _,d in ipairs({d1v,d2v,d3v,d5v}) do
     local mo,nc,nv = d:maxord(), d:maxlen() d:nvnp()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
-    local  t = tpsa(d):setvec(1,1..nc)
-    local ct =ctpsa(d):setvec(1,1..nc)*1i
+    local  t = tpsa(d):setvec(1,range(1,nc))
+    local ct =ctpsa(d):setvec(1,range(1,nc))*1i
     
     for ord = 0, mo do
        t:clrord(ord)
@@ -1317,10 +1638,10 @@ function TestTPSA:testGetOrdR()
   for _,d in ipairs({d1v,d2v,d3v,d5v}) do
     local mo,nc,nv = d:maxord(), d:maxlen() d:nvnp()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
-    local  t = tpsa(d):setvec(1,1..nc)
+    local  t = tpsa(d):setvec(1,range(1,nc))
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for ord = 0, mo do
       assertTrue(t:getord(ord) == mkt(idx[ord],idx[ord+1]-1))
@@ -1333,10 +1654,10 @@ function TestTPSA:testGetOrdC()
   for _,d in ipairs({d1v,d2v,d3v,d5v}) do
     local mo,nc,nv = d:maxord(), d:maxlen() d:nvnp()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
-    local  ct = ctpsa(d):setvec(1,1..nc)*1i
+    local  ct = ctpsa(d):setvec(1,range(1,nc))*1i
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i)
 
     for ord = 0, mo do
       assertTrue(ct:getord(ord) == mkt(idx[ord],idx[ord+1]-1))
@@ -1362,7 +1683,7 @@ function TestTPSADerivPlusMisc:testSclOrdR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1379,7 +1700,7 @@ function TestTPSADerivPlusMisc:testSclOrdC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1397,7 +1718,7 @@ function TestTPSADerivPlusMisc:testAccR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1415,7 +1736,7 @@ function TestTPSADerivPlusMisc:testAccC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1432,7 +1753,7 @@ function TestTPSADerivPlusMisc:testConjC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1448,14 +1769,12 @@ function TestTPSADerivPlusMisc:testAbsR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, -vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, -vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
       local v = 0
       if (t:get0() >= 0) then v = t:getvec(1,nc) else v = -t:getvec(1,nc) end
-      t:abs():getvec(1,nc):print()
-      v:print()
       assertTrue(t:abs():getvec(1,nc) == v,idx.case)
     end
   end
@@ -1468,17 +1787,23 @@ function TestTPSADerivPlusMisc:testAbsC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i + cvector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i + cvector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
       t:set0(1)
-      t:print()
-      t:abs():getvec(1,nc):print()
-      t:getvec(1,nc):abs():print()
-      assertTrue(t:abs():getvec(1,nc) == t:getvec(1,nc):abs(),idx.case)
+      -- the modulus is real, equals |t0| at order 0 and abs(t)^2 = re(t)^2 + im(t)^2
+      local a, re, im = t:abs(), t:real(), t:imag()
+      local ref = re*re + im*im
+      assertEquals(a:get0(), 1, idx.case)
+      assertTrue(((a*a) - ref):norm() <= 1e-12*ref:norm(), idx.case)
     end
   end
+
+  -- explicit series: |1+(2+2i)x| = sqrt(1+4x+8x^2) = 1+2x+2x^2-4x^3+6x^4
+  local t = ctpsa(d1v):set0(1):set(2, 2+2i)
+  local r = t:abs():getvec(1,5)
+  for j,e in ipairs{1,2,2,-4,6} do assertTrue(abs(r[j]-e) <= 1e-14) end
 end
 
 
@@ -1488,7 +1813,7 @@ function TestTPSADerivPlusMisc:testNormR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, -vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, -vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1504,11 +1829,13 @@ function TestTPSADerivPlusMisc:testNormC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i + cvector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i + cvector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
-      assertTrue(t:norm() == t:getvec(1,nc):abs():sum(),idx.case)
+      local v, nrm = t:getvec(1,nc), 0
+      for j=1,nc do nrm = nrm + sqrt(v[j].re^2 + v[j].im^2) end
+      assertTrue(abs(t:norm() - nrm) <= 1e-14*nrm, idx.case)
     end
   end
 end
@@ -1520,7 +1847,7 @@ function TestTPSADerivPlusMisc:testPolarC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e))*1i + cvector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e)))*1i + cvector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t   = mkt(idx.si,idx.ei) + 1
@@ -1539,11 +1866,12 @@ function TestTPSADerivPlusMisc:testUnitR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, 2*vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, 2*vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
-      local t = mkt(idx.si,idx.ei)
-      assertTrue(t:unit() == t/abs(t:get0()),idx.case)
+      local t = mkt(idx.si,idx.ei):set0(-2)
+      assertEquals(t:unit():get0(), -1, idx.case)
+      assertTrue(t:unit() == t/2, idx.case)
     end
   end
 end
@@ -1555,11 +1883,12 @@ function TestTPSADerivPlusMisc:testUnitC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, 2*cvector(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ctpsa(d):setvec(s, 2*cvector(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
-      local t = mkt(idx.si,idx.ei)
-      assertTrue(t:unit() == t/abs(t:get0()),idx.case)
+      local t = mkt(idx.si,idx.ei):set0(3+4i)
+      assertTrue(t:unit():get0() == 0.6+0.8i, idx.case)
+      assertTrue(t:unit() == t/5, idx.case)
     end
   end
 end
@@ -1572,7 +1901,7 @@ function TestTPSADerivPlusMisc:testSclR()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, 2*vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, 2*vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1589,7 +1918,7 @@ function TestTPSADerivPlusMisc:testSclC()
     local idx = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, 2*cvector(e-s+1):fill((s..e))*1i)
+    local mkt = \s,e -> ctpsa(d):setvec(s, 2*cvector(e-s+1):fill((range(s,e)))*1i)
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1604,7 +1933,7 @@ function TestTPSA:testmaxByOrdR()
   for i,d in ipairs({d1v,d2v,d3v,d5v}) do
     local mo,nc = d:maxord(), d:maxlen()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
-    local t1, t2, t3 = tpsa(d):setvec(1,1..nc), tpsa(d):setvec(1,vector(nc):ones()), tpsa(d):setvec(1,-nc..-1)
+    local t1, t2, t3 = tpsa(d):setvec(1,range(1,nc)), tpsa(d):setvec(1,vector(nc):ones()), tpsa(d):setvec(1,range(-nc,-1))
     local v  = ivector(d:maxord()+1):seti(1,1)
 
     for _,t in ipairs({t1,t2,t3}) do
@@ -1627,7 +1956,7 @@ function TestTPSA:testmaxByOrdC()
   for i,d in ipairs({d1v,d2v,d3v,d5v}) do
     local mo,nc = d:maxord(), d:maxlen()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
-    local ct1, ct2, ct3 = ctpsa(d):setvec(1,1..nc)*1i, ctpsa(d):setvec(1,vector(nc):ones())*1i, ctpsa(d):setvec(1,-nc..-1)*1i
+    local ct1, ct2, ct3 = ctpsa(d):setvec(1,range(1,nc))*1i, ctpsa(d):setvec(1,vector(nc):ones())*1i, ctpsa(d):setvec(1,range(-nc,-1))*1i
     local v  = ivector(d:maxord()+1):seti(1,1)
   
     for _,ct in ipairs({ct1,ct2,ct3}) do
@@ -1650,9 +1979,9 @@ function TestTPSA:testFillR()
     local mo,nc = d:maxord(), d:maxlen()
     local t     = tpsa
     for i = 1,nc do
-      local v = vector(i):fill(1..i)
-      assertTrue(t(d):setvec(1,1..i) == t(d):fill(1..i))
-      assertTrue(t(d):setvec(1,1..i) == t(d):fill(   v))
+      local v = vector(i):fill(range(1,i))
+      assertTrue(t(d):setvec(1,range(1,i)) == t(d):fill(range(1,i)))
+      assertTrue(t(d):setvec(1,range(1,i)) == t(d):fill(   v))
     end
   end
 end
@@ -1663,9 +1992,9 @@ function TestTPSA:testFillC()
     local mo,nc = d:maxord(), d:maxlen()
     local ct    = ctpsa
     for i = 1,nc do
-      local v = cvector(i):fill(1..i)*1i
-      assertTrue(ct(d):setvec(1,1..i)*1i == ct(d):fill(1..i)*1i)
-      assertTrue(ct(d):setvec(1,1..i)*1i == ct(d):fill(   v)   )
+      local v = cvector(i):fill(range(1,i))*1i
+      assertTrue(ct(d):setvec(1,range(1,i))*1i == ct(d):fill(range(1,i))*1i)
+      assertTrue(ct(d):setvec(1,range(1,i))*1i == ct(d):fill(   v)   )
     end
   end
 end
@@ -1689,7 +2018,7 @@ function TestTPSADerivPlusMisc:testEvalR()
     local  hs   = {-2,-1,0,1,2}
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _,h in ipairs(hs) do
       local nv = d:nvnp()
@@ -1711,7 +2040,7 @@ function TestTPSADerivPlusMisc:testEvalC()
     local hs    = {-2,-1,0,1,2}
 
     -- helper to set tpsas within start..end
-    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _,h in ipairs(hs) do
       local nv = d:nvnp()
@@ -1733,7 +2062,7 @@ function TestTPSADerivPlusMisc:testUnmR()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt    = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
     local minust = \t   -> tpsa(d):setvec(1,-t:getvec(1,nc))
 
     for _, idx in ipairs(self.idxs[i]) do
@@ -1750,7 +2079,7 @@ function TestTPSADerivPlusMisc:testUnmC()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
   
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
     local minust = \t   -> ctpsa(d):setvec(1,-t:getvec(1,nc))
 
     for _, idx in ipairs(self.idxs[i]) do
@@ -1767,7 +2096,7 @@ function TestTPSADerivPlusMisc:testRealR()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt    = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1783,7 +2112,7 @@ function TestTPSADerivPlusMisc:testRealC()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
   
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1799,7 +2128,7 @@ function TestTPSADerivPlusMisc:testImagR()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt    = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1815,7 +2144,7 @@ function TestTPSADerivPlusMisc:testImagC()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
   
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1831,7 +2160,7 @@ function TestTPSADerivPlusMisc:testCplx()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local  t = mkt(idx.si,idx.ei)
@@ -1847,8 +2176,8 @@ function TestTPSADerivPlusMisc:testReim()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt_r    = \s,e ->  tpsa(d):setvec(s,  vector(e-s+1):fill((s..e)))
-    local mkt_c    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt_r    = \s,e ->  tpsa(d):setvec(s,  vector(e-s+1):fill((range(s,e))))
+    local mkt_c    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _, idx in ipairs(self.idxs[i]) do
       local  t = mkt_r(idx.si,idx.ei)
@@ -1867,7 +2196,7 @@ function TestTPSADerivPlusMisc:testSetvalR()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local  t = mkt(idx.si,idx.ei)
@@ -1883,7 +2212,7 @@ function TestTPSADerivPlusMisc:testSetvalC()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
   
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1899,7 +2228,7 @@ function TestTPSADerivPlusMisc:testSetvarR()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local  t = mkt(idx.si,idx.ei)
@@ -1918,7 +2247,7 @@ function TestTPSADerivPlusMisc:testSetvarC()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
   
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -1935,7 +2264,7 @@ function TestTPSADerivPlusMisc:testSetprmR()
   for nv = 1,4 do
     local d = gtpsad(nv,4,2)
     local nc,nv,_np = d:maxlen(), d:nvnp()
-    local t = tpsa(1):fill(1..nc)
+    local t = tpsa(1):fill(range(1,nc))
     local nc,nv,_,np = d:maxlen(), d:nvnp()
     for ip = 1,np do
       assertTrue(t:setprm(1  ,ip) == tpsa(d):set0(1):set(nv+ip+1,1),"Error in case with "..nv.." variable(s)")
@@ -1949,7 +2278,7 @@ function TestTPSADerivPlusMisc:testSetprmC()
   for nv = 1,4 do
     local d = gtpsad(nv,4,2)
     local nc,nv,_np = d:maxlen(), d:nvnp()
-    local t = ctpsa(1):fill(1..nc)*1i
+    local t = ctpsa(1):fill(range(1,nc))*1i
     local nc,nv,_,np = d:maxlen(), d:nvnp()
     for ip = 1,np do
       assertTrue(t:setprm(1  ,ip) == tpsa(d):set0(1):set(nv+ip+1,1),"Error in case with "..nv.." variable(s)")
@@ -1965,7 +2294,7 @@ function TestTPSADerivPlusMisc:testCpyR()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
 
     -- helper to set tpsas within start..end and applying minus
-    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((s..e)))
+    local mkt = \s,e -> tpsa(d):setvec(s, vector(e-s+1):fill((range(s,e))))
 
     for _, idx in ipairs(self.idxs[i]) do
       local  t = mkt(idx.si,idx.ei)
@@ -1988,7 +2317,7 @@ function TestTPSADerivPlusMisc:testCpyC()
     local idx   = {[0]=1} for o=0,mo do idx[o+1] = d:maxlen(o)+1 end
   
     -- helper to set tpsas within start..end and applying minus
-    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((s..e)))*1i
+    local mkt    = \s,e -> ctpsa(d):setvec(s, cvector(e-s+1):fill((range(s,e))))*1i
 
     for _, idx in ipairs(self.idxs[i]) do
       local t = mkt(idx.si,idx.ei)
@@ -2114,7 +2443,7 @@ function TestTPSAConvert:setUp()
       for ord = 1,4 do
         self.descs[{nv,ord,np,ord}] = gtpsad(nv,ord,np,ord)
       end
-    self.perms[nv+np] = appendMinusOneTables(nv+np,generatePairwiseExchanges(vector(nv+np):fill(1..(nv+np)):totable()))
+    self.perms[nv+np] = appendMinusOneTables(nv+np,generatePairwiseExchanges(vector(nv+np):fill(range(1,nv+np)):totable()))
     end
   end
   self.pb = {-1,0,1}
@@ -2126,7 +2455,7 @@ function TestTPSAConvert:testConvertRLong()
       local nv,_,np = d1:nvnp()
       for key3,tbl in pairs(self.perms[nv+np]) do
         for i,pb in ipairs(self.pb) do
-          local t1,t2 = tpsa(d1):fill(1..d1:maxlen()), tpsa(d2):fill(1..d2:maxlen())
+          local t1,t2 = tpsa(d1):fill(range(1,d1:maxlen())), tpsa(d2):fill(range(1,d2:maxlen()))
           assertTrue(copy(d2,t1,tpsa,tbl,pb) == t1:convert(t2,tbl.perm,pb),
           "error in case "..tostring(key1).." vs "..tostring(key2).." with perm "..tostring(tbl.perm).." with pb="..(i-2))
         end
@@ -2142,7 +2471,7 @@ function TestTPSAConvert:testConvertCLong()
       local nv,_,np = d1:nvnp()
       for key3,tbl in pairs(self.perms[nv+np]) do
         for i,pb in ipairs(self.pb) do
-          local t1,t2 = ctpsa(d1):fill(1..d1:maxlen())*1i, ctpsa(d2):fill(1..d2:maxlen())*1i
+          local t1,t2 = ctpsa(d1):fill(range(1,d1:maxlen()))*1i, ctpsa(d2):fill(range(1,d2:maxlen()))*1i
           assertTrue(copy(d2,t1,ctpsa,tbl,pb) == t1:convert(t2,tbl.perm,pb),
           "error in case "..tostring(key1).." vs "..tostring(key2).." with perm "..tostring(tbl.perm).." with pb="..(i-2))
         end
@@ -2154,10 +2483,10 @@ end
 
 function TestTPSAConvert:testPropertiesR()
   for key1,d1 in pairs(self.descs) do
-    local t1 = tpsa(d1):fill(1..d1:maxlen())
+    local t1 = tpsa(d1):fill(range(1,d1:maxlen()))
     assertTrue(t1:convert(t1) - t1 ==0, "error in case "..tostring(key1))
     for key2,d2 in pairs(self.descs) do
-      local t2 = tpsa(d2):fill(1..d2:maxlen())
+      local t2 = tpsa(d2):fill(range(1,d2:maxlen()))
         assertTrue(t2:desc() == t1:convert(t2):desc(), "error in case "..tostring(key1).." vs "..tostring(key2))
     end
   end
@@ -2166,11 +2495,250 @@ end
 
 function TestTPSAConvert:testPropertiesC()
   for key1,d1 in pairs(self.descs) do
-    local t1 = ctpsa(d1):fill(1..d1:maxlen())*1i
+    local t1 = ctpsa(d1):fill(range(1,d1:maxlen()))*1i
     assertTrue(t1:convert(t1) - t1 ==0,"error in case "..tostring(key1))
     for key2,d2 in pairs(self.descs) do
-      local t2 = ctpsa(d2):fill(1..d2:maxlen())*1i
+      local t2 = ctpsa(d2):fill(range(1,d2:maxlen()))*1i
         assertTrue(t2:desc() == t1:convert(t2):desc(), "error in case "..tostring(key1).." vs "..tostring(key2))
+    end
+  end
+end
+
+
+-- map functions against independent oracles -----------------------------------o
+
+TestTPSAMaps = {}
+
+-- polynomial from a list of {coef, "exponents"} terms
+local function poly (d, mo, terms)
+  local t = tpsa(d, mo)
+  for _,s in ipairs(terms) do t:set(s[2], s[1]) end
+  return t
+end
+
+-- value of the polynomial after substituting the variable j by b[j] (products of tpsa)
+local function subst (d, mo, terms, b)
+  local r = tpsa(d, mo)
+  for _,s in ipairs(terms) do
+    local p = tpsa(d, mo):set0(1)
+    for j=1,#s[2] do for _=1,tonumber(s[2]:sub(j,j)) do p = p*b[j] end end
+    r = r + s[1]*p
+  end
+  return r
+end
+
+local function mapof (m, d, mo, rows)
+  for i,terms in ipairs(rows) do m[i] = poly(d, mo, terms) end
+  return m
+end
+
+function TestTPSAMaps:testComposeOracle ()
+  local damap = MAD.damap
+  local mo = 6
+  local A, B = damap{nv=3, mo=mo}, damap{nv=3, mo=mo}
+  local d = A[1]:desc()
+  local ra = {
+    {{ 0.5,'000'},{ 1.0,'100'},{ 0.3,'020'},{-0.2,'111'},{ 0.1,'300'},{ 0.05,'211'},{ 0.02,'104'}},
+    {{-0.1,'000'},{ 0.7,'010'},{ 0.4,'002'},{ 0.3,'120'},{-0.15,'013'},{ 0.01,'005'}},
+    {{ 0.9,'001'},{ 0.2,'200'},{-0.3,'021'},{ 0.08,'402'},{ 0.03,'330'}},
+  }
+  local rb = {
+    {{ 0.1,'000'},{ 1.0,'100'},{ 0.2,'011'},{-0.1,'200'},{0.05,'120'}},
+    {{-0.2,'000'},{ 1.0,'010'},{ 0.3,'101'},{ 0.1,'003'}},
+    {{ 0.3,'000'},{ 0.5,'001'},{-0.2,'110'},{ 0.1,'020'},{0.04,'210'}},
+  }
+  mapof(A, d, mo, ra) ; mapof(B, d, mo, rb)
+  local ref = {} for i=1,3 do ref[i] = subst(d, mo, ra[i], {B[1],B[2],B[3]}) end
+
+  local C = A:compose(B)
+  for i=1,3 do assertTrue( (C[i]-ref[i]):norm() < 1e-12*(1+ref[i]:norm()), "row "..i ) end
+
+  local Ain = A:copy()                         -- r == x
+  Ain:compose(B, 'in')
+  for i=1,3 do assertTrue( (Ain[i]-ref[i]):norm() < 1e-12*(1+ref[i]:norm()), "in place x "..i ) end
+
+  local Bin = B:copy()                         -- r == y
+  A:compose(Bin, Bin)
+  for i=1,3 do assertTrue( (Bin[i]-ref[i]):norm() < 1e-12*(1+ref[i]:norm()), "in place y "..i ) end
+
+  -- linear and constant maps (special paths)
+  local L, K = damap{nv=3, mo=mo}, damap{nv=3, mo=mo}
+  local rl = {{{0.5,'000'},{1,'100'},{2,'010'}}, {{-1,'001'},{3,'100'}}, {{0.25,'010'}}}
+  local rk = {{{0.5,'000'}}, {{-1,'000'}}, {{2,'000'}}}
+  mapof(L, d, mo, rl) ; mapof(K, d, mo, rk)
+  local CL, CK = L:compose(B), K:compose(B)
+  for i=1,3 do
+    assertTrue( (CL[i]-subst(d, mo, rl[i], {B[1],B[2],B[3]})):norm() < 1e-13, "linear "..i )
+    assertTrue( (CK[i]-subst(d, mo, rk[i], {B[1],B[2],B[3]})):norm() < 1e-13, "constant "..i )
+  end
+end
+
+function TestTPSAMaps:testComposeParam ()
+  local damap = MAD.damap
+  local mo = 6
+  local A, B = damap{nv=2, mo=mo, np=1, po=3}, damap{nv=2, mo=mo, np=1, po=3}
+  local d = A[1]:desc()
+  local ra = {
+    {{ 0.5,'000'},{ 1.0,'100'},{ 0.3,'101'},{-0.2,'012'},{ 0.1,'300'},{ 0.05,'211'},{0.04,'003'}},
+    {{ 0.7,'010'},{ 0.4,'002'},{ 0.3,'120'},{-0.15,'013'},{0.02,'401'}},
+  }
+  local rb = {
+    {{ 0.1,'000'},{ 1.0,'100'},{ 0.2,'011'},{-0.1,'201'}},
+    {{-0.2,'000'},{ 1.0,'010'},{ 0.3,'101'},{ 0.1,'110'}},
+    {{ 1.0,'001'}},                                              -- the parameter itself
+  }
+  for i=1,2 do A[i] = poly(d, mo, ra[i]) end
+  for i=1,3 do B[i] = poly(d, mo, rb[i]) end
+  local C = A:compose(B)
+  for i=1,2 do
+    local ref = subst(d, mo, ra[i], {B[1],B[2],B[3]})
+    assertTrue( (C[i]-ref):norm() < 1e-12*(1+ref:norm()), "row "..i )
+  end
+end
+
+function TestTPSAMaps:testEvalTranslate ()
+  local damap = MAD.damap
+  local mo = 6
+  local A = damap{nv=3, mo=mo}
+  local d = A[1]:desc()
+  local ra = {
+    {{ 0.5,'000'},{ 1.0,'100'},{ 0.3,'020'},{-0.2,'111'},{ 0.1,'300'},{ 0.05,'211'},{ 0.02,'104'}},
+    {{-0.1,'000'},{ 0.7,'010'},{ 0.4,'002'},{ 0.3,'120'},{-0.15,'013'},{ 0.01,'005'}},
+    {{ 0.9,'001'},{ 0.2,'200'},{-0.3,'021'}},
+  }
+  mapof(A, d, mo, ra)
+  local pt = {0.3, -0.2, 0.5}
+  local v = A:eval(pt)
+  for i=1,3 do
+    local e = 0
+    for _,s in ipairs(ra[i]) do
+      local p = s[1]
+      for j=1,3 do p = p * pt[j]^tonumber(s[2]:sub(j,j)) end
+      e = e + p
+    end
+    assertTrue( abs(v[i]-e) < 1e-14, "eval "..i )
+  end
+  local T = A:translate(pt)                                    -- A(x + pt)
+  local sh = {} for j=1,3 do sh[j] = tpsa(d, mo):set0(pt[j]):set(j+1, 1) end
+  for i=1,3 do
+    local ref = subst(d, mo, ra[i], sh)
+    assertTrue( (T[i]-ref):norm() < 1e-12*(1+ref:norm()), "translate "..i )
+  end
+end
+
+-- exp(:f:) is the time-1 flow of the Hamiltonian f: closed forms and RK4 integration
+function TestTPSAMaps:testExppbFlow ()
+  local damap = MAD.damap
+  local m = damap{nv=2, mo=9}
+  local q, p = m[1], m[2]
+
+  local a = 0.7                                                -- drift f = a p^2/2
+  local r = m:exppb(0.5*a*p*p)
+  assertTrue( (r[1]-(q+a*p)):norm() < 1e-14 and (r[2]-p):norm() < 1e-14 )
+
+  local k = 0.4                                                -- kick f = k q^3/3
+  r = m:exppb(k/3*q*q*q)
+  assertTrue( (r[1]-q):norm() < 1e-14 and (r[2]-(p-k*q*q)):norm() < 1e-14 )
+
+  local w = 0.3                                                -- oscillator f = w (q^2+p^2)/2
+  r = m:exppb(0.5*w*(q*q+p*p))
+  assertTrue( (r[1]-(math.cos(w)*q+math.sin(w)*p)):norm() < 1e-14 )
+  assertTrue( (r[2]-(math.cos(w)*p-math.sin(w)*q)):norm() < 1e-14 )
+
+  -- nonlinear Hamiltonian, trajectories by RK4 (dq = f_p, dp = -f_q)
+  local w, k, b, u = 0.4, 0.3, 0.2, 0.1
+  local f = 0.5*w*(q*q+p*p) + k/3*q*q*q + b*q*p*p + 0.25*u*q*q*q*q
+  local M = m:exppb(f)
+  local function rhs (x, y) return w*y + 2*b*x*y, -(w*x + k*x*x + b*y*y + u*x*x*x) end
+  for _,s in ipairs{{0.03,0.01},{-0.02,0.04},{0.05,-0.03}} do
+    local x, y, h = s[1], s[2], 1e-3
+    for _=1,1000 do
+      local k1x,k1y = rhs(x, y)
+      local k2x,k2y = rhs(x+h/2*k1x, y+h/2*k1y)
+      local k3x,k3y = rhs(x+h/2*k2x, y+h/2*k2y)
+      local k4x,k4y = rhs(x+h*k3x, y+h*k3y)
+      x, y = x+h/6*(k1x+2*k2x+2*k3x+k4x), y+h/6*(k1y+2*k2y+2*k3y+k4y)
+    end
+    local v = M:eval(s)
+    assertTrue( abs(v[1]-x) < 1e-10 and abs(v[2]-y) < 1e-10, "trajectory "..s[1] )
+  end
+
+  -- the flow is symplectic, [Mq,Mp] = 1 up to the truncation order
+  local pb = M[1]:poisbra(M[2]) - 1
+  assertTrue( pb:cutord(8):norm() < 1e-13 )
+end
+
+-- logpb inverts exppb (generators not too far from the identity)
+function TestTPSAMaps:testLogpb ()
+  local damap = MAD.damap
+  local m = damap{nv=2, mo=7}
+  local q, p = m[1], m[2]
+  local f = 0.1*(q*q+p*p) + 0.08*q*q*q + 0.05*q*p*p + 0.02*q*q*q*q
+  local M = m:exppb(f)
+  local L = M:logpb()
+  local G = m:vec2fld(f)
+  for i=1,2 do assertTrue( (L[i]+G[i]):norm() < 1e-13, "field "..i ) end   -- L = -G
+  local R = m:exppb(L)
+  for i=1,2 do assertTrue( (R[i]-M[i]):norm() < 1e-13, "round trip "..i ) end
+end
+
+function TestTPSAMaps:testVec2FldFld2Vec ()
+  local damap = MAD.damap
+  local m = damap{nv=2, mo=6}
+  local q, p = m[1], m[2]
+  local G = m:vec2fld(q*q*p)                                   -- G = (-df/dp, df/dq)
+  assertEquals( G[1]:get('20'), -1 )
+  assertEquals( G[2]:get('11'),  2 )
+  assertTrue( G[1]:norm() == 1 and G[2]:norm() == 2 )
+  local f = 0.3*q*q + 0.5*q*p + 0.2*p*p*p - 0.1*q*q*q*p + 0.7
+  local back = m:vec2fld(f):fld2vec()
+  assertTrue( (back - (f-0.7)):norm() < 1e-14 )                -- constant term is lost
+end
+
+function TestTPSAMaps:testPinv ()
+  local damap = MAD.damap
+  local mo = 6
+  local x, y = damap{nv=2, mo=mo}[1], damap{nv=2, mo=mo}[2]
+  local M = damap{nv=2, mo=mo}
+  M[1] = x + 0.2*x*x + 0.3*x*y + 0.1*y*y*y
+  M[2] = y + 0.4*x*y + 0.05*x*x*x
+  local R = M:pinv({true, false})        -- invert row 1 with respect to x, keep y
+  local T = damap{nv=2, mo=mo}
+  T[1] = R[1]                            -- T = (x(u,y), y)
+  local C = M:compose(T)                 -- must give (u, R2)
+  assertTrue( (C[1]-x):norm() < 1e-14 )
+  assertTrue( (C[2]-R[2]):norm() < 1e-14 )
+  assertTrue( (R[2]-y):norm() > 1e-3 )   -- the second row did change
+end
+
+function TestTPSAMaps:testMconv ()
+  local damap = MAD.damap
+  local mo = 6
+  local M = damap{nv=2, mo=mo}
+  local x, y = M[1], M[2]
+  M[1] = x + 0.2*x*x + 0.3*x*y + 0.1*y*y*y
+  M[2] = y + 0.4*x*y + 0.05*x*x*x
+  local pt, v = {0.03, -0.02}, nil
+  v = M:eval(pt)
+
+  local r = M:convert(damap{nv=3, mo=mo}, {1,3})              -- x->x, y->z
+  local v3 = r:eval({0.03, 0.7, -0.02})                       -- the middle variable is unused
+  assertTrue( abs(v3[1]-v[1]) < 1e-15 and abs(v3[3]-v[2]) < 1e-15 )
+  assertTrue( abs(r[2]:get('010') - 1) < 1e-15 and r[2]:norm() == 1 )   -- untouched row
+
+  local s = M:convert(damap{nv=2, mo=mo}, {2,1})              -- swap the variables
+  local vs = s:eval({-0.02, 0.03})
+  assertTrue( abs(vs[2]-v[1]) < 1e-15 and abs(vs[1]-v[2]) < 1e-15 )
+
+  -- Poisson bracket convention: each row is the per-tpsa conversion, flipped when ss = (ii-i)%2*pb is -1
+  local tbl = {2,1}
+  for _,pb in ipairs{1,-1} do
+    local sp = M:convert(damap{nv=2, mo=mo}, tbl, pb)
+    for i=1,2 do
+      local ii  = tbl[i]
+      local ref = M[i]:convert(M[i]:same(), tbl, pb)
+      if math.fmod(ii-i, 2)*pb == -1 then ref = -ref end
+      assertTrue( (sp[ii]-ref):norm() < 1e-14, "pb "..pb.." row "..ii )
     end
   end
 end

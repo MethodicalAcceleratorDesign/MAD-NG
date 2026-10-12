@@ -32,7 +32,7 @@
 // --- local ------------------------------------------------------------------o
 
 static inline void
-check_same_desc (ssz_t na, const T *ma[na])
+check_same_desc (ssz_t na, const T *ma[])
 {
   assert(ma);
   FOR(i,1,na)
@@ -40,7 +40,7 @@ check_same_desc (ssz_t na, const T *ma[na])
 }
 
 static inline void
-check_compat (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na])
+check_compat (ssz_t na, const T *ma[], const T *mb[], T *mc[])
 {
   assert(ma && mc);
   ensure(na>0, "invalid map sizes (zero or negative sizes)");
@@ -54,8 +54,15 @@ check_compat (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na])
   }
 }
 
+static inline log_t
+is_aliased (const T *a, ssz_t n, const T *ma[])
+{
+  FOR(i,n) if (a == ma[i]) return TRUE;
+  return FALSE;
+}
+
 static inline void
-print_damap (ssz_t na, const T *ma[na], FILE *fp_)
+print_damap (ssz_t na, const T *ma[], FILE *fp_)
 {
   char nam[NAMSZ];
 
@@ -71,7 +78,7 @@ print_damap (ssz_t na, const T *ma[na], FILE *fp_)
 }
 
 static inline void
-fgrad (ssz_t na, const T *ma[na], const T *b, T *c, T *t[2])
+fgrad (ssz_t na, const T *ma[], const T *b, T *c, T *t[])
 {
   FUN(clear)(c);
   FOR(i,na) {
@@ -82,7 +89,7 @@ fgrad (ssz_t na, const T *ma[na], const T *b, T *c, T *t[2])
 }
 
 static inline void
-liebra (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na], T *t[3])
+liebra (ssz_t na, const T *ma[], const T *mb[], T *mc[], T *t[])
 {
   FOR(i,na) {
     fgrad(na, mb, ma[i], mc[i], t);
@@ -92,7 +99,7 @@ liebra (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na], T *t[3])
 }
 
 static inline num_t
-mnrm (ssz_t na, const T *ma[na])
+mnrm (ssz_t na, const T *ma[])
 {
   num_t nrm = 0;
   FOR(i,na) nrm += FUN(nrm)(ma[i]);
@@ -100,7 +107,7 @@ mnrm (ssz_t na, const T *ma[na])
 }
 
 static inline void
-exppb (ssz_t na, const T *ma[na], ssz_t nb, const T *mb[nb], T *mc[nb], T *t[4])
+exppb (ssz_t na, const T *ma[], ssz_t nb, const T *mb[], T *mc[], T *t[])
 {
   const int nmax = 100;
   const num_t nrm_min1 = 1e-9 , nrm_min2 = 100*DBL_EPSILON*na;
@@ -137,7 +144,7 @@ exppb (ssz_t na, const T *ma[na], ssz_t nb, const T *mb[nb], T *mc[nb], T *t[4])
 }
 
 static inline void // see 2nd Etienne's book, ch11
-logpb (ssz_t na, const T *ma[na], T *mc[na], T *t[4+5*na], num_t eps)
+logpb (ssz_t na, const T *ma[], T *mc[], T *t[], num_t eps)
 {
   const int nmax = 100;
   const num_t nrm_min1 = 1e-9 , nrm_min2 = 100*DBL_EPSILON*na;
@@ -210,10 +217,13 @@ logpb (ssz_t na, const T *ma[na], T *mc[na], T *t[4+5*na], num_t eps)
 // --- public -----------------------------------------------------------------o
 
 void // compute M x = exp(:f(x;0):) x (eq. 32, 33 & 38 and inverse)
-FUN(exppb) (ssz_t na, const T *ma[na], ssz_t nb, const T *mb[nb], T *mc[nb])
+FUN(exppb) (ssz_t na, const T *ma[], ssz_t nb, const T *mb[], T *mc[])
 {
   DBGFUN(->); assert(mb);
-  check_compat(na, ma, mb, mc);
+  ensure(na > 0 && nb > 0, "invalid map sizes (zero or negative sizes)");
+  check_same_desc(na, ma);
+  check_compat(nb, mb, NULL, mc);
+  ensure(IS_COMPAT(*ma,*mb), "incompatibles GTPSA (descriptors differ)");
   const D *d = ma[0]->d;
 
   // handle aliasing
@@ -240,21 +250,21 @@ FUN(exppb) (ssz_t na, const T *ma[na], ssz_t nb, const T *mb[nb], T *mc[nb])
 }
 
 void // compute log(M) x = exp(log(:f(x;0):)) x => f
-FUN(logpb) (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na])
+FUN(logpb) (ssz_t na, const T *ma[], const T *mb[], T *mc[])
 {
   DBGFUN(->);
   check_compat(na, ma, mb, mc);
   const D *d = ma[0]->d;
+  const ord_t mo = FUN(mord)(na, TC mc, FALSE);
 
-  // handle aliasing
+  // preserve coupled orders until the final copy
   mad_alloc_tmp(T*, mc_, na);
-  FOR(i,na) mc_[i] = FUN(new)(mc[i], mad_tpsa_same);
+  FOR(i,na) mc_[i] = FUN(newd)(d, mo);
 
   // initial guess provided
   if (mb) FOR(i,na) FUN(copy)(mb[i], mc_[i]);
 
   // temporaries: 4 tpsa + 5 damap
-  const ord_t mo = FUN(mord)(na, TC mc, FALSE);
   const int nt = 4+5*na;
   T *t[nt]; FOR(i,nt) t[i] = FUN(newd)(d, mo);
 
@@ -274,7 +284,7 @@ FUN(logpb) (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na])
 }
 
 void
-FUN(liebra) (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na])
+FUN(liebra) (ssz_t na, const T *ma[], const T *mb[], T *mc[])
 {
   DBGFUN(->); assert(mb);
   check_compat(na, ma, mb, mc);
@@ -305,22 +315,25 @@ FUN(liebra) (ssz_t na, const T *ma[na], const T *mb[na], T *mc[na])
 }
 
 void
-FUN(fgrad) (ssz_t na, const T *ma[na], const T *b, T *c)
+FUN(fgrad) (ssz_t na, const T *ma[], const T *b, T *c)
 {
   assert(ma && b && c); DBGFUN(->);
   check_same_desc(na, TC ma);
   ensure(IS_COMPAT(*ma,b,c), "incompatibles GTPSA (descriptors differ)");
 
-  // temporaries: 3 tpsa
+  T *r = b == c || is_aliased(c,na,ma) ? GET_TMPX(c) : c;
+
+  // temporaries: 2 tpsa
   T *t[2];
   FOR(i,2) t[i] = FUN(new)(c, mad_tpsa_same);
 
   // main call
-  fgrad(na, ma, b, c, t);
+  fgrad(na, ma, b, r, t);
 
   // temporaries
   FOR(i,2) FUN(del)(t[i]);
 
+  if (r != c) { FUN(copy)(r,c); REL_TMPX(r); }
   DBGFUN(<-);
 }
 
@@ -330,17 +343,21 @@ FUN(vec2fld) (ssz_t nc, const T *a, T *mc[nc]) // pbbra
   assert(a && mc); DBGFUN(->);
   check_same_desc(nc, TC mc);
   ensure(IS_COMPAT(a,*mc), "incompatibles GTPSA (descriptors differ)");
+  T *acp = is_aliased(a,nc,TC mc) ? GET_TMPX(a) : NULL;
+  if (acp) { FUN(copy)(a,acp); a = acp; }
   const D *d = a->d;
 
   const ord_t mo = FUN(mord)(nc, TC mc, FALSE);
-  T *t = FUN(newd)(d, mo);
+  T *t = FUN(newd)(d, MAX(mo,1));
 
   FOR(i,nc) {
     FUN(setvar)(t, 0, i+1, 0);
     FUN(poisbra)(a, t, mc[i], 0);
   }
 
-  FUN(del)(t); DBGFUN(<-);
+  FUN(del)(t);
+  if (acp) REL_TMPX(acp);
+  DBGFUN(<-);
 }
 
 void // compute f(x;0) = \int_0^x J G(x';0) dx' = x^t J phi G(x;0) (eq. 34, 36 & 37)
@@ -350,7 +367,9 @@ FUN(fld2vec) (ssz_t na, const T *ma[na], T *c) // getpb
   check_same_desc(na, ma);
   ensure(IS_COMPAT(*ma,c), "incompatibles GTPSA (descriptors differ)");
 
-  FUN(clear)(c);
+  if (!c->mo) { FUN(clear)(c); DBGFUN(<-); return; }
+  T *r = is_aliased(c,na,ma) ? GET_TMPX(c) : c;
+  FUN(clear)(r);
 
   T *t1 = FUN(new)(c, mad_tpsa_same);
   T *t2 = FUN(new)(c, mad_tpsa_same);
@@ -362,16 +381,17 @@ FUN(fld2vec) (ssz_t na, const T *ma[na], T *c) // getpb
     FUN(mul)(ma[i], t2, t1);   // integrate by monomial of "paired" canon. var.
     FUN(sclord)(t1, t1, TRUE, FALSE); // scale coefs by orders, i.e. integ. var.
 
-    (i & 1 ? FUN(add) : FUN(sub))(c, t1, c); // \sum p_i - q_i to c
+    (i & 1 ? FUN(add) : FUN(sub))(r, t1, r); // \sum p_i - q_i to c
   }
 
   FUN(del)(t2);
   FUN(del)(t1);
+  if (r != c) { FUN(copy)(r,c); REL_TMPX(r); }
   DBGFUN(<-);
 }
 
 ord_t
-FUN(mord) (ssz_t n, const T *t[n], log_t hi)
+FUN(mord) (ssz_t n, const T *t[], log_t hi)
 {
   assert(t); DBGFUN(->);
   ord_t mx = 0;
@@ -381,7 +401,7 @@ FUN(mord) (ssz_t n, const T *t[n], log_t hi)
 }
 
 num_t
-FUN(mnrm) (ssz_t na, const T *ma[na])
+FUN(mnrm) (ssz_t na, const T *ma[])
 {
   assert(ma); DBGFUN(->);
   num_t nrm = mnrm(na,ma);
@@ -389,27 +409,38 @@ FUN(mnrm) (ssz_t na, const T *ma[na])
 }
 
 void // convert maps to another maps using tpsa conversion.
-FUN(mconv) (ssz_t na, const T *ma[na], ssz_t nc, T *mc[nc], ssz_t n, idx_t t2r_[n], int pb)
+FUN(mconv) (ssz_t na, const T *ma[], ssz_t nc, T *mc[], ssz_t n, idx_t t2r_[], int pb)
 {
   assert(ma && mc); DBGFUN(->);
 
+  mad_alloc_tmp(T*, mc_, nc);
+  FOR(i,nc) {
+    mc_[i] = is_aliased(mc[i],na,ma) ? FUN(new)(mc[i],mad_tpsa_same) : mc[i];
+    if (mc_[i] != mc[i]) FUN(copy)(mc[i],mc_[i]);
+  }
+
   if (!t2r_) {
     ssz_t nn = MIN(na,nc);
-    FOR(i,nn) FUN(convert)(ma[i], mc[i], 0,0,0);
-    DBGFUN(<-); return;
+    FOR(i,nn) FUN(convert)(ma[i], mc_[i], 0,0,0);
+    goto ret;
   }
 
   FOR(i,MIN(n,na)) {
     idx_t ii = t2r_[i];
     if (ii < 0) continue; // discard var
     ensure(0 <= ii && ii < nc, "translation index out of range 0<= %d <%d", ii, nc);
-    FUN(convert)(ma[i], mc[ii], n, t2r_, pb);
+    FUN(convert)(ma[i], mc_[ii], n, t2r_, pb);
     int ss = (ii-i)%2 * pb;
-    if (ss == -1) FUN(scl)(mc[ii], -1, mc[ii]);
+    if (ss == -1) FUN(scl)(mc_[ii], -1, mc_[ii]);
 #if DEBUG_CONVERT
     printf("cvt: % 2d -> % d x % 2d [pb=% d]\n", i, ss, ii, pb);
 #endif
   }
+ret:
+  FOR(i,nc) if (mc_[i] != mc[i]) {
+    FUN(copy)(mc_[i],mc[i]); FUN(del)(mc_[i]);
+  }
+  mad_free_tmp(mc_);
   DBGFUN(<-);
 }
 

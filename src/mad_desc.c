@@ -60,41 +60,39 @@ max_nc(ssz_t nn, ssz_t mo)
     num *= i;
     den *= i - max;
   }
-  return num < lim ? num / den : 0;
+  return num < lim && num / den <= INT32_MAX ? num / den : 0; // 0: overflow
 }
 
 // --- monomials --------------------------------------------------------------o
 
 static inline log_t
-mono_isvalid (const D *d, ssz_t n, const ord_t m[n])
+mono_isvalid (const D *d, ssz_t n, const ord_t m[])
 {
   assert(d && m);
   ensure(0 <= n && n <= d->nn, "invalid monomial length, 0<= %d <=%d", n,d->nn);
   return mad_mono_le (n, m, d->no)
       && mad_mono_ord(n, m)             <= d->mo
-      && mad_mono_ord(n-d->nv, m+d->nv) <= d->po;
+      && (n <= d->nv || mad_mono_ord(n-d->nv, m+d->nv) <= d->po); // short monomials are padded with zeros
 //return mad_mono_ok (n, m, d->no) && mad_mono_ord(n-d->nv, m+d->nv) <= d->po;
 }
 
 static inline log_t
-mono_isvalidsm (const D *d, ssz_t n, const idx_t m[n])
+mono_isvalidsm (const D *d, ssz_t n, const idx_t m[])
 {
   assert(d && m);
   ensure(0 <= n && n/2 <= d->nn && !(n&1),
                              "invalid monomial length, 0<= %d <=%d", n/2,d->nn);
-  idx_t prev = -1;
-  ord_t mo = 0, po = 0;
+  idx_t prev = 0;
+  int mo = 0, po = 0;
 
   FOR(i,0,n,2) {
-    idx_t idx = m[i]-1; // translate from var idx to mono idx
-    ord_t ord = m[i+1];
+    idx_t idx = m[i], ord = m[i+1]; // 1-based variable index
 
-    // check index
-    if (idx >= d->nn || idx < prev) return FALSE;
-
-    // check order
+    // check before converting indexes or accumulating orders
+    if (idx <= prev || idx > d->nn) return FALSE;
+    if (ord < 0 || ord > d->no[idx-1]) return FALSE;
     mo += ord;
-    if (mo > d->mo || ord > d->no[idx]) return FALSE;
+    if (mo > d->mo) return FALSE;
 
     // check param x-order
     if (idx > d->nv) {
@@ -109,7 +107,7 @@ mono_isvalidsm (const D *d, ssz_t n, const idx_t m[n])
 }
 
 static inline log_t
-mono_nxtbyvar (const D *d, ssz_t n, ord_t m[n])
+mono_nxtbyvar (const D *d, ssz_t n, ord_t m[])
 {
   assert(d && m && n <= d->nn);
   const ord_t *no = d->no;
@@ -121,7 +119,7 @@ mono_nxtbyvar (const D *d, ssz_t n, ord_t m[n])
 }
 
 static inline idx_t
-mono_findidx (ord_t **T_, ssz_t n, const ord_t m[n], idx_t from, idx_t to)
+mono_findidx (ord_t **T_, ssz_t n, const ord_t m[], idx_t from, idx_t to)
 {
   const ord_t *const *T = (const ord_t *const *)T_;
   idx_t start = from, count = to-from, step, i;
@@ -200,7 +198,7 @@ set_monos (D *d) // builds the monomials matrix in Tv order
 // --- tables -----------------------------------------------------------------o
 
 static inline void
-hsm_print (ssz_t n, const idx_t m[n], int l0_)
+hsm_print (ssz_t n, const idx_t m[], int l0_)
 {
   assert(m);
   ssz_t len = printf("[ ") + l0_;
@@ -212,7 +210,7 @@ hsm_print (ssz_t n, const idx_t m[n], int l0_)
 }
 
 static inline void
-ord_print (ssz_t n, ord_t v[n], int l0_)
+ord_print (ssz_t n, ord_t v[], int l0_)
 {
   assert(v);
   ssz_t len=printf("[ ") + l0_;
@@ -224,7 +222,7 @@ ord_print (ssz_t n, ord_t v[n], int l0_)
 }
 
 static inline void
-idx_print (ssz_t n, idx_t v[n], int l0_)
+idx_print (ssz_t n, idx_t v[], int l0_)
 {
   assert(v);
   ssz_t len = printf("[ ") + l0_;
@@ -357,7 +355,7 @@ tbl_print_H(const D *d)
 }
 
 static inline int
-tbl_index_H(const D *d, ssz_t n, const ord_t m[n])
+tbl_index_H(const D *d, ssz_t n, const ord_t m[])
 {
 //  DBGFUN(->);
   assert(d && n <= d->nn);
@@ -385,7 +383,7 @@ tbl_index_H(const D *d, ssz_t n, const ord_t m[n])
 }
 
 static inline int
-tbl_index_Hsm(const D *d, ssz_t n, const idx_t m[n])
+tbl_index_Hsm(const D *d, ssz_t n, const idx_t m[])
 {
 //  DBGFUN(->);
   assert(d && n/2 <= d->nn && !(n & 1));
@@ -394,8 +392,8 @@ tbl_index_Hsm(const D *d, ssz_t n, const idx_t m[n])
   idx_t I = 0;
 
   // indexes in m expected to be in ascending order
-  for (idx_t i=n-1, j=0, s=0; i > 0; i -= 2) {
-    ensure(j <= m[i-1], "sparse monomial must be in ascending indexes");
+  for (idx_t i=n-1, j=d->nn, s=0; i > 0; i -= 2) {
+    assert(m[i-1] <= j); // validated ascending indexes, traversed backwards
     j = m[i-1]-1;
     idx_t i0 = j*ni + s;
     idx_t i1 = i0 + m[i];
@@ -574,6 +572,9 @@ tbl_build_LC (ord_t oa, ord_t ob, D *d)
           d->nc, oa, ob, mat_size);
 
   idx_t *lc = mad_malloc(mat_size * sizeof *lc);
+  #ifdef _OPENMP
+  #pragma omp atomic update
+  #endif
   d->size += mat_size * sizeof *lc;
 
   // initialisation
@@ -626,9 +627,15 @@ get_LC_idxs (ord_t oa, ord_t ob, D *d)
               rows = o2i[ob+1] - o2i[ob];
 
   idx_t **LC_idx = mad_malloc(3 * sizeof *LC_idx);
+  #ifdef _OPENMP
+  #pragma omp atomic update
+  #endif
   d->size += 3 * sizeof *LC_idx;
 
   idx_t *limits = mad_malloc(3*rows * sizeof *limits); // rows: [start split end]
+  #ifdef _OPENMP
+  #pragma omp atomic update
+  #endif
   d->size += 3*rows * sizeof *limits;
 
   const idx_t START = 0, SPLIT = 1, END = 2;
@@ -942,7 +949,7 @@ static int desc_max = 0;
 static D *Ds[DESC_MAX_ARR];
 
 static inline log_t
-desc_equiv (const D *d, int nn, ord_t mo, int np, ord_t po, const ord_t no_[nn])
+desc_equiv (const D *d, int nn, ord_t mo, int np, ord_t po, const ord_t no_[])
 {
   int same = d->nn == nn && d->mo == mo && d->np == np && (!np || d->po == po);
 
@@ -961,7 +968,7 @@ desc_compat (const D *dc, const D *d)
 }
 
 static inline D*
-desc_init (int nn, ord_t mo, int np, ord_t po, const ord_t no_[nn])
+desc_init (int nn, ord_t mo, int np, ord_t po, const ord_t no_[])
 {
   DBGFUN(->);
   ensure(mo <= DESC_MAX_ORD, // variables max orders validation
@@ -1003,7 +1010,7 @@ desc_init (int nn, ord_t mo, int np, ord_t po, const ord_t no_[nn])
 }
 
 static D*
-desc_build (int nn, ord_t mo, int np, ord_t po, const ord_t no_[nn], log_t share)
+desc_build (int nn, ord_t mo, int np, ord_t po, const ord_t no_[], log_t share)
 {
   DBGFUN(->);
   D *d = desc_init(nn, mo, np, po, no_);
@@ -1075,7 +1082,7 @@ error:
 }
 
 static inline const D*
-get_desc (int nn, ord_t mo, int np, ord_t po, const ord_t no_[nn])
+get_desc (int nn, ord_t mo, int np, ord_t po, const ord_t no_[])
 {
   DBGFUN(->);
   FOR(i,desc_max)
@@ -1097,7 +1104,7 @@ get_desc (int nn, ord_t mo, int np, ord_t po, const ord_t no_[nn])
 // --- public -----------------------------------------------------------------o
 
 log_t
-mad_desc_isvalidm (const D *d, ssz_t n, const ord_t m[n])
+mad_desc_isvalidm (const D *d, ssz_t n, const ord_t m[])
 {
   DBGFUN(->);
   assert(d && m);
@@ -1112,22 +1119,22 @@ mad_desc_isvalids (const D *d, ssz_t n, str_t s)
   assert(d && s);
   if (n <= 0) n = strlen(s);
 
-  ord_t m[n]; mad_mono_str(n, m, s);
+  ord_t m[MAX(n,1)]; mad_mono_str(n, m, s);
   const log_t ret = 0 <= n && n <= d->nn && mono_isvalid(d, n, m);
   DBGFUN(<-); return ret;
 }
 
 log_t
-mad_desc_isvalidsm (const D *d, ssz_t n, const idx_t m[n])
+mad_desc_isvalidsm (const D *d, ssz_t n, const idx_t m[])
 {
   DBGFUN(->);
   assert(d && m);
-  const log_t ret = 0 <= n && n <= d->nn && mono_isvalidsm(d, n, m);
+  const log_t ret = 0 <= n && !(n&1) && n/2 <= d->nn && mono_isvalidsm(d, n, m);
   DBGFUN(<-); return ret;
 }
 
 idx_t
-mad_desc_nxtbyvar (const D *d, ssz_t n, ord_t m[n])
+mad_desc_nxtbyvar (const D *d, ssz_t n, ord_t m[])
 {
   DBGFUN(->);
   assert(d && m);
@@ -1146,7 +1153,7 @@ mad_desc_nxtbyvar (const D *d, ssz_t n, ord_t m[n])
 }
 
 idx_t
-mad_desc_nxtbyord (const D *d, ssz_t n, ord_t m[n])
+mad_desc_nxtbyord (const D *d, ssz_t n, ord_t m[])
 {
   DBGFUN(->);
   assert(d && m);
@@ -1165,7 +1172,7 @@ mad_desc_nxtbyord (const D *d, ssz_t n, ord_t m[n])
 }
 
 ord_t
-mad_desc_mono (const D *d, idx_t i, ssz_t n, ord_t m_[n], ord_t *p_)
+mad_desc_mono (const D *d, idx_t i, ssz_t n, ord_t m_[], ord_t *p_)
 {
   DBGFUN(->);
   assert(d);
@@ -1177,7 +1184,7 @@ mad_desc_mono (const D *d, idx_t i, ssz_t n, ord_t m_[n], ord_t *p_)
 }
 
 idx_t
-mad_desc_idxm (const D *d, ssz_t n, const ord_t m[n])
+mad_desc_idxm (const D *d, ssz_t n, const ord_t m[])
 {
   DBGFUN(->);
   assert(d && m);
@@ -1192,13 +1199,13 @@ mad_desc_idxs (const D *d, ssz_t n, str_t s)
   assert(d && s);
   if (n <= 0) n = strlen(s);
 
-  ord_t m[n]; mad_mono_str(n, m, s);
+  ord_t m[MAX(n,1)]; mad_mono_str(n, m, s);
   const idx_t ret = mad_desc_idxm(d, n, m);
   DBGFUN(<-); return ret;
 }
 
 idx_t
-mad_desc_idxsm (const D *d, ssz_t n, const idx_t m[n])
+mad_desc_idxsm (const D *d, ssz_t n, const idx_t m[])
 {
   assert(d && m); DBGFUN(->);
   const idx_t ret = mono_isvalidsm(d,n,m) ? d->tv2to[tbl_index_Hsm(d,n,m)] : -1;
@@ -1216,7 +1223,7 @@ mad_desc_getnv (const D *d, ord_t *mo_, int *np_, ord_t *po_)
 }
 
 ord_t
-mad_desc_maxord (const D *d, int n, ord_t no_[n])
+mad_desc_maxord (const D *d, int n, ord_t no_[])
 {
   assert(d); DBGFUN(->);
   if (no_) {
@@ -1316,7 +1323,7 @@ mad_desc_newvp(int nv_, ord_t mo_, int np_, ord_t po_)
 }
 
 const desc_t*
-mad_desc_newvpo(int nv_, ord_t mo_, int np_, ord_t po_, const ord_t no_[nv_+np_])
+mad_desc_newvpo(int nv_, ord_t mo_, int np_, ord_t po_, const ord_t no_[])
 {
   if (!no_) return mad_desc_newvp(nv_, mo_, np_, po_);
 

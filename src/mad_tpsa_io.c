@@ -83,7 +83,7 @@ skip_wspaces(FILE *stream)
 // }
 
 static inline void
-print_ords(int nv, int np, ord_t po, const ord_t ords[nv+np], FILE *stream)
+print_ords(int nv, int np, ord_t po, const ord_t ords[], FILE *stream)
 {
   assert(ords && stream);
 
@@ -96,7 +96,7 @@ print_ords(int nv, int np, ord_t po, const ord_t ords[nv+np], FILE *stream)
 }
 
 static inline void
-read_ords(int nv, int np, ord_t po, ord_t ords[nv+np], FILE *stream, int ci, str_t name)
+read_ords(int nv, int np, ord_t po, ord_t ords[], FILE *stream, int ci, str_t name)
 {
   assert(ords && stream);
 
@@ -188,7 +188,7 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
   ensure(!feof(stream_) && !ferror(stream_), "invalid input (file error?)");
 
   char knd=0;
-  int nv=0, np=0, nc;
+  int nv=0, np=0, nc=0;
   ord_t mo=0, po=0;
   log_t ptc=sep == ',';
 
@@ -204,6 +204,13 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
     printf("header: cnt=%d, knd='%c', nv=%d, mo=%d, np=%d, po=%d\n",
                        cnt, knd?knd:'?', nv,    mo,    np,    po);
 #endif
+
+  // not a TPSA header (e.g. 'name: text'), let the caller try something else
+  if (cnt < (ptc ? 2 : 3)) {
+    warn("could not read (NV,%s) from header", ptc?"NO":"MO");
+    fsetpos(stream_, &fpos);
+    return NULL;
+  }
 
   // sanity checks
   ensure(0 <  nv && nv <= DESC_MAX_VAR, "invalid NV=%d", nv);
@@ -284,7 +291,7 @@ FUN(scan_coef) (T *t, FILE *stream_)
 
   NUM   v = 0;
   int   nn = t->d->nn, nv = t->d->nv, np = t->d->np;
-  int   cnt = -1, i = -1, nc;
+  int   cnt = -1, i = -1, nc=0;
   ord_t o = 0, ords[nn];
   FUN(reset0)(t);
 
@@ -306,6 +313,7 @@ FUN(scan_coef) (T *t, FILE *stream_)
   }
 
   if (c == 'A') {
+    nc = 0;
     // works for 0_dp, ZERO and EPS
     (void)fscanf(stream_, "ALL%*[ ]COMPONENTS%n", &nc);
     if (nc < 14) warn("unable to parse GTPSA coefficients for '%s'",

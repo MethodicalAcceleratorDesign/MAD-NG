@@ -167,10 +167,10 @@ der_coef(idx_t ia, idx_t idx, ord_t ord, const D* d)
     return d->To[ia][idx-1];
   }
   const ord_t *srcm = d->To[ia], *derm = d->To[idx];
-  if (mad_mono_lt(d->nv,srcm,derm)) return 0;
+  if (mad_mono_lt(d->nn,srcm,derm)) return 0;
 
   num_t c = 1;
-  FOR(v,d->nv)
+  FOR(v,d->nn)
     for (ord_t o = 0; o < derm[v]; ++o)
       c *= srcm[v] - o;
   return c;
@@ -316,11 +316,11 @@ axpbypc (NUM c1, const T *a, NUM c2, const T *b, NUM c3, T *c)
 
   ord_t alo, ahi, blo, bhi, cmo = c->mo;
 
-  if (!c1 || !a->hi) alo = b->lo, ahi = 0;
-  else               alo = a->lo, ahi = MIN(a->hi, cmo);
+  if (!c1 || !a->hi || a->lo > cmo) alo = b->lo, ahi = 0;
+  else                              alo = a->lo, ahi = MIN(a->hi, cmo);
 
-  if (!c2 || !b->hi) blo = a->lo, bhi = 0;
-  else               blo = b->lo, bhi = MIN(b->hi, cmo);
+  if (!c2 || !b->hi || b->lo > cmo) blo = a->lo, bhi = 0;
+  else                              blo = b->lo, bhi = MIN(b->hi, cmo);
 
   c->lo = MIN(alo, blo);
   c->hi = MAX(ahi, bhi);
@@ -406,14 +406,18 @@ FUN(dif) (const T *a, const T *b, T *c)
   assert(a && b && c); DBGFUN(->);
   ensure(IS_COMPAT(a,b,c), "incompatibles GTPSA (descriptors differ)");
 
-  T *t = a == c ? GET_TMPX(c) : FUN(reset0)(c);
+  T *t = a == c || b == c ? GET_TMPX(c) : FUN(reset0)(c);
 
   if (a->lo <= b->lo) axpbypc( 1,a,-1,b,0,t);
   else                axpbypc(-1,b, 1,a,0,t);
 
-  TPSA_SCAN(t,a->lo,a->hi) c->coef[i] = t->coef[i] / MAX(fabs(a->coef[i]),1);
+  // relative difference, order 0 included; the orders of b out of a are divided by 1
+  t->coef[0] /= MAX(fabs(a->coef[0]),1);
+  if (t->hi) { // a may hold more orders than t (mo of c)
+    TPSA_SCAN(t,MAX(a->lo,t->lo),MIN(a->hi,t->hi)) t->coef[i] /= MAX(fabs(a->coef[i]),1);
+  }
 
-  if (t != c) { FUN(copy0)(t,c); REL_TMPX(t); }
+  if (t != c) { FUN(copy)(t,c); REL_TMPX(t); }
 
 #if TPSA_STRICT
   FUN(update)(c);
@@ -478,12 +482,6 @@ FUN(mul) (const T *a, const T *b, T *r)
 
     // order 3+
     if (chi > 2) {
-#if !TPSA_STRICT
-      FUN(nzero0)((T*)a,a->lo,a->hi,1);
-      FUN(nzero0)((T*)b,b->lo,b->hi,1);
-      if (a->lo > b->lo) { const T *t; SWAP(a,b,t); }
-#endif
-
 #ifdef _OPENMP // TODO: find pmul heuristic at desc init...
       if (d->nth > 1 && d->pmul && c->hi >= 8 &&
           (o2i[a->hi+1]-o2i[a->lo]) >= d->pmul &&
@@ -512,13 +510,12 @@ FUN(powi) (const T *a, int n, T *c)
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
 
-  int inv = 0;
+  int inv = n < 0;
+  unsigned int m = inv ? 0u - (unsigned int)n : (unsigned int)n;
 
-  if (n < 0) { n = -n; inv = 1; }
+  T *t1 = m > 2 ? GET_TMPX(c) : NULL;
 
-  T *t1 = n > 2 ? GET_TMPX(c) : NULL;
-
-  switch (n) {
+  switch (m) {
     case 0: FUN(setval)(c,  1);  break; // ok: no copy
     case 1: FUN(copy  )(a,  c);  break; // ok: 1 copy if a!=c
     case 2: FUN(mul   )(a,a,c);  break; // ok: 1 copy if a==c
@@ -530,8 +527,8 @@ FUN(powi) (const T *a, int n, T *c)
       FUN(copy)(a, t1);
       FUN(setval)(c, 1);
       for (;;) {
-        if (n  & 1)   FUN(mul)(c ,t1,c ); // ok: 1 copy
-        if (n /= 2) { FUN(mul)(t1,t1,t2); SWAP(t1,t2,t); ++ns; } // ok: no copy
+        if (m  & 1)   FUN(mul)(c ,t1,c ); // ok: 1 copy
+        if (m /= 2) { FUN(mul)(t1,t1,t2); SWAP(t1,t2,t); ++ns; } // ok: no copy
         else break;
       }
       if (ns & 1) SWAP(t1,t2,t); // ensure even number of swaps
@@ -561,32 +558,20 @@ FUN(equ) (const T *a, const T *b, num_t tol)
 
   if (a == b) return TRUE;
 
-  const D *d = a->d;
-  T c_ = {.d=d, .mo=d->mo, .ao=d->mo}, *c = &c_; // fake TPSA
-
-  if (a->lo > b->lo) { const T *t; SWAP(a,b,t); }
-
-  ord_t alo = a->lo, ahi = a->hi;
-  ord_t blo = b->lo, bhi = b->hi;
-  FUN(copy00)(a,b,c);
-
-  log_t equ = !neq(a->coef[0], b->coef[0], tol);
-
-  if (!c->hi || !equ) { DBGFUN(<-); return equ; }
-
-  if (ahi > c->hi) ahi = c->hi;
-  if (bhi > c->hi) bhi = c->hi;
+  if (neq(a->coef[0], b->coef[0], tol)) { DBGFUN(<-); return FALSE; }
 
   const idx_t *o2i = a->d->ord2idx;
-  idx_t i = o2i[alo];
-  for(; i < o2i[MIN(ahi+1,blo)]; i++) if (neq(a->coef[i],0         ,tol)) goto ret;
-  for(; i < o2i[MIN(ahi,bhi)+1]; i++) if (neq(a->coef[i],b->coef[i],tol)) goto ret;
-  for(; i < o2i[ahi+1]         ; i++) if (neq(a->coef[i],0         ,tol)) goto ret;
-  for(; i < o2i[bhi+1]         ; i++) if (neq(0         ,b->coef[i],tol)) goto ret;
+  const ord_t hi = MAX(a->hi, b->hi);
+
+  // the coefs out of [lo,hi] are not valid (stale) and count as zero
+  for (ord_t o = 1; o <= hi; o++) {
+    const log_t va = a->hi && a->lo <= o && o <= a->hi;
+    const log_t vb = b->hi && b->lo <= o && o <= b->hi;
+    for (idx_t i = o2i[o]; i < o2i[o+1]; i++)
+      if (neq(va ? a->coef[i] : 0, vb ? b->coef[i] : 0, tol)) { DBGFUN(<-); return FALSE; }
+  }
 
   DBGFUN(<-); return TRUE;
-ret:
-  DBGFUN(<-); return FALSE;
 }
 
 // --- functions --------------------------------------------------------------o
@@ -620,9 +605,11 @@ FUN(atan2) (const T *y, const T *x, T *r)
     FUN(div)(y, x, r);
     FUN(atan)(r, r);
   } else {
-    FUN(axypbvwpc)(1,x,x, 1,y,y, 0, r);
-    FUN(invsqrt)(r, 1, r);
-    FUN(mul)(x, r, r);
+    T *t = x == r ? GET_TMPX(r) : r;   // preserve x until the product
+    FUN(axypbvwpc)(1,x,x, 1,y,y, 0, t);
+    FUN(invsqrt)(t, 1, t);
+    FUN(mul)(x, t, r);
+    if (t != r) REL_TMPX(t);
     FUN(acos)(r, r);
     if (y0 < 0) FUN(scl)(r, -1, r);
   }
@@ -666,10 +653,13 @@ FUN(integ) (const T *a, T *r, int ivp)
   ensure(0 < ivp && ivp <= d->nn,
          "index 1<= %d <=%d is not a GTPSA variable or parameter", ivp, d->nn);
 
+  if (!r->mo) { FUN(clear)(r); DBGFUN(<-); return; }
+
   T *c = a == r ? GET_TMPX(r) : FUN(reset0)(r);
 
-  T *t = GET_TMPX(r);
-  FUN(setvar)(t, 0, ivp, 0);
+  T *t = GET_TMPX(r);   // variable or parameter ivp (setvar only accepts variables)
+  t->lo = t->hi = 1, t->coef[0] = 0;
+  FUN(clear0)(t,1,1), t->coef[ivp] = 1;
   FUN(mul)(a, t, c);    // integrate
   REL_TMPX(t);
 
@@ -717,7 +707,7 @@ ret:
 }
 
 void
-FUN(derivm) (const T *a, T *r, ssz_t n, const ord_t mono[n])
+FUN(derivm) (const T *a, T *r, ssz_t n, const ord_t mono[])
 {
   assert(a && r); DBGFUN(->);
   ensure(IS_COMPAT(a,r), "incompatibles GTPSA (descriptors differ)");
@@ -759,7 +749,7 @@ FUN(poisbra) (const T *a, const T *b, T *r, int nv)                 // C = [A,B]
   T *c = a == r || b == r ? GET_TMPX(r) : FUN(reset0)(r);
 
   T *is[3];
-  FOR(i,3) is[i] = FUN(new)(a, mad_tpsa_same);
+  FOR(i,3) is[i] = FUN(new)(c, mad_tpsa_same);
   for (int i = 1; i <= nv; ++i) {
     FUN(deriv)(a, is[0], 2*i - 1); // res = res + da/dq_i * db/dp_i
     FUN(deriv)(b, is[1], 2*i    );

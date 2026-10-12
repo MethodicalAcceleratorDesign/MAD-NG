@@ -63,7 +63,7 @@ FUN(divc_getcnt) (ssz_t *cnt_, ssz_t *fail_)
 // ----------------------------------------------------------------------------o
 
 static inline void
-div_taylor (const T *a, const T *b, T *c, ord_t n, const NUM ord_coef[n+1])
+div_taylor (const T *a, const T *b, T *c, ord_t n, const NUM ord_coef[])
 {
   assert(a && b && c && ord_coef && n >= 1);
 

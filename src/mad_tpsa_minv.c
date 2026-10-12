@@ -32,7 +32,7 @@
 // --- local ------------------------------------------------------------------o
 
 static inline void
-check_same_desc(ssz_t na, const T *ma[na])
+check_same_desc(ssz_t na, const T *ma[])
 {
   assert(ma);
   FOR(i,1,na)
@@ -40,7 +40,7 @@ check_same_desc(ssz_t na, const T *ma[na])
 }
 
 static inline void
-check_minv(ssz_t na, const T *ma[na], ssz_t nb, T *mc[na], idx_t select[na])
+check_minv(ssz_t na, const T *ma[], ssz_t nb, T *mc[], idx_t select[])
 {
   ensure(na <= ma[0]->d->nn, "invalid na > #vars+#params");
   ensure(nb <= ma[0]->d->nv, "invalid nb > #vars");
@@ -58,7 +58,7 @@ check_minv(ssz_t na, const T *ma[na], ssz_t nb, T *mc[na], idx_t select[na])
 }
 
 static void      // nn                         nv
-split_and_inv(ssz_t na, const T *ma[na], ssz_t nb, T *lininv[na], T *nonlin[na])
+split_and_inv(ssz_t na, const T *ma[], ssz_t nb, T *lininv[], T *nonlin[])
 {
   ssz_t nn = na, nv = nb, np = nn-nv;  // #vars+#params, #vars, #params
   mad_alloc_tmp(NUM, mat_var , nv*nv); // canonical vars
@@ -109,23 +109,28 @@ split_and_inv(ssz_t na, const T *ma[na], ssz_t nb, T *lininv[na], T *nonlin[na])
 // --- public -----------------------------------------------------------------o
 
 void          // nn                         nv
-FUN(minv) (ssz_t na, const T *ma[na], ssz_t nb, T *mc[na])
+FUN(minv) (ssz_t na, const T *ma[], ssz_t nb, T *mc[])
 {
   assert(ma && mc); DBGFUN(->);
   ensure(na >= nb, "invalid subtitution ranks, na >= nb expected");
   check_minv(na, ma, nb, mc, NULL);
 
   const D *d = ma[0]->d;
-  T *lininv[na], *nonlin[na], *tmp[na];
+  ord_t to = FUN(mord)(nb, TC mc, FALSE);
+  T *lininv[na], *nonlin[na], *tmp[na], *mc_[na];
   FOR(i,nb) { // vars
     lininv[i] = FUN(newd)(d,1);
     nonlin[i] = FUN(new)(ma[i], mad_tpsa_same);
-    tmp[i]    = FUN(new)(mc[i], mad_tpsa_same);
+    tmp[i]    = FUN(newd)(d,to);
+    log_t alias = FALSE;
+    FOR(j,nb,na) alias |= mc[i] == ma[j];
+    mc_[i]    = mc[i]->mo < to || alias ? FUN(newd)(d,to) : mc[i];
   }
   FOR(i,nb,na) { // params
     lininv[i] = (T*)ma[i];
     nonlin[i] = (T*)ma[i];
     tmp[i]    = (T*)ma[i];
+    mc_[i]    = mc[i];
   }
 
   split_and_inv(na, ma, nb, lininv, nonlin);
@@ -143,30 +148,32 @@ FUN(minv) (ssz_t na, const T *ma[na], ssz_t nb, T *mc[na])
 
   log_t isnul = TRUE;
   FOR(i,nb) {
-    FUN(copy)(lininv[i], mc[i]);
+    FUN(copy)(lininv[i], mc_[i]);
     isnul &= FUN(isnul)(nonlin[i]);
   }
 
   if (!isnul) {
-    ord_t mo[nb], hi[nb], to=FUN(mord)(nb, TC mc, FALSE), dbgo=mad_tpsa_dbgo;
-    FOR(i,nb) mo[i] = FUN(ord)(mc    [i], FALSE); // backup mo[i]
-    FOR(i,nb) hi[i] = FUN(ord)(nonlin[i], TRUE ); // backup hi[i]
+    ord_t lo[nb], hi[nb];
+    FOR(i,nb) lo[i] = nonlin[i]->lo, hi[i] = nonlin[i]->hi; // backup support
     for (ord_t o=2; o <= to; ++o) {
-      mad_tpsa_dbgo = o;                         // for debug purpose only
-      FOR(i,nb) FUN(mo)(    mc[i],MIN(o,mo[i])); // truncate mo to order o
-      FOR(i,nb) FUN(mo)(   tmp[i],MIN(o,mo[i]));
-      FOR(i,nb) FUN(mo)(nonlin[i],MIN(o,hi[i])), nonlin[i]->hi = MIN(o,hi[i]);
-      FUN(compose)(nb, TC nonlin, na, TC mc, tmp);
+      FOR(i,nb) FUN(mo)(   mc_[i],o); // truncate mo to order o
+      FOR(i,nb) FUN(mo)(   tmp[i],o);
+      FOR(i,nb) {
+        T *t = nonlin[i];
+        FUN(mo)(t,MIN(o,hi[i]));
+        t->lo = lo[i], t->hi = MIN(o,hi[i]); // restore support as orders reappear
+        if (t->lo > t->hi) t->lo = 1, t->hi = 0;
+      }
+      FUN(compose)(nb, TC nonlin, na, TC mc_, tmp);
       FOR(v,nb) FUN(seti)(tmp[v], v+1, 1,1); // add identity
-      FUN(compose)(nb, TC lininv, na, TC tmp, mc);
+      FUN(compose)(nb, TC lininv, na, TC tmp, mc_);
 
 #if DEBUG_MINV
       printf("\nminv tmp[o=%d]:\n",o); FOR(i,nb) FUN(print)(tmp[i],0,-1,0,0);
-      printf("\nminv mc[o=%d]:\n" ,o); FOR(i,nb) FUN(print)(mc [i],0,-1,0,0);
+      printf("\nminv mc[o=%d]:\n" ,o); FOR(i,nb) FUN(print)(mc_[i],0,-1,0,0);
 #endif
     }
-    FOR(i,nb) FUN(mo)(mc[i], mo[i]); // restore mo[i]
-    mad_tpsa_dbgo = dbgo;
+    FOR(i,nb) FUN(mo)(mc_[i],to); // restore calculation order
   }
 
   // cleanup
@@ -174,12 +181,13 @@ FUN(minv) (ssz_t na, const T *ma[na], ssz_t nb, T *mc[na])
     FUN(del)(lininv[i]);
     FUN(del)(nonlin[i]);
     FUN(del)(tmp[i]);
+    if (mc_[i] != mc[i]) { FUN(copy)(mc_[i],mc[i]); FUN(del)(mc_[i]); }
   }
   DBGFUN(<-);
 }
 
 void           // na                         nv
-FUN(pminv) (ssz_t na, const T *ma[na], ssz_t nb, T *mc[na], idx_t select[na])
+FUN(pminv) (ssz_t na, const T *ma[], ssz_t nb, T *mc[], idx_t select[])
 {
   assert(ma && mc && select); DBGFUN(->);
   ensure(na >= nb, "invalid subtitution ranks, na >= nb expected");
@@ -188,18 +196,18 @@ FUN(pminv) (ssz_t na, const T *ma[na], ssz_t nb, T *mc[na], idx_t select[na])
   // split input map into rows that are inverted and rows that are not
 
   const D *d = ma[0]->d;
+  ord_t to = FUN(mord)(nb, TC mc, FALSE);
   T *mUsed[na], *mUnused[na], *mInv[na];
   FOR(i,nb) { // vars
+    mInv[i] = FUN(newd)(d,to);
     if (select[i]) { // used
       mUsed  [i] = FUN(new) (ma[i], mad_tpsa_same);
-      mInv   [i] = FUN(new) (ma[i], mad_tpsa_same);
       mUnused[i] = FUN(newd)(d,1);
       FUN(copy)(ma[i],mUsed[i]);
       FUN(seti)(mUnused[i], i+1,  0,1); // set identity
     }
     else {           // unused
       mUsed  [i] = FUN(newd)(d,1);
-      mInv   [i] = FUN(newd)(d,1);
       mUnused[i] = FUN(new) (ma[i], mad_tpsa_same);
       FUN(copy)(ma[i],mUnused[i]);
       FUN(seti)(mUsed[i], i+1, 0,1); // set identity

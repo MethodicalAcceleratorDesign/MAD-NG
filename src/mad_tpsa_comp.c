@@ -32,14 +32,14 @@
 // --- helpers ----------------------------------------------------------------o
 
 static inline void
-check_same_desc (ssz_t sa, const T *ma[sa])
+check_same_desc (ssz_t sa, const T *ma[])
 {
   FOR(i,1,sa)
     ensure(ma[i]->d == ma[i-1]->d, "incompatibles GTPSA (descriptors differ)");
 }
 
 static inline void
-check_compose (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa],
+check_compose (ssz_t sa, const T *ma[], ssz_t sb, const T *mb[], T *mc[],
                log_t chk_sa)
 {
   ensure(sa > 0 && sb > 0, "invalid map sizes (zero or negative sizes)");
@@ -55,14 +55,14 @@ check_compose (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa],
 }
 
 static inline log_t
-is_aliased (const T *ma, ssz_t sa, const T *mb[sa])
+is_aliased (const T *ma, ssz_t sa, const T *mb[])
 {
   FOR(ia,sa) if (ma == mb[ia]) return TRUE;
   return FALSE;
 }
 
 static inline void
-print_damap (ssz_t sa, const T *ma[sa], FILE *fp_)
+print_damap (ssz_t sa, const T *ma[], FILE *fp_)
 {
   char nam[NAMSZ];
 
@@ -90,7 +90,7 @@ typedef struct {
 } cmpctx_t;
 
 static inline void
-compose_ord1 (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa])
+compose_ord1 (ssz_t sa, const T *ma[], ssz_t sb, const T *mb[], T *mc[])
 {
   FOR(ia,sa) {
     FUN(seti)(mc[ia], 0, 0, ma[ia]->coef[0]);
@@ -137,7 +137,7 @@ compose_mono (int ib, idx_t idx, ord_t o, ord_t mono[], cmpctx_t *ctx)
 }
 
 static inline void
-init_required(ssz_t sa, const T *ma[sa], log_t required[], ord_t hi_ord)
+init_required(ssz_t sa, const T *ma[], log_t required[], ord_t hi_ord)
 {
   assert(ma && required);
   const D *d = ma[0]->d;
@@ -175,7 +175,7 @@ init_required(ssz_t sa, const T *ma[sa], log_t required[], ord_t hi_ord)
 }
 
 static inline void
-compose (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa],
+compose (ssz_t sa, const T *ma[], ssz_t sb, const T *mb[], T *mc[],
          ord_t hi_ord, ord_t mo_ord)
 {
   const D *d = ma[0]->d;
@@ -206,7 +206,7 @@ compose (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa],
 // --- public -----------------------------------------------------------------o
 
 void //             sa <= nv                   sb <= nn
-FUN(compose) (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa])
+FUN(compose) (ssz_t sa, const T *ma[], ssz_t sb, const T *mb[], T *mc[])
 {
   assert(ma && mb && mc); DBGFUN(->);
   log_t chk_sa = TRUE;
@@ -219,7 +219,7 @@ FUN(compose) (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa])
   log_t amc[sa];
   mad_alloc_tmp(T*, mc_, sa);
   FOR(ia,sa) {
-    amc[ia] = mc[ia] == ma[ia] || is_aliased(mc[ia], sa, mb);
+    amc[ia] = is_aliased(mc[ia], sa, ma) || is_aliased(mc[ia], sb, mb);
     mc_[ia] = amc[ia] ? FUN(new)(mc[ia], mad_tpsa_same) : FUN(reset0)(mc[ia]);
   }
 
@@ -263,30 +263,34 @@ FUN(compose) (ssz_t sa, const T *ma[sa], ssz_t sb, const T *mb[sb], T *mc[sa])
 }
 
 void
-FUN(translate) (ssz_t sa, const T *ma[sa], ssz_t sb, const NUM tb[sb], T *mc[sa])
+FUN(translate) (ssz_t sa, const T *ma[], ssz_t sb, const NUM tb[], T *mc[])
 {
   assert(ma && tb && mc); DBGFUN(->);
   ensure(sa > 0 && sb > 0, "invalid map/vector sizes (zero or negative sizes)");
   ensure(sa <= sb        , "incompatibles map/vector #A > #B");
 
-  // transform translation vector into damap of order 1
-  mad_alloc_tmp(const T*, mb, sb);
-  FOR(ib,sb) {
-    T *t = FUN(newd)(ma[0]->d,1);
-    FUN(setvar)(t, tb[ib], ib+1, 0);
+  const D *d = ma[0]->d;
+  ensure(sb <= d->nv, "invalid translation vector size > #vars");
+
+  // translate variables and preserve parameters
+  mad_alloc_tmp(const T*, mb, d->nn);
+  FOR(ib,d->nn) {
+    T *t = FUN(newd)(d,1);
+    if (ib < d->nv) FUN(setvar)(t, ib < sb ? tb[ib] : 0, ib+1, 0);
+    else            FUN(setprm)(t, 0, ib-d->nv+1);
     mb[ib] = t;
   }
 
-  FUN(compose)(sa, ma, sb, mb, mc);
+  FUN(compose)(sa, ma, d->nn, mb, mc);
 
   // cleanup
-  FOR(ib,sb) FUN(del)(mb[ib]);
+  FOR(ib,d->nn) FUN(del)(mb[ib]);
   mad_free_tmp(mb);
   DBGFUN(<-);
 }
 
 void
-FUN(eval) (ssz_t sa, const T *ma[sa], ssz_t sb, const NUM tb[sb], NUM tc[sa])
+FUN(eval) (ssz_t sa, const T *ma[], ssz_t sb, const NUM tb[], NUM tc[])
 {
   assert(ma && tb && tc); DBGFUN(->);
   ensure(sa > 0 && sb > 0, "invalid map/vector sizes (zero or negative sizes)");
