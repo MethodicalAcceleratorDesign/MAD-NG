@@ -1537,72 +1537,274 @@ FUN(erfcx) (const T *a, T *c) // normalized erfc, erfcx(z) = wf(iz)
   DBGFUN(<-);
 }
 
+#ifdef MAD_CTPSA_IMPL
+
+// --- double-double arithmetic (hi+lo, ~106 bits) ---------------------------------------------o
+// Used for the Taylor coefficients of wf near the origin and near the real axis, where they are
+// obtained from a Maclaurin series which loses exp(|a0|^2) and a recurrence which loses
+// (2|a0|^2)^k/k! relative accuracy: both exceed the double precision but not the double-double one.
+
+typedef struct { double hi, lo; } dd_t;
+typedef struct { dd_t re, im; } ddc_t;
+
+static inline dd_t
+dd_quick (double a, double b) // |a| >= |b|
+{ double s = a+b; return (dd_t){ s, b-(s-a) }; }
+
+static inline dd_t
+dd_two_sum (double a, double b)
+{ double s = a+b, bb = s-a; return (dd_t){ s, (a-(s-bb))+(b-bb) }; }
+
+static inline dd_t
+dd_add (dd_t x, dd_t y)
+{
+  dd_t s = dd_two_sum(x.hi, y.hi), t = dd_two_sum(x.lo, y.lo);
+  s = dd_quick(s.hi, s.lo+t.hi);
+  return dd_quick(s.hi, s.lo+t.lo);
+}
+
+static inline dd_t
+dd_neg (dd_t x) { return (dd_t){ -x.hi, -x.lo }; }
+
+static inline dd_t
+dd_mul (dd_t x, dd_t y)
+{
+  double p = x.hi*y.hi;
+  double e = fma(x.hi, y.hi, -p) + (x.hi*y.lo + x.lo*y.hi);
+  return dd_quick(p, e);
+}
+
+static inline dd_t
+dd_div_d (dd_t x, double n) // x / n, n exactly representable
+{
+  double q1 = x.hi/n, p = q1*n, e = fma(q1, n, -p);
+  double r = ((x.hi-p)-e)+x.lo, q2 = r/n;
+  return dd_quick(q1, q2);
+}
+
+static inline ddc_t
+ddc_add (ddc_t x, ddc_t y) { return (ddc_t){ dd_add(x.re,y.re), dd_add(x.im,y.im) }; }
+
+static inline ddc_t
+ddc_mul (ddc_t x, ddc_t y)
+{
+  return (ddc_t){ dd_add(dd_mul(x.re,y.re), dd_neg(dd_mul(x.im,y.im))),
+                  dd_add(dd_mul(x.re,y.im), dd_mul(x.im,y.re)) };
+}
+
+static inline ddc_t
+ddc_mul_d (ddc_t x, double d) // exact for d = +-2
+{ return (ddc_t){ { x.re.hi*d, x.re.lo*d }, { x.im.hi*d, x.im.lo*d } }; }
+
+static inline dd_t
+dd_exp (dd_t a) // |a| < 700: a = k ln2 + r, exp(a) = 2^k exp(r), |r| <= ln2/2
+{
+  const dd_t ln2 = { 0.6931471805599453, 2.3190468138462996e-17 };
+  double kd = floor(a.hi/ln2.hi + 0.5);
+  int k = kd;
+  dd_t r = dd_add(a, dd_neg(dd_mul(ln2, (dd_t){ k, 0 }))), s = { 1, 0 }, t = { 1, 0 };
+  for (int n = 1; n <= 24; ++n) { t = dd_div_d(dd_mul(t, r), n); s = dd_add(s, t); }
+  return (dd_t){ ldexp(s.hi, k), ldexp(s.lo, k) };
+}
+
+static inline void
+dd_sincos (dd_t b, dd_t *sn, dd_t *cs) // |b| < 1e3: b = n pi/2 + r, |r| <= pi/4
+{
+  const dd_t hpi = { 1.5707963267948966, 6.123233995736766e-17 };
+  double nd = floor(b.hi/hpi.hi + 0.5);
+  int n = nd;
+  dd_t r = dd_add(b, dd_neg(dd_mul(hpi, (dd_t){ n, 0 }))), r2 = dd_mul(r, r);
+  dd_t s = r, c = { 1, 0 }, ts = r, tc = { 1, 0 };
+  for (int m = 1; m <= 14; ++m) {
+    tc = dd_neg(dd_div_d(dd_mul(tc, r2), (2*m-1)*(2*m))); c = dd_add(c, tc);
+    ts = dd_neg(dd_div_d(dd_mul(ts, r2), (2*m)*(2*m+1))); s = dd_add(s, ts);
+  }
+  switch (n & 3) {
+    case 0: *sn = s;         *cs = c;         break;
+    case 1: *sn = c;         *cs = dd_neg(s); break;
+    case 2: *sn = dd_neg(s); *cs = dd_neg(c); break;
+    default:*sn = dd_neg(c); *cs = s;         break;
+  }
+}
+
+// Taylor coefficients of w(a0+x), w(z) = exp(-z^2) erfc(-iz): the value from a Maclaurin series,
+// then w' = -2 z w + 2i/sqrt(pi) gives (k+1) c_(k+1) = -2 (a0 c_k + c_(k-1)). Any a0, but only
+// accurate where the double-double precision absorbs the losses (see wf_coefs). The series is
+//   |Im a0| <= |Re a0| : w = exp(-z^2) (1 + i 2/sqrt(pi) F), F = sum_n z^(2n+1)/(n! (2n+1)),
+//                        no cancellation on the real axis, loses exp(2 Im(a0)^2);
+//   |Im a0| >  |Re a0| : w = sum_m (-1)^m z^2m/m! + i 2/sqrt(pi) sum_m (-2)^m z^(2m+1)/(2m+1)!!,
+//                        no cancellation on the imaginary axis, loses exp(2 Re(a0)^2).
+static void
+wf_dd (NUM a0, ord_t to, NUM cw[])
+{
+  const dd_t kappa = { 1.1283791670955126, 1.533545961316588e-17 }; // 2/sqrt(pi)
+  double x = creal(a0), y = cimag(a0);
+  ddc_t z = { { x, 0 }, { y, 0 } }, z2 = ddc_mul(z,z), c0;
+  int M = (int)(2.5*(x*x+y*y)) + 40;                               // terms z^2M/M! < 1e-34
+  dd_t one = { 1, 0 };
+
+  if (fabs(y) <= fabs(x)) {
+    ddc_t t = { one, { 0, 0 } }, F = t;                            // F/z = sum_m t_m/(2m+1), t_m = z2^m/m!
+    for (int m = 1; m <= M; ++m) {
+      t = ddc_mul(t, z2);
+      t.re = dd_div_d(t.re, m); t.im = dd_div_d(t.im, m);
+      F.re = dd_add(F.re, dd_div_d(t.re, 2*m+1)); F.im = dd_add(F.im, dd_div_d(t.im, 2*m+1));
+    }
+    F = ddc_mul(z, F);
+    // exp(-z^2) = exp(y^2-x^2) (cos(2xy) - i sin(2xy)), exponents exact before the rounding
+    double p1 = y*y, e1 = fma(y, y, -p1), p2 = x*x, e2 = fma(x, x, -p2), q = x*y, eq = fma(x, y, -q);
+    dd_t ea = dd_exp(dd_add((dd_t){ p1, e1 }, (dd_t){ -p2, -e2 })), sn, cs;
+    dd_sincos((dd_t){ 2*q, 2*eq }, &sn, &cs);
+    ddc_t G = { dd_mul(ea, cs), dd_neg(dd_mul(ea, sn)) };
+    ddc_t ikF = { dd_neg(dd_mul(F.im, kappa)), dd_mul(F.re, kappa) };
+    ikF.re = dd_add(ikF.re, one);                                  // 1 + i kappa F
+    c0 = ddc_mul(G, ikF);
+  } else {
+    ddc_t tE = { one, { 0, 0 } }, tO = tE, E = tE, O = tE;         // t_m = (-z2)^m/m!, (-2 z2)^m/(2m+1)!!
+    for (int m = 1; m <= M; ++m) {
+      tE = ddc_mul(tE, z2);
+      tE.re = dd_neg(dd_div_d(tE.re, m)); tE.im = dd_neg(dd_div_d(tE.im, m));
+      tO = ddc_mul_d(ddc_mul(tO, z2), -2);
+      tO.re = dd_div_d(tO.re, 2*m+1); tO.im = dd_div_d(tO.im, 2*m+1);
+      E = ddc_add(E, tE); O = ddc_add(O, tO);
+    }
+    ddc_t zO = ddc_mul(z, O);                                      // w = E + i kappa z O
+    ddc_t ikzO = { dd_neg(dd_mul(zO.im, kappa)), dd_mul(zO.re, kappa) };
+    c0 = ddc_add(E, ikzO);
+  }
+
+  ddc_t cm = c0, c1 = ddc_mul_d(ddc_mul(z, c0), -2);                // c_1 = -2 a0 c_0 + i kappa
+  c1.im = dd_add(c1.im, kappa);
+  cw[0] = c0.re.hi + I*c0.im.hi;
+  if (to >= 1) cw[1] = c1.re.hi + I*c1.im.hi;
+  ddc_t ck = c1;
+  for (ord_t k = 1; k < to; ++k) {                                 // (k+1) c_(k+1) = -2 (a0 c_k + c_(k-1))
+    ddc_t n = ddc_mul_d(ddc_add(ddc_mul(z, ck), cm), -2);
+    n.re = dd_div_d(n.re, k+1); n.im = dd_div_d(n.im, k+1);
+    cw[k+1] = n.re.hi + I*n.im.hi;
+    cm = ck; ck = n;
+  }
+}
+
+// Taylor coefficients of w about b, Im(b) >= 0, from the backward (Miller) recurrence
+//   c_(k-1) = -(k+1)/2 c_(k+1) - b c_k ,  started far above the orders of interest.
+// w is the minimal solution of the recurrence (the gaussian one grows as k decreases below
+// 2|b|^2), hence the recurrence is stable, and the scale is given by c_1 = -2 b c_0 + 2i/sqrt(pi).
+// Accurate in the upper half plane away from the real axis where the gaussian part of w matters.
+static void
+wf_miller (NUM b, ord_t to, NUM cw[])
+{
+  int K = (int)(2*(creal(b)*creal(b)+cimag(b)*cimag(b))) + 60 + to;
+  NUM c[K+2];
+  c[K+1] = 0; c[K] = 1;
+  for (int k = K; k > 0; --k) {
+    c[k-1] = -0.5*(k+1)*c[k+1] - b*c[k];
+    if (fabs(c[k-1]) > 1e150)                                      // avoid overflow
+      for (int j = k-1; j <= K+1; ++j) c[j] *= 1e-150;
+  }
+  NUM s = 2*I/M_SQRTPI/(c[1] + 2*b*c[0]);
+  for (ord_t k = 0; k <= to; ++k) cw[k] = s*c[k];
+}
+
+// Taylor coefficients of w about b, Im(b) >= 0, from the asymptotic expansion
+//   c_k = i/sqrt(pi) (-1)^k sum_m (2m-1)!!/2^m binom(2m+k,k) b^-(2m+1+k)
+// summed up to its smallest term (relative accuracy ~ exp(-|b|^2)), valid for k << |b|^2/2.
+static void
+wf_asym (NUM b, ord_t to, NUM cw[])
+{
+  NUM ib = 1/b, ib2 = ib*ib;
+
+  for (ord_t k = 0; k <= to; ++k) {
+    NUM t = ib, sum = 0;
+    for (ord_t j = 0; j < k; ++j) t *= ib;                 // b^-(k+1)
+    // the terms may first grow (large k), then decrease down to a minimum, then diverge
+    for (int m = 0, dec = 0; m < 400; ++m) {
+      sum += t;
+      NUM tn = t*ib2*((2.*m+k+1)*(2.*m+k+2)/(4.*(m+1)));
+      if (fabs(tn) < fabs(t)) dec = 1; else if (dec) break;
+      if (dec && fabs(tn) <= 1e-18*fabs(sum)) { sum += tn; break; }
+      t = tn;
+    }
+    cw[k] = I/M_SQRTPI*(k & 1 ? -sum : sum);
+  }
+}
+
+// exp(-z^2) with the exponent -z^2 = (y^2-x^2) - 2ixy evaluated exactly (hi+lo), otherwise its
+// rounding error (|z|^2 eps) would spread over the result.
+static NUM
+wf_gauss (NUM z)
+{
+  double x = creal(z), y = cimag(z);
+  double p1 = y*y, e1 = fma(y, y, -p1), p2 = x*x, e2 = fma(x, x, -p2);
+  dd_t A = dd_add((dd_t){ p1, e1 }, (dd_t){ -p2, -e2 });           // y^2 - x^2
+  double q = x*y, eq = fma(x, y, -q);
+  dd_t B = { -2*q, -2*eq };                                         // -2xy
+  double ea = exp(A.hi)*(1 + A.lo), s = sin(B.hi), c = cos(B.hi);
+  return ea*((c - B.lo*s) + I*(s + B.lo*c));
+}
+
+// Taylor coefficients 0..n of w about a0, any a0 of the complex plane. Three methods, each used
+// where it is accurate (measured against a 120-digit reference, see tests/utests/data):
+//   - double-double Maclaurin series: near the origin (|a0| < 3), and in the strip |Im a0| < yc(|a0|)
+//     along the real axis where the gaussian part of w matters; the cancellations of the series
+//     (up to exp(2 Im(a0)^2)) and of the recurrence ((2|a0|^2)^k/k!) are absorbed by the 32 digits;
+//   - Miller recurrence: |Im a0| >= yc(|a0|), valid in the whole upper half plane away from the
+//     real axis, in double precision, for any radius;
+//   - asymptotic expansion: |a0| >= 10 and |a0| >= 2n, cheaper than Miller.
+// In the lower half plane (outside the strip) w(z) = 2 exp(-z^2) - w(-z).
+static void
+wf_coefs (NUM a0, ord_t n, NUM cw[])
+{
+  // yc at |a0| = 3, 3.5, ..., 9: the DD series is better below, the Miller recurrence above
+  static const double yc[] = { 99, 2.6, 2.4, 2.25, 2.0, 2.0, 1.8, 1.3, 0.9, 0.55, 0.3, 0.12, 0 };
+  double r = fabs(a0), y = fabs(cimag(a0)), h = 0;
+
+  if (r < 9) {
+    if (r < 3) h = 99;
+    else { int i = (int)(2*(r-3)); h = yc[i] + (yc[i+1]-yc[i])*(2*(r-3)-i); }
+  }
+  if (y < h) { wf_dd(a0, n, cw); return; }
+
+  NUM b = cimag(a0) >= 0 ? a0 : -a0;
+  if (r >= 10 && r >= 2*n) wf_asym(b, n, cw); else wf_miller(b, n, cw);
+
+  if (cimag(a0) < 0) {                                              // reflection
+    NUM e[n+1];
+    e[0] = wf_gauss(a0);
+    if (n >= 1) e[1] = -2*a0*e[0];
+    for (ord_t o = 2; o <= n; ++o) e[o] = -2*(a0*e[o-1] + e[o-2])/o;
+    for (ord_t o = 0; o <= n; ++o) cw[o] = 2*e[o] - (o & 1 ? -cw[o] : cw[o]);
+  }
+}
+
+#endif
+
 void
 FUN(wf) (const T *a, T *c)
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  NUM f0 = NUMF(wf)(a0);
 
   ord_t to = c->mo;
-  if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
-
   NUM ord_coef[to+1];
+
+#ifdef MAD_CTPSA_IMPL
+  wf_coefs(a0, to, ord_coef);
+  if (!to || FUN(isval)(a)) { FUN(setval)(c,ord_coef[0]); DBGFUN(<-); return; }
+#else
+  // real argument: wf is the gaussian exp(-x^2)
+  NUM f0 = NUMF(wf)(a0), p[to+1];
+  if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
+  p[0] = 1;
+  p[1] = -2*a0;
   ord_coef[0] = f0;
-  ord_coef[1] = -2*a0*f0 + I*M_2_SQRTPI;
-
-  if (fabs(a0) <= 7 || (cimag(a0) < creal(a0)+0.5 && cimag(a0) < -creal(a0)+0.5)) {
-    NUM p[to+1], q[to+1];
-    p[0] = 1;
-    p[1] = -2*a0;
-    q[0] = 0;
-    q[1] = 1;
-
-    for (ord_t o = 2; o <= to; ++o) {
-      q[o] = 0;
-#ifdef MAD_CTPSA_IMPL
-      q[o] = -2*(o-1)*q[o-2] - 2*a0*q[o-1];
-#endif
-      p[o] = -2*(o-1)*p[o-2] - 2*a0*p[o-1];
-      ord_coef[o] = (p[o]*f0 + q[o]*I*M_2_SQRTPI)/mad_num_fact(o);
-    }
-
-  } else if (fabs(a0) > 7 && fabs(a0) < 100) { // adjusted for double precision
-#ifdef MAD_CTPSA_IMPL
-    NUM a02 = a0*a0, a04=a02*a02, a06=a04*a02, a08=a04*a04;
-    NUM coef[7] = {
-      -I/M_SQRTPI/(a04),
-      -I/M_SQRTPI/(a06)       *5,
-      -I/M_SQRTPI/(a06*a02)/4 *105,
-      -I/M_SQRTPI/(a06*a04)/4 *630,
-      -I/M_SQRTPI/(a08*a04)/16*17325,
-      -I/M_SQRTPI/(a08*a06)/16*135135,
-      -I/M_SQRTPI/(a08*a08)/64*4729725 };
-#endif
-
-    NUM p[to+1];
-    NUM a0r = creal(a0);
-    NUM ez2 = exp(-a0r*a0r);
-    p[0] = 1;
-    p[1] = -2*a0r;
-    if (to >= 2) {
-      p[2] = a0r ? 4*a0r*a0r -2 : 0;
-      ord_coef[2] = -a0*(-2*a0*f0 + I*M_2_SQRTPI) - f0;
-    }
-
-    for (ord_t o = 3; o <= to; ++o) {
-      p[o] = -2*(o-1)*p[o-2] - 2*a0r*p[o-1];
-      ord_coef[o] = ez2*p[o]/mad_num_fact(o);
-#ifdef MAD_CTPSA_IMPL
-      FOR(i,7) ord_coef[o] += coef[i];
-      FOR(i,7) coef[i] *= -1/a0*(2.*i+o+1)/(o+1);
-#endif
-    }
-  } else {
-    for (ord_t o = 1; o <= to; ++o)
-      ord_coef[o] = -ord_coef[o-1]/a0;
+  ord_coef[1] = f0*p[1];
+  for (ord_t o = 2; o <= to; ++o) {
+    p[o] = -2*(o-1)*p[o-2] - 2*a0*p[o-1];
+    ord_coef[o] = f0*p[o]/mad_num_fact(o);
   }
+#endif
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);

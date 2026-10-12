@@ -23,7 +23,7 @@
 
 local vector, cvector, ivector, tpsa, ctpsa, gtpsad, tpsa_eqn, monomial, range          in MAD
 local eps, abs, pi, inf                                               in MAD.constant
-local abs, sqrt                                                  in MAD.gmath
+local abs, cabs, sqrt                                             in MAD.gmath
 local ident                                                      in MAD.gfunc
 local assertTrue, assertEquals, assertAlmostEquals, 
       assrtIsFalse, assertErrorMsgContains, 
@@ -665,6 +665,52 @@ function TestTPSA:testTanFamilyIdentities ()
       assertTrue( (t:coth()*t:sinh() - t:cosh()):norm() < 1e-13*n, "coth "..x0 )
     end
   end
+end
+
+
+-- wf (Faddeeva function) and erfcx: Taylor coefficients in every region of the complex plane.
+-- Reference values from a 120-digit evaluation (Maclaurin series with recurrence for |z|<=30,
+-- asymptotic expansion in the upper half plane, 2 exp(-z^2) - w(-z) in the lower half plane).
+function TestTPSA:testWfReference ()
+  local complex = MAD.complex
+  local d = gtpsad(1,12)
+  local mono = \k -> k < 10 and tostring(k) or string.char(55+k)
+  local ks = {0,1,2,3,5,8,12}
+  local ref = {
+    { 7.0, -6.4, { {-4.043950076167100e-02, 4.433921787832946e-02}, {-1.388978179223087e-03,-9.995492950488682e-03}, { 1.141335028993602e-01, 1.673977242806356e-02}, {-6.031200571039367e-01, 4.155143363399660e-01}, { 6.898661690997661e+00, 1.118719753928933e+01}, {-7.010896215372335e+01, 2.564217628194455e+02}, { 6.708093297759506e+02,-2.809487601251935e+03} } },
+    { 0.5,  8.0, { { 6.972284936251098e-02, 4.292337763204676e-03}, {-1.045445151236176e-03, 8.521239532132163e-03}, {-1.030210529835599e-03,-1.893963193813514e-04}, { 3.025324073544253e-05,-1.232380891711314e-04}, {-6.361149706567065e-07, 1.709578101993038e-06}, { 2.589137573218875e-09, 1.496354568068996e-09}, { 3.912637922164039e-13, 3.563471152302983e-13} } },
+    {-1.0,  8.0, { { 6.894724478210476e-02,-8.490536503781081e-03}, { 2.045905503712245e-03, 8.242177574274161e-03}, {-9.639186841992359e-04, 3.654700483572793e-04}, {-5.737586736883107e-05,-1.102387015486624e-04}, { 1.154090307284685e-06, 1.341991322636676e-06}, { 1.437747537851181e-09,-2.478548134774206e-09}, { 4.839869027741410e-14,-4.972404692512275e-13} } },
+    {20.0,  5.0, { { 6.659221263207824e-03, 2.657402237908979e-02}, {-6.286267374150836e-04,-1.173940700157293e-03}, { 4.360998430738227e-05, 4.792531113148937e-05}, {-2.630928716743316e-06,-1.743629339603773e-06}, {-7.482586860773003e-09,-6.685708343564455e-10}, { 6.948929506426879e-13,-5.387338814597306e-13}, {-4.850772594998460e-19,-5.086274381520906e-18} } },
+    {150.0,10.0, { { 2.496578818173881e-04, 3.744702514257060e-03}, {-3.314260075238170e-06,-2.474481795302808e-05}, { 3.294993805663232e-08, 1.627794495335262e-07}, {-2.907586142778122e-10,-1.065905044781091e-09}, {-1.901831540563268e-14,-4.504901284430744e-14}, { 8.121945037762922e-21, 1.189105132840491e-20}, { 2.149155553045666e-29, 1.829185035102694e-29} } },
+    {-7.5, -4.0, { {-3.169839019982548e-02,-5.860500860975633e-02}, {-6.635784119331583e-03,-4.283083649436181e-03}, {-9.376560974166717e-04,-6.125523834136167e-05}, {-1.010771052853382e-04, 4.869664813952109e-05}, {-1.196776551722139e-07, 1.611830288657694e-06}, { 2.863801494149352e-09, 6.666496314070327e-11}, {-6.452338745111659e-12, 1.392193986720583e-12} } },
+    {-6.0, -6.0, { {-1.981836447681161e+00,-5.543294703938045e-01}, {-1.713008372744828e+01,-2.930561184980407e+01}, { 7.503500518181593e+01,-2.780598439931203e+02}, { 1.423799452518044e+03,-7.925622806786814e+02}, { 1.041966324175587e+04, 2.106336683510487e+04}, {-3.099063495862542e+05,-1.498770572494520e+05}, { 1.865420290070272e+06, 1.607078326494958e+06} } },
+  }
+  for _,r in ipairs(ref) do
+    local z0 = complex(r[1], r[2])
+    local w  = ctpsa(d):set('0', z0):set('1', 1):wf()
+    for i,k in ipairs(ks) do
+      local e, c = complex(r[3][i][1], r[3][i][2]), w:get(mono(k))
+      assertTrue( cabs(c - e) <= 1e-9*cabs(e), "wf z0="..tostring(z0).." order "..k )
+    end
+  end
+end
+
+-- wf and erfcx satisfy w' = -2 z w + 2i/sqrt(pi) and erfcx' = 2 z erfcx - 2/sqrt(pi)
+function TestTPSA:testWfDifEq ()
+  local complex = MAD.complex
+  local d = gtpsad(1,14)
+  local c2 = 2/sqrt(pi)
+  local function resid (kind, z0)
+    local a = ctpsa(d):set('0', z0):set('1', 1)
+    local f = kind == 'wf' and a:wf() or a:erfcx()
+    local r = kind == 'wf' and (f:deriv(1) + 2*a*f - c2*1i) or (f:deriv(1) - 2*a*f + c2)
+    return r:cutord(14):norm() / ((2*a*f):norm() + c2)
+  end
+  local wf  = { 0.001+8i, 0.5+8i, -1+8i, 2+8i, 3+20i, 1+90i, 8+1i, 101, 150+10i, 400,
+                8-2i, 9-5i, 10-8i, 7.5-0.001i, 5-6i, 3+2i, 0.5+0.3i }
+  local ecx = { 8+1i, 20+5i, 90+3i, 150+10i, 2+1i }
+  for _,z in ipairs(wf ) do assertTrue( resid('wf'   , z) < 1e-8, "wf "   ..tostring(z) ) end
+  for _,z in ipairs(ecx) do assertTrue( resid('erfcx', z) < 1e-8, "erfcx "..tostring(z) ) end
 end
 
 
