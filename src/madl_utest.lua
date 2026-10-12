@@ -1461,8 +1461,45 @@ function M.assertAlmostEquals( actual, expected, margin, extra_msg_or_nil )
     end
 end
 
--- Ancien general variant of assertEquals for tables (with margin)
-M.assertAllAlmostEquals = M.assertAlmostEquals
+-- General variant of assertAlmostEquals for (nested) tables: a number is broadcast to all the
+-- elements of a table (actual or expected) and the margin may be a number or a table (per element).
+function M.assertAllAlmostEquals( actual, expected, margin, extra_msg_or_nil )
+    margin = margin or M.EPS
+    if type(actual) == 'table' and type(expected) == 'table' and type(margin) ~= 'table' then
+        return M.assertAlmostEquals(actual, expected, margin, extra_msg_or_nil)
+    end
+
+    local function check(a, e, m, path)
+        if type(a) == 'table' or type(e) == 'table' then
+            local n = type(a) == 'table' and #a or #e
+            if type(a) == 'table' and type(e) == 'table' and #a ~= #e then
+                return false, path, a, e, m
+            end
+            for i=1,n do
+                local ok, p, ra, re, rm = check(type(a) == 'table' and a[i] or a,
+                                                type(e) == 'table' and e[i] or e,
+                                                type(m) == 'table' and m[i] or m,
+                                                path .. '[' .. i .. ']')
+                if not ok then return false, p, ra, re, rm end
+            end
+            return true
+        end
+        if type(a) ~= 'number' or type(e) ~= 'number' or type(m) ~= 'number' then
+            error_fmt(4, 'almostEquals: must supply only number or table arguments.\nArguments supplied: %s, %s, %s',
+                prettystr(a), prettystr(e), prettystr(m))
+        end
+        return M.almostEquals(a, e, m), path, a, e, m
+    end
+
+    local ok, path, a, e, m = check(actual, expected, margin, '')
+    if not ok then
+        if not M.ORDER_ACTUAL_EXPECTED then a, e = e, a end
+        local delta = type(a) == 'number' and type(e) == 'number' and math.abs(a - e) or 'n/a'
+        fail_fmt(2, extra_msg_or_nil, 'Values are not almost equal at element %s\n' ..
+                    'Actual: %s, expected: %s, delta %s above margin of %s',
+                    path ~= '' and path or '(value)', prettystr(a), prettystr(e), delta, prettystr(m))
+    end
+end
 
 function M.assertNotEquals(actual, expected, extra_msg_or_nil)
     assertCount = assertCount + 1
