@@ -1465,6 +1465,10 @@ end
 -- elements of a table (actual or expected) and the margin may be a number or a table (per element).
 function M.assertAllAlmostEquals( actual, expected, margin, extra_msg_or_nil )
     margin = margin or M.EPS
+    if type(actual) ~= 'table' and type(expected) ~= 'table' then
+        error_fmt(2, 'assertAllAlmostEquals: must supply only number or table arguments.\nArguments supplied: %s, %s, %s',
+            prettystr(actual), prettystr(expected), prettystr(margin))
+    end
     if type(actual) == 'table' and type(expected) == 'table' and type(margin) ~= 'table' then
         return M.assertAlmostEquals(actual, expected, margin, extra_msg_or_nil)
     end
@@ -1485,7 +1489,7 @@ function M.assertAllAlmostEquals( actual, expected, margin, extra_msg_or_nil )
             return true
         end
         if type(a) ~= 'number' or type(e) ~= 'number' or type(m) ~= 'number' then
-            error_fmt(4, 'almostEquals: must supply only number or table arguments.\nArguments supplied: %s, %s, %s',
+            error_fmt(4, 'assertAllAlmostEquals: must supply only number or table arguments.\nArguments supplied: %s, %s, %s',
                 prettystr(a), prettystr(e), prettystr(m))
         end
         return M.almostEquals(a, e, m), path, a, e, m
