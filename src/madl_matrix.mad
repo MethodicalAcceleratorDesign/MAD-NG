@@ -799,9 +799,19 @@ function MR.getij (x, ij_, ri_, rj_)
   return ri, rj, ij_
 end
 
+-- diagnostic of an invalid index, only called on error (NaN fails all the comparisons)
+local function idxerr (i)
+  error(is_integer(i) and "index out of bounds" or "invalid index (integer expected)", 3)
+end
+
 function MR.getidx (x, ir_, jc_, rij_)
   -- single index
-  if is_number(ir_) and is_number(jc_) then return idx(ir_, jc_, x.ncol) end
+  if is_number(ir_) and is_number(jc_) then
+    local nr, nc = x.nrow, x.ncol
+    if not (ir_ >= 1 and ir_ <= nr and ir_%1 == 0) then idxerr(ir_) end
+    if not (jc_ >= 1 and jc_ <= nc and jc_%1 == 0) then idxerr(jc_) end
+    return idx(ir_, jc_, nc)
+  end
 
   -- list of indexes
   if is_nil(ir_) then ir_ = range(1,x.nrow) elseif is_number(ir_) then ir_ = {ir_} end
@@ -810,7 +820,13 @@ function MR.getidx (x, ir_, jc_, rij_)
   assert(is_iterable(jc_), "invalid argument #3 (index or iterable expected)")
   local rij = rij_ or ivector(#ir_ * #jc_)
   assert(is_iterable(rij), "invalid argument #4 (iterable expected)")
-  local k, nc = 1, x.ncol
+  local k, nr, nc = 1, x.nrow, x.ncol
+  for _,i in ipairs(ir_) do
+    if not (i >= 1 and i <= nr and i%1 == 0) then idxerr(i) end
+  end
+  for _,j in ipairs(jc_) do
+    if not (j >= 1 and j <= nc and j%1 == 0) then idxerr(j) end
+  end
   for _,i in ipairs(ir_) do
   for _,j in ipairs(jc_) do rij[k], k = idx(i,j,nc), k+1 end end
   return rij, ir_, jc_
@@ -927,6 +943,7 @@ end
 
 function MR.setsub (x, ir_, jc_, y, p_, s_)
   local ij, ir, jc = x:getidx(ir_,jc_)
+  assert(not is_nil(y), "invalid argument #4 (scalar or iterable expected)")
   if is_nil(ir_) and not (is_nil(jc_) or (isy_matrix(y) and y.ncol > 1)) then
     _C.mad_imat_trans(ij._dat, ij._dat, #ir, #jc)
   end
@@ -965,18 +982,25 @@ function MR.getdiag (x, k_, r_)
 end
 
 function MR.setdiag (x, y, k_, p_, s_) -- inplace
+  assert(not is_nil(y), "invalid argument #2 (scalar or iterable expected)")
   if k_ and not is_number(k_) and is_nil(s_) then p_, s_, k_ = k_, p_, nil end
   return x:setvec(x:getdidx(k_), y, p_, s_)
 end
 
 MR.getrow = \x,ir,r_      -> x:getsub(ir,nil,r_)
-MR.setrow = \x,ir,y,p_,s_ -> x:setsub(ir,nil,y,p_,s_)
+function MR.setrow (x, ir, y, p_, s_)
+  assert(not is_nil(y), "invalid argument #3 (scalar or iterable expected)")
+  return x:setsub(ir,nil,y,p_,s_)
+end
 MR.swprow = \x,ir,ir2     -> x:swpsub(ir,nil,ir2,nil)
 MR.remrow = \x,ir         -> x:remsub(ir,nil)
 MR.insrow = \x,ir,y       -> x:inssub(ir,nil,y)
 
 MR.getcol = \x,jc,r_      -> x:getsub(nil,jc,r_)
-MR.setcol = \x,jc,y,p_,s_ -> x:setsub(nil,jc,y,p_,s_)
+function MR.setcol (x, jc, y, p_, s_)
+  assert(not is_nil(y), "invalid argument #3 (scalar or iterable expected)")
+  return x:setsub(nil,jc,y,p_,s_)
+end
 MR.swpcol = \x,jc,jc2     -> x:swpsub(nil,jc,nil,jc2)
 MR.remcol = \x,jc         -> x:remsub(nil,jc)
 MR.inscol = \x,jc,y       -> isy_matrix(y) and y.ncol > 1 and
@@ -1089,6 +1113,8 @@ function MR.map2 (x, y, ij_, f, r_)
   assert(is_iterable(y ), "invalid argument #2 (scalar or iterable expected)")
   assert(is_iterable(ij), "invalid argument #3 (iterable expected)")
   assert(is_callable(f ), "invalid argument #4 (callable expected)")
+  assert(is_nil(r_) or is_iterable(r_), "invalid argument #5 (iterable expected)")
+  assert(ij_ or not isy_matrix(y) or size(y) == size(x), "incompatible matrix sizes")
   if is_nil(r_) then r_ = x:same(f(x[ij[1]], y[ij[1]], ij[1])) end
   assert(is_iterable(r_), "invalid argument #5 (iterable expected)")
   for _,ii in ipairs(ij) do r_[ii] = f(geti_s(x,ii), y[ii], ii) end
@@ -1107,6 +1133,9 @@ function MR.map3 (x, y, z, ij_, f, r_)
   assert(is_iterable(z ), "invalid argument #3 (scalar or iterable expected)")
   assert(is_iterable(ij), "invalid argument #4 (iterable expected)")
   assert(is_callable(f ), "invalid argument #5 (callable expected)")
+  assert(is_nil(r_) or is_iterable(r_), "invalid argument #6 (iterable expected)")
+  assert(ij_ or not isy_matrix(y) or size(y) == size(x), "incompatible matrix sizes")
+  assert(ij_ or not isy_matrix(z) or size(z) == size(x), "incompatible matrix sizes")
   if is_nil(r_) then r_ = x:same(f(x[ij[1]], y[ij[1]], z[ij[1]], ij[1])) end
   assert(is_iterable(r_), "invalid argument #6 (iterable expected)")
   for _,ii in ipairs(ij) do r_[ii] = f(geti_s(x,ii), y[ii], z[ii], ii) end
