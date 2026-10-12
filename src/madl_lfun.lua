@@ -122,6 +122,11 @@ local rawiter = function(obj, param, state)
     assert(obj ~= nil, "invalid iterator")
     if type(obj) == "table" or type(obj) == "cdata" then -- MAD
         local mt = getmetatable(obj);
+        if type(obj) == "cdata" and type(mt) ~= "table" then
+            -- the metatable of a cdata is not accessible, rely on ipairs (honors __ipairs)
+            local ok, f, p, s = pcall(ipairs, obj)
+            if ok then return f, p, s end
+        end
         if mt ~= nil then
             if mt == iterator_mt then
                 return obj.gen, obj.param, obj.state
