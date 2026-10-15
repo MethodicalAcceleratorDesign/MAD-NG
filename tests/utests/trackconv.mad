@@ -47,7 +47,7 @@
 local assertTrue, assertAlmostEquals                            in MAD.utest
 
 local beam, sequence, track                                     in MAD
-local quadrupole, sextupole, sbend                              in MAD.element
+local quadrupole, sextupole, sbend, multipole                    in MAD.element
 local abs, max, log                                             in math
 
 -- helpers --------------------------------------------------------------------o
@@ -170,6 +170,79 @@ function TestTrackConv:testCurvedMultipoles ()
   local e3, e0 = dist(final('sbenk', 'TKT', 6, 6, 3)), dist(final('sbenk', 'TKT', 6, 6))
   assertTrue(e3 > 1e-9, "truncation at 3 visible")
   assertTrue(e0 < e3/3, "default closer to the converged solution")
+end
+
+-- thin bend (multipole with a dipole component and angle) ----------------------o
+
+-- chain of N thin multipoles (dipole angle/N, optionally a quadrupole component q/N)
+-- in 1.5 m; the thin solenoid strength ksi=1e-9 (just above the threshold of the
+-- strengths) selects the kick of the thin bend, without any visible effect
+local function chain (n, q)
+  local els = {}
+  for i=1,n do
+    els[i] = multipole 'M' {at=(i-0.5)*1.5/n, knl={0.075/n, (q or 0)/n}, lrad=1.5/n,
+                            angle=0.075/n, ksi=1e-9}
+  end
+  return sequence 'C' { refer='centre', l=1.5, table.unpack(els) }
+end
+
+-- coordinates of the particles tracked through the sequence
+local function through (seq, parts, model, extra)
+  local bm = beam {particle='proton'} ; bm.energy = 1
+  local opt = { beam=bm, sequence=seq, X0=parts, model=model or 'DKD', method=2,
+                nslice=1, totalpath=false, fringe=false, mapdef=false, save=false }
+  for k,v in pairs(extra or {}) do opt[k] = v end
+  local _, mflw = track(opt)
+  return mflw
+end
+
+function TestTrackConv:testThinBendChain ()
+  -- the exact solution is the sector bend (thick map, TKT)
+  local parts = { {x=0, px=0, y=0, py=0, t=0, pt=0},       -- reference orbit
+                  {x=1e-2, px=0, y=0, py=0, t=0, pt=0},    -- orbit offset
+                  {x=0, px=0, y=0, py=0, t=0, pt=1e-3} }   -- momentum offset
+  local ref = through(sequence 'B' { refer='centre', l=1.5,
+                        sbend 'E' {at=0.75, l=1.5, angle=0.075} }, parts, 'TKT')
+  local function dist (n, ip)
+    local c, r, e = through(chain(n), parts)[ip], ref[ip], 0
+    for _,k in ipairs{'x','px','y','py','t'} do e = max(e, abs(c[k]-r[k])) end
+    return e
+  end
+  -- the reference orbit stays on the axis (the pz of the incoming momentum is not
+  -- modified by the kick: 2.1e-4 for 1 slice and 2.1e-7 for 32 with pz after it)
+  assertTrue(dist(1, 1) < 1e-15 and dist(4, 1) < 1e-15, "reference orbit")
+  -- second order convergence (measured 1.3e-7, 3.3e-8 and 7.3e-7, 1.8e-7)
+  assertTrue(dist(8, 2) < 5e-8 and dist(4, 2)/dist(8, 2) > 3, "orbit offset")
+  assertTrue(dist(8, 3) < 3e-7 and dist(4, 3)/dist(8, 3) > 3, "momentum offset")
+end
+
+function TestTrackConv:testThinBendMap ()
+  -- the maps (TPSA, Lua and C++) give the orbit of the particles and a jacobian
+  -- equal to the finite differences of the tracking of the particles
+  local names = {'x','px','y','py','t','pt'}
+  local X0 = {x=1e-2, px=5e-3, y=-1e-2, py=3e-3, t=0, pt=1e-3}
+  local seq, h = chain(4, 0.3), 1e-6
+  local function part (X)
+    local p = through(seq, X)[1]
+    return {p.x, p.px, p.y, p.py, p.t, p.pt}
+  end
+  local fd = {}
+  for j,nm in ipairs(names) do
+    local Xp, Xm = {}, {}
+    for k,v in pairs(X0) do Xp[k], Xm[k] = v, v end
+    Xp[nm], Xm[nm] = X0[nm]+h, X0[nm]-h
+    local a, b = part(Xp), part(Xm)
+    fd[j] = {}
+    for i=1,6 do fd[j][i] = (a[i]-b[i])/(2*h) end
+  end
+  local ref = part(X0)
+  for _,cm in ipairs{false, true} do
+    local m = through(seq, X0, 'DKD', {mapdef=1, cmap=cm})[1]
+    for i=1,6 do
+      assertAlmostEquals(m[i]:get(1), ref[i], 1e-14)
+      for j=1,6 do assertAlmostEquals(m[i]:get(j+1), fd[j][i], 1e-8) end
+    end
+  end
 end
 
 function TestTrackConv:testTKTvsDKD ()
