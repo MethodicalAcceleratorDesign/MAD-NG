@@ -686,7 +686,7 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
       p.py += wchg*bx;
 
       if (fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr)) {
-        T pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta (PTC)
+        T pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
         p.px += wchg* R(m.knl[0])*pz;
         p.py -= wchg* R(m.ksl[0])*pz;
         p.t  -= wchg*(R(m.knl[0])*p.x - R(m.ksl[0])*p.y)*(1/m.beta+p.pt)/pz;
