@@ -1,0 +1,156 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track convergence tests
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Provide regression test suites for the accuracy of the integrators of track,
+    independently of any other code: the error of a single element is measured
+    against a reference converged by slicing (TKT, method 6, 40 slices, itself
+    consistent at 1e-16 with a DKD method 6 with 200 slices), for a set of
+    particles with a large orbit (non-linear regime) and a momentum deviation.
+  - Check the order of convergence of the schemes (error divided by 2^p when the
+    number of slices is doubled) and bound the error of a few configurations.
+
+  Remarks:
+  - Method 2, 4 and 6 of the DKD and TKT models are Yoshida compositions of
+    order 2, 4 and 6, i.e. the observed orders must be 2, 4 and 6.
+  - The TKT model of a straight or a pure bending element without strength other
+    than the dipole is exact (the thick map is the exact solution).
+  - In the TKT model of a bend, only the dipole is in the thick map; k1 and the
+    other multipoles are thin kicks: a combined function bend with k1 has the
+    errors of a DKD quadrupole (e.g. 8.7e-4 for the method 4 with 1 slice,
+    against 3.7e-7 for the TKT quadrupole whose thick map includes k1).
+  - The KMK schemes (Newton-Cotes/Boole quadrature, used by PTC for the methods
+    > 2 with the option ptcmodel) are not tested: measured with the same setup
+    their observed order is 2 for the methods 6 and 8 (2.8 for the method 4).
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertTrue, assertAlmostEquals                            in MAD.utest
+
+local beam, sequence, track                                     in MAD
+local quadrupole, sextupole, sbend                              in MAD.element
+local abs, max, log                                             in math
+
+-- helpers --------------------------------------------------------------------o
+
+-- particles with a large orbit and a momentum deviation (deterministic)
+local X0 = {}
+for _,sx in ipairs{-1,1} do
+for _,sy in ipairs{-1,1} do
+for _,pt in ipairs{-1e-3,1e-3} do
+  X0[#X0+1] = {x=sx*2e-2, px=-sx*5e-3, y=sy*1.5e-2, py=sy*4e-3, t=0, pt=pt}
+end end end
+
+-- elements of 1.5 m
+local ctor = {
+  quad  = \ -> quadrupole 'E' {at=0.75, l=1.5, k1=0.25},
+  sext  = \ -> sextupole  'E' {at=0.75, l=1.5, k2=2},
+  sbend = \ -> sbend      'E' {at=0.75, l=1.5, angle=0.075},
+  sbenk = \ -> sbend      'E' {at=0.75, l=1.5, angle=0.075, k1=0.25},
+}
+
+-- final coordinates (x, px, y, py, t) of the particles after the element
+local function final (kind, model, method, nslice)
+  local seq = sequence 'S' { refer='centre', l=4, ctor[kind]() }
+  local bm  = beam {particle='proton'} ; bm.energy = 1
+  local _, mflw = track { beam=bm, sequence=seq, X0=X0, model=model,
+                          method=method, nslice=nslice, totalpath=false,
+                          fringe=false, mapdef=false, save=false }
+  local out = {}
+  for i=1,#X0 do
+    local p = mflw[i]
+    out[i] = {p.x, p.px, p.y, p.py, p.t}
+  end
+  return out
+end
+
+-- reference converged by slicing (cached)
+local refs = {}
+local function reference (kind)
+  if not refs[kind] then refs[kind] = final(kind, 'TKT', 6, 40) end
+  return refs[kind]
+end
+
+-- maximum error on all coordinates and particles
+local function error_of (kind, model, method, nslice)
+  local ref, out, e = reference(kind), final(kind, model, method, nslice), 0
+  for i=1,#X0 do for j=1,5 do e = max(e, abs(out[i][j]-ref[i][j])) end end
+  return e
+end
+
+-- observed order from the errors with n and 2n slices
+local function order (e1, e2) return log(e1/e2)/log(2) end
+
+-- check the observed orders of nominal order p for n = 1->2 and 2->4
+local function check_orders (kind, model, p)
+  local e1 = error_of(kind, model, p, 1)
+  local e2 = error_of(kind, model, p, 2)
+  local e4 = error_of(kind, model, p, 4)
+  assertTrue(e4 > 1e-14, "error at the level of the reference")
+  assertAlmostEquals(order(e1,e2), p, 0.35)
+  assertAlmostEquals(order(e2,e4), p, 0.35)
+end
+
+-- Tests ----------------------------------------------------------------------o
+
+TestTrackConv = {}
+
+function TestTrackConv:testOrderQuad ()
+  for _,model in ipairs{'TKT','DKD'} do
+    for _,p in ipairs{2,4,6} do check_orders('quad', model, p) end
+  end
+end
+
+function TestTrackConv:testOrderSext ()
+  for _,model in ipairs{'TKT','DKD'} do
+    for _,p in ipairs{2,4,6} do check_orders('sext', model, p) end
+  end
+end
+
+function TestTrackConv:testOrderBend ()
+  for _,p in ipairs{2,4,6} do check_orders('sbend', 'DKD', p) end -- TKT is exact
+  for _,model in ipairs{'TKT','DKD'} do
+    for _,p in ipairs{2,4,6} do check_orders('sbenk', model, p) end
+  end
+end
+
+function TestTrackConv:testExactBend ()
+  -- thick map of a pure bend is exact for all the methods and slices
+  for _,p in ipairs{2,4,6} do
+    assertTrue(error_of('sbend', 'TKT', p, 1) < 2e-14, "exact thick bend")
+  end
+end
+
+function TestTrackConv:testErrorQuad ()
+  -- bounds ~4-6 times the measured errors (3.7e-7, 1.7e-11, 3.6e-6)
+  assertTrue(error_of('quad', 'TKT', 4, 1) < 1.5e-6)
+  assertTrue(error_of('quad', 'TKT', 6, 2) < 1e-10)
+  assertTrue(error_of('quad', 'TKT', 2, 4) < 4e-6)
+end
+
+function TestTrackConv:testTKTvsDKD ()
+  -- the thick map of the quadrupole is much more accurate than the thin one
+  -- (measured ratios: 2300 for the method 4, 30 for the method 6, 100 for the method 2)
+  assertTrue(error_of('quad', 'TKT', 4, 1) < error_of('quad', 'DKD', 4, 1)/100)
+  assertTrue(error_of('quad', 'TKT', 6, 1) < error_of('quad', 'DKD', 6, 1)/10)
+  assertTrue(error_of('quad', 'TKT', 2, 1) < error_of('quad', 'DKD', 2, 1)/10)
+end
+
+-- end ------------------------------------------------------------------------o
