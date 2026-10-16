@@ -11,7 +11,7 @@ with a relative accuracy far beyond the double precision (about 100 digits), for
 
   |z0| <= 30      Maclaurin series of w (entire function) for c_0, then the exact recurrence
                   (k+1) c_(k+1) = -2 (z0 c_k + c_(k-1)),  c_1 = -2 z0 c_0 + 2i/sqrt(pi).
-                  The precision is increased with |z0|^2 to absorb the cancellations of the
+                  The precision is increased with |z0|^2 and K to absorb the cancellations of the
                   series (exp(|z0|^2)) and of the recurrence ((2|z0|^2)^k/k!).
   |z0| >  30      Im z0 >= 0: asymptotic expansion, derived term by term, summed up to its
                   smallest term (relative accuracy exp(-|z0|^2) < 1e-390):
@@ -86,7 +86,7 @@ def cexp(z):
 
 def maclaurin(z0, K):                      # |z0| <= 30, any quadrant
     n2 = float(z0.abs2())
-    getcontext().prec = int(0.9*n2) + 90
+    getcontext().prec = int(0.9*n2) + 90 + 3*K
     z2 = z0*z0; t = z0; F = z0; n = 0
     thr = D(10)**(-getcontext().prec-5)
     while True:                            # F(z) = sum z^(2n+1)/(n! (2n+1)), w = e^-z2 (1 + 2i F/sqrt(pi))

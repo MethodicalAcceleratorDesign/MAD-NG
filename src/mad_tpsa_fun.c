@@ -29,7 +29,6 @@
 
 // --- local ------------------------------------------------------------------o
 
-#define OLD_SERIES 0
 #define DBG_SERIES 0
 
 enum { MANUAL_EXPANSION_ORD = 6 };
@@ -130,12 +129,13 @@ sincos_taylor (const T *a, T *s, T *c,
   REL_TMPX(acp);
 }
 
-static inline void // Taylor coefs of u(a0+x) for u' = a + b u^2, ord_coef[0] = u(a0) given
+// Taylor coefs of u(a0+x) for u' = a + b u^2, ord_coef[0] = u(a0) given
+static inline void
 riccati_coef (NUM ord_coef[], ord_t n, NUM a, NUM b)
 {
   assert(ord_coef && n >= 1);
   ord_coef[1] = a + b*ord_coef[0]*ord_coef[0];
-  for (ord_t o = 1; o < n; ++o) {    // (o+1) c_{o+1} = b sum_{k=0}^{o} c_k c_{o-k}
+  for (ord_t o = 1; o < n; ++o) { // (o+1) c_{o+1} = b sum_{k=0}^{o} c_k c_{o-k}
     NUM s = 0;
     FOR(k,o+1) s += ord_coef[k]*ord_coef[o-k];
     ord_coef[o+1] = b*s/(o+1);
@@ -1008,28 +1008,6 @@ FUN(atan) (const T *a, T *c)                     // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-#if OLD_SERIES
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // atan(x) = -i/2 ln((i-x) / (i+x)) ; pole = +/- 1i
-#ifdef MAD_CTPSA_IMPL
-    ctpsa_t *tn = GET_TMPX(c), *td = GET_TMPX(c);
-    mad_ctpsa_axpb(-1, a, I, tn);
-    mad_ctpsa_axpb( 1, a, I, td);
-    mad_ctpsa_logxdy(tn, td, c);
-    mad_ctpsa_scl(c, -I/2, c);
-#else
-    ctpsa_t *tn = GET_TMPC(c), *td = GET_TMPC(c);
-    mad_ctpsa_cplx(a, NULL, td);
-    mad_ctpsa_axpb(-1, td, I, tn);
-    mad_ctpsa_seti(td, 0, 1, I);
-    mad_ctpsa_logxdy(tn, td, tn);
-    mad_ctpsa_scl(tn, -I/2, tn);
-    mad_ctpsa_real(tn, c);
-#endif
-    REL_TMPC(td), REL_TMPC(tn); DBGFUN(<-); return;
-  }
-#endif // OLD_SERIES
-
   NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/(1+a2), f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
@@ -1070,31 +1048,6 @@ FUN(acot) (const T *a, T *c)                     // checked for real and complex
   ord_t to = c->mo;
 
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
-
-#if OLD_SERIES
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // acot(x) = i/2 ln((x-i) / (x+i))
-#ifdef MAD_CTPSA_IMPL
-    ctpsa_t *tn = GET_TMPX(c), *td = GET_TMPX(c);
-    mad_ctpsa_copy( a, tn);
-    mad_ctpsa_copy(tn, td);
-    mad_ctpsa_seti(tn, 0, 1, -I);
-    mad_ctpsa_seti(td, 0, 1,  I);
-    mad_ctpsa_logxdy(tn, td, c);
-    mad_ctpsa_scl(c, I/2, c);
-#else
-    ctpsa_t *tn = GET_TMPC(c), *td = GET_TMPC(c);
-    mad_ctpsa_cplx(a, NULL, tn);
-    mad_ctpsa_copy(tn, td);
-    mad_ctpsa_seti(tn, 0, 1, -I);
-    mad_ctpsa_seti(td, 0, 1,  I);
-    mad_ctpsa_logxdy(tn, td, tn);
-    mad_ctpsa_scl(tn, I/2, tn);
-    mad_ctpsa_real(tn, c);
-#endif
-    REL_TMPC(td), REL_TMPC(tn); DBGFUN(<-); return;
-  }
-#endif // OLD_SERIES
 
   NUM ord_coef[to+1], a2 = a0*a0, f1 = -1/(1+a2), f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
@@ -1259,14 +1212,6 @@ FUN(acosh) (const T *a, T *c)                    // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-#if OLD_SERIES
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // acosh(x) = ln(x + sqrt(x^2-1))
-    FUN(logaxpsqrtbpcx2)(a, 1, -1, 1, c);
-    DBGFUN(<-); return;
-  }
-#endif // OLD_SERIES
-
   NUM ord_coef[to+1], a2 = a0*a0, q = (a0-1)*(a0+1), f1 = SELECT(1/sqrt(q), 1/(sqrt(a0-1)*sqrt(a0+1))), f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
@@ -1299,19 +1244,6 @@ FUN(atanh) (const T *a, T *c)                    // checked for real and complex
 
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
-
-#if OLD_SERIES
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // atanh(x) = 1/2 ln((1+x) / (1-x))
-    T *tn = GET_TMPX(c), *td = GET_TMPX(c);
-    FUN(copy)(a, tn);
-    FUN(seti)(tn, 0, 1, 1);
-    FUN(axpb)(-1, a, 1, td);
-    FUN(logxdy)(tn, td, c);
-    FUN(scl)(c, 0.5, c);
-    REL_TMPX(td), REL_TMPX(tn); DBGFUN(<-); return;
-  }
-#endif // OLD_SERIES
 
   NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/(1-a2), f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
@@ -1353,20 +1285,6 @@ FUN(acoth) (const T *a, T *c)                    // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-#if OLD_SERIES
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // acoth(x) = 1/2 ln((x+1) / (x-1))
-    T *tn = GET_TMPX(c), *td = GET_TMPX(c);
-    FUN(copy)(a, tn);
-    FUN(seti)(tn, 0, 1, 1);
-    FUN(copy)(a, td);
-    FUN(seti)(td, 0, 1, -1);
-    FUN(logxdy)(tn, td, c);
-    FUN(scl)(c, 0.5, c);
-    REL_TMPX(td), REL_TMPX(tn); DBGFUN(<-); return;
-  }
-#endif // OLD_SERIES
-  
   NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/(1-a2), f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
@@ -1537,6 +1455,19 @@ FUN(erfcx) (const T *a, T *c) // normalized erfc, erfcx(z) = wf(iz)
   DBGFUN(<-);
 }
 
+// Normalized Gaussian coefficients. Scaling preserves subnormal coefficients
+// even when exp(-x*x) itself rounds to zero.
+static void
+wf_real_coefs (num_t x, ord_t n, num_t cw[])
+{
+  if (fabs(x) > 32) { FOR(k,n+1) cw[k] = 0; return; }
+  num_t x2 = x*x, shift = x2 > 512 ? 512 : 0;
+  cw[0] = exp(-x2+shift);
+  if (n) cw[1] = -2*x*cw[0];
+  for (ord_t k = 2; k <= n; ++k) cw[k] = -2*(x*cw[k-1]+cw[k-2])/k;
+  if (shift) { num_t s = exp(-shift); FOR(k,n+1) cw[k] *= s; }
+}
+
 #ifdef MAD_CTPSA_IMPL
 
 // --- double-double arithmetic (hi+lo, ~106 bits) ---------------------------------------------o
@@ -1686,24 +1617,53 @@ wf_dd (NUM a0, ord_t to, NUM cw[])
   }
 }
 
-// Taylor coefficients of w about b, Im(b) >= 0, from the backward (Miller) recurrence
-//   c_(k-1) = -(k+1)/2 c_(k+1) - b c_k ,  started far above the orders of interest.
-// w is the minimal solution of the recurrence (the gaussian one grows as k decreases below
-// 2|b|^2), hence the recurrence is stable, and the scale is given by c_1 = -2 b c_0 + 2i/sqrt(pi).
-// Accurate in the upper half plane away from the real axis where the gaussian part of w matters.
+// log(1+v)-v without cancellation near zero.
+static NUM
+wf_log1pm (NUM v)
+{
+  if (fabs(v) > 0.25) return log(1+v)-v;
+  NUM t = -v*v/2, s = t;
+  for (int j = 3; j <= 28; ++j) { t *= -v*(j-1)/j; s += t; }
+  return s;
+}
+
+// c_(K+1)/c_K from the integral of t^K exp(-t^2+2ibt), on a horizontal
+// contour through its saddle. K >= 2|b|^2+60 makes the vertical end negligible.
+// Scaling at the saddle avoids both overflow and oscillatory cancellation.
+static NUM
+wf_seed (NUM b, int K)
+{
+  NUM t = (I*b+sqrt(2.*K-b*b))/2, s0 = 0, s1 = 0;
+  for (int j = -80; j <= 80; ++j) {
+    num_t u = j*0.125;
+    if (u <= -creal(t)) continue;
+    NUM e = exp(K*wf_log1pm(u/t)-u*u);
+    s0 += e; s1 += (t+u)*e;
+  }
+  return 2.*I/(K+1)*(s1/s0);
+}
+
+// Backward recurrence, storing only the orders requested by the caller.
+// At high orders the saddle seed retains the Gaussian solution near the real
+// axis, where a zero Miller seed selects the wrong linear combination.
 static void
 wf_miller (NUM b, ord_t to, NUM cw[])
 {
   int K = (int)(2*(creal(b)*creal(b)+cimag(b)*cimag(b))) + 60 + to;
-  NUM c[K+2];
-  c[K+1] = 0; c[K] = 1;
+  // Omit the saddle seed only at low orders or after exp(-40) damping.
+  log_t seed = to > 14 && 2*cimag(b)*(sqrt(2.*K)-sqrt(2.*to)) < 40;
+  NUM cp = seed ? wf_seed(b,K) : 0, ck = 1;
   for (int k = K; k > 0; --k) {
-    c[k-1] = -0.5*(k+1)*c[k+1] - b*c[k];
-    if (fabs(c[k-1]) > 1e150)                                      // avoid overflow
-      for (int j = k-1; j <= K+1; ++j) c[j] *= 1e-150;
+    NUM cm = -0.5*(k+1)*cp - b*ck;
+    if (fabs(cm) > 1e150) {
+      cm *= 1e-150; ck *= 1e-150;
+      FOR(j,k,to+1) cw[j] *= 1e-150;
+    }
+    cp = ck; ck = cm;
+    if (k-1 <= to) cw[k-1] = cm;
   }
-  NUM s = 2*I/M_SQRTPI/(c[1] + 2*b*c[0]);
-  for (ord_t k = 0; k <= to; ++k) cw[k] = s*c[k];
+  NUM s = 2*I/M_SQRTPI/(cw[1] + 2*b*cw[0]);
+  FOR(k,to+1) cw[k] *= s;
 }
 
 // Taylor coefficients of w about b, Im(b) >= 0, from the asymptotic expansion
@@ -1743,15 +1703,12 @@ wf_gauss (NUM z)
   return ea*((c - B.lo*s) + I*(s + B.lo*c));
 }
 
-// Taylor coefficients 0..n of w about a0, any a0 of the complex plane. Three methods, each used
-// where it is accurate (measured against a 120-digit reference, see tests/utests/data):
-//   - double-double Maclaurin series: near the origin (|a0| < 3), and in the strip |Im a0| < yc(|a0|)
-//     along the real axis where the gaussian part of w matters; the cancellations of the series
-//     (up to exp(2 Im(a0)^2)) and of the recurrence ((2|a0|^2)^k/k!) are absorbed by the 32 digits;
-//   - Miller recurrence: |Im a0| >= yc(|a0|), valid in the whole upper half plane away from the
-//     real axis, in double precision, for any radius;
-//   - asymptotic expansion: |a0| >= 10 and |a0| >= 2n, cheaper than Miller.
-// In the lower half plane (outside the strip) w(z) = 2 exp(-z^2) - w(-z).
+// Taylor coefficients 0..n of w about a0 (see the independent Decimal reference
+// in tests/utests/data/wf_reference.py). Double-double Maclaurin summation is
+// used in the low-order strip and near the origin while recurrence error stays
+// bounded. Otherwise use backward recurrence, or the cheaper asymptotic series
+// when |a0| >= max(10,2n). In the lower half plane use
+// w(z) = 2 exp(-z^2) - w(-z).
 static void
 wf_coefs (NUM a0, ord_t n, NUM cw[])
 {
@@ -1763,7 +1720,10 @@ wf_coefs (NUM a0, ord_t n, NUM cw[])
     if (r < 3) h = 99;
     else { int i = (int)(2*(r-3)); h = yc[i] + (yc[i+1]-yc[i])*(2*(r-3)-i); }
   }
-  if (y < h) { wf_dd(a0, n, cw); return; }
+  // Bound high-order amplification to retain double precision from 32 digits.
+  if ((n <= 14 && y < h) || (r < 3 && 2*y*sqrt(2.*n)+r*r < 30)) {
+    wf_dd(a0, n, cw); return;
+  }
 
   NUM b = cimag(a0) >= 0 ? a0 : -a0;
   if (r >= 10 && r >= 2*n) wf_asym(b, n, cw); else wf_miller(b, n, cw);
@@ -1785,27 +1745,20 @@ FUN(wf) (const T *a, T *c)
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-
   ord_t to = c->mo;
-  NUM ord_coef[to+1];
+  if (!to || FUN(isval)(a)) { FUN(setval)(c,NUMF(wf)(a0)); DBGFUN(<-); return; }
 
+  NUM ord_coef[to+1];
 #ifdef MAD_CTPSA_IMPL
   wf_coefs(a0, to, ord_coef);
-  if (!to || FUN(isval)(a)) { FUN(setval)(c,ord_coef[0]); DBGFUN(<-); return; }
-#else
-  // real argument: wf is the gaussian exp(-x^2)
-  NUM f0 = NUMF(wf)(a0), p[to+1];
-  if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
-  p[0] = 1;
-  p[1] = -2*a0;
-  ord_coef[0] = f0;
-  ord_coef[1] = f0*p[1];
-  for (ord_t o = 2; o <= to; ++o) {
-    p[o] = -2*(o-1)*p[o-2] - 2*a0*p[o-1];
-    ord_coef[o] = f0*p[o]/mad_num_fact(o);
+  if (!cimag(a0)) { // keep the small real Gaussian part on the real axis
+    num_t g[to+1];
+    wf_real_coefs(creal(a0),to,g);
+    FOR(k,to+1) ord_coef[k] = g[k]+I*cimag(ord_coef[k]);
   }
+#else
+  wf_real_coefs(a0,to,ord_coef);
 #endif
-
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
 }

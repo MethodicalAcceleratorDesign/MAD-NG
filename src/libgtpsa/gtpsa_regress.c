@@ -320,10 +320,42 @@ static void complex_wrapper_checks(void)
   mad_ctpsa_del(a); mad_ctpsa_del(r); mad_desc_del(d);
 }
 
+// Independent Decimal references, including the Gaussian part on the real axis.
+static void wf_high_order_checks(void)
+{
+  const desc_t *d=mad_desc_newv(1,170);
+  tpsa_t *a=mad_tpsa_newd(d,170), *r=mad_tpsa_newd(d,170);
+  ctpsa_t *z=mad_ctpsa_newd(d,170), *w=mad_ctpsa_newd(d,170);
+  const int orders[]={14,40,100,170};
+  const cpx_t c40=1.2352076769674244e-36 + 2.1390820534312637e-36*I;
+  const cpx_t c170=6.3743138897905010e-147 - 7.4284787810549726e-147*I;
+  for(int j=0;j<4;++j) {
+    int n=orders[j]; mad_ctpsa_mo(w,n); mad_ctpsa_setvar(z,9,1,1);
+    mad_ctpsa_wf(z,w);
+    if(n>=40) CHECK(cabs(mad_ctpsa_geti(w,40)/c40-1)<1e-12);
+    if(n==170) CHECK(cabs(mad_ctpsa_geti(w,170)/c170-1)<1e-12);
+    mad_ctpsa_mo(z,n); mad_ctpsa_wf(z,z);
+    for(int k=0;k<=n;++k) CHECK(cabs(mad_ctpsa_geti(z,k)-mad_ctpsa_geti(w,k)) <= 1e-13*cabs(mad_ctpsa_geti(w,k)));
+    mad_ctpsa_mo(z,170);
+  }
+  mad_tpsa_setvar(a,100,1,1); mad_tpsa_wf(a,r);
+  for(int k=0;k<=170;++k) CHECK(mad_tpsa_geti(r,k)==0);
+  mad_tpsa_setvar(a,28,1,1); mad_tpsa_wf(a,r);
+  CHECK(mad_tpsa_geti(r,0)==0);
+  CHECK(fabs(mad_tpsa_geti(r,50)-1.2276987826944551e-318)<=2*0x1p-1074);
+  mad_tpsa_wf(a,a);
+  for(int k=0;k<=170;++k) CHECK(mad_tpsa_geti(a,k)==mad_tpsa_geti(r,k));
+  mad_ctpsa_setval(z,200*I); mad_ctpsa_wf(z,w);
+  CHECK(cabs(mad_ctpsa_geti(w,0)/mad_cpx_wf(200*I)-1)<1e-14);
+  for(int k=1;k<=170;++k) CHECK(mad_ctpsa_geti(w,k)==0);
+  mad_tpsa_del(a); mad_tpsa_del(r); mad_ctpsa_del(z); mad_ctpsa_del(w); mad_desc_del(d);
+}
+
 int main(void)
 {
   CHECK(fabs(mad_num_fact2(171)/1.1387426212255834e155-1)<1e-14);
   CHECK(isfinite(mad_num_fact2(300)) && isinf(mad_num_fact2(301)));
+  wf_high_order_checks();
   mad_tpsa_review_checks(); mad_ctpsa_review_checks(); complex_wrapper_checks();
   mad_tpsa_logpb_checks(); mad_ctpsa_logpb_checks();
   mad_tpsa_checks(); mad_ctpsa_checks(); io_checks();
