@@ -24,14 +24,15 @@
 -- locals ---------------------------------------------------------------------o
 
 local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
-      assertStrContains, assertErrorMsgContains                  in MAD.utest
+      assertTrue, assertStrContains, assertErrorMsgContains      in MAD.utest
 
-local survey, plot, option, filesys                              in MAD
+local survey, plot, option, filesys, mtable                      in MAD
 local fnil, ftrue, ffalse                                        in MAD.gfunc
 local actionat, atmid1                                           in MAD.symint
 local pi, eps, deg2rad                                           in MAD.constant
 local sinc                                                       in MAD.gmath
 local pause                                                      in MAD.utility
+local abs                                                        in math
 local sequence, sbend, quadrupole, srotation, yrotation          in MAD.element
 
 local toolbox = require 'toolbox'
@@ -69,18 +70,44 @@ local loadLHC = toolbox.loadLHC
 
 toolbox.fixture(TestSurvey, {numfmt="% -.10g", rundir=rundir})
 
+-- survey of the LHC against the survey of MAD-X 5.04 (references survey_ref/srvlhcb?.tfs,
+-- same elements, the implicit drifts have different names): s, l, x, y, z in m and the
+-- angles theta, phi, psi in rad, within the precision of the MAD-X output
+local function chkMADX (mtbl, file, nrow)
+  local ref = mtable:read(refdir(file))
+  assertEquals(#mtbl, nrow)
+  assertEquals(#ref , nrow)
+  local tol = { s=1e-5, l=2e-6, x=2e-6, y=2e-6, z=2e-6, theta=2e-9, phi=2e-9, psi=2e-9 }
+  local dev, at = {}, {}
+  for k in pairs(tol) do dev[k] = 0 end
+  for i=1,nrow do
+    local row, rrow = mtbl[i], ref[i]
+    if not (row.name:find('^drift') or row.name:find('^%$')) then
+      assertEquals(row.name:upper(), rrow.NAME:upper())
+    end
+    for k in pairs(tol) do
+      local d = abs(row[k] - rrow[k:upper()])
+      if d > dev[k] then dev[k], at[k] = d, i end
+    end
+  end
+  for k,t in pairs(tol) do
+    assertTrue(dev[k] <= t, string.format("%s differs from MAD-X by %.3g (> %.3g) at row %s (%s)",
+               k, dev[k], t, tostring(at[k]), at[k] and mtbl[at[k]].name or ''))
+  end
+end
+
 function TestSurvey:testSurveyLHC1 ()
   local lhcb1 = loadLHC()
   local mtbl = survey { sequence=lhcb1 }
   mtbl:write(rundir('survey_lhcb1'))
-  assertEquals(#mtbl, 13267)
+  chkMADX(mtbl, 'srvlhcb1.tfs', 13267)
 end
 
 function TestSurvey:testSurveyLHC2 ()
   local _, lhcb2 = loadLHC()
   local mtbl = survey { sequence=lhcb2 }
   mtbl:write(rundir('survey_lhcb2'))
-  assertEquals(#mtbl, 13265)
+  chkMADX(mtbl, 'srvlhcb2.tfs', 13265)
 end
 
 function TestSurvey:testSurveySlicedLHC1 ()
