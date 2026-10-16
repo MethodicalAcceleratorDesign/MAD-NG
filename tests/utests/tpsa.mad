@@ -1059,6 +1059,83 @@ function TestTPSAArithmetic:testMulC()
 end
 
 
+-- squares (identical operands, symmetric products) against the generic polynomial
+-- product, dense and sparse coefficients, full and truncated output orders
+local function chkSquare(self, ctor, vec, unit)
+  for i,d in ipairs(self.descs) do
+    local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
+
+    local mkt = \s,e -> ctor(d):setvec(s, vec(e-s+1):fill((range(s,e)))*unit)
+    local mks = \s,e => -- sparse
+      local w = vec(e-s+1):fill((range(s,e)))*unit
+      for k=1,#w,3 do w[k] = 0 end
+      return ctor(d):setvec(s, w)
+    end
+
+    for _,mk in ipairs{mkt, mks} do
+      for _,ords in ipairs(self.data) do
+        local t1  = mk(self.idx[i][ords.so1],self.idx[i][ords.eo1]-1)
+        local ref = polymul(t1,t1)
+        assertTrue((t1*t1):getvec(1,nc) == ref, ords.case..nv.." variable(s)")
+
+      end
+    end
+
+    -- operand of lower order than the result
+    for o=0,mo-1 do
+      local n  = d:maxlen(o)
+      local w  = vec(n):fill((range(1,n)))*unit
+      for k=1,#w,3 do w[k] = 0 end
+      local tl = ctor(d,o):setvec(1, w)
+      local tf = ctor(d)  :setvec(1, w)
+      assertTrue(tl:mul(tl,ctor(d)):getvec(1,nc) == polymul(tf,tf), nv.." variable(s), order "..o)
+    end
+  end
+end
+
+function TestTPSAArithmetic:testSquareR() chkSquare(self, tpsa , vector , 1 ) end
+function TestTPSAArithmetic:testSquareC() chkSquare(self, ctpsa, cvector, 1i) end
+
+-- linear combinations with a scalar (constant) tpsa: unit coefficients take a fast
+-- path, also in place, compared with the coefficient-wise result
+local function chkAxpbypcScalar(self, ctor, vec, unit)
+  for i,d in ipairs(self.descs) do
+    local mo, nc, nv = d:maxord(), d:maxlen(), d:nvnp()
+    local mkt = \s,e -> ctor(d):setvec(s, vec(e-s+1):fill((range(s,e)))*unit)
+    local scl = \x   -> ctor(d):set(1, x)
+
+    local function chk(r, a, b, ca, cb, c3, msg)
+      local av, bv, rv = a:getvec(1,nc), b:getvec(1,nc), r:getvec(1,nc)
+      for k=1,nc do
+        local e = ca*av[k] + cb*bv[k] + (k == 1 and c3 or 0)
+        assertTrue(rv[k] == e, msg.." coef "..k)
+      end
+    end
+
+    for _,ords in ipairs{ {1,3}, {1,2}, {2,4}, {0,1} } do
+      local so, eo = self.idx[i][ords[1]], self.idx[i][ords[2]]-1
+      for _,ca in ipairs{1, -1, 3} do for _,cb in ipairs{1, -1, 2} do
+        for _,c3 in ipairs{0, 5} do
+          local x   = 7*unit
+          local msg = "ords "..ords[1]..","..ords[2].." ca="..ca.." cb="..cb.." c3="..c3.." "..nv.." variable(s)"
+          local t1, s = mkt(so,eo), scl(x)
+          chk(t1:axpbypc(s ,ca,cb,c3), t1, s , ca, cb, c3, msg)           -- tpsa, scalar
+          chk(s :axpbypc(t1,ca,cb,c3), s , t1, ca, cb, c3, msg)           -- scalar, tpsa
+          local a, b = mkt(so,eo), scl(x)
+          local a0   = a:copy()
+          chk(a :axpbypc(b ,ca,cb,c3,a), a0, b , ca, cb, c3, msg.." in place") -- r aliases a
+          local u, w = scl(x), mkt(so,eo)
+          local w0   = w:copy()
+          chk(u :axpbypc(w ,ca,cb,c3,w), u , w0, ca, cb, c3, msg.." in place") -- r aliases b
+        end
+      end end
+    end
+  end
+end
+
+function TestTPSAArithmetic:testAxpbypcScalarR() chkAxpbypcScalar(self, tpsa , vector , 1 ) end
+function TestTPSAArithmetic:testAxpbypcScalarC() chkAxpbypcScalar(self, ctpsa, cvector, 1i) end
+
 function TestTPSAArithmetic:testPowR()
   local t,v = tpsa, vector
 
