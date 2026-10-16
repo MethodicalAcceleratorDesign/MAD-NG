@@ -108,8 +108,17 @@ converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e
   (1.3e-3); the references of this directory were regenerated with 5.08.01 (CODATA 2018,
   `pmass=0.93827208816`). With the mass of CODATA 2014 the differences on the drifts are
   1.6e-7 instead of 3.6e-6 on `c56`: the old references were computed with another mass.
-- Comment of the tests (not re-measured here): MAD-X PTC does not handle correctly `k1s`
-  with fringe on the quadrupoles.
+- Skew quadrupole strength `k1s` (maintainer's note): PTC treats `k1s` as a field error
+  (`a2` component); a true skew quadrupole needs a tilt. MAD-NG combines `k1` and `k1s`
+  into one `k1 = sqrt(k1^2+k1s^2)` and a tilt for the thick map (`quad_thicks`), which is
+  expected to be more accurate. Measured through MAD-X 5.08.01 (`ptc_twiss`, TKT, method 2,
+  1 slice, no fringe, `x=3e-3 px=-2e-4 y=-2e-3 py=3e-4`): a `quadrupole` with `k1=0.25` and
+  `k1s=-0.2` gives exactly (difference 0.0) the result of a `quadrupole` with
+  `k1=sqrt(0.25^2+0.2^2)` and `tilt=-0.5*atan2(k1s,k1)`, and differs by 9e-4 from the
+  quadrupole without `k1s`: the MAD-X conversion of a quadrupole already combines `k1` and
+  `k1s` as MAD-NG does, which is why `QUADs` agrees to 2e-14. For the bends, `k1s` is a
+  thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agree to 5e-14). The case of
+  `k1s` on an element where PTC does not combine the strengths was not measured.
 
 ## Reproduction
 
