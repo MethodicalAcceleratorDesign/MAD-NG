@@ -1,0 +1,94 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | LHC tests (twiss and track with the injection optics)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Check twiss and track on the LHC (beam 1 and beam 2, i.e. sequence direction
+    1 and -1) with the injection optics ../share/LHC/opt_inj.mad, against the
+    values imposed by the optics file (tunes, separation bump at IP1) and the
+    periodicity of the closed orbit.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertEquals, assertAlmostEquals, assertTrue in MAD.utest
+
+local twiss, track, beam, option in MAD
+local observed                   in MAD.element.flags
+
+local toolbox = require 'toolbox'
+
+-- helpers --------------------------------------------------------------------o
+
+-- tunes and separation at IP1 imposed by opt_inj.mad (qxb1, qyb1, on_sep1*1mm)
+local qx, qy, sep1 = 64.28, 59.31, 2e-3
+
+local function loadLHC ()
+  local lhcb1, lhcb2 = toolbox.loadLHC()
+  MADX:load("../share/LHC/opt_inj.mad")
+  lhcb1:deselect(observed) ['#e']:select(observed)
+  lhcb2:deselect(observed) ['#e']:select(observed)
+  return lhcb1, lhcb2
+end
+
+-- regression test suite ------------------------------------------------------o
+
+TestLHC = {}
+
+function TestLHC:setUp ()
+  self.optfmt = option.numfmt
+  option.numfmt = "%-18.11g"
+end
+
+function TestLHC:tearDown ()
+  option.numfmt = self.optfmt
+  MADX:close_env()
+end
+
+-- twiss: tunes of the optics file and closed orbit, then one turn of the closed
+-- orbit by track returns to the start (the time is not periodic)
+local function chkBeam (seq, sign)
+  local bm = beam { particle='proton', energy=450 }
+  local mtbl, mflw = twiss { sequence=seq, beam=bm, cofind=true, observe=1 }
+  local co = mflw[1]:get0():totable()
+
+  assertAlmostEquals(mtbl.mu1[#mtbl], qx, 1e-5)
+  assertAlmostEquals(mtbl.mu2[#mtbl], qy, 1e-5)
+  assertAlmostEquals(co[1], sign*sep1, 1e-6) -- separation bump of IP1 (first element)
+
+  local tbl, f = track { sequence=seq, beam=bm, X0=co, observe=1 }
+  assertEquals(f.npar, 1) -- no particle lost
+  assertEquals(#tbl  , 1) -- observed at the end only
+  local p = f[1]
+  for i,v in ipairs{'x','px','y','py','pt'} do
+    local c = co[({x=1,px=2,y=3,py=4,pt=6})[v]]
+    assertAlmostEquals(p[v], c, 5e-8, v)
+  end
+end
+
+function TestLHC:testBeam1 ()
+  local lhcb1 = loadLHC()
+  chkBeam(lhcb1, -1)
+end
+
+function TestLHC:testBeam2 ()
+  local _, lhcb2 = loadLHC()
+  chkBeam(lhcb2,  1)
+end
+
+-- end ------------------------------------------------------------------------o
