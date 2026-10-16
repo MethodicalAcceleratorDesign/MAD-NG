@@ -3200,6 +3200,7 @@ end
 
             -- lastly, run tearDown (if any)
             if classInstance then
+                classInstance.testPassed = node:isSuccess()                 -- MAD
                 local func = self.asFunction( classInstance.tearDown ) or
                              self.asFunction( classInstance.TearDown ) or
                              self.asFunction( classInstance.teardown ) or
