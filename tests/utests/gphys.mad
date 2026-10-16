@@ -1,0 +1,181 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Gphys tests (rms beam size of a TPSA)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: cc97nitu (parametric beam size, pull request #492)
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Test gphys.beamsize (Eq. 7 of R. Tomas, PRAB 9, 2006) against the moments of
+    the distribution: gaussian in x, px, y, py (sigmas sig[1..4]) and uniform in
+    pt (width sig[5]), for TPSAs without and with parameters.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertEquals, assertAlmostEquals, assertErrorMsgContains in MAD.utest
+
+local tpsa, gtpsad, monomial in MAD
+local beamsize              in MAD.gphys
+local sqrt                   in math
+
+local sig = { 1e-3, 2e-4, 1.5e-3, 3e-4, 2e-3 } -- x, px, y, py, pt (width)
+
+local d0 = gtpsad(6, 3)       -- 6 variables, order 3
+local dp = gtpsad(6, 3, 1, 2) -- + 1 parameter up to the order 2
+
+-- helpers --------------------------------------------------------------------o
+
+-- non parametric TPSA from {monomial=coef}
+local function mk (desc, terms)
+  local t = tpsa(desc)
+  for m,c in pairs(terms) do t:set(m, c) end
+  return t
+end
+
+-- series f(p) = sqrt(A + B p + C p^2) = f0 + f1 p + f2 p^2 + ...
+local function series (A, B, C)
+  local f0 = sqrt(A)
+  local f1 = B/(2*f0)
+  return f0, f1, (C - f1^2)/(2*f0)
+end
+
+-- value of x at the parameter p0: non parametric TPSA of the 6 variables
+local function substitute (x, p0)
+  local r  = tpsa(d0)
+  local m  = monomial(7)
+  local mv = monomial(6)
+  for _,c in x:iter(m) do
+    for k=1,6 do mv[k] = m[k] end
+    r:set(mv, r:get(mv) + c*p0^m[7])
+  end
+  return r
+end
+
+-- regression test suite ------------------------------------------------------o
+
+TestGphys = {}
+
+-- x = a x0 + b px0: <x^2> = a^2 sx^2 + b^2 spx^2
+function TestGphys:testBeamsizeLinear ()
+  local a, b = 2, -1.5
+  local x = mk(d0, { ['100000']=a, ['010000']=b })
+  local expected = sqrt((a*sig[1])^2 + (b*sig[2])^2)
+  local sg, st = beamsize(x, sig, 1)
+  assertAlmostEquals(sg, expected, 1e-15)
+  assertAlmostEquals(st, expected, 1e-15)
+
+  -- all the orders: the orders above 1 add nothing
+  local sgs, sts = beamsize(x, sig)
+  assertEquals(#sgs, 3)
+  for i=1,3 do
+    assertAlmostEquals(sgs[i], expected, 1e-15)
+    assertAlmostEquals(sts[i], expected, 1e-15)
+  end
+end
+
+-- the offset (constant term) adds in quadrature
+function TestGphys:testBeamsizeOffset ()
+  local x = mk(d0, { ['000000']=3e-3, ['100000']=2 })
+  local sg = beamsize(x, sig, 1)
+  assertAlmostEquals(sg, sqrt(3e-3^2 + (2*sig[1])^2), 1e-15)
+end
+
+-- pt is uniform of width sig[5]: <pt^2> = sig5^2/12, only in the 5D size
+function TestGphys:testBeamsizeUniform ()
+  local a, d = 2, 3
+  local x = mk(d0, { ['100000']=a, ['000001']=d })
+  local sg, st = beamsize(x, sig, 1)
+  assertAlmostEquals(sg, a*sig[1]                         , 1e-15)
+  assertAlmostEquals(st, sqrt((a*sig[1])^2 + (d*sig[5])^2/12), 1e-15)
+end
+
+-- x = c1 u + c2 u^2: <x^2> = c1^2 s^2 + 3 c2^2 s^4 (gaussian, <u^3> = 0, <u^4> = 3 s^4)
+function TestGphys:testBeamsizeQuadratic ()
+  local c1, c2, s = 2, 5, sig[1]
+  local x = mk(d0, { ['100000']=c1, ['200000']=c2 })
+  assertAlmostEquals(beamsize(x, sig, 1), c1*s                                , 1e-15)
+  assertAlmostEquals(beamsize(x, sig, 2), sqrt(c1^2*s^2 + 3*c2^2*s^4), 1e-15)
+end
+
+-- x = c u v with u, v independent: <x^2> = c^2 su^2 sv^2
+function TestGphys:testBeamsizeProduct ()
+  local c = 7
+  local x = mk(d0, { ['101000']=c })
+  assertAlmostEquals(beamsize(x, sig, 2), c*sig[1]*sig[3], 1e-18)
+end
+
+-- coefficients of the parameter: series of sqrt(A + B p + C p^2) in p
+function TestGphys:testBeamsizeParametricLinear ()
+  local a0, a1, b0, b1 = 2, 0.5, 1, 0.1 -- x = (a0 + a1 p) x0 + (b0 + b1 p) px0
+  local x = mk(dp, { ['1000000']=a0, ['1000001']=a1, ['0100000']=b0, ['0100001']=b1 })
+  local s1, s2 = sig[1]^2, sig[2]^2
+  local f0, f1, f2 = series(a0^2*s1 + b0^2*s2, 2*(a0*a1*s1 + b0*b1*s2), a1^2*s1 + b1^2*s2)
+
+  local sg, st = beamsize(x, sig, 1)
+  for _,r in ipairs{sg, st} do
+    assertAlmostEquals(r:get('0000000'), f0, 1e-15)
+    assertAlmostEquals(r:get('0000001'), f1, 1e-15)
+    assertAlmostEquals(r:get('0000002'), f2, 1e-15)
+  end
+end
+
+-- the constant term of the variables is kept, also with a parameter
+function TestGphys:testBeamsizeParametricOffset ()
+  local x = mk(dp, { ['0000000']=3e-3, ['0000001']=1e-3, ['1000000']=2 })
+  local f0, f1, f2 = series(3e-3^2 + (2*sig[1])^2, 2*3e-3*1e-3, 1e-3^2)
+  local sg = beamsize(x, sig, 1)
+  assertAlmostEquals(sg:get('0000000'), f0, 1e-15)
+  assertAlmostEquals(sg:get('0000001'), f1, 1e-15)
+  assertAlmostEquals(sg:get('0000002'), f2, 1e-15)
+end
+
+-- order 2 in the variables with a parameter: x = (c1 + k p) u + c2 u^2
+function TestGphys:testBeamsizeParametricQuadratic ()
+  local c1, k, c2, s = 2, 0.4, 5, sig[1]
+  local x = mk(dp, { ['1000000']=c1, ['1000001']=k, ['2000000']=c2 })
+  local f0, f1, f2 = series(c1^2*s^2 + 3*c2^2*s^4, 2*c1*k*s^2, k^2*s^2)
+  local sg = beamsize(x, sig, 2)
+  assertAlmostEquals(sg:get('0000000'), f0, 1e-15)
+  assertAlmostEquals(sg:get('0000001'), f1, 1e-15)
+  assertAlmostEquals(sg:get('0000002'), f2, 1e-15)
+end
+
+-- the parametric series at p0 is the beam size of the TPSA at the parameter p0, here
+-- with terms in the six variables up to the order 3 (error of the order p0^3)
+function TestGphys:testBeamsizeParametricSubstitution ()
+  local x = mk(dp, {
+    ['0000000']=1e-4, ['1000000']=2    , ['1000001']=0.3 , ['0100000']=-1   , ['0100002']=0.2,
+    ['0010000']=0.5 , ['0010001']=-0.1 , ['0001000']=1.2 , ['0000010']=0.7  , ['0000011']=0.05,
+    ['2000000']=5   , ['2000001']=1    , ['1100000']=-3  , ['0020000']=4    , ['1010001']=0.8 ,
+    ['0002000']=-2  , ['0000100']=0.4  , ['3000000']=10  , ['1200000']=-6   , ['0111000']=2 })
+  local p0 = 1e-2
+  for _,mo in ipairs{1, 2, 3} do
+    local sg, st = beamsize(x, sig, mo)
+    local rg, rt = beamsize(substitute(x, p0), sig, mo)
+    local ev = {0,0,0,0,0,0,p0}
+    assertAlmostEquals(sg:eval(ev), rg, 1e-4*rg)
+    assertAlmostEquals(st:eval(ev), rt, 1e-4*rt)
+  end
+end
+
+function TestGphys:testBeamsizeErrors ()
+  local x = mk(d0, { ['100000']=1 })
+  assertErrorMsgContains("invalid argument #1", beamsize, 1, sig)
+  assertErrorMsgContains("invalid argument #2", beamsize, x, {1, 2})
+  assertErrorMsgContains("invalid argument #3", beamsize, x, sig, 4)
+end
+
+-- end ------------------------------------------------------------------------o
