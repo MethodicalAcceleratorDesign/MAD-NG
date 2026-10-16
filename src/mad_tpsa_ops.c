@@ -604,7 +604,9 @@ FUN(equ) (const T *a, const T *b, num_t tol)
     const log_t va = a->hi && a->lo <= o && o <= a->hi;
     const log_t vb = b->hi && b->lo <= o && o <= b->hi;
     for (idx_t i = o2i[o]; i < o2i[o+1]; i++)
-      if (neq(va ? a->coef[i] : 0, vb ? b->coef[i] : 0, tol)) { DBGFUN(<-); return FALSE; }
+      if (neq(va ? a->coef[i] : 0, vb ? b->coef[i] : 0, tol)) {
+        DBGFUN(<-); return FALSE;
+      }
   }
 
   DBGFUN(<-); return TRUE;

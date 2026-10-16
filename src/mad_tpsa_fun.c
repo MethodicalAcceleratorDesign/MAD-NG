@@ -194,8 +194,8 @@ FUN(inv) (const T *a, NUM v, T *c) // c = v/a    // checked for real and complex
   DBGFUN(<-);
 }
 
-void
-FUN(invsqrt) (const T *a, NUM v, T *c) // v/sqrt(a),checked for real and complex
+void // v/sqrt(a)
+FUN(invsqrt) (const T *a, NUM v, T *c)           // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
@@ -340,8 +340,8 @@ FUN(sincos) (const T *a, T *s, T *c)             // checked for real and complex
   DBGFUN(<-);
 }
 
-void
-FUN(sincosq) (const T *a, T *s, T *c) // sinc(sqrt(x)) and cos(sqrt(x))
+void // sinc(sqrt(x)) and cos(sqrt(x))
+FUN(sincosq) (const T *a, T *s, T *c)
 {
   assert(a && s && c); DBGFUN(->);
   ensure(IS_COMPAT(a,s,c), "incompatibles GTPSA (descriptors differ)");
@@ -426,8 +426,8 @@ FUN(sincosq) (const T *a, T *s, T *c) // sinc(sqrt(x)) and cos(sqrt(x))
   DBGFUN(<-);
 }
 
-void
-FUN(sincosmq) (const T *a, T *s, T *c) // (sinc(sqrt(x))-1)/x and (cos(sqrt(x))-1)/x
+void // (sinc(sqrt(x))-1)/x and (cos(sqrt(x))-1)/x
+FUN(sincosmq) (const T *a, T *s, T *c)
 {
   assert(a && s && c); DBGFUN(->);
   ensure(IS_COMPAT(a,s,c), "incompatibles GTPSA (descriptors differ)");
@@ -518,8 +518,8 @@ FUN(sincosmq) (const T *a, T *s, T *c) // (sinc(sqrt(x))-1)/x and (cos(sqrt(x))-
   DBGFUN(<-);
 }
 
-void
-FUN(sincoshq) (const T *a, T *s, T *c) // sinh(sqrt(x))/sqrt(x) and cosh(sqrt(x))
+void // sinh(sqrt(x))/sqrt(x) and cosh(sqrt(x))
+FUN(sincoshq) (const T *a, T *s, T *c)
 {
   assert(a && s && c); DBGFUN(->);
   ensure(IS_COMPAT(a,s,c), "incompatibles GTPSA (descriptors differ)");
@@ -531,8 +531,8 @@ FUN(sincoshq) (const T *a, T *s, T *c) // sinh(sqrt(x))/sqrt(x) and cosh(sqrt(x)
   DBGFUN(<-);
 }
 
-void
-FUN(sincoshmq) (const T *a, T *s, T *c) // (sinh(sqrt(x))/sqrt(x)-1)/x and (cosh(sqrt(x))-1)/x
+void // (sinh(sqrt(x))/sqrt(x)-1)/x and (cosh(sqrt(x))-1)/x
+FUN(sincoshmq) (const T *a, T *s, T *c)
 {
   assert(a && s && c); DBGFUN(->);
   ensure(IS_COMPAT(a,s,c), "incompatibles GTPSA (descriptors differ)");
@@ -1084,7 +1084,7 @@ asinc_coef (NUM a0, int s, ord_t to, NUM coef[])
 {
   NUM q = 1+s*a0*a0;
   num_t radius = s < 0 ? MIN(fabs(a0-1),fabs(a0+1))
-                      : SELECT(sqrt(1+a0*a0), MIN(fabs(a0-I),fabs(a0+I)));
+                       : SELECT(sqrt(1+a0*a0), MIN(fabs(a0-I),fabs(a0+I)));
   if (to <= MANUAL_EXPANSION_ORD || fabs(a0) > 0.7*radius) return FALSE;
 
   // The omitted tail is damped by at least 0.7^128 < 2e-20.
@@ -1146,11 +1146,13 @@ FUN(asinc) (const T *a, T *c)
         if (fabs(dc1)/fabs(ord_coef[o])            < SQR(DBL_EPSILON) &&
             fabs(dc2)/fabs(ord_coef[(o+1)%(to+1)]) < SQR(DBL_EPSILON)) {
           if (DBG_SERIES)
-            printf("asinc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n", i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
+            printf("asinc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n",
+                           i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
           break;
         } else if (i == ord) {
           if (DBG_SERIES)
-            printf("asinc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n", i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
+            printf("asinc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n",
+                           i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
           trace(1, "asinc did not converge after %d iterations", i);
         }
         a0pi *= a0;
@@ -1212,7 +1214,9 @@ FUN(acosh) (const T *a, T *c)                    // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  NUM ord_coef[to+1], a2 = a0*a0, q = (a0-1)*(a0+1), f1 = SELECT(1/sqrt(q), 1/(sqrt(a0-1)*sqrt(a0+1))), f2 = f1*f1, f4 = f2*f2;
+  NUM ord_coef[to+1], a2 = a0*a0, q = (a0-1)*(a0+1),
+      f1 = SELECT(1/sqrt(q), 1/(sqrt(a0-1)*sqrt(a0+1))), f2 = f1*f1, f4 = f2*f2;
+
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = -a0*(5./16 + a2*(5./6 + 1./6*a2)) *f4*f4*f2*f1; /* FALLTHRU */
@@ -1358,11 +1362,13 @@ FUN(asinhc) (const T *a, T *c)
         if (fabs(dc1)/fabs(ord_coef[o])            < SQR(DBL_EPSILON) &&
             fabs(dc2)/fabs(ord_coef[(o+1)%(to+1)]) < SQR(DBL_EPSILON)) {
           if (DBG_SERIES)
-            printf("asinhc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n", i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
+            printf("asinhc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n",
+                            i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
           break;
         } else if (i == ord) {
           if (DBG_SERIES)
-            printf("asinhc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n", i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
+            printf("asinhc: i=%d, o=%d, to=%d, |a0|=%.16e, |dc|=%.16e\n",
+                            i, o, to, fabs(a0), MAX(fabs(dc1),fabs(dc2)));
           trace(1, "asinhc did not converged after %d iterations", i);
         }
         a0pi *= a0;
@@ -1868,80 +1874,4 @@ Wf(z)'''  =  -4  (2z^3 - 3z)                 Wf(z) + 4  ( z^2- 1)        2i/sqrt
 Wf(z)^(4) =   4  (4z^4 - 12z^2 +  3)         Wf(z) - 4  (2z^3- 5z)       2i/sqrt(pi)
 Wf(z)^(5) =  -8  (4z^5 - 20z^3 + 15z)        Wf(z) + 8  (2z^4- 9z^2+ 4)  2i/sqrt(pi)
 Wf(z)^(6) =   8  (8z^6 - 60z^4 + 90z^2 - 15) Wf(z) - 8  (4z^5-28z^3+33z) 2i/sqrt(pi)
-*/
-
-
-/* OLD erfcx & wf
-
-void
-FUN(erfcx) (const T *a, T *c) // normalized erfc
-{
-  assert(a && c); DBGFUN(->);
-  ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-
-  NUM a0 = a->coef[0];
-  NUM f0 = NUMF(erfcx)(a0);
-
-  ord_t to = c->mo;
-  if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
-
-  NUM ord_coef[to+1], H[to+2];
-  ord_coef[0] = f0;
-  H[0] = 1;               // H_0
-  H[1] = f0 / M_2_SQRTPI; // H_{-1}
-  num_t cc = M_2_SQRTPI;
-
-  for (ord_t o = 1; o <= to; ++o) {
-    cc *= -2; // *o => o!
-    H[o+1] = (0.5*H[o-1] - a0*H[o]) / o; // H_{-o-1}
-    ord_coef[o] = cc*H[o+1]; // / o!
-#if 0
-#ifdef MAD_CTPSA_IMPL
-    printf("o=%d, n=%d, H_n=%+.16e%+.16e, C_o=%+.16e%+.16e\n", o, -(o+1), creal(H[o+1]), cimag(H[o+1]), creal(ord_coef[o]), cimag(ord_coef[o]));
-#else
-    printf("o=%d, n=%d, H_n=%+.16e, C_o=%+.16e\n", o, -(o+1), H[o+1], ord_coef[o]);
-#endif
-#endif
-  }
-
-// n=-(o+1)
-// H_{n}(z) = H[o+1] = 1/(-2*o) [2z H[o] - H[o-1]] = [H[o-1]/2 - zH[o]] / o
-
-  fun_taylor(a,c,to,ord_coef);
-  DBGFUN(<-);
-}
-
-void
-FUN(wf) (const T *a, T *c)
-{
-  assert(a && c); DBGFUN(->);
-  ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0];
-  NUM f0 = NUMF(wf)(a0);
-
-  ord_t to = c->mo;
-  if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
-
-  NUM ord_coef[to+1];
-
-  printf("a0=" FMT "\n", VAL(a0));
-
-  if (fabs(a0) > 10) {
-    ord_coef[0] = f0/a0;
-    ord_coef[1] = (-2*a0*f0 + I*M_2_SQRTPI)/a0;
-    for (ord_t o = 2; o <= to; ++o)
-      ord_coef[o] = -2*(ord_coef[o-1] + (o-1)*ord_coef[o-2]/a0);
-    for (ord_t o = 2; o <= to; ++o) ord_coef[o] /= mad_num_fact(o);
-    fun_taylor(a,c,to,ord_coef);
-    FUN(scl)(c, a0, c);
-  } else {
-    ord_coef[0] = f0;
-    ord_coef[1] = -2*a0*f0 + I*M_2_SQRTPI;
-    for (ord_t o = 2; o <= to; ++o)
-      ord_coef[o] = -2*(a0*ord_coef[o-1] + (o-1)*ord_coef[o-2]);
-    for (ord_t o = 2; o <= to; ++o) ord_coef[o] /= mad_num_fact(o);
-    fun_taylor(a,c,to,ord_coef);
-  }
-  DBGFUN(<-);
-}
 */
