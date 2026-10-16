@@ -64,6 +64,33 @@ local function substitute (x, p0)
   return r
 end
 
+-- exact second moment of the polynomial given by its terms { {exponents}, coef }, from
+-- the moments of the distribution (independent of the code): gaussian of sigma s,
+-- <u^n> = (n-1)!! s^n, uniform of width w, <u^n> = (w/2)^n/(n+1), n even; 4D: pt = 0
+local function exact (terms, with_pt)
+  local function dfact (n) local r = 1 for k=n,2,-2 do r = r*k end return r end
+  local function mom_g (n, s) return n%2 == 1 and 0 or dfact(n-1)*s^n end
+  local function mom_u (n, w) return n%2 == 1 and 0 or (w/2)^n/(n+1) end
+  local sum = 0
+  for _,a in ipairs(terms) do for _,b in ipairs(terms) do
+    local w = 1
+    for k=1,4 do w = w * mom_g(a[1][k]+b[1][k], sig[k]) end
+    local n = a[1][6] + b[1][6]
+    sum = sum + a[2]*b[2]*w*(with_pt and mom_u(n, sig[5]) or (n == 0 and 1 or 0))
+  end end
+  return sqrt(sum)
+end
+
+-- terms of a TPSA of the variables (no dependence on t): { {exponents}, coef }
+local function terms_of (x)
+  local terms, m = {}, monomial(6)
+  for _,c in x:iter(m) do
+    local e = {} for k=1,6 do e[k] = m[k] end
+    terms[#terms+1] = { e, c }
+  end
+  return terms
+end
+
 -- regression test suite ------------------------------------------------------o
 
 TestGphys = {}
@@ -115,6 +142,48 @@ function TestGphys:testBeamsizeProduct ()
   local c = 7
   local x = mk(d0, { ['101000']=c })
   assertAlmostEquals(beamsize(x, sig, 2), c*sig[1]*sig[3], 1e-18)
+end
+
+-- the cross terms of monomials that are not multiples of each other, e.g. u^2 and v^2:
+-- <(a u^2 + b v^2)^2> = 3 a^2 su^4 + 3 b^2 sv^4 + 2 a b su^2 sv^2
+function TestGphys:testBeamsizeIncomparable ()
+  local a, b = 5e3, 3e3
+  local su, sv = sig[1], sig[3]
+  local x = mk(d0, { ['200000']=a, ['002000']=b })
+  assertAlmostEquals(beamsize(x, sig, 2),
+                     sqrt(3*a^2*su^4 + 3*b^2*sv^4 + 2*a*b*su^2*sv^2), 1e-15)
+
+  local px = mk(d0, { ['200000']=a, ['020000']=7e4 }) -- u^2 and px^2
+  assertAlmostEquals(beamsize(px, sig, 2), exact(terms_of(px), false), 1e-15)
+
+  local pt = mk(d0, { ['200000']=a, ['000002']=1e3 }) -- u^2 and pt^2 (uniform)
+  local _, st = beamsize(pt, sig, 2)
+  assertAlmostEquals(st, exact(terms_of(pt), true), 1e-15)
+end
+
+-- random polynomials of the six variables (no t) against the exact second moments
+function TestGphys:testBeamsizeRandom ()
+  math.randomseed(11)
+  local scale = function (m)
+    local s = 1
+    for k=1,4 do s = s * sig[k]^m[k] end
+    return s * sig[5]^m[6]
+  end
+  for mo=1,3 do
+    local d = gtpsad(6, mo)
+    local x, m = tpsa(d), monomial(6)
+    x:set(m, 2e-4)
+    repeat
+      local i ; i, m = d:nxtbyord(m)
+      if i < 0 then break end
+      if m[5] == 0 then x:set(m, (math.random()-0.5)*2e-3/scale(m)) end
+    until false
+
+    local terms = terms_of(x)
+    local sg, st = beamsize(x, sig, mo)
+    assertAlmostEquals(sg, exact(terms, false), 1e-12*sg)
+    assertAlmostEquals(st, exact(terms, true ), 1e-12*st)
+  end
 end
 
 -- coefficients of the parameter: series of sqrt(A + B p + C p^2) in p
