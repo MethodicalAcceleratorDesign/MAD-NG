@@ -29,11 +29,11 @@ local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
       assertStrContains, assertErrorMsgContains                  in MAD.utest
 
 local sequence, beam, track, cofind, twiss, plot, vector, matrix,
-      option, filesys                                            in MAD
+      option, filesys, mtable                                    in MAD
 local sin, frac                                                  in MAD.gmath
 local make_symp                                                  in MAD.gphys
 local fnone, ftrue, ffalse                                       in MAD.gfunc
-local marker, drift, quadrupole, multipole                       in MAD.element
+local marker, drift, sbend, quadrupole, multipole                in MAD.element
 local eps, pi                                                    in MAD.constant
 local openfile, pause, atexit                                    in MAD.utility
 local deferred                                                   in MAD.typeid
@@ -509,6 +509,45 @@ function TestTwiss:testTwissSingleRing ()
 --  local mux = 360*frac(tws.q1[1])/n.cell
 --  local muy = 360*frac(tws.q2[1])/n.cell
 --  print('mux=', mux, 'muy=', muy)
+end
+
+-- Twiss of a FODO cell with dipoles (90 degrees per cell, matched strengths) against
+-- the Twiss of MAD-X (twiss_ref/simplering.madx -> simplering_twiss.tfs): optical
+-- functions at the exit of each element, tunes, chromaticities, momentum compaction
+function TestTwiss:testTwissCellMADX ()
+  local k1f, k1d, ang = 0.2959998954, -0.3024197136, 2*pi/50
+  local mb = sbend      { l=2, k0=\s s.angle/s.l }
+  local mq = quadrupole { l=1 }
+  local cell = sequence 'cell' { l=10, refer='entry',
+      mq 'mf'  { at=0, k1=k1f    },
+      mb 'mb1' { at=2, angle=ang },
+      mq 'md'  { at=5, k1=k1d    },
+      mb 'mb2' { at=7, angle=ang } }
+  local bm  = beam { particle='electron', energy=20 }
+  local X0  = { 1e-3, -1e-4, -1e-3, 1e-4, 0, 0 }
+  local mtbl = twiss { sequence=cell, beam=bm, X0=X0, method=4, nslice=10,
+                       implicit=true, cofind=true, observe=0 }
+  local ref = mtable:read(refdir('simplering_twiss.tfs'))
+
+  assertEquals(#mtbl, #ref)
+  local cols = { {'s','S'}, {'beta11','BETX'}, {'alfa11','ALFX'}, {'mu1','MUX'}, {'dx','DX'}, {'dpx','DPX'},
+                 {'beta22','BETY'}, {'alfa22','ALFY'}, {'mu2','MUY'}, {'dy','DY'}, {'dpy','DPY'} }
+  for i=1,#ref do
+    for _,c in ipairs(cols) do
+      -- 10 digits in the MAD-X table
+      assertAlmostEquals(mtbl[i][c[1]], ref[i][c[2]], 1e-7*(1+math.abs(ref[i][c[2]])),
+                         c[1]..' at '..tostring(ref[i].NAME))
+    end
+  end
+
+  -- summary of MAD-X: ALFA = 0.02911562495, GAMMATR = 5.860530652 (the momentum
+  -- compaction was checked by tracking: path length of the off-momentum closed orbit)
+  assertAlmostEquals(mtbl.q1      , 0.25          , 1e-8)
+  assertAlmostEquals(mtbl.q2      , 0.25          , 1e-8)
+  assertAlmostEquals(mtbl.dq1     ,-0.2871752973  , 1e-7)
+  assertAlmostEquals(mtbl.dq2     ,-0.3012574001  , 1e-7)
+  assertAlmostEquals(mtbl.alfap   , 0.02911562495 , 1e-10)
+  assertAlmostEquals(mtbl.gammatr , 5.860530652   , 1e-8)
 end
 
 -- end ------------------------------------------------------------------------o
