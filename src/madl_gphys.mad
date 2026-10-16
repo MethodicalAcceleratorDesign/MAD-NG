@@ -2077,34 +2077,14 @@ local function is_ord_even (m)
   return true
 end
 
-local function beamsize_der(x, sig, mo)
-  local nv, xs_4, xs_5 = x:nv(), 0, 0
-  local mi, mm = monomial(nv), monomial(nv)
-  local dsc = damap{ nv=x:nv(), mo=x.mo }[1]:desc()
-
-  local i, j = 0, 0
-  repeat i, mi = dsc:nxtbyord(mi); if i < 0 then break end
-    local xi = x:deriv(mi) / mi:ordpf()
-
-  local mj = monomial(nv)
-  repeat j, mj = dsc:nxtbyord(mj); if j < 0 then break end
-    local xj = x:deriv(mj) / mj:ordpf()
-
-    if mj >= mi and is_ord_even(mi:add(mj,mm)) and
-       mj:ord() <= mo and mi:ord() <= mo then
-
-      local sk, xx = 0, (i == j and 1 or 2)*xi*xj
-      for k=1,4 do
-        xx = xx * sig[k]^mm[k] * tgamma((1+mm[k])/2)
-        sk = sk + mm[k]
-      end
-      xx = xx * sig[5]^mm[6] * 2^(sk/2-mm[6]) / ((1+mm[6])*pi^2)
-
-      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
-      xs_5 = xs_5 + xx
-    end
-  until false until false 
-  return sqrt(xs_4), sqrt(xs_5)
+-- weight of the monomial mm (sum of the exponents of two Taylor coefficients) in Eq. 7
+local function beamsize_wgt (mm, sig)
+  local sk, w = 0, 1
+  for k=1,4 do
+    w  = w * sig[k]^mm[k] * tgamma((1+mm[k])/2)
+    sk = sk + mm[k]
+  end
+  return w * sig[5]^mm[6] * 2^(sk/2-mm[6]) / ((1+mm[6])*pi^2)
 end
 
 local function beamsize(x, sig, mo)
@@ -2116,12 +2096,7 @@ local function beamsize(x, sig, mo)
     if mj >= mi and is_ord_even(mi:add(mj,mm)) and
        mj:ord() <= mo and mi:ord() <= mo then
 
-      local sk, xx = 0, (i == j and 1 or 2)*xi*xj
-      for k=1,4 do
-        xx = xx * sig[k]^mm[k] * tgamma((1+mm[k])/2)
-        sk = sk + mm[k]
-      end
-      xx = xx * sig[5]^mm[6] * 2^(sk/2-mm[6]) / ((1+mm[6])*pi^2)
+      local xx = (i == j and 1 or 2)*xi*xj*beamsize_wgt(mm, sig)
 
       xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
       xs_5 = xs_5 + xx
@@ -2130,31 +2105,70 @@ local function beamsize(x, sig, mo)
   return sqrt(xs_4), sqrt(xs_5)
 end
 
+--[[
+  Same for a TPSA with parameters: the Taylor coefficients of the monomials of the
+  variables are TPSAs of the parameters, hence the sums and the results are power
+  series in the parameters (their constant terms are the beam sizes at zero
+  parameters). The coefficients are gathered in one pass over the terms of x, the
+  constant monomial of the variables is included (orbit offset).
+--]]
 
-function gphys.beamsize(x, sig, mo_, tpsa_)
+local function beamsize_par (x, sig, mo)
+  local nv, np = x:nv(), x:np()
+  local mx, mp = monomial(nv+np), monomial(nv+np)
+  local mvar, cfs, pos = {}, {}, {} -- monomials of the variables, coefficients, index
+
+  for _,c in x:iter(mx) do
+    local ord, key = 0, ""
+    for k=1,nv do ord, key = ord + mx[k], key..mx[k]..',' end
+    if ord <= mo then
+      local p = pos[key]
+      if not p then
+        p = #cfs+1 ; pos[key] = p
+        mvar[p], cfs[p] = monomial(nv), x:same()
+        for k=1,nv do mvar[p][k] = mx[k] end
+      end
+      for k=1,nv    do mp[k] = 0     end -- parameters only
+      for k=nv+1,nv+np do mp[k] = mx[k] end
+      cfs[p]:set(mp, c)
+    end
+  end
+
+  local n, mm, xs_4, xs_5 = #cfs, monomial(nv), 0, 0
+  for i=1,n do
+  for j=i,n do
+    if is_ord_even(mvar[i]:add(mvar[j],mm)) then
+      local xx = cfs[i]*cfs[j]*((i == j and 1 or 2)*beamsize_wgt(mm, sig))
+
+      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
+      xs_5 = xs_5 + xx
+    end
+  end end
+  return sqrt(xs_4), sqrt(xs_5)
+end
+
+local function beamsize_any (x, sig, mo) -- TPSA with or without parameters
+  return (x:np() > 0 and beamsize_par or beamsize)(x, sig, mo)
+end
+
+function gphys.beamsize(x, sig, mo_)
   assert(is_tpsa(x), "invalid argument #1 (real TPSA expected)")
   assert(is_indexable(sig) and #sig >= 5,
                      "invalid argument #2 (iterable with 5+ values expected)")
-
-  local bmsz = beamsize
-  if tpsa_ then
-    bmsz = beamsize_der
-  end
 
   local mo = mo_ or x.mo
   if mo_ then -- order is specified, could be x.mo itself
     assert(is_number(mo) and mo <= x.mo,
                      "invalid argument #3 (order must not exceed TPSA order)")
-    return bmsz(x, sig, mo)
+    return beamsize_any(x, sig, mo)
   end
 
   local sg, st = table.new(mo,0), table.new(mo,0)
   for i=1,mo do -- run all orders
-    sg[i], st[i] = bmsz(x, sig, i)
+    sg[i], st[i] = beamsize_any(x, sig, i)
   end
   return sg, st
 end
-
 
 function gphys.beamsize_tbl(m, sig, p_)
   assert(is_damap(m), "invalid argument #1 (damap expected)")
@@ -2170,13 +2184,13 @@ function gphys.beamsize_tbl(m, sig, p_)
   local mo  = min(m.x.mo,m.y.mo)
 
   for i=1,mo do
-    row[1], row[2], row[3] = i, beamsize(m.x, sig, i)
+    row[1], row[2], row[3] = i, beamsize_any(m.x, sig, i)
     if not p_ then
-      row[4], row[5] = beamsize(m.y , sig, i)
+      row[4], row[5] = beamsize_any(m.y , sig, i)
     else
-      row[4], row[5] = beamsize(m.px, sig, i)
-      row[6], row[7] = beamsize(m.y , sig, i)
-      row[8], row[9] = beamsize(m.py, sig, i)
+      row[4], row[5] = beamsize_any(m.px, sig, i)
+      row[6], row[7] = beamsize_any(m.y , sig, i)
+      row[8], row[9] = beamsize_any(m.py, sig, i)
     end
     tbl:addrow(row)
   end
