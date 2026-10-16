@@ -28,14 +28,15 @@ local toolbox = require 'toolbox'
 local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
       assertStrContains, assertErrorMsgContains                  in MAD.utest
 
-local beam, sequence, survey, track, cofind,
+local beam, sequence, survey, track, cofind, mtable,
       plot, option, filesys                                      in MAD
 local fnil, ftrue                                                in MAD.gfunc
-local marker, drift, sbend, quadrupole, multipole                in MAD.element
+local marker, drift, sbend, quadrupole, multipole, kicker        in MAD.element
 local eps, pi                                                    in MAD.constant
 local openfile                                                   in MAD.utility
 
-local refdir, rundir = toolbox.dirs('cofind')
+local refdir = toolbox.dirs('twiss') -- MAD-X references of the twiss tests
+local _, rundir = toolbox.dirs('cofind')
 
 local nocopy = false
 
@@ -177,6 +178,29 @@ function TestCOFind:testCOSimpleRing ()
   assertEquals(mflw[1].rank, 4)
   assertEquals(mflw[1].coitr, 3)
   assertAllAlmostEquals(res, X0r, 1e-8) -- cotol: the exact closed orbit of this lattice is 0
+end
+
+-- Closed orbit at the start of the ring of 25 cells with a horizontal and a vertical
+-- kicker against the closed orbit of MAD-X (twiss_ref/ring_kicks.madx -> ring_kicks.tfs)
+function TestCOFind:testCOKickedRingMADX ()
+  local nocharge = option.nocharge
+  option.nocharge = true -- strengths of MAD-X do not depend on the charge
+  local cell = toolbox.fodoCell()
+  local ring = sequence 'ring' { refer='entry',
+      kicker 'hk' { at=0, hkick= 1e-4 }, 8*cell, kicker 'vk' { vkick=-5e-5 }, 17*cell }
+  local bm   = beam { particle='electron', energy=20 }
+  local ref  = mtable:read(refdir('ring_kicks.tfs'))[1] -- RING$START
+
+  for _,mapdef in ipairs{false, true} do
+    local X0 = { 1e-4, 0, -1e-4, 0, 0, 0, nocopy=nocopy }
+    local _, mflw = cofind { sequence=ring, beam=bm, X0=X0, mapdef=mapdef }
+    local p = mflw[1]
+    assertEquals(mflw.npar, 1)
+    assertEquals(p.status, 'stable')
+    local X = mapdef and p:get0():totable() or {p.x, p.px, p.y, p.py} -- damap or particle
+    assertAllAlmostEquals({X[1], X[2], X[3], X[4]}, {ref.X, ref.PX, ref.Y, ref.PY}, 2e-9)
+  end
+  option.nocharge = nocharge
 end
 
 -- end ------------------------------------------------------------------------o
