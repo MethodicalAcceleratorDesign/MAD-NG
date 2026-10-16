@@ -37,7 +37,7 @@ hpoly_diag_mul(const NUM *ca, const NUM *cb, NUM *cc, ssz_t nb,
       idx_t first = idx[0][ib], last = idx[1][ib];
       FOR(ia,first,MIN(last,ib)) {
         idx_t ic = l[hpoly_idx(ib,ia,nb)];
-        if (ic >= 0) { NUM p = ca[ia]*ca[ib]; cc[ic] += p+p; }
+        if (ic >= 0) cc[ic] += 2*(ca[ia]*ca[ib]);
       }
       if (first <= ib && ib < last) {
         idx_t ic = l[hpoly_idx(ib,ib,nb)];
@@ -69,7 +69,7 @@ hpoly_sym_mul(const NUM *ca1, const NUM *cb1, const NUM *ca2, const NUM *cb2,
     FOR(ib,nb) if (cb1[ib])
       FOR(ia,idx[0][ib],idx[1][ib]) {
         idx_t ic = l[hpoly_idx(ib,ia,na)];
-        if (ic >= 0) { NUM p = ca1[ia]*cb1[ib]; cc[ic] += p+p; }
+        if (ic >= 0) cc[ic] += 2*(ca1[ia]*cb1[ib]);
       }
     return;
   }
