@@ -499,11 +499,6 @@ function elem_pos (seq, idx, elm_)
   return spos, upos
 end
 
--- same element, or its "shared" instance created by publish (see keep_pos)
-local function same_elm (e1, e2)
-  return e1 == e2 or e1.shared == true and e1.parent == e2
-end
-
 -- set s-positions of elements from their sub sequence
 local function sequ_pos (seq, sseq, idx, dir)
   check_mark(sseq)
@@ -528,7 +523,7 @@ local function sequ_pos (seq, sseq, idx, dir)
       data.ds  [ix] = sdata.ds  [i]
       data.algn[ix] = sdata.algn[i]
       data.elgn[ix] = sdata.elgn[i]
-      assert(same_elm(data[ix], sdata[i]), "unexpected corrupted flat sequence")
+      assert(data[ix] == sdata[i], "unexpected corrupted flat sequence")
     end
   elseif dir < 0 then
     local l = sseq.l
@@ -540,7 +535,7 @@ local function sequ_pos (seq, sseq, idx, dir)
       data.ds  [ix] = ds
       data.algn[ix] = sdata.algn[ii]
       data.elgn[ix] = sdata.elgn[ii]
-      assert(same_elm(data[ix], sdata[ii]), "unexpected corrupted flat sequence")
+      assert(data[ix] == sdata[ii], "unexpected corrupted flat sequence")
     end
   else
     error("invalid direction (1 or -1 expected)")
@@ -859,7 +854,13 @@ local function init_mm (seq)
       seq.nopub = env.option.nopub == true or nil
     end
 
-    seq:publish{keep_pos=true} -- publish elements, must be before rbend_wrp
+    local skip = {} -- indexes of the elements of the sub-sequences
+    for idx,sseq in pairs(sref) do
+      if is_number(idx) then
+        for i=idx,idx+sseq.__dat.ne-1 do skip[i] = true end
+      end
+    end
+    seq:publish{keep_pos=true, skip=skip} -- publish elements, must be before rbend_wrp
 
     if is_nil(seq.rbarc) then
       seq.rbarc = env.option.rbarc == true or nil
@@ -1537,13 +1538,15 @@ local function publish (seq, opt_)
   end
 
   local keep_pos = opt_ and opt_.keep_pos or nil
+  local skip     = opt_ and opt_.skip     or {}
 
   for idx,elm in ipairs(data) do
     local nam = elm.name
     if nam:sub(1,1) ~= "$" then
       if is_element(env[nam]) then
-        -- already published, put original back in sequence
-        if keep_pos and elm.shared ~= true then
+        -- already published, put original back in sequence (the elements of a
+        -- sub-sequence are already the published ones, see sequ_pos)
+        if keep_pos and elm.shared ~= true and not skip[idx] then
           data[idx] = env[nam] (nil, {at=elm.at, from=elm.from, shared=true})
         end
         if dbg >= 2 then
