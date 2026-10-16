@@ -110,15 +110,24 @@ converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e
   1.6e-7 instead of 3.6e-6 on `c56`: the old references were computed with another mass.
 - Skew quadrupole strength `k1s` (maintainer's note): PTC treats `k1s` as a field error
   (`a2` component); a true skew quadrupole needs a tilt. MAD-NG combines `k1` and `k1s`
-  into one `k1 = sqrt(k1^2+k1s^2)` and a tilt for the thick map (`quad_thicks`), which is
-  expected to be more accurate. Measured through MAD-X 5.08.01 (`ptc_twiss`, TKT, method 2,
-  1 slice, no fringe, `x=3e-3 px=-2e-4 y=-2e-3 py=3e-4`): a `quadrupole` with `k1=0.25` and
-  `k1s=-0.2` gives exactly (difference 0.0) the result of a `quadrupole` with
-  `k1=sqrt(0.25^2+0.2^2)` and `tilt=-0.5*atan2(k1s,k1)`, and differs by 9e-4 from the
-  quadrupole without `k1s`: the MAD-X conversion of a quadrupole already combines `k1` and
-  `k1s` as MAD-NG does, which is why `QUADs` agrees to 2e-14. For the bends, `k1s` is a
-  thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agree to 5e-14). The case of
-  `k1s` on an element where PTC does not combine the strengths was not measured.
+  into one `k1 = sqrt(k1^2+k1s^2)` and a tilt for the thick map (`quad_thicks`), in all
+  cases, which is expected to be more accurate. The MAD-X conversion does the same
+  combination only when the element has no other multipole component. Measured with MAD-X
+  5.08.01 (`ptc_twiss`, TKT, method 2, 1 slice, no fringe, `x=3e-3 px=-2e-4 y=-2e-3
+  py=3e-4`, quadrupole `l=1.5`, `k1=0.25`, `k1s=-0.2`):
+  - alone: PTC gives exactly (difference 0.0) the result of a quadrupole with
+    `k1=sqrt(0.25^2+0.2^2)` and `tilt=-0.5*atan2(k1s,k1)`, and differs by 9e-4 from the
+    quadrupole without `k1s`; the final `px`, `py` of PTC and MAD-NG are identical to 12
+    digits (`-5.697867154988e-04`, `-1.336470101890e-03`), which is why `QUADs` agrees to
+    2e-14;
+  - with a sextupole component `knl={0,0,0.01}`: MAD-NG changes the final `px` by 1.2e-8
+    (the size of the sextupole kick) whereas PTC changes it by 6.5e-5 (`py`: 5.3e-5 against
+    6.0e-8), consistent with `k1s` being handled as a field error by the conversion when
+    another multipole is present;
+  - `ksl` on a quadrupole has no effect in PTC through MAD-X (result identical to the case
+    without `ksl`), and changes the result in MAD-NG.
+  For the bends, `k1s` is a thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agree
+  to 5e-14).
 
 ## Reproduction
 
