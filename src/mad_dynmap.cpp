@@ -665,7 +665,7 @@ inline void strex_kicks (cflw<M> &m, num_t lw, M &p)
   p.t  = nt  - 0.125*hss*(1/m.beta+p.pt)*(sqr(nx)+sqr(ny))*pow(_pz,3);
 }
 
-template <typename M, typename T=M::T, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
 {                                             (void)is;
   if (!m.charge) return;
@@ -681,11 +681,29 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
     if (m.nmul > 0) {
       T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
       bxby(m, p.x, p.y, bx, by);
+      bool dip = fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr);
+
+      if (m.sdir == -1 && dip) {
+        // backward: exact inverse of the forward map (wchg < 0), steps in reverse order
+        if (fchk(m.lrad, minlen)) { // field curvature
+          p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
+          p.py -= lw*sqr(R(m.ksl[0]))/R(m.lrad)*p.y;
+        }
+
+        // dipole kick: px2 = px1 + a pz(px1,py1), py2 = py1 - b pz(px1,py1), solve pz
+        P a = -wchg*R(m.knl[0]), b = -wchg*R(m.ksl[0]);
+        T S = a*p.px - b*p.py;
+        P D = 1 + sqr(a) + sqr(b);
+        T pz = (S + sqrt(sqr(S) + D*(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py))))/D;
+        p.px -= a*pz;
+        p.py += b*pz;
+        p.t  -= wchg*(R(m.knl[0])*p.x - R(m.ksl[0])*p.y)*(1/m.beta+p.pt)/pz;
+      }
 
       p.px -= wchg*by;
       p.py += wchg*bx;
 
-      if (fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr)) {
+      if (m.sdir == 1 && dip) {
         T pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
         p.px += wchg* R(m.knl[0])*pz;
         p.py -= wchg* R(m.ksl[0])*pz;
