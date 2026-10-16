@@ -41,6 +41,28 @@ module.
   + `loadLHC()`, `loadOptics()`, `loadFiveCell()` lattices of `../share`.
 * In a tearDown, `self.testPassed` tells whether the test passed.
 
+## Cross-validation data (MAD-X, PTC)
+
+The `*.madx` scripts next to the reference files are the generators of the
+cross-validation data (survey, twiss, orbit and PTC tracks); they are not tests of
+MAD-X, which is not maintained anymore. The references were generated with MAD-X
+5.08.01 (`examples/madx-5.08.01 script.madx`, CODATA 2018) and are text files kept in
+git; regenerate them only when a reference must follow a new MAD-X/PTC. Where each
+reference is used:
+
+| script | reference | test |
+|---|---|---|
+| `twiss_ptc/trackAllKind.madx` | `twiss_ptc/seqx*.txt` | `track_ptc.mad` |
+| `twiss_ptc/ring_trck.madx`, `thinfodo_trck.madx` | `ring_trck.tfs`, `thinfodo_trck.tfs` | `track_ptc.mad` |
+| `twiss_ref/simplering.madx` | `simplering_twiss.tfs`, `survey_ref/simplering_survey.tfs` | `twiss.mad`, `survey.mad` |
+| `twiss_ref/ring_kicks.madx` | `ring_kicks.tfs` | `twiss.mad`, `cofind.mad` |
+| `survey_ref/surveySBEND.madx`, `TestSurvey_TestFODO.madx` | `surveySBEND.tfs`, `FODOSurvey.tfs` | `survey.mad` |
+| LHC survey of MAD-X 5.04 | `survey_ref/srvlhcb1.tfs`, `srvlhcb2.tfs` | `survey.mad` |
+
+Not used yet: `twiss_ref/dynmap_dkd_fodo.madx` (thin FODO with makethin, twiss with
+Ripken parameters and track, output in `madx_run/`) and `lhc_twiss_track.madx` (needs
+the LHC optics repository of CERN).
+
 ## Layout
 
 * `data/` numerical data (inputs of the tests), `../share/` lattices and optics.
