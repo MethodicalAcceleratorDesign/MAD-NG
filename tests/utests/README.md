@@ -58,10 +58,10 @@ reference is used:
 | `twiss_ref/ring_kicks.madx` | `ring_kicks.tfs` | `twiss.mad`, `cofind.mad` |
 | `survey_ref/surveySBEND.madx`, `TestSurvey_TestFODO.madx` | `surveySBEND.tfs`, `FODOSurvey.tfs` | `survey.mad` |
 | LHC survey of MAD-X 5.04 | `survey_ref/srvlhcb1.tfs`, `srvlhcb2.tfs` | `survey.mad` |
+| `twiss_ref/lhc_twiss.madx` (lattice and optics of `../share/LHC`) | `lhc_b1_twiss.tfs`, `lhc_b2_twiss.tfs` | `lhc.mad` |
 
-Not used yet: `twiss_ref/dynmap_dkd_fodo.madx` (thin FODO with makethin, twiss with
-Ripken parameters and track, output in `madx_run/`) and `lhc_twiss_track.madx` (needs
-the LHC optics repository of CERN).
+Not used: `twiss_ref/dynmap_dkd_fodo.madx` (its outputs come from `makethin`, which is not
+reliable).
 
 ## Layout
 

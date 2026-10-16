@@ -32,6 +32,7 @@ local twiss, track, beam, option in MAD
 local observed                   in MAD.element.flags
 
 local toolbox = require 'toolbox'
+local mtable = MAD.mtable
 
 -- helpers --------------------------------------------------------------------o
 
@@ -115,6 +116,49 @@ end
 function TestLHC:testRoundTripBeam2 ()
   local _, lhcb2 = loadLHC()
   chkRoundTrip(lhcb2)
+end
+
+-- Twiss of the LHC at injection (450 GeV) against MAD-X 5.08.01 (twiss_ref/lhc_twiss.madx ->
+-- lhc_b1_twiss.tfs, lhc_b2_twiss.tfs) at the IPs, BPMs and quadrupoles: optical functions,
+-- orbit (crossing angles and separations), dispersion, tunes, momentum compaction
+local refdir = toolbox.dirs('twiss')
+
+local function chkTwissMADX (seq, file, alfa, gammatr)
+  seq:select(observed)
+  local bm   = beam { particle='proton', energy=450 }
+  local mtbl = twiss { sequence=seq, beam=bm, cofind=true, observe=1 }
+  local ref  = mtable:read(refdir(file))
+
+  local idx = {}
+  for i=1,#mtbl do idx[mtbl[i].name:upper()] = i end
+
+  -- column of MAD-NG, column of MAD-X, tolerance (relative to the value for the betas)
+  local cols = { {'s','S',1e-5}, {'mu1','MUX',1e-5}, {'mu2','MUY',1e-5}, {'x','X',5e-7}, {'y','Y',5e-7},
+                 {'dx','DX',2e-4}, {'dy','DY',2e-4}, {'beta11','BETX',-1e-5}, {'beta22','BETY',-1e-5} }
+  for i=1,#ref do
+    local r = ref[i]
+    local j = assert(idx[r.NAME:upper()], "element not found: "..r.NAME)
+    for _,c in ipairs(cols) do
+      local tol = c[3] > 0 and c[3] or -c[3]*math.abs(r[c[2]])
+      assertAlmostEquals(mtbl[j][c[1]], r[c[2]], tol, c[1]..' at '..r.NAME)
+    end
+  end
+
+  assertAlmostEquals(mtbl.q1, 64.28, 1e-5)
+  assertAlmostEquals(mtbl.q2, 59.31, 1e-5)
+  -- ALFA of MAD-X integrates D*h without the slope of the orbit: 1.4e-5 relative
+  assertAlmostEquals(mtbl.alfap  , alfa    , 5e-5*alfa    )
+  assertAlmostEquals(mtbl.gammatr, gammatr , 5e-5*gammatr )
+end
+
+function TestLHC:testTwissBeam1MADX ()
+  local lhcb1 = loadLHC()
+  chkTwissMADX(lhcb1, 'lhc_b1_twiss.tfs', 3.218204492e-4, 55.74336499)
+end
+
+function TestLHC:testTwissBeam2MADX ()
+  local _, lhcb2 = loadLHC()
+  chkTwissMADX(lhcb2, 'lhc_b2_twiss.tfs', 3.205682706e-4, 55.85212906)
 end
 
 -- end ------------------------------------------------------------------------o
