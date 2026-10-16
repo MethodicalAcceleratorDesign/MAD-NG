@@ -1,0 +1,132 @@
+# Differences between MAD-NG and PTC found with the track tests
+
+Context: `track_ptc.mad` compares the first order maps of MAD-NG (`track`, 1728
+configurations per element: DKD and TKT models, methods 2/4/6, 1-3 slices, 1 and 6500 GeV,
+tilts, total path, with and without orbit, element on/off) with the maps of PTC computed
+by MAD-X 5.08.01 (2022) through `ptc_twiss` (`trackAllKind.madx`, `trackAllKind_macro.madx`,
+references `seqx*.txt`). PTC is used as a comparison, not as an oracle: where both codes
+disagree, MAD-NG was checked against a reference converged by slicing (`trackconv.mad`)
+or against the analytic/Hamiltonian expectation. Agreement is at rounding level (1e-13 or
+better) for the drifts, bends (without gap term), cavities, separators, solenoid,
+decapole, dodecapole, and for the quadrupoles, kickers, sextupoles and octupoles when the
+differences below are removed.
+
+Protons, total energy 1 GeV unless said otherwise (beta = 0.3459).
+
+## 1. DKD model: the exit fringe of the quadrupoles and kickers is applied twice
+
+A kicker of vanishing length with a fixed field must not change the particle: the entry and
+exit fringes of the same field cancel. Test (`ptc_twiss`, `hkicker`, `l=1e-3`,
+`kick=l/6` i.e. `b1=1/6 m^-1`, `x=0.1`, `exact=true`, `method=6`, `nst=1`, difference of
+the final `x` between `fringe=true` and `fringe=false`; expected `b1*x^2/8 = 2.0833e-4` per edge):
+
+| model | both fringes | entry only (`kill_exi_fringe`) | exit only (`kill_ent_fringe`) |
+|---|---|---|---|
+| DKD (`model=1`) | +2.0746e-4 | -2.0833e-4 | **+4.1754e-4** |
+| TKT (`model=2`) | -8.7e-7 | -2.0833e-4 | +2.0833e-4 |
+
+The exit fringe of the DKD model is twice the expected one, so the net effect is b1 x^2/8
+instead of 0. MAD-NG applying its (symmetric) exit fringe twice reproduces the PTC DKD
+model to 2e-14 on the 1728 configurations of `KICK`, `HKICK`, `VKICK`, `TKICK`, `QUAD`,
+`QUADf` and `QUADs`. The TKT model of PTC agrees with MAD-NG to 1.4e-14 with the fringes.
+Tests: these elements are compared for the TKT model only (`onlymodel=2`).
+
+## 2. Methods 4, 6 and 8 of the thick elements: the KMK scheme is of order 2
+
+For the TKT model, PTC methods > 2 reproduce the KMK scheme (kicks at the nodes of a
+Boole/Newton-Cotes rule, `KMK[method]` of `madl_symint.mad`) to 2e-14 on the quadrupoles
+(commit 9f73cd68, option `ptcmodel`). Observed order of this scheme (quadrupole
+`k1=0.25`, `l=1.5`, 1 GeV, large orbit, error against a reference converged to 1e-16,
+number of slices 1->2->4->8):
+
+| scheme | nominal order | observed order |
+|---|---|---|
+| TKT / DKD (Yoshida) 2, 4, 6, 8 | 2, 4, 6, 8 | 2.0 / 4.0 / 6.0 / 8.0 |
+| KMK 4 | 4 | 3.9, 3.7, 2.8 |
+| KMK 6 | 6 | 2.2, 2.0, 2.0 |
+| KMK 8 | 8 | 2.0, 2.0, 2.0 |
+
+With 8 slices the error of KMK 6 stops at 5.5e-11 against 4e-15 for TKT 6. The
+differences between MAD-NG and PTC for the methods 4 and 6 (2e-5 to 7e-5 on the quadrupoles,
+3e-7 on the sextupoles) are the truncation errors of PTC. The observed orders of the
+schemes of MAD-NG are tested in `trackconv.mad`. Tests: comparison for the method 2 only
+(`onlymethod=2`).
+
+## 3. Finite gap term of the dipole fringe (`fint`, `hgap`)
+
+`sbend`, `l=1.5`, `angle=0.075`, `e1=e2=0`, `fint=0.8`, `hgap=0.05` against `hgap=0`,
+`y=0.01`, vertical kick `dpy` (entry + exit):
+
+| case | PTC | MAD-NG | first order (Forest) |
+|---|---|---|---|
+| `pt=0` | 3.993662e-6 | 3.993662e-6 | 4.0e-6 |
+| `pt=+0.01` | 4.108e-6 | 3.883e-6 | |
+| `pt=+0.05` | 4.542e-6 | 3.516e-6 | |
+| `pt=-0.05` | 3.369e-6 | 4.727e-6 | |
+
+The ratio PTC/MAD-NG is `(1+delta)^2 = 1+2pt/beta+pt^2` (measured 1.0580, 1.2921 and
+0.7128 for the three values of `pt`, expected 1.0579, 1.2916 and 0.7134). The term
+grows as `1+delta` in PTC and decreases as `1/(1+delta)` in MAD-NG, as the angle
+`psi ~ fint*g*h` of the fringe follows the curvature `1/rho = h/(1+delta)` of the particle
+while the kick is normalized to the reference momentum. The dependence on the edge angles
+also differs (`e1=e2=0.2`: PTC 4.340e-6, MAD-NG 4.519e-6; `e1=0.3, e2=-0.3`: PTC 4.982e-6,
+MAD-NG 5.459e-6; the first order formula `h^2 K1 g (1+sin^2 e)/cos^3 e` gives 4.417e-6 and
+4.988e-6): the first order formula is closer to PTC for large angles, not decided here.
+Tests: `SBENDfh` and `RBENDfh` use `hgap=0` (agreement 7e-13), `testBendGap` checks the gap
+term alone for `e=0` and `pt=0`.
+
+## 4. Multipoles of the bends: expansion in the curved frame truncated at order 3
+
+In a bend with `k1` (and `k1s`), the multipoles are expanded in the curved frame. PTC
+corresponds to `secnmul=3` of MAD-NG (agreement 5e-14 for DKD, 1e-12 for TKT up to the
+method 4 on `SBENDfhs` and `RBENDfhs`, with `hgap=0`). The default of MAD-NG keeps more
+terms (`secnmul=-1`: `max(damo+1, nmul+2)`, i.e. 5 here) and is closer to the converged
+solution (`secnmul=12`, TKT method 6, 6 slices, `sbend` with `k1`): error 7.0e-9 with 3
+against 6.7e-10 by default for the amplitude 2e-2 (8.5e-10 against 3.4e-10 for half and
+2.3e-10 against 1.7e-10 for a quarter of the amplitude). The residual difference with the
+default of MAD-NG is 4e-8 on the linear map around a non-zero orbit (none at zero orbit).
+Tests: `SBENDfhs` and `RBENDfhs` use `secnmul=3`, `testCurvedMultipoles` in
+`trackconv.mad`.
+
+## 5. Thin multipole with an angle (thin bend)
+
+PTC: `px' = px - B(x,y) + knl0*(1+delta) - knl0^2/lrad*x` with `1+delta =
+sqrt(1+2pt/beta+pt^2)`, independent of the incoming `px`, `py` (measured: `px=0.1 ->
+px'=0.1` exactly; `x=0.01 -> px'=-3.75e-5 = -knl0^2/lrad*x`; `pt=1e-3 ->
+px'=2.1655e-4 = knl0*(sqrt(1+2pt/beta+pt^2)-1)`, `knl0=0.075`, `lrad=1.5`; the attribute
+`angle` itself has no effect on the orbit). MAD-NG uses the `pz` of the full momentum, as
+in the Hamiltonian of a curved element (`strex_kickhs`, selected by `angle != 0`). The
+maps differ by `O(angle^3)`: 2.3e-2 on `MULT` for `angle=0.075`. A chain of `N` thin bends
+converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e-4, 5.3e-5,
+1.3e-5, 3.3e-6 for `N=1,2,4,8`). Tests: `MULT` and `MULTs` are not compared,
+`testThinBendChain` and `testThinBendMap` in `trackconv.mad`.
+
+## 6. Other observations
+
+- The results of PTC differ between MAD-X 5.05.02 (references of 2019) and 5.08.01 for the
+  kickers (up to 0.26 on `KICK`), `QUADfh` (1.6e-2) and the bends with `k1`, `k1s` and fringe
+  (1.3e-3); the references of this directory were regenerated with 5.08.01 (CODATA 2018,
+  `pmass=0.93827208816`). With the mass of CODATA 2014 the differences on the drifts are
+  1.6e-7 instead of 3.6e-6 on `c56`: the old references were computed with another mass.
+- Comment of the tests (not re-measured here): MAD-X PTC does not handle correctly `k1s`
+  with fringe on the quadrupoles.
+
+## Reproduction
+
+`ptc_twiss` of one element with the PTC settings of `trackAllKind_macro.madx`:
+
+```
+beam, particle=proton, energy=1;
+seqK: sequence, l=4;
+  K1: hkicker, at=0.75, l=1e-3, kick=1.6667e-4;   ! b1 = 1/6
+endsequence;
+use, sequence=seqK;
+ptc_create_universe;
+ptc_create_layout, model=1, method=6, nst=1, time=true, exact=true;   ! model=2: TKT
+ptc_setswitch, fringe=true, time=true, totalpath=false, exact_mis=true;
+ptc_twiss, closed_orbit=false, no=1, icase=5, x=0.1, px=0, y=0, py=0, t=0, pt=0,
+           betx=10, bety=10, betz=10, table=tw;
+```
+
+Add `kill_ent_fringe=true` or `kill_exi_fringe=true` to the element to test one edge only,
+`fringe=false` in `ptc_setswitch` to remove all fringes.
