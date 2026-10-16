@@ -351,10 +351,77 @@ static void wf_high_order_checks(void)
   mad_tpsa_del(a); mad_tpsa_del(r); mad_ctpsa_del(z); mad_ctpsa_del(w); mad_desc_del(d);
 }
 
+static void mad_tpsa_scalar_square_checks(void)
+{
+  const desc_t *d=mad_desc_newvp(6,5,4,1);
+  tpsa_t *a=mad_tpsa_newd(d,5), *b=mad_tpsa_newd(d,5),
+         *r=mad_tpsa_newd(d,5), *q=mad_tpsa_newd(d,5), *v=mad_tpsa_newd(d,5);
+  int len=mad_desc_maxlen(d,5);
+  for(int sparse=0;sparse<2;++sparse) {
+    mad_tpsa_setval(a,.25); mad_tpsa_setval(v,.125);
+    for(int i=1;i<len;++i) if(!sparse || i%11==0)
+      mad_tpsa_seti(a,i,0,((i%19)-9)*.001);
+    mad_tpsa_copy(a,b);
+    for(int mo=0;mo<=5;++mo) {
+      mad_tpsa_mo(r,mo); mad_tpsa_mo(q,mo);
+      mad_tpsa_mul(a,b,r); mad_tpsa_mul(a,a,q);
+      for(int i=0;i<mad_desc_maxlen(d,mo);++i)
+        CHECK(fabs(mad_tpsa_geti(r,i)-mad_tpsa_geti(q,i))<1e-13);
+      mad_tpsa_add(a,v,r); mad_tpsa_copy(a,q); mad_tpsa_add(q,v,q);
+      for(int i=0;i<mad_desc_maxlen(d,mo);++i) {
+        CHECK(fabs(mad_tpsa_geti(r,i)-mad_tpsa_geti(a,i)-(i?0:.125))<1e-13);
+        CHECK(fabs(mad_tpsa_geti(r,i)-mad_tpsa_geti(q,i))<1e-13);
+      }
+      mad_tpsa_sub(v,a,r); mad_tpsa_copy(a,q); mad_tpsa_sub(v,q,q);
+      for(int i=0;i<mad_desc_maxlen(d,mo);++i)
+        CHECK(fabs(mad_tpsa_geti(r,i)-mad_tpsa_geti(q,i))<1e-13);
+    }
+    mad_tpsa_mo(q,5); mad_tpsa_copy(a,q); mad_tpsa_mul(q,q,q);
+    mad_tpsa_mo(r,5); mad_tpsa_mul(a,b,r);
+    for(int i=0;i<len;++i) CHECK(fabs(mad_tpsa_geti(r,i)-mad_tpsa_geti(q,i))<1e-13);
+  }
+  mad_tpsa_del(a); mad_tpsa_del(b); mad_tpsa_del(r); mad_tpsa_del(q); mad_tpsa_del(v);
+  mad_desc_del(d);
+}
+
+static void mad_ctpsa_scalar_square_checks(void)
+{
+  const desc_t *d=mad_desc_newvp(6,5,4,1);
+  ctpsa_t *a=mad_ctpsa_newd(d,5), *b=mad_ctpsa_newd(d,5),
+         *r=mad_ctpsa_newd(d,5), *q=mad_ctpsa_newd(d,5), *v=mad_ctpsa_newd(d,5);
+  int len=mad_desc_maxlen(d,5);
+  for(int sparse=0;sparse<2;++sparse) {
+    mad_ctpsa_setval(a,.25); mad_ctpsa_setval(v,.125);
+    for(int i=1;i<len;++i) if(!sparse || i%11==0)
+      mad_ctpsa_seti(a,i,0,((i%19)-9)*.001 + I*(i%7)*.002);
+    mad_ctpsa_copy(a,b);
+    for(int mo=0;mo<=5;++mo) {
+      mad_ctpsa_mo(r,mo); mad_ctpsa_mo(q,mo);
+      mad_ctpsa_mul(a,b,r); mad_ctpsa_mul(a,a,q);
+      for(int i=0;i<mad_desc_maxlen(d,mo);++i)
+        CHECK(cabs(mad_ctpsa_geti(r,i)-mad_ctpsa_geti(q,i))<1e-13);
+      mad_ctpsa_add(a,v,r); mad_ctpsa_copy(a,q); mad_ctpsa_add(q,v,q);
+      for(int i=0;i<mad_desc_maxlen(d,mo);++i) {
+        CHECK(cabs(mad_ctpsa_geti(r,i)-mad_ctpsa_geti(a,i)-(i?0:.125))<1e-13);
+        CHECK(cabs(mad_ctpsa_geti(r,i)-mad_ctpsa_geti(q,i))<1e-13);
+      }
+      mad_ctpsa_sub(v,a,r); mad_ctpsa_copy(a,q); mad_ctpsa_sub(v,q,q);
+      for(int i=0;i<mad_desc_maxlen(d,mo);++i)
+        CHECK(cabs(mad_ctpsa_geti(r,i)-mad_ctpsa_geti(q,i))<1e-13);
+    }
+    mad_ctpsa_mo(q,5); mad_ctpsa_copy(a,q); mad_ctpsa_mul(q,q,q);
+    mad_ctpsa_mo(r,5); mad_ctpsa_mul(a,b,r);
+    for(int i=0;i<len;++i) CHECK(cabs(mad_ctpsa_geti(r,i)-mad_ctpsa_geti(q,i))<1e-13);
+  }
+  mad_ctpsa_del(a); mad_ctpsa_del(b); mad_ctpsa_del(r); mad_ctpsa_del(q); mad_ctpsa_del(v);
+  mad_desc_del(d);
+}
+
 int main(void)
 {
   CHECK(fabs(mad_num_fact2(171)/1.1387426212255834e155-1)<1e-14);
   CHECK(isfinite(mad_num_fact2(300)) && isinf(mad_num_fact2(301)));
+  mad_tpsa_scalar_square_checks(); mad_ctpsa_scalar_square_checks();
   wf_high_order_checks();
   mad_tpsa_review_checks(); mad_ctpsa_review_checks(); complex_wrapper_checks();
   mad_tpsa_logpb_checks(); mad_ctpsa_logpb_checks();

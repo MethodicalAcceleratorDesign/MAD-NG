@@ -32,6 +32,20 @@ static inline void
 hpoly_diag_mul(const NUM *ca, const NUM *cb, NUM *cc, ssz_t nb,
                  const idx_t l[], const idx_t *idx[])
 {
+  if (ca == cb) {
+    FOR(ib,nb) if (ca[ib]) {
+      idx_t first = idx[0][ib], last = idx[1][ib];
+      FOR(ia,first,MIN(last,ib)) {
+        idx_t ic = l[hpoly_idx(ib,ia,nb)];
+        if (ic >= 0) { NUM p = ca[ia]*ca[ib]; cc[ic] += p+p; }
+      }
+      if (first <= ib && ib < last) {
+        idx_t ic = l[hpoly_idx(ib,ib,nb)];
+        if (ic >= 0) cc[ic] += ca[ib]*ca[ib];
+      }
+    }
+    return;
+  }
   // asymm: c[2 2] = a[2 0]*b[0 2] + a[0 2]*b[2 0]
   FOR(ib,nb) if (cb[ib] || ca[ib]) {
     idx_t first = idx[0][ib], last = idx[1][ib];
@@ -51,6 +65,14 @@ static inline void
 hpoly_sym_mul(const NUM *ca1, const NUM *cb1, const NUM *ca2, const NUM *cb2,
               NUM *cc, ssz_t na, ssz_t nb, const idx_t l[], const idx_t *idx[])
 {
+  if (ca1 == cb2 && cb1 == ca2) {
+    FOR(ib,nb) if (cb1[ib])
+      FOR(ia,idx[0][ib],idx[1][ib]) {
+        idx_t ic = l[hpoly_idx(ib,ia,na)];
+        if (ic >= 0) { NUM p = ca1[ia]*cb1[ib]; cc[ic] += p+p; }
+      }
+    return;
+  }
   // na > nb so longer loop is inside
   FOR(ib,nb) if (cb1[ib] || ca2[ib])
     FOR(ia, idx[0][ib], idx[1][ib]) {
@@ -309,6 +331,20 @@ static inline void
 axpbypc (NUM c1, const T *a, NUM c2, const T *b, NUM c3, T *c)
 {
   assert(a && b && c && a->lo <= b->lo);
+
+  if (!a->hi || !b->hi) {
+    const T *t = !a->hi ? b : a;
+    NUM v = !a->hi ? c2 : c1;
+    if (!t->hi || v == 1 || v == -1) {
+      NUM c0 = c1*a->coef[0] + c2*b->coef[0] + c3;
+      if (!t->hi) { FUN(setval)(c,c0); return; }
+      FUN(copy0)(t,c);
+      c->coef[0] = c0;
+      if (v == 1) { if (t != c) { TPSA_SCAN(c) c->coef[i] = t->coef[i]; } }
+      else        { TPSA_SCAN(c) c->coef[i] = -t->coef[i]; }
+      return;
+    }
+  }
 
   c->coef[0] = c1*a->coef[0] + c2*b->coef[0] + c3;
 
