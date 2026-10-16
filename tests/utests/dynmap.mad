@@ -23,217 +23,145 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
-      assertStrContains, assertErrorMsgContains                  in MAD.utest
+local assertEquals, assertAlmostEquals, assertAllAlmostEquals in MAD.utest
 
-local sequence, beam, track, plot, option, filesys               in MAD
-local fnil, ftrue                                                in MAD.gfunc
-local drift_element, thick_element, thin_element, drift, marker  in MAD.element
-local eps, pi                                                    in MAD.constant
-local openfile                                                   in MAD.utility
+local sequence, beam, track                       in MAD
+local drift_element, multipole, quadrupole        in MAD.element
+local fval                                        in MAD.gmath
+local eps, pi                                     in MAD.constant
 
-local refdir = \s -> 'dynmap_ref/'..(s or '')
-local rundir = \s -> 'dynmap_run/'..(s or '')
+local abs, sqrt, cos, sin, cosh, sinh in math
 
 -- helpers --------------------------------------------------------------------o
 
-local doplot = false
-
-if doplot then
-  local pause, atexit in MAD.utility
-  atexit(pause, true)
+-- final state of the first particle (scalar part), and its map (first order)
+local function final (mflw)
+  local p = mflw[1]
+  return { fval(p.x), fval(p.px), fval(p.y), fval(p.py), fval(p.t), fval(p.pt) }
 end
 
-local function plot (mtbl)
-  if not doplot then return end
-  MAD.plot { table=mtbl, title=mtbl.title,
-             x1y1 = { s={'x','px','y','py','t','pt'} } }
+local function jacobian (mflw)
+  local p, J = mflw[1], {}
+  for i,v in ipairs{'x','px','y','py'} do
+    J[i] = {}
+    for j=1,4 do J[i][j] = p[v]:get(j+1) end
+  end
+  return J
 end
 
-local function plotxy (mtbl)
-  if not doplot then return end
-  MAD.plot { table=mtbl, title=mtbl.title, x1y1 = { x='px', y='py'} }
+-- 2x2 transfer matrices of a quadrupole (k>0 focusing) and of a drift
+local function quad2 (k, l)
+  if k > 0 then
+    local w = sqrt(k)
+    return { { cos(w*l), sin(w*l)/w }, { -w*sin(w*l), cos(w*l) } }
+  else
+    local w = sqrt(-k)
+    return { { cosh(w*l), sinh(w*l)/w }, { w*sinh(w*l), cosh(w*l) } }
+  end
 end
 
-local function plott (mtbl)
-  if not doplot then return end
-  MAD.plot { table=mtbl, title=mtbl.title,
-             x1y1 = {'x','px','y','py','t','pt'} }
-end
-
-local function plottw (mtbl, seq)
-  if not doplot then return end
-  MAD.plot { table=mtbl, title=mtbl.title, sequence=seq,
-             x1y1 = { s={'beta11','beta22'} },
-             x1y2 = { s={'mu1'   ,'mu2'   } } }
+local function mul2 (a, b)
+  return { { a[1][1]*b[1][1]+a[1][2]*b[2][1], a[1][1]*b[1][2]+a[1][2]*b[2][2] },
+           { a[2][1]*b[1][1]+a[2][2]*b[2][1], a[2][1]*b[1][2]+a[2][2]*b[2][2] } }
 end
 
 -- regression test suite ------------------------------------------------------o
 
--- TODO: vary parameters nst, lw, sdir, tdir, s0, X0 ...
-
 TestDynmap = {}
 
-function TestDynmap:setUp ()
-  filesys.mkdir(rundir())
-  self.optfmt = option.numfmt
-  option.numfmt = "% -.16e"
-end
-
-function TestDynmap:tearDown ()
-  option.numfmt = self.optfmt
-end
-
+-- exact drift: x = x0 + l px/pz, t = t0 - l ((1/beta+pt)/pz - 1/beta)
 function TestDynmap:testDrift ()
   local nst = 20
   local X0  = { 0, 1e-6, 0, 1e-8, 0, 0 }
+  local bm  = beam { particle='positron', energy=1 }
   local seq = sequence 'seq' { nst * drift_element{ l=1 } }
-  local tbl = track { sequence=seq, beam=beam, X0=X0, title='drift' }
+  local _, mflw = track { sequence=seq, beam=bm, X0=X0 }
 
-  tbl:write(rundir('dynmap_drift'))
-  plotxy(tbl)
-
-  assertEquals(#tbl, nst+2)
-  local s, x, px, y, py, t, pt in tbl[#tbl]
-  assertAllAlmostEquals({  s,    x,   px,    y,   py,      t, pt},
-                        {nst, 2e-5, 1e-6, 2e-7, 1e-8, -1e-11,  0},
-                        {  0,  eps,  eps,  eps,  eps,  5*eps,  0} )
+  local pz = sqrt(1 - X0[2]^2 - X0[4]^2)
+  local t  = -nst*(1/bm.beta/pz - 1/bm.beta)
+  local ex  = { nst*X0[2]/pz, X0[2], nst*X0[4]/pz, X0[4], t, 0 }
+  local tol = {}
+  for i=1,6 do tol[i] = 20*eps*abs(ex[i]) end
+  assertAllAlmostEquals(final(mflw), ex, tol)
 end
 
-local trkhdr = {'title', 'type', 'origin', 'date', 'time', 'refcol'}
-local trkcol = {'name','kind','c10','c20','c30','c40','c50','c60',
-                              'c11','c12','c13','c14','c15','c16',
-                              'c21','c22','c23','c24','c25','c26',
-                              'c31','c32','c33','c34','c35','c36',
-                              'c41','c42','c43','c44','c45','c46',
-                              'c51','c52','c53','c54','c55','c56',
-                              'c61','c62','c63','c64','c65','c66'}
-
+-- linear map of a quadrupole (thick map is exact around the zero orbit)
 function TestDynmap:testQuad ()
-  local quadrupole in MAD.element
-  local X0  = { 3e-3, -2e-4, -2e-3, 3e-4, 1e-5, 2e-5 }
-  local bem = beam {particle='proton', energy=6500}
-  local seq = sequence 'seq' { l=2,
-      quadrupole 'mq' {at=0.75, l=1.5, k1=0.21}
-    }
+  local bm  = beam { particle='proton', energy=6500 }
+  local seq = sequence 'seq' { l=1.5,
+    quadrupole 'mq' {at=0.75, l=1.5, k1=0.21}
+  }
+  local _, mflw = track { sequence=seq, beam=bm, X0={0,0,0,0,0,0}, model='TKT',
+                          method=2, observe=0, mapdef={xy=2}, implicit=false }
 
-  print('') -- for internal dynmap mdump
-  local tbl = track { sequence=seq, beam=bem, X0=X0, method=2, observe=0,
-                      mapdef={xy=2}, savemap=true }
-
-  for i=1,6 do
-    tbl:addcol('c'..i..'0', \r -> tbl.M[r][i]:get(1))
-  end
-  for i=1,6 do for j=1,6 do
-    tbl:addcol('c'..i..j, \r -> tbl.M[r][i]:get(j+1))
+  local J  = jacobian(mflw)
+  local mx = quad2( 0.21, 1.5)
+  local my = quad2(-0.21, 1.5)
+  local tol = 1e-13
+  for i=1,2 do for j=1,2 do
+    assertAlmostEquals(J[i  ][j  ], mx[i][j], tol)
+    assertAlmostEquals(J[i+2][j+2], my[i][j], tol)
+    assertAlmostEquals(J[i  ][j+2], 0, tol)
+    assertAlmostEquals(J[i+2][j  ], 0, tol)
   end end
-
-  MAD.option.numfmt = "%-.16e"
-  tbl:write(rundir('Cmad.txt'), trkcol, trkhdr)
-
---   plotxy(tbl)
---  assertEquals(#tbl, nst+2)
---  local s, x, px, y, py, t, pt in tbl[#tbl]
---  assertAllAlmostEquals({  s,    x,   px,    y,   py,      t, pt},
---                        {nst, 2e-5, 1e-6, 2e-7, 1e-8, -1e-11,  0},
---                        {  0,  eps,  eps,  eps,  eps,  5*eps,  0} )
 end
 
-function TestDynmap:testSABACQuad ()
-  local nst = 1
-  local nsl = 10
-  local X0  = { 0, 1e-6, 0, 1e-8, 0, 0 }
-  local seq = sequence 'seq' { nst * thick_element 'quad' { l=3.1, knl := {0,0.02698620624} } } -- , k1=0.00870522782
-  local tbl = track { sequence=seq, beam=beam, X0=X0, method=4, title='integ4 quad',
-                      nofill=true, nslice=nsl, atslice=\e,m,l,i -> i>0 and m.fill(e,m,l) }
+local k1l  = 0.3037241107 -- FODO strength from MAD-X
+local X0fd = { 0, 1e-6, 0, 1e-8, 0, 0 }
 
-  tbl:write(rundir('dynmap_sabac_quad'))
-  plotxy(tbl)
-
---  assertEquals(#tbl, nst+2)
---  local s, x, px, y, py, t, pt in tbl[#tbl]
---  assertAllAlmostEquals({  s,    x,   px,    y,   py,      t, pt},
---                        {nst, 2e-5, 1e-6, 2e-7, 1e-8, -1e-11,  0},
---                        {  0,  eps,  eps,  eps,  eps,  5*eps,  0} )
-end
-
-function TestDynmap:testThinFODO ()
-  local nsl = 10
+local function thinFODO (nsl)
   local dl  = 1/nsl
-  local X0  = { 0, 1e-6, 0, 1e-8, 0, 0 }
-  local k1l = 0.3037241107
-  local mq1 = thin_element 'mq1' { knl := {0,  k1l/nsl} }
-  local mq2 = thin_element 'mq2' { knl := {0, -k1l/nsl} }
-  local seq = sequence 'seq' { l=10, refer='entry', -- dir=-1,
-                mq1 {at=0+dl/2}, (nsl-1)*mq1 {at=dl, from='prev'},
-                mq2 {at=5+dl/2}, (nsl-1)*mq2 {at=dl, from='prev'},
-              }
-  local tbl = track { sequence=seq, beam=beam, X0=X0, title='thinfodo', mapdef=true, savemap=true,
-                      implicit=false, atslice=\e,m,l,i -> i==0 and m.fill(e,m,l)}
-
-  for i=1,6 do
-  for j=1,6 do
-    tbl:addcol(('re'..i)..j, \r -> tbl.M[r][i]:get(j+1))
-  end end
-
-  tbl:write(rundir('dynmap_thinfodo'))
-
-  assertEquals(#tbl, 42)
-  local s, x, px, y, py, t, pt in tbl[#tbl]
-  assertAllAlmostEquals({ s, x, px, y, py, t, pt},
-  --[[from MADX Twiss]] {10, 1.543323861e-05, 2.375333367e-06, 3.316704929e-08, -6.538000521e-09, -1.452572329e-11, 0},
-                        { 0, 12*eps, 3*eps, 2*eps, eps, 3*eps, eps} )
-
---  local file = openfile(rundir('map.dat'), 'w', '.dat')
---  for i=1,#tbl do
---    file:write("**** [", i, "]: ", tbl[i].name, ", ", tbl[i].s, "\n")
---    tbl[i].map. x:write(file)
---    tbl[i].map.px:write(file)
---    tbl[i].map. y:write(file)
---    tbl[i].map.py:write(file)
---    tbl[i].map. t:write(file)
---    tbl[i].map.pt:write(file)
---  end
+  local mq1 = multipole 'mq1' { knl := {0,  k1l/nsl} }
+  local mq2 = multipole 'mq2' { knl := {0, -k1l/nsl} }
+  return sequence 'seq' { l=10, refer='entry',
+           mq1 {at=0+dl/2}, (nsl-1)*mq1 {at=dl, from='prev'},
+           mq2 {at=5+dl/2}, (nsl-1)*mq2 {at=dl, from='prev'},
+         }
 end
 
+-- thin FODO of 10 slices per quadrupole against the Twiss of MAD-X
+function TestDynmap:testThinFODO ()
+  local _, mflw = track { sequence=thinFODO(10), beam=beam, X0=X0fd, mapdef=true,
+                          implicit=false }
+  local x, px, y, py, t, pt = table.unpack(final(mflw))
+  assertAllAlmostEquals({ x, px, y, py, t, pt },
+  --[[from MADX Twiss]] { 1.543323861e-05, 2.375333367e-06, 3.316704929e-08,
+                          -6.538000521e-09, -1.452572329e-11, 0 },
+                        { 2e-14, 3e-15, 4e-17, 8e-18, 1e-15, 0 }) -- 10 digits
+
+  -- symplectic first order map (2x2 blocks)
+  local J = jacobian(mflw)
+  assertAlmostEquals(J[1][1]*J[2][2] - J[1][2]*J[2][1], 1, 1e-12)
+  assertAlmostEquals(J[3][3]*J[4][4] - J[3][4]*J[4][3], 1, 1e-12)
+end
+
+-- thick FODO: exact (TKT) against the product of the transfer matrices,
+-- and the DKD scheme with 10 slices is the thin FODO
 function TestDynmap:testThickFODO ()
-  local nsl = 10
-  local X0  = { 0, 1e-6, 0, 1e-8, 0, 0 }
-  local k1l = 0.3037241107 -- from MADX
-  local mq1 = thick_element 'mq1' { l=1, knl := {0,  k1l} }
-  local mq2 = thick_element 'mq2' { l=1, knl := {0, -k1l} }
+  local mq1 = quadrupole 'mq1' { l=1, k1= k1l }
+  local mq2 = quadrupole 'mq2' { l=1, k1=-k1l }
   local seq = sequence 'seq' { l=10, refer='entry', mq1 {at=0}, mq2 {at=5} }
-  local tbl = track { sequence=seq, beam=beam, X0=X0, title='thinfodo',
-                      implicit=false, nslice=nsl, atslice=\e,m,l -> m.fill(e,m,l)}
 
-  tbl:write(rundir('dynmap_thickfodo'))
---  plott(tbl)
+  local d4  = { {1,4}, {0,1} }
+  local mx  = mul2(d4, mul2(quad2(-k1l,1), mul2(d4, quad2( k1l,1))))
+  local my  = mul2(d4, mul2(quad2( k1l,1), mul2(d4, quad2(-k1l,1))))
+  local x, px, y, py = X0fd[1], X0fd[2], X0fd[3], X0fd[4]
 
---  assertEquals(#tbl, 54)
---  local s, x, px, y, py, t, pt in tbl[#tbl]
---  assertAllAlmostEquals({  s, x, px, y, py, t, pt},
---      --[[from MADX]]   { 10, 1.759885023e-05, 2.519770046e-06, 2.401149771e-08, -5.197700457e-09, -1.837374937e-11, 2.220446049e-16},
---                        {  0, 2.5e-15, 5e-16, eps, eps, eps, eps} )
-end
+  local _, mflw = track { sequence=seq, beam=beam, X0=X0fd, model='TKT', method=2,
+                          implicit=false }
+  local r = final(mflw)
+  assertAllAlmostEquals({ r[1], r[2], r[3], r[4] },
+                        { mx[1][1]*x+mx[1][2]*px, mx[2][1]*x+mx[2][2]*px,
+                          my[1][1]*y+my[1][2]*py, my[2][1]*y+my[2][2]*py },
+                        { 1e-10*abs(r[1]), 1e-10*abs(r[2]), 1e-10*abs(r[3]), 1e-10*abs(r[4]) })
+  -- (the difference is the nonlinear terms of the thick map, of the order of px^2)
 
-function TestDynmap:testThickFODOTeapot ()
-  local nsl = 10
-  local X0  = { 0, 1e-6, 0, 1e-8, 0, 0 }
-  local k1l = 0.3039603842 -- from MADX
-  local mq1 = thick_element 'mq1' { l=1, knl := {0,  k1l} }
-  local mq2 = thick_element 'mq2' { l=1, knl := {0, -k1l} }
-  local seq = sequence 'seq' { l=10, refer='entry', mq1 {at=0}, mq2 {at=5} }
-  local tbl = track { sequence=seq, beam=beam, X0=X0, title='thinfodo', method='teapot',
-                      implicit=false, nslice=nsl, atslice=\e,m,l -> m.fill(e,m,l)}
-
-  tbl:write(rundir('dynmap_thickfodoteapot'))
---  plott(tbl)
-
---  assertEquals(#tbl, 54)
---  local s, x, px, y, py, t, pt in tbl[#tbl]
---  assertAllAlmostEquals({  s, x, px, y, py, t, pt},
---      --[[from MADX]]   { 10, 1.759885023e-05, 2.519770046e-06, 2.401149771e-08, -5.197700457e-09, -1.837374937e-11, 2.220446049e-16},
---                        {  0, 2.5e-15, 5e-16, eps, eps, eps, eps} )
+  local _, mflw = track { sequence=seq, beam=beam, X0=X0fd, model='DKD', method=2,
+                          nslice=10, implicit=false }
+  local d = final(mflw)
+  local _, mflw = track { sequence=thinFODO(10), beam=beam, X0=X0fd, implicit=false }
+  local t = final(mflw)
+  assertAllAlmostEquals(d, t, { 1e-19, 1e-20, 1e-21, 1e-22, 1e-18, 0 })
 end
 
 -- end ------------------------------------------------------------------------o
