@@ -35,7 +35,7 @@ Tests: these elements are compared for the TKT model only (`onlymodel=2`).
 
 For the TKT model, PTC methods > 2 reproduce the KMK scheme (kicks at the nodes of a
 Boole/Newton-Cotes rule, `KMK[method]` of `madl_symint.mad`) to 2e-14 on the quadrupoles
-(commit 9f73cd68, option `ptcmodel`, reverted in 94d034d5). Observed order of this scheme (quadrupole
+(former option `ptcmodel`, removed). Observed order of this scheme (quadrupole
 `k1=0.25`, `l=1.5`, 1 GeV, large orbit, error against a reference converged to 1e-16,
 number of slices 1->2->4->8):
 
