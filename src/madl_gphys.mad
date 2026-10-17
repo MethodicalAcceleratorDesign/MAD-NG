@@ -2063,37 +2063,41 @@ end
 -- beam size extraction -------------------------------------------------------o
 
 --[[
-  Compute Eq. 7 from paper
-  R. Tomas, "Nonlinear optimization of beam lines", PhysRev. Accel&Beams, 2006
+  Rms beam size of a (high order) map: the quadratic standard deviation <x^2> of a
+  coordinate given as a TPSA of the initial coordinates, Eq. 7 of
+  R. Tomas, "Nonlinear optimization of beam lines", Phys. Rev. ST Accel. Beams 9,
+  081001 (2006), which extends sqrt(beta*emittance) to all the orders of the map for a
+  centered bunch, gaussian in x, px, y, py (sigmas sig[1..4]) and rectangular in pt
+  (full width sig[5]); t is not a variable of the bunch (t = 0). For the normalizing
+  map A of twiss, x is a coordinate as a function of the normalized ones and
+  sig[k] = sqrt(emittance). The Twiss functions at the origin must satisfy zero alfax,
+  alfay, Dx, Dpx, Dy, Dpy (and the orbit zero, otherwise the constant term adds up).
 
-  Eq. 7 assumes centered Gaussians distributions in all dimensions but in z,
-  where it needs to be centered rectangular. The twiss parameters at the start
-  must satisfy zero alfax, alfay, Dx, Dpx, Dy, Dpy. This yields the typical
-  mistake to apply Eq. 7 without satisfying this...
+  Since the distribution is a product, <x^2> is the sum of the terms of the TPSA y = x*x
+  weighted by the moments of their monomials (Eqs. 5 and 6): the paper sums the products
+  of two coefficients of x over all the pairs. x is truncated at the order mo (of its
+  variables); y is computed in a descriptor of order 2*mo+po. A TPSA with parameters
+  gives results that are TPSAs, series in the parameters (in the descriptor of x).
 --]]
 
-local function is_even (m, n) -- exponents of the n first variables even?
-  for k=1,n do if m[k]%2 ~= 0 then return false end end
-  return true
+-- moments of a centered distribution (zero if n is odd): <u^n> = (n-1)!! s^n for a
+-- gaussian of sigma s, (w/2)^n/(n+1) for a rectangular distribution of width w
+local function mom_g (n, s)
+  if n % 2 == 1 then return 0 end
+  local r = s^n
+  for k=n-1,3,-2 do r = r*k end
+  return r
 end
 
--- weight of the monomial mm (sum of the exponents of two Taylor coefficients) in Eq. 7
-local function beamsize_wgt (mm, sig)
-  local sk, w = 0, 1
-  for k=1,4 do
-    w  = w * sig[k]^mm[k] * tgamma((1+mm[k])/2)
-    sk = sk + mm[k]
-  end
-  return w * sig[5]^mm[6] * 2^(sk/2-mm[6]) / ((1+mm[6])*pi^2)
+local function mom_u (n, w)
+  return n % 2 == 1 and 0 or (w/2)^n/(n+1)
 end
 
---[[
-  The rms beam size is the square root of the expectation of x^2: the product y = x*x
-  gives the terms of the Eq. 7, each weighted by the moments of its monomial of the
-  variables. The variables of x up to the order mo are taken in a TPSA of order 2*mo; the
-  parameters, if any, are kept by the product: the sums and the results are numbers or
-  TPSAs, series in the parameters (in the descriptor of x).
---]]
+local function moment (m, sig)
+  if m[5] > 0 then return 0 end -- t = 0
+  return mom_g(m[1],sig[1]) * mom_g(m[2],sig[2]) * mom_g(m[3],sig[3]) * mom_g(m[4],sig[4])
+       * mom_u(m[6],sig[5])
+end
 
 local function beamsize (x, sig, mo)
   local nv = x:nv()
@@ -2101,22 +2105,21 @@ local function beamsize (x, sig, mo)
   local m, mp = monomial(nv+np), monomial(nv+np)
   local y = tpsa((gtpsad(nv, 2*mo+po, np, po)))
 
-  for _,c in x:iter(m) do
+  for _,c in x:iter(m) do -- x up to the order mo in the variables
     local ord = 0
     for k=1,nv do ord = ord + m[k] end
     if ord <= mo then y:set(m, c) end
   end
   y = y*y
 
-  local xs_4, xs_5 = x:same(), x:same()
+  local xs_4, xs_5 = x:same(), x:same() -- monochromatic (pt = 0) and full
   for _,c in y:iter(m) do
-    if is_even(m, nv) then
-      for k=1,nv do mp[k] = 0 end
+    local w = moment(m, sig)
+    if w ~= 0 then
+      for k=1,nv       do mp[k] = 0     end -- keep the parameters only
       for k=nv+1,nv+np do mp[k] = m[k] end
-      local xx = c*beamsize_wgt(m, sig)
-
-      xs_5:set(mp, xs_5:get(mp) + xx)
-      if m[6] == 0 then xs_4:set(mp, xs_4:get(mp) + xx) end
+      xs_5:set(mp, xs_5:get(mp) + c*w)
+      if m[6] == 0 then xs_4:set(mp, xs_4:get(mp) + c*w) end
     end
   end
 
