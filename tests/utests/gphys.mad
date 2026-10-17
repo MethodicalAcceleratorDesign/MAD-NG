@@ -25,9 +25,10 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assertEquals, assertAlmostEquals, assertErrorMsgContains in MAD.utest
+local assertEquals, assertAlmostEquals, assertTrue, assertErrorMsgContains in MAD.utest
 
-local tpsa, gtpsad, monomial in MAD
+local tpsa, gtpsad, monomial, beam, twiss, option in MAD
+local toolbox = require 'toolbox'
 local beamsize              in MAD.gphys
 local sqrt                   in math
 
@@ -238,6 +239,36 @@ function TestGphys:testBeamsizeParametricSubstitution ()
     assertAlmostEquals(sg:eval(ev), rg, 1e-4*rg)
     assertAlmostEquals(st:eval(ev), rt, 1e-4*rt)
   end
+end
+
+-- the TPSA comes from the normalizing map A of twiss (physical coordinates as functions of
+-- the normalized ones): at the order 1 the beam size is sqrt(beta*emittance) in the 4D size
+-- and sqrt(beta*emittance + D^2 sigma_pt^2/12) with the uniform pt (FODO cell with dipoles)
+function TestGphys:testBeamsizeTwissA ()
+  local nocharge = option.nocharge
+  option.nocharge = true -- strengths of MAD-X do not depend on the charge
+  local cell = toolbox.fodoCell()
+  local bm   = beam { particle='electron', energy=20 }
+  local mtbl = twiss { sequence=cell, beam=bm, X0={0,0,0,0,0,0}, method=4, nslice=10,
+                       implicit=true, cofind=true, observe=0, mapdef=3, saveanf=true }
+  option.nocharge = nocharge
+
+  local ex, ey, spt = 1e-8, 2e-8, 1e-3
+  local sg4 = { sqrt(ex), sqrt(ex), sqrt(ey), sqrt(ey), spt }
+  local n = 0
+  for i=1,#mtbl do
+    local row, nf = mtbl[i], mtbl.__nf[i]
+    if not nf then goto continue end   -- no normal form saved for this row
+    n = n + 1
+    local a = nf.ar or nf.a:real()
+    local sx, tx = beamsize(a.x, sg4, 1)
+    local sy, ty = beamsize(a.y, sg4, 1)
+    assertAlmostEquals(sx, sqrt(row.beta11*ex                  ), 1e-12*sx, 'sx at '..row.name)
+    assertAlmostEquals(tx, sqrt(row.beta11*ex + row.dx^2*spt^2/12), 1e-12*tx, 'tx at '..row.name)
+    assertAlmostEquals(sy, sqrt(row.beta22*ey                  ), 1e-12*sy, 'sy at '..row.name)
+    ::continue::
+  end
+  assertTrue(n >= 8, 'normal forms of the rows')
 end
 
 function TestGphys:testBeamsizeErrors ()
