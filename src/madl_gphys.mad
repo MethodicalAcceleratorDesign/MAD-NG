@@ -28,7 +28,7 @@ local assert, table, type in _G
 
 local min, max in math
 
-local vector, cvector, matrix, monomial, damap, cdamap,
+local vector, cvector, matrix, monomial, tpsa, gtpsad, damap, cdamap,
       trace, warn, option, typeid, range                         in MAD
 local assertf, errorf, printf, num2str, tbl2str, setkeys, tblcat,
       mockfile, openfile                                         in MAD.utility
@@ -2072,8 +2072,8 @@ end
   mistake to apply Eq. 7 without satisfying this...
 --]]
 
-local function is_ord_even (m)
-  for k=1,#m do if m[k]%2 ~= 0 then return false end end
+local function is_even (m, n) -- exponents of the n first variables even?
+  for k=1,n do if m[k]%2 ~= 0 then return false end end
   return true
 end
 
@@ -2088,60 +2088,39 @@ local function beamsize_wgt (mm, sig)
 end
 
 --[[
-  Taylor coefficients of x in the variables, up to the order mo: the monomials of the
-  variables and their coefficients. For a TPSA with parameters a coefficient is the TPSA
-  of what remains (the constant monomial is x itself), obtained by descending the orders:
-  one derivative of the coefficient of the parent monomial, cached as for the optical
-  functions. The sums and the results of beamsize are then TPSAs too, series in the
-  parameters (their other terms are not significant).
+  The rms beam size is the square root of the expectation of x^2: the product y = x*x
+  gives the terms of the Eq. 7, each weighted by the moments of its monomial of the
+  variables. The variables of x up to the order mo are taken in a TPSA of order 2*mo; the
+  parameters, if any, are kept by the product: the sums and the results are numbers or
+  TPSAs, series in the parameters (in the descriptor of x).
 --]]
 
-local function var_coefs (x, mo)
-  local mi, mon, cfs, np = monomial(x:nv()), {}, {}, x:np()
-  local mt = {} -- coefficients by monomial
-
-  local function coef (m)
-    local key = tostring(m)
-    local cf = mt[key]
-    if not cf then
-      if m:ord() == 0 then
-        cf = x
-      else
-        local k = 1
-        while m[k] == 0 do k = k+1 end                  -- first variable of m
-        m[k] = m[k]-1 ; local c = coef(m) ; m[k] = m[k]+1  -- coefficient of the parent
-        cf = c:deriv(k) / m[k]
-      end
-      mt[key] = cf
-    end
-    return cf
-  end
-
-  local seen = {}
-  for _,c in x:iter(mi) do -- a monomial may come with several terms in the parameters
-    local key = tostring(mi)
-    if mi:ord() <= mo and not seen[key] then
-      seen[key] = true
-      mon[#mon+1] = monomial(mi)
-      cfs[#cfs+1] = np == 0 and c or coef(mi)
-    end
-  end
-  return mon, cfs
-end
-
 local function beamsize (x, sig, mo)
-  local mon, cfs = var_coefs(x, mo)
-  local mm, xs_4, xs_5 = monomial(x:nv()), 0, 0
+  local nv = x:nv()
+  local np, po = x:np()
+  local m, mp = monomial(nv+np), monomial(nv+np)
+  local y = tpsa((gtpsad(nv, 2*mo+po, np, po)))
 
-  for i=1,#cfs do
-  for j=i,#cfs do -- each pair once
-    if is_ord_even(mon[i]:add(mon[j], mm)) then
-      local xx = cfs[i]*cfs[j]*((i == j and 1 or 2)*beamsize_wgt(mm, sig))
+  for _,c in x:iter(m) do
+    local ord = 0
+    for k=1,nv do ord = ord + m[k] end
+    if ord <= mo then y:set(m, c) end
+  end
+  y = y*y
 
-      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
-      xs_5 = xs_5 + xx
+  local xs_4, xs_5 = x:same(), x:same()
+  for _,c in y:iter(m) do
+    if is_even(m, nv) then
+      for k=1,nv do mp[k] = 0 end
+      for k=nv+1,nv+np do mp[k] = m[k] end
+      local xx = c*beamsize_wgt(m, sig)
+
+      xs_5:set(mp, xs_5:get(mp) + xx)
+      if m[6] == 0 then xs_4:set(mp, xs_4:get(mp) + xx) end
     end
-  end end
+  end
+
+  if np == 0 then xs_4, xs_5 = xs_4:get0(), xs_5:get0() end -- numbers
   return sqrt(xs_4), sqrt(xs_5)
 end
 
