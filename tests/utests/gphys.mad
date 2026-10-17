@@ -31,6 +31,8 @@ local tpsa, gtpsad, monomial, beam, twiss, option in MAD
 local toolbox = require 'toolbox'
 local beamsize              in MAD.gphys
 local sqrt                   in math
+local tgamma                in MAD.gmath
+local pi                    in MAD.constant
 
 local sig = { 1e-3, 2e-4, 1.5e-3, 3e-4, 2e-3 } -- x, px, y, py, pt (width)
 
@@ -65,20 +67,30 @@ local function substitute (x, p0)
   return r
 end
 
--- exact second moment of the polynomial given by its terms { {exponents}, coef }, from
--- the moments of the distribution (independent of the code): gaussian of sigma s,
--- <u^n> = (n-1)!! s^n, uniform of width w, <u^n> = (w/2)^n/(n+1), n even; 4D: pt = 0
+-- Eq. 7 of Tomas written as in the paper, independent of the code, for the polynomial
+-- given by its terms { {exponents of x px y py t pt}, coef }: the sum of X^2 times the
+-- moments (Eqs. 5 and 6) and of 2 X X' for the pairs jklmn > j'k'l'm'n' (lexicographic
+-- total order of the multi-indices, each pair once); 4D: pt = 0
 local function exact (terms, with_pt)
-  local function dfact (n) local r = 1 for k=n,2,-2 do r = r*k end return r end
-  local function mom_g (n, s) return n%2 == 1 and 0 or dfact(n-1)*s^n end
-  local function mom_u (n, w) return n%2 == 1 and 0 or (w/2)^n/(n+1) end
-  local sum = 0
-  for _,a in ipairs(terms) do for _,b in ipairs(terms) do
+  local function gaus (n, s) return n%2 == 1 and 0 or tgamma((1+n)/2)*(2*s^2)^(n/2)/sqrt(pi) end
+  local function rect (n, w) return n%2 == 1 and 0 or (w/2)^n/(n+1) end
+  local function mom (a, b)
     local w = 1
-    for k=1,4 do w = w * mom_g(a[1][k]+b[1][k], sig[k]) end
+    for k=1,4 do w = w * gaus(a[1][k]+b[1][k], sig[k]) end
     local n = a[1][6] + b[1][6]
-    sum = sum + a[2]*b[2]*w*(with_pt and mom_u(n, sig[5]) or (n == 0 and 1 or 0))
-  end end
+    return w * (with_pt and rect(n, sig[5]) or (n == 0 and 1 or 0))
+  end
+  local function gt (a, b) -- a > b
+    for k=1,6 do if a[1][k] ~= b[1][k] then return a[1][k] > b[1][k] end end
+    return false
+  end
+  local sum = 0
+  for _,a in ipairs(terms) do
+    sum = sum + a[2]^2*mom(a, a)
+    for _,b in ipairs(terms) do
+      if gt(a, b) then sum = sum + 2*a[2]*b[2]*mom(a, b) end
+    end
+  end
   return sqrt(sum)
 end
 
@@ -269,6 +281,12 @@ function TestGphys:testBeamsizeTwissA ()
     ::continue::
   end
   assertTrue(n >= 8, 'normal forms of the rows')
+end
+
+-- t is not a variable of the bunch (t = 0): its terms do not contribute
+function TestGphys:testBeamsizeT ()
+  local x = mk(d0, { ['100000']=2, ['000010']=7, ['100010']=3 })
+  assertAlmostEquals(beamsize(x, sig, 2), 2*sig[1], 1e-15)
 end
 
 function TestGphys:testBeamsizeErrors ()
