@@ -28,7 +28,7 @@ local assert, table, type in _G
 
 local min, max in math
 
-local vector, cvector, matrix, monomial, tpsa, gtpsad, damap, cdamap,
+local vector, cvector, matrix, monomial, damap, cdamap,
       trace, warn, option, typeid, range                         in MAD
 local assertf, errorf, printf, num2str, tbl2str, setkeys, tblcat,
       mockfile, openfile                                         in MAD.utility
@@ -2073,11 +2073,15 @@ end
   sig[k] = sqrt(emittance). The Twiss functions at the origin must satisfy zero alfax,
   alfay, Dx, Dpx, Dy, Dpy (and the orbit zero, otherwise the constant term adds up).
 
-  Since the distribution is a product, <x^2> is the sum of the terms of the TPSA y = x*x
-  weighted by the moments of their monomials (Eqs. 5 and 6): the paper sums the products
-  of two coefficients of x over all the pairs. x is truncated at the order mo (of its
-  variables); y is computed in a descriptor of order 2*mo+po. A TPSA with parameters
-  gives results that are TPSAs, series in the parameters (in the descriptor of x).
+  <x^2> is the sum of Eq. 7 over the pairs of monomials of the variables, each pair once
+  (diagonal terms once, the others twice), of the product of their coefficients by the
+  moment of the product of the monomials (Eqs. 5 and 6). The moment vanishes unless the
+  exponents of the two monomials have the same parities, hence the monomials are grouped
+  by parity and the pairs are taken inside the groups. The coefficients are numbers or,
+  for a TPSA with parameters, TPSAs of what remains (the derivative divided by the
+  factorials, x itself for the constant monomial): the results are then TPSAs too, series
+  in the parameters (their other terms are not significant). x is truncated at the order
+  mo in its variables.
 --]]
 
 -- moments of a centered distribution (zero if n is odd): <u^n> = (n-1)!! s^n for a
@@ -2093,37 +2097,36 @@ local function mom_u (n, w)
   return n % 2 == 1 and 0 or (w/2)^n/(n+1)
 end
 
-local function moment (m, sig)
-  if m[5] > 0 then return 0 end -- t = 0
+local function moment (m, sig) -- of the monomial m, t = 0
   return mom_g(m[1],sig[1]) * mom_g(m[2],sig[2]) * mom_g(m[3],sig[3]) * mom_g(m[4],sig[4])
        * mom_u(m[6],sig[5])
 end
 
 local function beamsize (x, sig, mo)
-  local nv = x:nv()
-  local np, po = x:np()
-  local m, mp = monomial(nv+np), monomial(nv+np)
-  local y = tpsa((gtpsad(nv, 2*mo+po, np, po)))
+  local nv, np = x:nv(), x:np()
+  local mi, mm, seen, groups = monomial(nv), monomial(nv), {}, {}
 
-  for _,c in x:iter(m) do -- x up to the order mo in the variables
-    local ord = 0
-    for k=1,nv do ord = ord + m[k] end
-    if ord <= mo then y:set(m, c) end
-  end
-  y = y*y
-
-  local xs_4, xs_5 = x:same(), x:same() -- monochromatic (pt = 0) and full
-  for _,c in y:iter(m) do
-    local w = moment(m, sig)
-    if w ~= 0 then
-      for k=1,nv       do mp[k] = 0     end -- keep the parameters only
-      for k=nv+1,nv+np do mp[k] = m[k] end
-      xs_5:set(mp, xs_5:get(mp) + c*w)
-      if m[6] == 0 then xs_4:set(mp, xs_4:get(mp) + c*w) end
+  for _,c in x:iter(mi) do -- a monomial comes with several terms in the parameters
+    local key = tostring(mi)
+    if mi:ord() <= mo and mi[5] == 0 and not seen[key] then
+      seen[key] = true
+      local par = mi[1]%2 + 2*(mi[2]%2) + 4*(mi[3]%2) + 8*(mi[4]%2) + 16*(mi[6]%2)
+      local grp = groups[par] or {}
+      grp[#grp+1] = { monomial(mi), np == 0 and c or mi:ord() == 0 and x or x:deriv(mi)/mi:ordpf() }
+      groups[par] = grp
     end
   end
 
-  if np == 0 then xs_4, xs_5 = xs_4:get0(), xs_5:get0() end -- numbers
+  local xs_4, xs_5 = 0, 0 -- monochromatic (pt = 0) and full
+  for _,grp in pairs(groups) do
+    for i=1,#grp do
+    for j=i,#grp do
+      local xx = grp[i][2]*grp[j][2] * (i == j and 1 or 2) * moment(grp[i][1]:add(grp[j][1], mm), sig)
+
+      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
+      xs_5 = xs_5 + xx
+    end end
+  end
   return sqrt(xs_4), sqrt(xs_5)
 end
 
