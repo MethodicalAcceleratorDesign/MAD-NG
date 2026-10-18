@@ -2078,9 +2078,12 @@ end
   once, the others twice) of the product of their coefficients by the moment of
   the product of the monomials (Eqs. 5 and 6), which vanishes unless the
   exponents of the two monomials have the same parities: the monomials are
-  grouped by parity and the pairs taken inside the groups. The coefficients are
-  numbers or, for a TPSA with parameters, TPSAs of the parameters only (the part
-  of x multiplying the monomial), so are the results: series in the parameters.
+  grouped by parity and the pairs taken inside the groups. For a TPSA with
+  parameters, the coefficients are series in the parameters and so are the
+  results; their products are not done with TPSAs (too costly for so few terms)
+  but term by term, the products of the terms in the parameters being listed
+  once and truncated at the order of the parameters, hence a cost proportional
+  to their number.
 --]]
 
 -- moments of a centered distribution (n even): (n-1)!! s^n for a gaussian of
@@ -2096,7 +2099,8 @@ local function mom_u (n, w)
 end
 
 local function beamsize (x, sig, mo)
-  local nv, np = x:nv(), x:np()
+  local nv = x:nv()
+  local np, po = x:np()
 
   local mg, mu = {{}, {}, {}, {}}, {} -- moments of the monomials of degree n
   for n=0,2*mo,2 do
@@ -2104,44 +2108,79 @@ local function beamsize (x, sig, mo)
     mu[n] = mom_u(n, sig[5])
   end
 
-  local m, mp, seen, groups = monomial(nv+np), monomial(nv+np), {}, {}
+  -- monomials of the variables with their coefficients, a series in p (cs)
+  local m, mp = monomial(nv+np), monomial(nv+np)
+  local pm, pidx, seen, groups = { monomial(mp) }, { [0]=1 }, {}, {}
   for _,c in x:iter(m) do -- a monomial may come with several terms in p
     local e1, e2, e3, e4, e6 = m[1], m[2], m[3], m[4], m[6]
     if m[5] == 0 and e1+e2+e3+e4+e6 <= mo then -- t = 0
+      local pk = 0 -- the term in p of c, its index in pm
+      for k=nv+1,nv+np do mp[k] = m[k] ; pk = pk*64 + m[k] end
+      if not pidx[pk] then
+        pm[#pm+1] = monomial(mp) ; pidx[pk] = #pm
+      end
       local key = (((e1*64+e2)*64+e3)*64+e4)*64+e6
-      local coef = seen[key]
-      if not coef then
-        coef = { e1, e2, e3, e4, e6, np == 0 and c or x:same() }
-        seen[key] = coef
+      local rec = seen[key]
+      if not rec then
+        rec = { e1, e2, e3, e4, e6, {} }
+        seen[key] = rec
         local par = e1%2 + 2*(e2%2) + 4*(e3%2) + 8*(e4%2) + 16*(e6%2)
         groups[par] = groups[par] or {}
-        table.insert(groups[par], coef)
+        table.insert(groups[par], rec)
       end
-      if np > 0 then -- the part of x depending on the parameters only
-        for k=1,nv do mp[k] = 0 end
-        for k=nv+1,nv+np do mp[k] = m[k] end
-        coef[6]:set(mp, c)
+      rec[6][pidx[pk]] = c
+    end
+  end
+
+  -- products of two terms in p truncated at the order po: ta*tb -> tc (in rm)
+  local ta, tb, tc, rm, ridx, r = {}, {}, {}, {}, {}, monomial(nv+np)
+  for a=1,#pm do
+    for b=1,#pm do
+      if pm[a]:ord() + pm[b]:ord() <= po then
+        pm[a]:add(pm[b], r)
+        local key = tostring(r)
+        if not ridx[key] then
+          rm[#rm+1] = monomial(r) ; ridx[key] = #rm
+        end
+        ta[#ta+1], tb[#tb+1], tc[#tc+1] = a, b, ridx[key]
       end
     end
   end
 
-  local xs_4, xs_5 = 0, 0 -- monochromatic (pt = 0) and full
+  local T = {} -- T[n][c]: sum of the products of the terms in p by the weights
+  for n=0,2*mo,2 do
+    T[n] = {}
+    for c=1,#rm do T[n][c] = 0 end
+  end
   for _,grp in pairs(groups) do
+    for _,rec in ipairs(grp) do
+      for k=1,#pm do rec[6][k] = rec[6][k] or 0 end
+    end
     for i=1,#grp do
       local p = grp[i]
       for j=i,#grp do
         local q = grp[j]
         local w = mg[1][p[1]+q[1]] * mg[2][p[2]+q[2]]
                 * mg[3][p[3]+q[3]] * mg[4][p[4]+q[4]] * (i == j and 1 or 2)
-        local n = p[5]+q[5]
-        local xx = p[6]*q[6]*w
-
-        xs_4 = xs_4 + (n == 0 and xx or 0)
-        xs_5 = xs_5 + xx*mu[n]
+        local Tn = T[p[5]+q[5]]
+        for t=1,#ta do
+          local c = tc[t]
+          Tn[c] = Tn[c] + p[6][ta[t]] * q[6][tb[t]] * w
+        end
       end
     end
   end
-  return sqrt(xs_4), sqrt(xs_5)
+
+  local s4, s5 = T[0], {} -- monochromatic (pt = 0) and full
+  for c=1,#rm do
+    s5[c] = 0
+    for n=0,2*mo,2 do s5[c] = s5[c] + T[n][c]*mu[n] end
+  end
+  if np == 0 then return sqrt(s4[1]), sqrt(s5[1]) end
+
+  local x4, x5 = x:same(), x:same()
+  for c=1,#rm do x4:set(rm[c], s4[c]) ; x5:set(rm[c], s5[c]) end
+  return sqrt(x4), sqrt(x5)
 end
 
 function gphys.beamsize (x, sig, mo_)
