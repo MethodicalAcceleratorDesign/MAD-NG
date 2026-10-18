@@ -28,7 +28,7 @@ local assert, table, type in _G
 
 local min, max in math
 
-local vector, cvector, matrix, monomial, damap, cdamap,
+local vector, cvector, matrix, tpsa, monomial, damap, cdamap,
       trace, warn, option, typeid, range                         in MAD
 local assertf, errorf, printf, num2str, tbl2str, setkeys, tblcat,
       mockfile, openfile                                         in MAD.utility
@@ -2074,26 +2074,19 @@ end
   alfax, alfay, Dx, Dpx, Dy, Dpy and the orbit zero (otherwise the constant
   term adds in quadrature). x is truncated at the order mo in its variables.
 
-  <x^2> is the sum over the pairs of monomials of the variables (the diagonal
-  once, the others twice) of the product of their coefficients by the moment of
-  the product of the monomials (Eqs. 5 and 6), which vanishes unless the
-  exponents of the two monomials have the same parities: the monomials are
-  grouped by parity and the pairs taken inside the groups. For a TPSA with
-  parameters, the coefficients are series in the parameters and so are the
-  results; their products are not done with TPSAs (too costly for so few terms)
-  but term by term, the products of the terms in the parameters being listed
-  once and truncated at the order of the parameters, hence a cost proportional
-  to their number.
+  Eq. 7 is the quadratic form of the moments (Eqs. 5 and 6) of the pairs of
+  monomials of x. It is diagonal in the basis of the Hermite monomials :u^j: of
+  the gaussian variables u (orthogonal, <:u^j: :u^k:> = j! sig^2j delta_jk),
+  obtained by a = exp(1/2 sum sig_k^2 d2/du_k^2) x, so that
+  <x^2> = sum_j j! sig^2j <a_j^2>, where a_j is the coefficient of :u^j: and
+  <.> is the average over pt with the moments of Eq. 6. The pairs of monomials
+  and their parities disappear. For a TPSA with parameters, a_j are series in
+  pt and in the parameters, and so are the results, of the order of the
+  parameters (their products and sums are done in place, in TPSAs of that order
+  as small as possible, a TPSA of the order of x being slower to allocate).
 --]]
 
--- moments of a centered distribution (n even): (n-1)!! s^n for a gaussian of
--- sigma s, (w/2)^n/(n+1) for a rectangular distribution of width w
-local function mom_g (n, s)
-  local r = s^n
-  for k=n-1,3,-2 do r = r*k end
-  return r
-end
-
+-- moment of order n (even) of the rectangular distribution of width w
 local function mom_u (n, w)
   return (w/2)^n/(n+1)
 end
@@ -2101,85 +2094,59 @@ end
 local function beamsize (x, sig, mo)
   local nv = x:nv()
   local np, po = x:np()
+  local m, mp = monomial(nv+np), monomial(nv+np) -- mp: only the parameters of m
 
-  local mg, mu = {{}, {}, {}, {}}, {} -- moments of the monomials of degree n
-  for n=0,2*mo,2 do
-    for k=1,4 do mg[k][n] = mom_g(n, sig[k]) end
-    mu[n] = mom_u(n, sig[5])
+  -- x without t, truncated at the order mo of its variables
+  local y = x:same()
+  for _,c in x:iter(m) do
+    if m[5] == 0 and m[1]+m[2]+m[3]+m[4]+m[6] <= mo then y:set(m, c) end
   end
 
-  -- monomials of the variables with their coefficients, a series in p (cs)
-  local m, mp = monomial(nv+np), monomial(nv+np)
-  local pm, pidx, seen, groups = { monomial(mp) }, { [0]=1 }, {}, {}
-  for _,c in x:iter(m) do -- a monomial may come with several terms in p
-    local e1, e2, e3, e4, e6 = m[1], m[2], m[3], m[4], m[6]
-    if m[5] == 0 and e1+e2+e3+e4+e6 <= mo then -- t = 0
-      local pk = 0 -- the term in p of c, its index in pm
-      for k=nv+1,nv+np do mp[k] = m[k] ; pk = pk*64 + m[k] end
-      if not pidx[pk] then
-        pm[#pm+1] = monomial(mp) ; pidx[pk] = #pm
-      end
-      local key = (((e1*64+e2)*64+e3)*64+e4)*64+e6
-      local rec = seen[key]
-      if not rec then
-        rec = { e1, e2, e3, e4, e6, {} }
-        seen[key] = rec
-        local par = e1%2 + 2*(e2%2) + 4*(e3%2) + 8*(e4%2) + 16*(e6%2)
-        groups[par] = groups[par] or {}
-        table.insert(groups[par], rec)
-      end
-      rec[6][pidx[pk]] = c
+  -- a = exp(D) y with D = 1/2 sum sig_k^2 d2/du_k^2, a = y + Dy + D^2 y/2 +...
+  local a, t, d, u, v = y, y:copy(), x:same(), x:same(), x:same()
+  for n=1,mo/2 do
+    d:clear()
+    for k=1,4 do t:deriv(k, u) ; u:deriv(k, v) ; v:acc(sig[k]^2/2, d) end
+    d:mul(1/n, t) -- t = D^n y / n!
+    t:acc(a)
+  end
+
+  local fac = {{}, {}, {}, {}} -- j! sig^2j
+  for k=1,4 do
+    fac[k][0] = 1
+    for j=1,mo do fac[k][j] = fac[k][j-1] * j * sig[k]^2 end
+  end
+
+  -- the coefficients of the Hermite monomials, series in pt (k) and in p
+  local recs = {}
+  for _,c in a:iter(m) do
+    local key = ((m[1]*64+m[2])*64+m[3])*64+m[4]
+    local rec = recs[key]
+    if not rec then
+      rec = { w = fac[1][m[1]] * fac[2][m[2]] * fac[3][m[3]] * fac[4][m[4]],
+              c = {} }
+      recs[key] = rec
     end
+    local k = m[6]
+    rec.c[k] = rec.c[k] or tpsa(x, po)
+    for i=nv+1,nv+np do mp[i] = m[i] end
+    rec.c[k]:set(mp, c)
   end
 
-  -- products of two terms in p truncated at the order po: ta*tb -> tc (in rm)
-  local ta, tb, tc, rm, ridx, r = {}, {}, {}, {}, {}, monomial(nv+np)
-  for a=1,#pm do
-    for b=1,#pm do
-      if pm[a]:ord() + pm[b]:ord() <= po then
-        pm[a]:add(pm[b], r)
-        local key = tostring(r)
-        if not ridx[key] then
-          rm[#rm+1] = monomial(r) ; ridx[key] = #rm
-        end
-        ta[#ta+1], tb[#tb+1], tc[#tc+1] = a, b, ridx[key]
-      end
-    end
-  end
-
-  local T = {} -- T[n][c]: sum of the products of the terms in p by the weights
-  for n=0,2*mo,2 do
-    T[n] = {}
-    for c=1,#rm do T[n][c] = 0 end
-  end
-  for _,grp in pairs(groups) do
-    for _,rec in ipairs(grp) do
-      for k=1,#pm do rec[6][k] = rec[6][k] or 0 end
-    end
-    for i=1,#grp do
-      local p = grp[i]
-      for j=i,#grp do
-        local q = grp[j]
-        local w = mg[1][p[1]+q[1]] * mg[2][p[2]+q[2]]
-                * mg[3][p[3]+q[3]] * mg[4][p[4]+q[4]] * (i == j and 1 or 2)
-        local Tn = T[p[5]+q[5]]
-        for t=1,#ta do
-          local c = tc[t]
-          Tn[c] = Tn[c] + p[6][ta[t]] * q[6][tb[t]] * w
+  local x4, x5, r = tpsa(x, po), tpsa(x, po), tpsa(x, po)
+  for _,rec in pairs(recs) do
+    for k,ck in pairs(rec.c) do
+      for l,cl in pairs(rec.c) do
+        if (k+l) % 2 == 0 then -- the odd moments of pt vanish
+          ck:mul(cl, r)
+          r:acc(rec.w * mom_u(k+l, sig[5]), x5)
+          if k+l == 0 then r:acc(rec.w, x4) end -- monochromatic (pt = 0)
         end
       end
     end
   end
 
-  local s4, s5 = T[0], {} -- monochromatic (pt = 0) and full
-  for c=1,#rm do
-    s5[c] = 0
-    for n=0,2*mo,2 do s5[c] = s5[c] + T[n][c]*mu[n] end
-  end
-  if np == 0 then return sqrt(s4[1]), sqrt(s5[1]) end
-
-  local x4, x5 = x:same(), x:same()
-  for c=1,#rm do x4:set(rm[c], s4[c]) ; x5:set(rm[c], s5[c]) end
+  if np == 0 then return sqrt(x4:get0()), sqrt(x5:get0()) end
   return sqrt(x4), sqrt(x5)
 end
 
