@@ -2063,69 +2063,83 @@ end
 -- beam size extraction -------------------------------------------------------o
 
 --[[
-  Rms beam size of a (high order) map: the quadratic standard deviation <x^2> of a
-  coordinate given as a TPSA of the initial coordinates, Eq. 7 of
-  R. Tomas, "Nonlinear optimization of beam lines", Phys. Rev. ST Accel. Beams 9,
-  081001 (2006), which extends sqrt(beta*emittance) to all the orders of the map for a
-  centered bunch, gaussian in x, px, y, py (sigmas sig[1..4]) and rectangular in pt
-  (full width sig[5]); t is not a variable of the bunch (t = 0). For the normalizing
-  map A of twiss, x is a coordinate as a function of the normalized ones and
-  sig[k] = sqrt(emittance). The Twiss functions at the origin must satisfy zero alfax,
-  alfay, Dx, Dpx, Dy, Dpy (and the orbit zero, otherwise the constant term adds up).
+  Rms beam size of a map to all orders, Eq. 7 of R. Tomas, "Nonlinear
+  optimization of beam lines", Phys. Rev. ST Accel. Beams 9, 081001 (2006):
+  sqrt(<x^2>) for a coordinate x given as a TPSA of the initial coordinates, for
+  a centered bunch, gaussian in x, px, y, py (sigmas sig[1..4]) and rectangular
+  in pt (full width sig[5]). The variable t is not part of the bunch (t = 0).
+  For the normalizing map A of twiss, x is a coordinate as a function of the
+  normalized ones and sig[k] = sqrt(emittance), hence the first order is
+  sqrt(beta*emittance). The Twiss functions at the origin must satisfy zero
+  alfax, alfay, Dx, Dpx, Dy, Dpy and the orbit zero (otherwise the constant
+  term adds in quadrature). x is truncated at the order mo in its variables.
 
-  <x^2> is the sum of Eq. 7 over the pairs of monomials of the variables, each pair once
-  (diagonal terms once, the others twice), of the product of their coefficients by the
-  moment of the product of the monomials (Eqs. 5 and 6). The moment vanishes unless the
-  exponents of the two monomials have the same parities, hence the monomials are grouped
-  by parity and the pairs are taken inside the groups. The coefficients are numbers or,
-  for a TPSA with parameters, TPSAs of what remains (the derivative divided by the
-  factorials, x itself for the constant monomial): the results are then TPSAs too, series
-  in the parameters (their other terms are not significant). x is truncated at the order
-  mo in its variables.
+  <x^2> is the sum over the pairs of monomials of the variables (the diagonal
+  once, the others twice) of the product of their coefficients by the moment of
+  the product of the monomials (Eqs. 5 and 6), which vanishes unless the
+  exponents of the two monomials have the same parities: the monomials are
+  grouped by parity and the pairs taken inside the groups. The coefficients are
+  numbers or, for a TPSA with parameters, TPSAs of the parameters only (the part
+  of x multiplying the monomial), so are the results: series in the parameters.
 --]]
 
--- moments of a centered distribution (zero if n is odd): <u^n> = (n-1)!! s^n for a
--- gaussian of sigma s, (w/2)^n/(n+1) for a rectangular distribution of width w
+-- moments of a centered distribution (n even): (n-1)!! s^n for a gaussian of
+-- sigma s, (w/2)^n/(n+1) for a rectangular distribution of width w
 local function mom_g (n, s)
-  if n % 2 == 1 then return 0 end
   local r = s^n
   for k=n-1,3,-2 do r = r*k end
   return r
 end
 
 local function mom_u (n, w)
-  return n % 2 == 1 and 0 or (w/2)^n/(n+1)
-end
-
-local function moment (m, sig) -- of the monomial m, t = 0
-  return mom_g(m[1],sig[1]) * mom_g(m[2],sig[2]) * mom_g(m[3],sig[3]) * mom_g(m[4],sig[4])
-       * mom_u(m[6],sig[5])
+  return (w/2)^n/(n+1)
 end
 
 local function beamsize (x, sig, mo)
   local nv, np = x:nv(), x:np()
-  local mi, mm, seen, groups = monomial(nv), monomial(nv), {}, {}
 
-  for _,c in x:iter(mi) do -- a monomial comes with several terms in the parameters
-    local key = tostring(mi)
-    if mi:ord() <= mo and mi[5] == 0 and not seen[key] then
-      seen[key] = true
-      local par = mi[1]%2 + 2*(mi[2]%2) + 4*(mi[3]%2) + 8*(mi[4]%2) + 16*(mi[6]%2)
-      local grp = groups[par] or {}
-      grp[#grp+1] = { monomial(mi), np == 0 and c or mi:ord() == 0 and x or x:deriv(mi)/mi:ordpf() }
-      groups[par] = grp
+  local mg, mu = {{}, {}, {}, {}}, {} -- moments of the monomials of degree n
+  for n=0,2*mo,2 do
+    for k=1,4 do mg[k][n] = mom_g(n, sig[k]) end
+    mu[n] = mom_u(n, sig[5])
+  end
+
+  local m, mp, seen, groups = monomial(nv+np), monomial(nv+np), {}, {}
+  for _,c in x:iter(m) do -- a monomial may come with several terms in p
+    local e1, e2, e3, e4, e6 = m[1], m[2], m[3], m[4], m[6]
+    if m[5] == 0 and e1+e2+e3+e4+e6 <= mo then -- t = 0
+      local key = (((e1*64+e2)*64+e3)*64+e4)*64+e6
+      local coef = seen[key]
+      if not coef then
+        coef = { e1, e2, e3, e4, e6, np == 0 and c or x:same() }
+        seen[key] = coef
+        local par = e1%2 + 2*(e2%2) + 4*(e3%2) + 8*(e4%2) + 16*(e6%2)
+        groups[par] = groups[par] or {}
+        table.insert(groups[par], coef)
+      end
+      if np > 0 then -- the part of x depending on the parameters only
+        for k=1,nv do mp[k] = 0 end
+        for k=nv+1,nv+np do mp[k] = m[k] end
+        coef[6]:set(mp, c)
+      end
     end
   end
 
   local xs_4, xs_5 = 0, 0 -- monochromatic (pt = 0) and full
   for _,grp in pairs(groups) do
     for i=1,#grp do
-    for j=i,#grp do
-      local xx = grp[i][2]*grp[j][2] * (i == j and 1 or 2) * moment(grp[i][1]:add(grp[j][1], mm), sig)
+      local p = grp[i]
+      for j=i,#grp do
+        local q = grp[j]
+        local w = mg[1][p[1]+q[1]] * mg[2][p[2]+q[2]]
+                * mg[3][p[3]+q[3]] * mg[4][p[4]+q[4]] * (i == j and 1 or 2)
+        local n = p[5]+q[5]
+        local xx = p[6]*q[6]*w
 
-      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
-      xs_5 = xs_5 + xx
-    end end
+        xs_4 = xs_4 + (n == 0 and xx or 0)
+        xs_5 = xs_5 + xx*mu[n]
+      end
+    end
   end
   return sqrt(xs_4), sqrt(xs_5)
 end
