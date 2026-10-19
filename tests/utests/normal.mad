@@ -230,8 +230,9 @@ end
 -- ring of 25 FODO cells with the bends and/or the quadrupoles tilted (normal_ref/
 -- ring_tilt.madx): the fractional tunes and the order of the planes are the ones
 -- of PTC, the planes being exchanged by the tilt (by dominance: between 20 and
--- 40 degrees for the whole ring tilted); with one slice per element the phase
--- advances are the ones of the twiss of MAD-X (integer parts included)
+-- 40 degrees for the whole ring tilted), the phase advances are the ones of the
+-- twiss of MAD-X (integer parts included) whatever the number of slices: inside
+-- a tilted element the optical functions are in the lab frame (roll of the frame)
 function TestNormal:testTiltedRing ()
   local beam, sequence, element, twiss in MAD
   local sbend, quadrupole in element
@@ -266,9 +267,46 @@ function TestNormal:testTiltedRing ()
     assertAlmostEquals(nf.q1_, q1, 1e-6, 'q1 '..lbl)
     assertAlmostEquals(nf.q2_, q2, 1e-6, 'q2 '..lbl)
     if Q1 then
-      local mt = ring(tb, tq, 1)
+      local mt = ring(tb, tq, 5)
       assertAlmostEquals(mt.mu1[#mt], Q1, 1e-6, 'mu1 '..lbl)
       assertAlmostEquals(mt.mu2[#mt], Q2, 1e-6, 'mu2 '..lbl)
+    end
+  end
+end
+
+-- the optics inside the elements (save at the slices) of a ring with quadrupoles
+-- tilted by 90 degrees is the one of the ring without tilt and quadrupoles of
+-- opposite strengths, in both directions, for the optical functions and for the
+-- functions tracked as TPSA (trkopt): the frame of a tilted element is rolled
+-- back to the lab frame, no jump at the entry and at the exit of the elements
+function TestNormal:testTiltedElements ()
+  local beam, sequence, element, twiss in MAD
+  local sbend, quadrupole in element
+  local trkopt = { 'beta11_', 'beta22_', 'alfa11_', 'mu1_', 'mu2_', 'dx_', 'dy_', 'wx_', 'wy_',
+                   'beta11-000010', 'mu1-000010' }
+  local cols = { 'beta11', 'beta22', 'alfa11', 'alfa22', 'mu1', 'mu2', 'dx', 'dy' }
+
+  local function ring (k1f, k1d, tq, dir)
+    local mb = sbend      { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+    local mq = quadrupole { l=1, tilt=tq }
+    local function cell (a) return sequence { l=10, refer='entry',
+        mq 'mq1' { at=0, k1=k1f }, mb 'mb1' { at=2, angle=a },
+        mq 'mq2' { at=5, k1=k1d }, mb 'mb2' { at=7, angle=a } } end
+    local bm = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=50, refer='entry', 5*cell(2*pi/10), beam=bm }
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=3, info=0, save='atbody', trkopt=trkopt, dir=dir }
+  end
+
+  for _,dir in ipairs{1, -1} do
+    local A, B = ring(0.36, -0.27, pi/2, dir), ring(-0.36, 0.27, 0, dir)
+    assertEquals(#A, #B)
+    assertTrue(#A > 40)
+    for _,k in ipairs(cols) do
+      for i=1,#A do assertAlmostEquals(A[k][i], B[k][i], 1e-9, k..' row '..i..' dir '..dir) end
+    end
+    for _,k in ipairs(trkopt) do
+      for i=1,#A do assertAlmostEquals(A[k][i], B[k][i], 1e-9, k..' row '..i..' dir '..dir) end
     end
   end
 end
