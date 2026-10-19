@@ -425,11 +425,12 @@ gphys.make_symp = \M -> make_symp(chksysiz(M))
 
 -- closed form, eigen systems -------------------------------------------------o
 
-  -- order in place eigenvectors/values by planes (x,px), (y,py) and (t,pt).
+-- order in place eigenvectors/values by planes (x,px), (y,py) and (t,pt): each
+-- plane takes, among the pairs not yet taken, the pair with the largest content
+-- in its rows, scanning the planes by 2nd, 1st, 3rd order (or 1st, 2nd, 3rd).
 
 local function order_eigen (V, W)
   local n = min(6,V:sizes())
-  local f = {false,false}
   local p
 
   if option.eigen123
@@ -437,22 +438,28 @@ local function order_eigen (V, W)
   else p = n > 4 and {3,1,5} or {3,1}  -- search by 2nd, 1st, 3rd order.
   end
 
-  for _,i in ipairs(p) do -- scan planes
-    local mv, k = 0, i
+  local f, used, mv_all = {}, {}, 0    -- f[plane] = pair
+  for _,i in ipairs(p) do              -- scan planes
+    local mv, k = -1, 0
     for j=1,n-1,2 do
       local pv = V:get(i,j  )^2 + V:get(i+1,j  )^2 + -- real part
                  V:get(i,j+1)^2 + V:get(i+1,j+1)^2   -- imag part
-      if pv > mv then mv, k = pv, j end
+      mv_all = max(mv_all, pv)
+      if not used[(j+1)/2] and pv > mv then mv, k = pv, j end
     end
-    assert(mv > 0, "invalid sub-rank eigenvectors (zero-row pair found)")
-    if not f[(k+1)/2] then f[(i+1)/2] = (k+1)/2 end
+    assert(mv_all > 0, "invalid sub-rank eigenvectors (zero-row pair found)")
+    f[(i+1)/2], used[(k+1)/2] = (k+1)/2, true
   end
 
-  for ii,kk in ipairs(f) do
-    if ii ~= kk then
-      local i, k = ii*2-1, kk*2-1
-      V:swpcol({i,i+1}, {k,k+1})   -- swap eigenvectors/eigenvalues pairs
+  local cur = {}                       -- pair currently in each slot
+  for s=1,n/2 do cur[s] = s end
+  for s=1,n/2 do                       -- permute pairs (and eigenvalues)
+    local t = s ; while cur[t] ~= f[s] do t = t+1 end
+    if t ~= s then
+      local i, k = s*2-1, t*2-1
+      V:swpcol({i,i+1}, {k,k+1})       -- swap eigenvectors/eigenvalues pairs
       W[i], W[i+1], W[k], W[k+1] = W[k], W[k+1], W[i], W[i+1]
+      cur[s], cur[t] = cur[t], cur[s]
     end
   end
 
@@ -1556,7 +1563,8 @@ function normal (m, urdt_)
   local r1i = nf.m_n:getord(1)^-1  -- linear map (only) in phasors basis
 
   for i=1,nf.rk do                 -- crosscheck eigentunes (set in normal_a1)
-    local ok = r1i[i]:get(i+1):eq(nf.lam[i],100*eig_tol)
+    local a, b = r1i[i]:get(i+1), nf.lam[i]
+    local ok = (a/cabs(a)):eq(b/cabs(b),100*eig_tol) -- phases only (damping)
     if not ok then
       local tostring in MAD
       local a,b,c = r1i[i]:get(i+1), nf.lam[i], r1i[i]:get(i+1)-nf.lam[i]

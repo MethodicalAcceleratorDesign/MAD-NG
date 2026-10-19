@@ -1,0 +1,288 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Normal form tests (eigentunes, order of the planes, diagnostics)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Check the eigentunes q1_, q2_, q3_ of gphys.normal on one-turn maps built as
+    M = T R T^-1 with rotations R of known tunes (fractional tune of a plane
+    given by the sign of its off-diagonal element, Courant-Snyder), T a plane
+    permutation or a coupling: the tunes must follow the planes (x, y, t).
+  - Check order_eigen (assignment of the eigenvector pairs to the planes, which
+    crashed or permuted the tunes when the pairs came in some orders).
+  - Check that the cross-checks of the eigentunes do not warn for damped maps
+    (radiation) and for twiss in the backward direction.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertEquals, assertAlmostEquals, assertTrue, assertFalse in MAD.utest
+
+local damap, matrix, cvector, option in MAD
+local normal, order_eigen            in MAD.gphys
+local toolbox = require 'toolbox'
+local pi = MAD.constant.pi
+
+local refdir, rundir = toolbox.dirs('normal')
+
+-- helpers --------------------------------------------------------------------o
+
+-- rotation of the plane i (rows i, i+1) of tune q (fractional, orientation s
+-- = sign of the off-diagonal element), Twiss beta b and alpha a, damping d
+local function rot (M, i, q, s, b, a, d)
+  local c, sn, e = math.cos(2*pi*q), math.sin(2*pi*q), math.exp(-(d or 0))
+  M:set(i  ,i  , e*(c+a*sn)) ; M:set(i  ,i+1,  e*s*b*sn)
+  M:set(i+1,i  , -e*(1+a*a)/(s*b)*sn) ; M:set(i+1,i+1, e*(c-a*sn))
+end
+
+-- fractional tune of the plane i of M as seen by the trace and the sign of the
+-- off-diagonal element (Courant-Snyder), independent of the normal form
+local function cs_tune (M, i)
+  local c = (M:get(i,i) + M:get(i+1,i+1))/2
+  local s = math.sqrt(1-c*c) * (M:get(i,i+1) < 0 and -1 or 1)
+  return (math.atan2(s, c)/(2*pi)) % 1
+end
+
+-- symplectic plane permutation: plane j -> plane sigma[j]
+local function perm (sigma)
+  local T = matrix(6):zeros()
+  for j=1,3 do
+    T:set(2*sigma[j]-1, 2*j-1, 1) ; T:set(2*sigma[j], 2*j, 1)
+  end
+  return T
+end
+
+-- symplectic rotation by th of (x,y) and (px,py)
+local function skewrot (th)
+  local T, c, s = matrix(6):eye(), math.cos(th), math.sin(th)
+  T:set(1,1,c) ; T:set(1,3, s) ; T:set(3,1,-s) ; T:set(3,3,c)
+  T:set(2,2,c) ; T:set(2,4, s) ; T:set(4,2,-s) ; T:set(4,4,c)
+  return T
+end
+
+-- one-turn map of matrix M with a sextupole kick (it is not linear: the phasor
+-- basis and the cross-check of the eigentunes are exercised)
+local function onturn (M)
+  local m = damap{nv=6, mo=3, np=0}
+  m:set1(M)
+  m.px = m.px - 0.15*(m.x^2 - m.y^2)
+  m.py = m.py + 0.3*m.x*m.y
+  m.status = 'Mset'
+  return m
+end
+
+-- regression test suite ------------------------------------------------------o
+
+TestNormal = {}
+
+toolbox.fixture(TestNormal, {numfmt="%-.10g", rundir=rundir})
+
+-- tunes of two uncoupled planes (coasting beam): from the lowest to the
+-- highest, close to the integer and to the half integer
+function TestNormal:testTunes ()
+  for _,q1 in ipairs{0.001, 0.1, 0.25, 0.4999, 0.5001, 0.75, 0.999} do
+    for _,q2 in ipairs{0.18, 0.62} do
+      local R = matrix(6):eye()
+      rot(R, 1, q1, 1, 10, 0.5) ; rot(R, 3, q2, 1, 20, -0.7)
+      local nf = normal(onturn(R))
+      assertAlmostEquals(nf.q1_, cs_tune(R,1), 1e-9, 'q1 '..q1)
+      assertAlmostEquals(nf.q2_, cs_tune(R,3), 1e-9, 'q2 '..q2)
+      assertAlmostEquals(nf.q1_, q1, 1e-9)
+      assertAlmostEquals(nf.q2_, q2, 1e-9)
+    end
+  end
+end
+
+-- longitudinal tune: it is a signed tune, 1-q when the rotation of (t,pt) is
+-- reversed (above the transition), as the Courant-Snyder tune of the block
+function TestNormal:testTuneLongitudinal ()
+  for _,q3 in ipairs{0.001, 0.05, 0.4} do
+    for _,s3 in ipairs{1, -1} do
+      local R = matrix(6):eye()
+      rot(R, 1, 0.18, 1, 10, 0.5) ; rot(R, 3, 0.27, 1, 20, -0.7)
+      rot(R, 5, q3, s3, 100, 0.2)
+      local nf = normal(onturn(R))
+      assertAlmostEquals(nf.q3_, cs_tune(R,5), 1e-9, 'q3 '..q3)
+      assertAlmostEquals(nf.q3_, s3 > 0 and q3 or 1-q3, 1e-9)
+      assertAlmostEquals(nf.q1_, 0.18, 1e-9)
+      assertAlmostEquals(nf.q2_, 0.27, 1e-9)
+    end
+  end
+end
+
+-- the tunes follow the planes in the 6 permutations of the planes (cycles of
+-- three included) and in the exchange of x and y without longitudinal plane
+function TestNormal:testPlanePermutations ()
+  local q = { 0.18, 0.31, 0.07 }
+  for _,sigma in ipairs{ {1,2,3}, {2,1,3}, {1,3,2}, {3,2,1}, {2,3,1}, {3,1,2} } do
+    local R = matrix(6):eye()
+    rot(R, 1, q[1], 1, 10, 0.5) ; rot(R, 3, q[2], 1, 20, -0.7) ; rot(R, 5, q[3], 1, 100, 0.2)
+    local T = perm(sigma)
+    local nf = normal(onturn(T*R*T:inv()))
+    local exp = {}
+    for j=1,3 do exp[sigma[j]] = q[j] end
+    local lbl = table.concat(sigma, ',')
+    assertAlmostEquals(nf.q1_, exp[1], 1e-9, 'q1 '..lbl)
+    assertAlmostEquals(nf.q2_, exp[2], 1e-9, 'q2 '..lbl)
+    assertAlmostEquals(nf.q3_, exp[3], 1e-9, 'q3 '..lbl)
+  end
+
+  local R = matrix(6):eye()
+  rot(R, 1, 0.18, 1, 10, 0.5) ; rot(R, 3, 0.31, 1, 20, -0.7)
+  local T = perm{2,1,3}
+  local nf = normal(onturn(T*R*T:inv()))
+  assertAlmostEquals(nf.q1_, 0.31, 1e-9)
+  assertAlmostEquals(nf.q2_, 0.18, 1e-9)
+end
+
+-- random tunes, betas and orientations of the longitudinal plane, almost
+-- uncoupled: the tunes follow the planes (the order of the eigenvectors given
+-- by the eigensolver depends on the tunes: 3 cycles permuted the tunes, other
+-- orders made order_eigen fail, 16-23 cases out of 300)
+function TestNormal:testTunesRandom ()
+  math.randomseed(5)
+  for case=1,120 do
+    local q = { math.random()*0.98+0.01, math.random()*0.98+0.01, math.random()*0.3+0.001 }
+    local s3 = math.random() < 0.5 and 1 or -1
+    local R = matrix(6):eye()
+    rot(R, 1, q[1], 1, 5+15*math.random(), 2*math.random()-1)
+    rot(R, 3, q[2], 1, 5+15*math.random(), 2*math.random()-1)
+    rot(R, 5, q[3], s3, 50+100*math.random(), 0.2)
+    local T = matrix(6):eye() -- tiny skew coupling (px += k x between planes)
+    T:set(2,3, 0.005*(math.random()-0.5)) ; T:set(4,1, 0.005*(math.random()-0.5))
+    local ok, nf = pcall(normal, onturn(T*R*T:inv()))
+    assertTrue(ok, 'case '..case..' '..tostring(nf))
+    assertAlmostEquals(nf.q1_, q[1], 1e-7, 'q1 case '..case)
+    assertAlmostEquals(nf.q2_, q[2], 1e-7, 'q2 case '..case)
+    assertAlmostEquals(nf.q3_, s3 > 0 and q[3] or 1-q[3], 1e-7, 'q3 case '..case)
+  end
+end
+
+-- coupling by a rotation of 0.7 rad of (x,y), betas 10 and 20 m: the mode with
+-- the largest y content was also the one with the largest x content, which
+-- made order_eigen fail ("arithmetic on local 'kk'"); y takes its pair first
+function TestNormal:testCoupledRotation ()
+  local R = matrix(6):eye()
+  rot(R, 1, 0.18, 1, 10, 0) ; rot(R, 3, 0.27, 1, 20, 0)
+  local T = skewrot(0.7)
+  local ok, nf = pcall(normal, onturn(T*R*T:inv()))
+  assertTrue(ok, tostring(nf))
+  assertAlmostEquals(nf.q1_, 0.18, 1e-9)
+  assertAlmostEquals(nf.q2_, 0.27, 1e-9)
+end
+
+-- assignment of the pairs of eigenvectors to the planes: c[plane][pair] is the
+-- content of the pair in the rows of the plane, W holds the pair index to see
+-- which pair is in each slot after the call
+local function ordered (c, n)
+  local V, W = matrix(n,n):zeros(), cvector(n)
+  for j=1,n/2 do
+    W[2*j-1], W[2*j] = j, j
+    for i=1,n/2 do V:set(2*i-1, 2*j-1, math.sqrt(c[i][j])) end
+  end
+  order_eigen(V, W)
+  local r = {}
+  for s=1,n/2 do
+    assertEquals(W[2*s-1].re, W[2*s].re) -- pairs stay together
+    r[s] = W[2*s-1].re
+  end
+  return table.concat(r, ',')
+end
+
+function TestNormal:testOrderEigen ()
+  -- no permutation, pair order given by the dominance
+  assertEquals(ordered({{9,1},{1,9}}, 4), '1,2')
+  assertEquals(ordered({{1,9},{9,1}}, 4), '2,1')
+  assertEquals(ordered({{9,1,1},{1,9,1},{1,1,9}}, 6), '1,2,3')
+  -- cycles of three, both senses
+  assertEquals(ordered({{1,1,9},{9,1,1},{1,9,1}}, 6), '3,1,2')
+  assertEquals(ordered({{1,9,1},{1,1,9},{9,1,1}}, 6), '2,3,1')
+  -- the same pair dominates all the planes: the planes scanned first take it,
+  -- by 2nd, 1st, 3rd order (default) or by 1st, 2nd, 3rd order (eigen123)
+  assertEquals(ordered({{3,8},{1,9}}, 4), '1,2')
+  assertEquals(ordered({{3,8,1},{1,9,2},{1,8,4}}, 6), '1,2,3')
+  local eigen123 = option.eigen123
+  option.eigen123 = true
+  assertEquals(ordered({{3,8},{1,9}}, 4), '2,1')
+  assertEquals(ordered({{3,8,1},{1,9,2},{1,8,4}}, 6), '2,3,1')
+  option.eigen123 = eigen123
+  -- sub-rank eigenvectors
+  local ok = pcall(ordered, {{0,0},{0,0}}, 4)
+  assertFalse(ok)
+end
+
+-- subprocess: run a script with the interpreter of the tests and return its
+-- output (the warnings are not visible from inside)
+local function runscript (name, code)
+  local fn, out = rundir(name), rundir(name..'.out')
+  local f = assert(io.open(fn, 'w')) ; f:write(code) ; f:close()
+  local st = os.execute(arg[-1]..' '..fn..' > '..out..' 2>&1')
+  assertTrue(st == 0 or st == true, 'status '..tostring(st))
+  local o = assert(io.open(out)) ; local txt = o:read('*a') ; o:close()
+  return txt
+end
+
+-- damped one-turn maps (radiation): the cross-check of the eigentunes compares
+-- the phases, the moduli of the eigenvalues differ from 1 by the damping
+function TestNormal:testDampedMap ()
+  local txt = runscript('damped.mad', [[
+    local damap, matrix, gphys in MAD
+    local pi2 = 2*math.pi
+    local function rot (M, i, q, b, d)
+      local c, s, e = math.cos(pi2*q), math.sin(pi2*q), math.exp(-d)
+      M:set(i,i, e*c) ; M:set(i,i+1, e*b*s) ; M:set(i+1,i, -e/b*s) ; M:set(i+1,i+1, e*c)
+    end
+    local R = matrix(6):eye()
+    rot(R, 1, 0.18, 10, 1e-6) ; rot(R, 3, 0.27, 20, 2e-6) ; rot(R, 5, 0.01, 100, 1e-7)
+    local m = damap{nv=6, mo=3, np=0} ; m:set1(R)
+    m.px = m.px - 0.15*(m.x^2 - m.y^2) ; m.py = m.py + 0.3*m.x*m.y
+    m.status = 'Mset'
+    local nf = gphys.normal(m)
+    print(string.format('TUNES %.9f %.9f %.9f', nf.q1_, nf.q2_, nf.q3_))
+  ]])
+  assertTrue(txt:find('TUNES 0.180000000 0.270000000 0.010000000', 1, true) ~= nil, txt)
+  assertTrue(txt:find('inconsistent eigentune', 1, true) == nil, txt)
+end
+
+-- twiss in the backward direction: the phase advances are negative, the
+-- fractional tunes are compared modulo 1 with the eigentunes
+function TestNormal:testTwissBackward ()
+  local txt = runscript('backward.mad', [[
+    local beam, sequence, element, twiss, option in MAD
+    option.nocharge = true
+    local pi = math.pi
+    local mb = element.sbend { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+    local mq = element.quadrupole { l=1 }
+    local function cell (a) return sequence { l=10, refer='entry',
+        mq 'mq1' { at=0, k1= 0.296004765416 }, mb 'mb1' { at=2, angle=a },
+        mq 'mq2' { at=5, k1=-0.302420662794 }, mb 'mb2' { at=7, angle=a } } end
+    local bm = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=250, refer='entry', 25*cell(2*pi/50), beam=bm }
+    local mt = twiss { sequence=seq, beam=bm, method=4, nslice=5, implicit=true, cofind=true,
+                       X0={0,0,0,0,0,0}, mapdef=3, saveanf=true, dir=-1, info=0 }
+    local n, nf = #mt, mt.__nf[1]
+    print(string.format('TUNES %.6f %.6f %.6f %.6f', mt.mu1[n] % 1, nf.q1_, mt.mu2[n] % 1, nf.q2_))
+  ]])
+  local mu1, q1, mu2, q2 = txt:match('TUNES (%S+) (%S+) (%S+) (%S+)')
+  assertTrue(mu1 ~= nil, txt)
+  assertAlmostEquals(tonumber(mu1), tonumber(q1), 1e-6)
+  assertAlmostEquals(tonumber(mu2), tonumber(q2), 1e-6)
+  assertTrue(tonumber(mu1) > 0.5, txt) -- backward: 1 - 0.25
+  assertTrue(txt:find('fractional tunes differ', 1, true) == nil, txt)
+end
+
+-- end ------------------------------------------------------------------------o
