@@ -26,7 +26,7 @@
 
 local assert, table, type in _G
 
-local min, max in math
+local min, max, floor in math
 
 local vector, cvector, matrix, tpsa, monomial, damap, cdamap,
       trace, warn, option, typeid, range                         in MAD
@@ -1014,7 +1014,9 @@ local function nf_pha (a, p, mt)
   if not pha then
     local a11 = nf_A(a, v..v  , mt)
     local a12 = nf_A(a, v..v+1, mt)
-    pha = atan2(a12, a11)/twopi ; mt["pha"..p] = pha
+    pha = atan2(a12, a11)/twopi
+    if p == 3 then pha = -pha end -- signed as PTC (mu3 > 0 above transition)
+    mt["pha"..p] = pha
   end
   return pha
 end
@@ -1445,8 +1447,8 @@ end
 local function normal_qs (nf, lam)
   local q1 = lam[1]:carg()/twopi ; if q1 < 0 then q1 = q1+1 end
   local q2 = lam[3]:carg()/twopi ; if q2 < 0 then q2 = q2+1 end
-  local q3 = 0 ; if #lam > 4 then
-        q3 = lam[5]:carg()/twopi ; if q3 < 0 then q3 = q3+1 end end
+  local q3 = 0 ; if #lam > 4 then       -- signed as PTC (q3 > 0 above transition)
+        q3 = -lam[5]:carg()/twopi end   -- in [-0.5,0.5)
 
   -- hook data/ add methods
   nf.lam, nf.q1_, nf.q2_, nf.q3_, nf.q1, nf.q2, nf.q3 =
@@ -1622,7 +1624,8 @@ function normal (m, urdt_)
           f_n[k]:set(mono, 1, v)
         else
           t_n[k]:set(mono, 1, v)
-          anh[ai], anh[ms], ai = ms, -v:imag()/twopi * mono:ordpf(nv,1,2), ai+1
+          local sgn = rk == 6 and k > 4 and -1 or 1 -- plane 3 signed as q3
+          anh[ai], anh[ms], ai = ms, -sgn*v:imag()/twopi * mono:ordpf(nv,1,2), ai+1
         end
       end -- iter
     end -- for k
@@ -1870,17 +1873,16 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
     -- phase advances (local)
     local mu1_ =              oval( atan2(get(A,1,2), get(A,1,1)) / twopi )
     local mu2_ =              oval( atan2(get(A,3,4), get(A,3,3)) / twopi )
-    local mu3_ = rnk >= 6 and oval( atan2(get(A,5,6), get(A,5,5)) / twopi ) or 0
+    local mu3_ = rnk >= 6 and oval(-atan2(get(A,5,6), get(A,5,5)) / twopi ) or 0
 
     if sdir*mu1_ < 0 and abs(mu1_) > pha_tol then mu1_ = sdir+mu1_ end
     if sdir*mu2_ < 0 and abs(mu2_) > pha_tol then mu2_ = sdir+mu2_ end
-    if sdir*mu3_ < 0 and abs(mu3_) > pha_tol then mu3_ =     -mu3_ end
 
     local dmu1_, dmu2_, dmu3_ = mu1_-bb0.mu1_, mu2_-bb0.mu2_, mu3_-bb0.mu3_
 
     if sdir*dmu1_ < 0 and abs(dmu1_) > pha_tol then dmu1_ = sdir+dmu1_ end
     if sdir*dmu2_ < 0 and abs(dmu2_) > pha_tol then dmu2_ = sdir+dmu2_ end
-    if sdir*dmu3_ < 0 and abs(dmu3_) > pha_tol then dmu3_ =     -dmu3_ end
+    dmu3_ = dmu3_ - floor(dmu3_+0.5) -- signed as PTC, nearest turn
 
     -- phase advances (cumulated, backup local)
     bb0.mu1, bb0.mu1_, bb0.dmu1_  = bb0.mu1+dmu1_, mu1_, dmu1_

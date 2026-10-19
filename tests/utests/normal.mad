@@ -89,7 +89,7 @@ end
 
 TestNormal = {}
 
-toolbox.fixture(TestNormal, {numfmt="%-.10g", rundir=rundir})
+toolbox.fixture(TestNormal, {numfmt="%-.10g", option={nocharge=true}, rundir=rundir})
 
 -- tunes of two uncoupled planes (coasting beam): from the lowest to the
 -- highest, close to the integer and to the half integer
@@ -107,8 +107,10 @@ function TestNormal:testTunes ()
   end
 end
 
--- longitudinal tune: it is a signed tune, 1-q when the rotation of (t,pt) is
--- reversed (above the transition), as the Courant-Snyder tune of the block
+-- longitudinal tune: signed as PTC (q3 > 0 above the transition energy, i.e.
+-- when the rotation of (t,pt) in the normalized coordinates is reversed with
+-- respect to the one of the transverse planes), equal to the rotation number
+-- of (t,pt): s3 = 1 is a rotation of the sense of the transverse ones, q3 < 0
 function TestNormal:testTuneLongitudinal ()
   for _,q3 in ipairs{0.001, 0.05, 0.4} do
     for _,s3 in ipairs{1, -1} do
@@ -116,10 +118,49 @@ function TestNormal:testTuneLongitudinal ()
       rot(R, 1, 0.18, 1, 10, 0.5) ; rot(R, 3, 0.27, 1, 20, -0.7)
       rot(R, 5, q3, s3, 100, 0.2)
       local nf = normal(onturn(R))
-      assertAlmostEquals(nf.q3_, cs_tune(R,5), 1e-9, 'q3 '..q3)
-      assertAlmostEquals(nf.q3_, s3 > 0 and q3 or 1-q3, 1e-9)
+      assertAlmostEquals(nf.q3_, -s3*q3, 1e-9, 'q3 '..q3)
       assertAlmostEquals(nf.q1_, 0.18, 1e-9)
       assertAlmostEquals(nf.q2_, 0.27, 1e-9)
+    end
+  end
+end
+
+-- synchrotron tune of a ring of 25 FODO cells with a cavity against PTC (MAD-X
+-- 5.08.01, normal_ref/ring_rf.madx): q3 and mu3 are signed as PTC, positive
+-- above the transition and negative below, change sign in the backward
+-- direction, and the detuning with the amplitude (anht) has the sign that makes
+-- the absolute value of the tune decrease
+function TestNormal:testSynchrotronTune ()
+  local beam, sequence, element, twiss in MAD
+  local sbend, quadrupole, rfcavity in element
+  local mb = sbend      { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+  local mq = quadrupole { l=1 }
+  local function cell (a) return sequence { l=10, refer='entry',
+      mq 'mq1' { at=0, k1= 0.296004765416 }, mb 'mb1' { at=2, angle=a },
+      mq 'mq2' { at=5, k1=-0.302420662794 }, mb 'mb2' { at=7, angle=a } } end
+
+  local function ring (particle, energy, lag, dir)
+    local bm = beam { particle=particle, energy=energy }
+    local frev = MAD.constant.clight / 250 * 1e-6 * bm.beta -- MHz
+    local rf = rfcavity 'rf' { volt=0.5, freq=100*frev, lag=lag, l=0 }
+    local seq = sequence 'ring' { l=250, refer='entry', rf { at=0 }, 25*cell(2*pi/50), beam=bm }
+    local mt = twiss { sequence=seq, beam=bm, method=4, nslice=5, implicit=true, cofind=true,
+                       X0={0,0,0,0,0,0}, mapdef=3, saveanf=true, dir=dir, info=0 }
+    return mt, mt.__nf[1]
+  end
+
+  for _,c in ipairs{ {'electron', 20, 0.5, 0.003403636694, 6.250146893},
+                     {'proton', 450, 0.5, 0.0007174827003, 6.250147712},
+                     {'proton', 1.2, 0, -0.1013640679, 6.250193477} } do
+    local particle, energy, lag, qs, mu1 = table.unpack(c)
+    for _,dir in ipairs{1, -1} do
+      local mt, nf = ring(particle, energy, lag, dir)
+      local n, lbl = #mt, particle..' '..energy..' GeV dir '..dir
+      assertAlmostEquals(mt.mu3[n], dir*qs , 1e-8, 'mu3 '..lbl)
+      assertAlmostEquals(mt.q3    , dir*qs , 1e-8, 'q3 '..lbl)
+      assertAlmostEquals(nf.q3_   , dir*qs , 1e-8, 'nf.q3_ '..lbl)
+      assertAlmostEquals(mt.mu1[n], dir*mu1, 1e-6, 'mu1 '..lbl)
+      assertTrue(nf:anht(1)*dir*qs < 0, 'anht '..lbl) -- |q3| decreases with the amplitude
     end
   end
 end
@@ -135,6 +176,7 @@ function TestNormal:testPlanePermutations ()
     local nf = normal(onturn(T*R*T:inv()))
     local exp = {}
     for j=1,3 do exp[sigma[j]] = q[j] end
+    exp[3] = -exp[3] -- the tune of the third plane is signed as q3
     local lbl = table.concat(sigma, ',')
     assertAlmostEquals(nf.q1_, exp[1], 1e-9, 'q1 '..lbl)
     assertAlmostEquals(nf.q2_, exp[2], 1e-9, 'q2 '..lbl)
@@ -168,7 +210,7 @@ function TestNormal:testTunesRandom ()
     assertTrue(ok, 'case '..case..' '..tostring(nf))
     assertAlmostEquals(nf.q1_, q[1], 1e-7, 'q1 case '..case)
     assertAlmostEquals(nf.q2_, q[2], 1e-7, 'q2 case '..case)
-    assertAlmostEquals(nf.q3_, s3 > 0 and q[3] or 1-q[3], 1e-7, 'q3 case '..case)
+    assertAlmostEquals(nf.q3_, -s3*q[3], 1e-7, 'q3 case '..case)
   end
 end
 
@@ -183,6 +225,52 @@ function TestNormal:testCoupledRotation ()
   assertTrue(ok, tostring(nf))
   assertAlmostEquals(nf.q1_, 0.18, 1e-9)
   assertAlmostEquals(nf.q2_, 0.27, 1e-9)
+end
+
+-- ring of 25 FODO cells with the bends and/or the quadrupoles tilted (normal_ref/
+-- ring_tilt.madx): the fractional tunes and the order of the planes are the ones
+-- of PTC, the planes being exchanged by the tilt (by dominance: between 20 and
+-- 40 degrees for the whole ring tilted); with one slice per element the phase
+-- advances are the ones of the twiss of MAD-X (integer parts included)
+function TestNormal:testTiltedRing ()
+  local beam, sequence, element, twiss in MAD
+  local sbend, quadrupole in element
+
+  local function ring (tb, tq, nslice)
+    local mb = sbend      { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true, tilt=tb }
+    local mq = quadrupole { l=1, tilt=tq }
+    local function cell (a) return sequence { l=10, refer='entry',
+        mq 'mq1' { at=0, k1= 0.36 }, mb 'mb1' { at=2, angle=a },
+        mq 'mq2' { at=5, k1=-0.27 }, mb 'mb2' { at=7, angle=a } } end
+    local bm = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=250, refer='entry', 25*cell(2*pi/50), beam=bm }
+    local mt = twiss { sequence=seq, beam=bm, method=4, nslice=nslice, implicit=true, cofind=true,
+                       X0={0,0,0,0,0,0}, mapdef=3, saveanf=true, coupling=true, info=0 }
+    return mt, mt.__nf[1]
+  end
+
+  local d = pi/180
+  for _,c in ipairs{
+    -- bends, quads (tilts), PTC fractional tunes q1 q2, twiss Q1 Q2 of MAD-X (nil: not checked)
+    { 0     , 0     , 0.4618868539, 0.6603243382, 8.461886854, 4.660324338 },
+    { 90*d  , 0     , 0.2437156395, 0.9694313133, 8.24371564 , 4.969431313 },
+    { 90*d  , 90*d  , 0.6603243382, 0.4618868539, 4.660324338, 8.461886854 },
+    { 0     , 90*d  , 0.9694313133, 0.2437156395, 4.969431313, 8.24371564  },
+    { 20*d  , 20*d  , 0.4618868539, 0.6603243382 },
+    { 40*d  , 40*d  , 0.6603243382, 0.4618868539 },
+    { 85*d  , 85*d  , 0.6603243382, 0.4618868539 },
+  } do
+    local tb, tq, q1, q2, Q1, Q2 = table.unpack(c)
+    local lbl = string.format('tilts %g %g deg', tb/d, tq/d)
+    local _, nf = ring(tb, tq, 5)
+    assertAlmostEquals(nf.q1_, q1, 1e-6, 'q1 '..lbl)
+    assertAlmostEquals(nf.q2_, q2, 1e-6, 'q2 '..lbl)
+    if Q1 then
+      local mt = ring(tb, tq, 1)
+      assertAlmostEquals(mt.mu1[#mt], Q1, 1e-6, 'mu1 '..lbl)
+      assertAlmostEquals(mt.mu2[#mt], Q2, 1e-6, 'mu2 '..lbl)
+    end
+  end
 end
 
 -- assignment of the pairs of eigenvectors to the planes: c[plane][pair] is the
@@ -254,7 +342,7 @@ function TestNormal:testDampedMap ()
     local nf = gphys.normal(m)
     print(string.format('TUNES %.9f %.9f %.9f', nf.q1_, nf.q2_, nf.q3_))
   ]])
-  assertTrue(txt:find('TUNES 0.180000000 0.270000000 0.010000000', 1, true) ~= nil, txt)
+  assertTrue(txt:find('TUNES 0.180000000 0.270000000 -0.010000000', 1, true) ~= nil, txt)
   assertTrue(txt:find('inconsistent eigentune', 1, true) == nil, txt)
 end
 
