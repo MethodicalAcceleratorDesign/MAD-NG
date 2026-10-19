@@ -2080,78 +2080,108 @@ end
   Eq. 7 is the quadratic form of the moments (Eqs. 5 and 6) of the pairs of
   monomials of x. It is diagonal in the basis of the Hermite monomials :u^j: of
   the gaussian variables u (orthogonal, <:u^j: :u^k:> = j! sig^2j delta_jk),
-  obtained by a = exp(1/2 sum sig_k^2 d2/du_k^2) x, so that
-  <x^2> = sum_j j! sig^2j <a_j^2>, where a_j is the coefficient of :u^j: and
-  <.> is the average over pt with the moments of Eq. 6. The pairs of monomials
-  and their parities disappear. For a TPSA with parameters, a_j are series in
-  pt and in the parameters, and so are the results, of the order of the
-  parameters (their products and sums are done in place, in TPSAs of that order
-  as small as possible, a TPSA of the order of x being slower to allocate).
+  hence <x^2> = sum_j j! sig^2j <a_j^2> where a_j is the coefficient of :u^j:
+  and <.> the average over pt with the moments of Eq. 6: no pairs of monomials.
+  For a TPSA with parameters p, a_j are series in pt and p, and so are the
+  results, of the order of the parameters (computed in place with TPSAs of that
+  order, cheap to allocate unlike TPSAs of the order of x).
 --]]
 
--- moment of order n (even) of the rectangular distribution of width w
-local function mom_u (n, w)
-  return (w/2)^n/(n+1)
-end
-
-local function beamsize (x, sig, mo)
-  local nv = x:nv()
-  local np, po = x:np()
-  local m, mp = monomial(nv+np), monomial(nv+np) -- mp: only the parameters of m
-
-  -- x without t and orbit, truncated at the order mo of its variables
-  local y = x:same()
+-- x without t and orbit, truncated at the order mo of its variables, in the
+-- basis of the Hermite monomials of the gaussian variables u (x px y py):
+-- a = exp(D) x with D = 1/2 sum_k sig_k^2 d2/du_k^2, i.e. x + Dx + D^2 x/2 +...
+local function hermite (x, sig, mo)
+  local a, m = x:same(), monomial(x:nv()+x:np())
   for _,c in x:iter(m) do
     local o = m[1]+m[2]+m[3]+m[4]+m[6]
-    if m[5] == 0 and o > 0 and o <= mo then y:set(m, c) end
+    if m[5] == 0 and o > 0 and o <= mo then a:set(m, c) end
   end
 
-  -- a = exp(D) y with D = 1/2 sum sig_k^2 d2/du_k^2, a = y + Dy + D^2 y/2 +...
-  local a, t, d, u, v = y, y:copy(), x:same(), x:same(), x:same()
+  local t, d, u, v = a:copy(), x:same(), x:same(), x:same()
   for n=1,mo/2 do
     d:clear()
     for k=1,4 do t:deriv(k, u) ; u:deriv(k, v) ; v:acc(sig[k]^2/2, d) end
-    d:mul(1/n, t) -- t = D^n y / n!
+    d:mul(1/n, t) -- t = D^n x / n!
     t:acc(a)
   end
+  return a
+end
 
-  local fac = {{}, {}, {}, {}} -- j! sig^2j
+-- coefficients of a grouped by the Hermite monomial of the gaussian variables:
+-- hm[key] = { w = j! sig^2j, c = { [k] = coefficient of pt^k } }, the
+-- coefficients being numbers or, with parameters, TPSAs of the parameters only
+local function coefficients (a, x, sig, mo)
+  local nv = x:nv()
+  local np, po = x:np()
+  local fac = {{}, {}, {}, {}} -- j! sig_k^2j
   for k=1,4 do
     fac[k][0] = 1
     for j=1,mo do fac[k][j] = fac[k][j-1] * j * sig[k]^2 end
   end
 
-  -- the coefficients of the Hermite monomials, series in pt (k) and in p
-  local recs = {}
+  local m, mp, hm = monomial(nv+np), monomial(nv+np), {}
   for _,c in a:iter(m) do
     local key = ((m[1]*64+m[2])*64+m[3])*64+m[4]
-    local rec = recs[key]
-    if not rec then
-      rec = { w = fac[1][m[1]] * fac[2][m[2]] * fac[3][m[3]] * fac[4][m[4]],
-              c = {} }
-      recs[key] = rec
+    local h = hm[key]
+    if not h then
+      h = { w = fac[1][m[1]] * fac[2][m[2]] * fac[3][m[3]] * fac[4][m[4]],
+            c = {} }
+      hm[key] = h
     end
     local k = m[6]
-    rec.c[k] = rec.c[k] or tpsa(x, po)
-    for i=nv+1,nv+np do mp[i] = m[i] end
-    rec.c[k]:set(mp, c)
+    if np == 0 then
+      h.c[k] = c
+    else -- the part of the term in the parameters
+      h.c[k] = h.c[k] or tpsa(x, po)
+      for i=nv+1,nv+np do mp[i] = m[i] end
+      h.c[k]:set(mp, c)
+    end
   end
+  return hm
+end
 
-  local x4, x5, r = tpsa(x, po), tpsa(x, po), tpsa(x, po)
-  for _,rec in pairs(recs) do
-    for k,ck in pairs(rec.c) do
-      for l,cl in pairs(rec.c) do
-        if (k+l) % 2 == 0 then -- the odd moments of pt vanish
-          ck:mul(cl, r)
-          r:acc(rec.w * mom_u(k+l, sig[5]), x5)
-          if k+l == 0 then r:acc(rec.w, x4) end -- monochromatic (pt = 0)
+-- sums over the pairs of coefficients in pt of the same Hermite monomial, the
+-- odd moments of pt vanish and mu[n] is the moment n of the rectangular pt,
+-- the monochromatic size (pt = 0) is the term of order 0 in pt
+local function sum_numbers (hm, mu)
+  local s4, s5 = 0, 0
+  for _,h in pairs(hm) do
+    for k,ck in pairs(h.c) do
+      for l,cl in pairs(h.c) do
+        if (k+l) % 2 == 0 then
+          local p = h.w * ck * cl
+          s5 = s5 + p * mu[k+l]
+          if k+l == 0 then s4 = s4 + p end
         end
       end
     end
   end
+  return sqrt(s4), sqrt(s5)
+end
 
-  if np == 0 then return sqrt(x4:get0()), sqrt(x5:get0()) end
+local function sum_series (hm, mu, x) -- in place, no temporary TPSA
+  local _, po = x:np()
+  local x4, x5, r = tpsa(x, po), tpsa(x, po), tpsa(x, po)
+  for _,h in pairs(hm) do
+    for k,ck in pairs(h.c) do
+      for l,cl in pairs(h.c) do
+        if (k+l) % 2 == 0 then
+          ck:mul(cl, r)
+          r:acc(h.w * mu[k+l], x5)
+          if k+l == 0 then r:acc(h.w, x4) end
+        end
+      end
+    end
+  end
   return sqrt(x4), sqrt(x5)
+end
+
+local function beamsize (x, sig, mo)
+  local mu = {} -- moments of the rectangular distribution of pt
+  for n=0,2*mo,2 do mu[n] = (sig[5]/2)^n/(n+1) end
+
+  local hm = coefficients(hermite(x, sig, mo), x, sig, mo)
+  return (x:np() == 0 and sum_numbers or sum_series)(hm, mu, x)
 end
 
 function gphys.beamsize (x, sig, mo_)
