@@ -311,6 +311,92 @@ function TestNormal:testTiltedElements ()
   end
 end
 
+-- RDTs (phasor basis, rephased with the initial phase of the propagated A)
+-- inside tilted elements: a sextupole is invariant by a roll of 120 degrees, the
+-- RDTs at all the slices are the ones of the ring without tilt, in both
+-- directions (the damap is rolled back to the lab frame before the analysis)
+function TestNormal:testTiltedRDT ()
+  local beam, sequence, element, twiss in MAD
+  local sbend, quadrupole, sextupole in element
+  local rdts = { 'f300000', 'f210000', 'f120000', 'f030000', 'f102000', 'f100200' }
+
+  local function ring (tilt, dir)
+    local mb = sbend      { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+    local mq = quadrupole { l=1 }
+    local ms = sextupole  { l=0.3, k2=8, tilt=tilt }
+    local function cell (a) return sequence { l=10, refer='entry',
+        mq 'mq1' { at=0, k1=0.296 }, ms 'ms1' { at=1.5 }, mb 'mb1' { at=2.5, angle=a },
+        mq 'mq2' { at=5, k1=-0.302 }, ms 'ms2' { at=6.2, k2=-8 }, mb 'mb2' { at=7.5, angle=a } } end
+    local bm = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=50, refer='entry', 5*cell(2*pi/10), beam=bm }
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=4, info=0, save='atbody', trkrdt=rdts, dir=dir }
+  end
+
+  local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
+
+  for _,dir in ipairs{1, -1} do
+    local T, U = ring(120*pi/180, dir), ring(0, dir)
+    assertEquals(#T, #U)
+    for _,k in ipairs(rdts) do
+      local mx = 0
+      for i=1,#U do mx = math.max(mx, zabs(U[k][i])) end
+      assertTrue(mx > 10, k..' is not zero')
+      for i=1,#U do assertTrue(zabs(T[k][i]-U[k][i]) < 1e-8*mx, k..' row '..i..' dir '..dir) end
+    end
+  end
+end
+
+-- coupling inside tilted elements: quadrupoles tilted by theta have the optics
+-- (including the functions of the phasor basis tracked as TPSA: f1001, f1010, r,
+-- ev, kpa) of the normal and skew quadrupoles k cos(2 theta), -k sin(2 theta),
+-- in both directions (tested away from the difference resonance)
+function TestNormal:testTiltedCoupling ()
+  local beam, sequence, element, twiss in MAD
+  local sbend, quadrupole in element
+  local trkopt = { 'beta11_', 'beta22_', 'beta12_', 'beta21_', 'mu1_', 'mu2_', 'dx_', 'dy_',
+                   'f1001_', 'f1010_', 'r11_', 'r12_', 'r21_', 'r22_', 'ev1_', 'ev2_', 'kpa_' }
+  local cols = { 'beta11', 'beta22', 'beta12', 'beta21', 'alfa12', 'alfa21', 'mu1', 'mu2',
+                 'dx', 'dy', 'r11', 'r12', 'r21', 'r22' }
+
+  local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
+
+  local function ring (th, skew, dir)
+    local mb = sbend { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+    local function mq (k)
+      if skew then return quadrupole { l=1, k1=k*math.cos(2*th), k1s=-k*math.sin(2*th) } end
+      return quadrupole { l=1, k1=k, tilt=th }
+    end
+    local function cell (a) return sequence { l=10, refer='entry',
+        mq( 0.30) 'mq1' { at=0 }, mb 'mb1' { at=2, angle=a },
+        mq(-0.31) 'mq2' { at=5 }, mb 'mb2' { at=7, angle=a } } end
+    local bm = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=50, refer='entry', 5*cell(2*pi/10), beam=bm }
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=3, info=0, save='atbody', coupling=true,
+                   trkopt=trkopt, dir=dir }
+  end
+
+  for _,th in ipairs{5*pi/180, 30*pi/180} do
+    for _,dir in ipairs{1, -1} do
+      local T, S = ring(th, false, dir), ring(th, true, dir)
+      assertEquals(#T, #S)
+      assertAlmostEquals(T.mu1[#T], S.mu1[#S], 1e-9)
+      assertAlmostEquals(T.mu2[#T], S.mu2[#S], 1e-9)
+      for _,list in ipairs{cols, trkopt} do
+        for _,k in ipairs(list) do
+          local mx = 0
+          for i=1,#S do mx = math.max(mx, zabs(S[k][i])) end
+          for i=1,#S do
+            assertTrue(zabs(T[k][i]-S[k][i]) < 1e-6*math.max(1, mx),
+                       k..' row '..i..' dir '..dir..' theta '..th)
+          end
+        end
+      end
+    end
+  end
+end
+
 -- assignment of the pairs of eigenvectors to the planes: c[plane][pair] is the
 -- content of the pair in the rows of the plane, W holds the pair index to see
 -- which pair is in each slot after the call
