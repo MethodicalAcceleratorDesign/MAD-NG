@@ -492,6 +492,15 @@ function TestNormal:testRotators ()
         if r[j] then assertAlmostEquals(mt[v][i], r[j], j <= 2 and 1e-7 or 1e-6, v..' '..lbl) end
       end
     end
+    -- inside the rotated region the phases are the ones of MAD-X twiss of the same machine modelled by
+    -- the quadrupoles tilted by th (no rotators, tiltb of ring_rot.madx), exits of qf2 and qd3
+    if th == 60 then
+      for _,r in ipairs{ {21, 0.1901947396, 0.04718696179}, {36, 0.2912742501, 0.08489531504} } do
+        local i = exits(mt, r[1])[1]
+        assertAlmostEquals(mt.mu1[i], r[2], 1e-7, 'mu1 tilt model s='..r[1])
+        assertAlmostEquals(mt.mu2[i], r[3], 1e-7, 'mu2 tilt model s='..r[1])
+      end
+    end
     -- a rotator of the frame adds no phase, the tunes are the eigentunes
     for _,e in ipairs{e1, e2} do
       assertAlmostEquals(mt.mu1[e[2]], mt.mu1[e[1]], 1e-9, 'mu1 rotator '..th)
@@ -523,14 +532,100 @@ end
 -- continuity and convergence: the phases at the end of the ring do not depend on the slicing and are the
 -- eigentunes (integer part included, tunes < 1/2), a rotator of a small angle adds no turn
 function TestNormal:testRotatorsContinuity ()
-  for _,th in ipairs{0, 1, 5, 20, 40, 60, 80} do
-    for _,nsl in ipairs{1, 3, 5} do
+  for _,th in ipairs{0, 1, 5, 25, 35, 40, 55, 80} do
+    for _,nsl in ipairs{1, 3, 6, 12} do
       local mt = rotring(0.05, 0.05, th*pi/180, 'rot', nsl)
       local nf, e1 = mt.__nf[1], exits(mt, 18)
       assertAlmostEquals(mt.mu1[#mt], nf.q1_, 1e-7, 'mu1 end '..th..' nslice '..nsl)
       assertAlmostEquals(mt.mu2[#mt], nf.q2_, 1e-7, 'mu2 end '..th..' nslice '..nsl)
       assertAlmostEquals(mt.mu1[e1[2]], mt.mu1[e1[1]], 1e-9, 'mu1 rot1 '..th)
       assertAlmostEquals(mt.mu2[e1[2]], mt.mu2[e1[1]], 1e-9, 'mu2 rot1 '..th)
+    end
+  end
+end
+
+-- the C++ maps are the Lua maps, bit for bit: particle and damaps (orders 1 and 3) through each patch followed
+-- by tilted and untilted quadrupoles, and all the values of the table of twiss of the ring with rotators
+function TestNormal:testRotatorsCmap ()
+  local beam, sequence, element, track, twiss, damap in MAD
+  local quadrupole = element.quadrupole
+  local function same (a, b) return a == b or (a ~= a and b ~= b) end
+  local bm = beam { particle='electron', energy=20 }
+  local patches = {
+    srotation  = { angle=0.7 },  xrotation = { angle=0.3 }, yrotation = { angle=0.3 },
+    translate  = { dx=0.01, dy=0.02, dz=0.3 },
+    changeref  = { dx=0.01, dy=0.02, dz=0.3, dtheta=0.1, dphi=0.2, dpsi=0.7 } }
+  for name,attr in pairs(patches) do
+    local a = { at=0.2 }
+    for k,v in pairs(attr) do a[k] = v end
+    local p = element[name] 'p' (a)
+    local seq = sequence 'l' { l=6, refer='entry', beam=bm, p,
+      quadrupole 'q1' { l=1, k1= 0.05, at=0.5 }, quadrupole 'q2' { l=1, k1=-0.04, at=3 },
+      quadrupole 'q3' { l=1, k1= 0.05, tilt=0.3, at=4.5 } }
+    local function run (cm, X0, mo)
+      local _, mf = track { sequence=seq, beam=bm, X0=X0, method=4, nslice=3, implicit=true,
+                            mapdef=mo, save=false, info=0, cmap=cm }
+      return mf[1]
+    end
+    local X0 = {0.001, -0.0002, 0.0015, 0.0003, 0.0001, 0.0002}
+    local a, b = run(false, X0), run(true, X0)
+    for _,k in ipairs{'x', 'px', 'y', 'py', 't', 'pt'} do
+      assertTrue(same(a[k], b[k]), name..' particle '..k)
+    end
+    for _,mo in ipairs{1, 3} do
+      local ma, mb = run(false, damap{nv=6, mo=mo}, mo), run(true, damap{nv=6, mo=mo}, mo)
+      for _,k in ipairs{'x', 'px', 'y', 'py', 't', 'pt'} do
+        local va, vb = ma[k]:totable(), mb[k]:totable()
+        assertEquals(#va, #vb)
+        for i=1,#va do assertTrue(same(va[i], vb[i]), name..' damap '..mo..' '..k..' '..i) end
+        assertTrue(same(ma[k]:get0(), mb[k]:get0()), name..' damap '..mo..' '..k..' const')
+      end
+    end
+  end
+
+  for _,th in ipairs{60, 90} do
+    local function run (cm)
+      local els = {}
+      for c=0,5 do
+        if c == 2 then els[#els+1] = element.srotation 'r1' { angle= th*pi/180, at=10*c-2 } end
+        if c == 4 then els[#els+1] = element.srotation 'r2' { angle=-th*pi/180, at=10*c-2 } end
+        els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05, at=10*c   }
+        els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.04, at=10*c+5 }
+      end
+      local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+      return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                     X0={0,0,0,0,0,0}, mapdef=3, saveanf=true, coupling=true, info=0, save='atall', cmap=cm }
+    end
+    local a, b = run(false), run(true)
+    assertEquals(#a, #b)
+    for _,c in ipairs(a:colnames()) do
+      for i=1,#a do
+        local x, y = a[c][i], b[c][i]
+        if type(x) == 'number' then assertTrue(same(x, y), c..' row '..i..' th '..th) end
+      end
+    end
+  end
+end
+
+-- coupled ring without rotators (all the quadrupoles tilted, degenerate tunes q1 = q2 for k1 = 0.05, -0.05):
+-- the phases at the end of the ring do not depend on the slicing (before: 60 turns added for some slicings)
+function TestNormal:testCoupledSlicing ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole = element.quadrupole
+  local bm = beam { particle='electron', energy=20 }
+  for _,th in ipairs{10, 30, 60, 85} do
+    for _,nsl in ipairs{1, 2, 5, 8, 12} do
+      local els = {}
+      for c=0,5 do
+        els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05, at=10*c  , tilt=th*pi/180 }
+        els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.05, at=10*c+5, tilt=th*pi/180 }
+      end
+      local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+      local mt  = twiss { sequence=seq, beam=bm, method=4, nslice=nsl, implicit=true, cofind=true,
+                          X0={0,0,0,0,0,0}, mapdef=2, saveanf=true, coupling=true, info=0, save='atall' }
+      local nf = mt.__nf[1]
+      assertAlmostEquals(mt.mu1[#mt], nf.q1_, 1e-7, 'mu1 th '..th..' nslice '..nsl)
+      assertAlmostEquals(mt.mu2[#mt], nf.q2_, 1e-7, 'mu2 th '..th..' nslice '..nsl)
     end
   end
 end
