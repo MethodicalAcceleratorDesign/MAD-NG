@@ -710,7 +710,13 @@ local cplg_tol_chk = \ option.debug >= 1 and
                        io.write("min coupling encountered: ", cplg_tol_min, "\n")
 if cplg_tol_chk then MAD.utility.atexit(cplg_tol_chk) end
 
-local function nf_cplg (a, mt_)
+-- planes rotated by a quarter of turn, (x,y) -> (y,-x): mode flip of the strongly coupled optics (the
+-- rows 1,2 of A are the rows 3,4 and the rows 3,4 the opposite of the rows 1,2)
+local qrt = { ij  = { ["11"]="21", ["12"]="22", ["21"]="11", ["22"]="12" },
+              id  = { ["11"]="11", ["12"]="12", ["21"]="21", ["22"]="22" },
+              row = { 3, 4, 1, 2 } }
+
+local function nf_cplg (a, mt_, flip_)
   local fun = is_damap(a) -- either damap (functions) or beta0 block (scalars)
   local res = fun and mt_ or a -- mt is required for functions calculation
 
@@ -720,15 +726,24 @@ local function nf_cplg (a, mt_)
 
   if fun and mt_.betx then return end -- memoization already done
 
+  flip_ = flip_ or fun and mt_.flip -- functions: planes of the scalars of the same row
+
   local bet0 = assert(a.beta or mt_.beta, "unable to retrieve beta0")
   local dpp1 = sqrt(1 + 2/bet0*a.pt + a.pt^2)
 
-  local beta11 = fun and nf_bet(a, "11", nil, mt_) or a.beta11
-  local beta12 = fun and nf_bet(a, "12", nil, mt_) or a.beta12
-  local beta21 = fun and nf_bet(a, "21", nil, mt_) or a.beta21
-  local beta22 = fun and nf_bet(a, "22", nil, mt_) or a.beta22
-  local alfa11 = fun and nf_alf(a, "11", nil, mt_) or a.alfa11
-  local alfa22 = fun and nf_alf(a, "22", nil, mt_) or a.alfa22
+  local sw = flip_ and qrt.ij or qrt.id
+  local bet = \ij -> fun and nf_bet(a, sw[ij], nil, mt_) or a["beta"..sw[ij]]
+  local alf = \ij -> fun and nf_alf(a, sw[ij], nil, mt_) or a["alfa"..sw[ij]]
+  local Aij = \i,j -> flip_ and (i > 2 and -1 or 1) *
+                       (fun and nf_A(a, qrt.row[i]..j, mt_) or a.A:get(qrt.row[i], j)) or
+                       (fun and nf_A(a, i..j, mt_) or a.A:get(i, j))
+
+  local beta11 = bet("11")
+  local beta12 = bet("12")
+  local beta21 = bet("21")
+  local beta22 = bet("22")
+  local alfa11 = alf("11")
+  local alfa22 = alf("22")
 
   res.betx  = beta11*dpp1
   res.bety  = beta22*dpp1
@@ -743,8 +758,8 @@ local function nf_cplg (a, mt_)
   if cplg_tol_chk and cplg_tol_min > cpl then cplg_tol_min = cpl end
 
   if cpl >= cplg_tol then                                       -- eq. 4.8 & 4.9
-    local alfa12 = fun and nf_alf(a, "12", nil, mt_) or a.alfa12
-    local alfa21 = fun and nf_alf(a, "21", nil, mt_) or a.alfa21
+    local alfa12 = alf("12")
+    local alfa21 = alf("21")
     local kx, ky = sqrt(kx2), sqrt(ky2)
     local ax = alfa11*kx - alfa12/kx                                  -- eq. 4.7
     local ay = alfa22*ky - alfa21/ky
@@ -763,22 +778,22 @@ local function nf_cplg (a, mt_)
       u = (sd-kxy)/(1-kxy)
     else
       -- Edwards-Teng invariants.
-      local a11 = fun and nf_A(a, "11", mt_) or a.A:get(1,1)
-      local a12 = fun and nf_A(a, "12", mt_) or a.A:get(1,2)
-      local a21 = fun and nf_A(a, "21", mt_) or a.A:get(2,1)
-      local a22 = fun and nf_A(a, "22", mt_) or a.A:get(2,2)
-      local a13 = fun and nf_A(a, "13", mt_) or a.A:get(1,3)
-      local a14 = fun and nf_A(a, "14", mt_) or a.A:get(1,4)
-      local a23 = fun and nf_A(a, "23", mt_) or a.A:get(2,3)
-      local a24 = fun and nf_A(a, "24", mt_) or a.A:get(2,4)
-      local a31 = fun and nf_A(a, "31", mt_) or a.A:get(3,1)
-      local a32 = fun and nf_A(a, "32", mt_) or a.A:get(3,2)
-      local a41 = fun and nf_A(a, "41", mt_) or a.A:get(4,1)
-      local a42 = fun and nf_A(a, "42", mt_) or a.A:get(4,2)
-      local a33 = fun and nf_A(a, "33", mt_) or a.A:get(3,3)
-      local a34 = fun and nf_A(a, "34", mt_) or a.A:get(3,4)
-      local a43 = fun and nf_A(a, "43", mt_) or a.A:get(4,3)
-      local a44 = fun and nf_A(a, "44", mt_) or a.A:get(4,4)
+      local a11 = Aij(1,1)
+      local a12 = Aij(1,2)
+      local a21 = Aij(2,1)
+      local a22 = Aij(2,2)
+      local a13 = Aij(1,3)
+      local a14 = Aij(1,4)
+      local a23 = Aij(2,3)
+      local a24 = Aij(2,4)
+      local a31 = Aij(3,1)
+      local a32 = Aij(3,2)
+      local a41 = Aij(4,1)
+      local a42 = Aij(4,2)
+      local a33 = Aij(3,3)
+      local a34 = Aij(3,4)
+      local a43 = Aij(4,3)
+      local a44 = Aij(4,4)
 
       -- block determinants
       local X1d = a11*a22 - a12*a21
@@ -827,18 +842,19 @@ local function nf_cplg (a, mt_)
 
     do -- Disambiguate branch of eq. 4.11 using A (align with phase_eigen)
       local A = fun and a:get1() or a.A
+      local Aij = \i,j -> flip_ and (i > 2 and -1 or 1) * A:get(qrt.row[i], j) or A:get(i, j)
 
       -- mode 1: rotate columns (1,2) so x block becomes (sb11,0)
-      local sb11, a31 = sqrt(fval(beta11)), A:get(3,1)
-      local sb21, a32 = sqrt(fval(beta21)), A:get(3,2)
-      local    c1, s1 = A:get(1,1)/sb11, A:get(1,2)/sb11
+      local sb11, a31 = sqrt(fval(beta11)), Aij(3,1)
+      local sb21, a32 = sqrt(fval(beta21)), Aij(3,2)
+      local    c1, s1 = Aij(1,1)/sb11, Aij(1,2)/sb11
       local   ev1a_re = (a31*c1 + a32*s1) / sb21
       local   ev1a_im = (a31*s1 - a32*c1) / sb21
 
       -- mode 2: rotate columns (3,4) so y block becomes (sb22,0)
-      local sb22, a13 = sqrt(fval(beta22)), A:get(1,3)
-      local sb12, a14 = sqrt(fval(beta12)), A:get(1,4)
-      local    c2, s2 = A:get(3,3)/sb22, A:get(3,4)/sb22
+      local sb22, a13 = sqrt(fval(beta22)), Aij(1,3)
+      local sb12, a14 = sqrt(fval(beta12)), Aij(1,4)
+      local    c2, s2 = Aij(3,3)/sb22, Aij(3,4)/sb22
       local   ev2a_re = (a13*c2 + a14*s2) / sb12
       local   ev2a_im = (a13*s2 - a14*c2) / sb12
 
@@ -1760,19 +1776,26 @@ end
 
 -- fill beta0 block (optical functions) from A (normalising form) and W (tunes)
 
-local pha_tol in phystol
+-- helpers of the phases (one table: the limit of local variables of the chunk)
+local phs = { flip_tol = 0.1 } -- tolerance on kpa of Edwards-Teng under which the planes are exchanged (mode flip of MAD-X)
 
--- step d of a phase (turn): nearest turn if it is small (gauge angle of a mode that lives mostly in
--- the other plane, decreasing steps), otherwise the phase advances in the direction sdir
-local function unwrap (d, sdir)
-  local n = d - floor(d+0.5)
-  if abs(n) < 0.25 then return n end
-  if sdir*d < 0 and abs(d) > pha_tol then return sdir+d end
-  return d
+-- angles (turn) of the modes 1 and 2 in the planes rotated by nq quarters of turn: (x,y) -> (-y,x) for
+-- nq = 1 (the mode 1 is read in the row y with the opposite sign, the mode 2 in the row x), p holds the
+-- angles of the rows of the modes in x and y (see map2bet)
+function phs.modes (p, nq)
+  return (nq % 2 == 0 and p.zx or p.zy) + ((nq == 1 or nq == 2) and 0.5 or 0),
+         (nq % 2 == 0 and p.ty or p.tx) + ((nq == 2 or nq == 3) and 0.5 or 0)
+end
+
+-- step d of a phase (turn): nearest turn as the principal value of the atan2 of MAD-X, the steps of
+-- both signs are the ones of the angle read in the row of the plane of a mode that lives mostly in the
+-- other plane, or of a frame rotator
+function phs.unwrap (d)
+  return d - floor(d+0.5)
 end
 
 -- rotation by the angle roll of the pairs (x,y) and (px,py) of the rows of M (all columns)
-local function rotxy (M, roll)
+function phs.rotxy (M, roll)
   local c, s = cos(roll), sin(roll)
   for _,i in ipairs{1,2} do
     local j = i+2
@@ -1813,7 +1836,7 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
 
   -- element frame rolled by tilt: rotate the orbit and A back to the lab frame
   local roll = bb0.roll
-  if roll and roll ~= 0 then rotxy(X, roll) ; rotxy(A, roll) end
+  if roll and roll ~= 0 then phs.rotxy(X, roll) ; phs.rotxy(A, roll) end
 
   local get = A.get
   local rnk = bb0.rank or has_dpt(A) and 6 or 4
@@ -1899,41 +1922,60 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
 
   -- ongoing (cumulated calculation)
 
+  -- The planes are exchanged when the coupling is too strong (MAD-X mode flip, here kpa = 1-det(C) of
+  -- Edwards-Teng below flip_tol): the optics and the phases of the modes are then read in the planes
+  -- rotated by a quarter of turn (exact permutation of the rows of A).
+  local kpa = 0.5*((get(A,1,1)*get(A,2,2) - get(A,1,2)*get(A,2,1)) +
+                   (get(A,3,3)*get(A,4,4) - get(A,3,4)*get(A,4,3)))
+  local flip = kpa <= phs.flip_tol
+
+  -- angles (turn) of the rows of the modes: mode 1 in x (zx) and in y (zy), mode 2 in x (tx) and in y (ty)
+  local ph = {
+    zx = oval( atan2(get(A,1,2), get(A,1,1)) / twopi ),
+    zy = oval( atan2(get(A,3,2), get(A,3,1)) / twopi ),
+    tx = oval( atan2(get(A,1,4), get(A,1,3)) / twopi ),
+    ty = oval( atan2(get(A,3,4), get(A,3,3)) / twopi ) }
+
   if ini then
+    bb0.nq, bb0.flip, bb0.ph = flip and 1 or 0, flip, ph
     bb0.mu1, bb0.mu1_, bb0.dmu1, bb0.dmu1_ = 0, 0, 0, 0
     bb0.mu2, bb0.mu2_, bb0.dmu2, bb0.dmu2_ = 0, 0, 0, 0
     bb0.mu3, bb0.mu3_, bb0.dmu3, bb0.dmu3_ = 0, 0, 0, 0
   else
-    local sdir in bb0
+    local nq, old = bb0.nq, bb0.ph
+    local mu3_ = rnk >= 6 and oval(-atan2(get(A,5,6), get(A,5,5)) / twopi ) or 0
+    local dmu1_, dmu2_, dmu3_
 
-    -- the phases are read in the frame of the start, the rotators of the frame add no jump
-    local fpat = bb0.fpat
-    local G = A
-    if fpat and fpat ~= 0 then G = A:copy(bb0.G) ; bb0.G = G ; rotxy(G, fpat) end
+    if flip == bb0.flip then
+      local o1, o2 = phs.modes(old, nq)
+      local n1, n2 = phs.modes(ph , nq)
+      dmu1_, dmu2_ = n1-o1, n2-o2
+    else
+      -- the modes change of plane: the step is the one of the quarter of turn that keeps the phases continuous
+      local o1, o2, best = phs.modes(old, nq)
+      for _,d in ipairs{1, -1} do
+        local n1, n2 = phs.modes(ph, (nq+d) % 4)
+        local d1, d2 = n1-o1, n2-o2
+        local cost = abs(phs.unwrap(d1)) + abs(phs.unwrap(d2))
+        if not best or cost < best[1] then best = {cost, (nq+d) % 4, d1, d2} end
+      end
+      nq, dmu1_, dmu2_ = best[2], best[3], best[4]
+    end
+    bb0.nq, bb0.flip, bb0.ph = nq, flip, ph
 
-    -- phase advances (local)
-    local mu1_ =              oval( atan2(get(G,1,2), get(G,1,1)) / twopi )
-    local mu2_ =              oval( atan2(get(G,3,4), get(G,3,3)) / twopi )
-    local mu3_ = rnk >= 6 and oval(-atan2(get(G,5,6), get(G,5,5)) / twopi ) or 0
-
-    if sdir*mu1_ < 0 and abs(mu1_) > pha_tol then mu1_ = sdir+mu1_ end
-    if sdir*mu2_ < 0 and abs(mu2_) > pha_tol then mu2_ = sdir+mu2_ end
-
-    local dmu1_, dmu2_, dmu3_ = mu1_-bb0.mu1_, mu2_-bb0.mu2_, mu3_-bb0.mu3_
-
-    -- small steps of both signs (the angle read in the row of the plane is a gauge angle that can
-    -- decrease when the mode lives mostly in the other plane), otherwise the phase advances (sdir)
-    dmu1_, dmu2_ = unwrap(dmu1_, sdir), unwrap(dmu2_, sdir)
+    dmu1_, dmu2_ = phs.unwrap(dmu1_), phs.unwrap(dmu2_)
+    dmu3_ = mu3_-bb0.mu3_
     dmu3_ = dmu3_ - floor(dmu3_+0.5) -- signed as PTC, nearest turn
 
     -- phase advances (cumulated, backup local)
+    local mu1_, mu2_ = phs.modes(ph, nq)
     bb0.mu1, bb0.mu1_, bb0.dmu1_  = bb0.mu1+dmu1_, mu1_, dmu1_
     bb0.mu2, bb0.mu2_, bb0.dmu2_  = bb0.mu2+dmu2_, mu2_, dmu2_
     bb0.mu3, bb0.mu3_, bb0.dmu3_  = bb0.mu3+dmu3_, mu3_, dmu3_
   end
 
   -- Edwards-Teng coupling formalism (Lebedev & Bogacz 2010)
-  if bb0.cplg then nf_cplg(bb0) end
+  if bb0.cplg then nf_cplg(bb0, nil, bb0.nq % 2 == 1) end
 
   return bb0
 end
