@@ -85,6 +85,17 @@ local function onturn (M)
   return m
 end
 
+-- subprocess: run a script with the interpreter of the tests and return its
+-- output (the warnings are not visible from inside)
+local function runscript (name, code)
+  local fn, out = rundir(name), rundir(name..'.out')
+  local f = assert(io.open(fn, 'w')) ; f:write(code) ; f:close()
+  local st = os.execute(arg[-1]..' '..fn..' > '..out..' 2>&1')
+  assertTrue(st == 0 or st == true, 'status '..tostring(st))
+  local o = assert(io.open(out)) ; local txt = o:read('*a') ; o:close()
+  return txt
+end
+
 -- regression test suite ------------------------------------------------------o
 
 TestNormal = {}
@@ -397,6 +408,32 @@ function TestNormal:testTiltedCoupling ()
   end
 end
 
+-- strongly coupled ring (5 cells, quadrupoles tilted by up to 90 degrees, normal_ref/
+-- ring_coupl.madx): the phase advances of the twiss (integer parts included) are the
+-- ones of MAD-X, at 45 degrees the coupling is maximal; the planes are not exchanged
+function TestNormal:testCoupledRing ()
+  local beam, sequence, element, twiss in MAD
+  local sbend, quadrupole in element
+  for _,c in ipairs{ {0, 1.865558264, 0.8370077757}, {30, 1.840951457, 0.8267525176},
+                     {45, 1.841114343, 0.8072051137}, {60, 1.864796602, 0.7790130817},
+                     {90, 1.91200029 , 0.7433537418} } do
+    local th = c[1]*pi/180
+    local mb = sbend { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+    local function cell (a) return sequence { l=10, refer='entry',
+        quadrupole 'mq1' { l=1, k1= 0.20, tilt=th, at=0 }, mb 'mb1' { at=2, angle=a },
+        quadrupole 'mq2' { l=1, k1=-0.21, tilt=th, at=5 }, mb 'mb2' { at=7, angle=a } } end
+    local bm  = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=50, refer='entry', 5*cell(2*pi/10), beam=bm }
+    local mt  = twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                        X0={0,0,0,0,0,0}, mapdef=2, saveanf=true, coupling=true, info=0 }
+    local nf  = mt.__nf[1]
+    assertAlmostEquals(mt.mu1[#mt], c[2], 1e-6, 'mu1 tilt '..c[1])
+    assertAlmostEquals(mt.mu2[#mt], c[3], 1e-6, 'mu2 tilt '..c[1])
+    assertAlmostEquals(nf.q1_, mt.mu1[#mt] % 1, 1e-6, 'q1 tilt '..c[1])
+    assertAlmostEquals(nf.q2_, mt.mu2[#mt] % 1, 1e-6, 'q2 tilt '..c[1])
+  end
+end
+
 -- assignment of the pairs of eigenvectors to the planes: c[plane][pair] is the
 -- content of the pair in the rows of the plane, W holds the pair index to see
 -- which pair is in each slot after the call
@@ -435,17 +472,6 @@ function TestNormal:testOrderEigen ()
   -- sub-rank eigenvectors
   local ok = pcall(ordered, {{0,0},{0,0}}, 4)
   assertFalse(ok)
-end
-
--- subprocess: run a script with the interpreter of the tests and return its
--- output (the warnings are not visible from inside)
-local function runscript (name, code)
-  local fn, out = rundir(name), rundir(name..'.out')
-  local f = assert(io.open(fn, 'w')) ; f:write(code) ; f:close()
-  local st = os.execute(arg[-1]..' '..fn..' > '..out..' 2>&1')
-  assertTrue(st == 0 or st == true, 'status '..tostring(st))
-  local o = assert(io.open(out)) ; local txt = o:read('*a') ; o:close()
-  return txt
 end
 
 -- damped one-turn maps (radiation): the cross-check of the eigentunes compares
