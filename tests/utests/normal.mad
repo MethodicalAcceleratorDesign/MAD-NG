@@ -552,6 +552,52 @@ function TestNormal:testRotatorsFunctions ()
   end
 end
 
+-- a rotator of a quarter of turn (90, -90, 270 degrees) exchanges the planes of the elements between the
+-- rotators: it is a relabelling of the coordinates (x,y) -> (y,-x), the same machine as the elements
+-- tilted by the same angle, seen with the planes of the modes: phases, betas, alphas, kpa, the functions
+-- of the damap (phases included) and the RDTs (rephased in the planes of the modes) are the same at the
+-- exits of the quadrupoles (invariant, no other code; MAD-X flips the modes in the same way)
+function TestNormal:testRotatorsRelabel ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole, sextupole, srotation in element
+  local bm   = beam { particle='electron', energy=20 }
+  local rdts = { 'f300000', 'f210000', 'f120000', 'f030000', 'f102000', 'f100200' }
+  local cols = { 'mu1', 'mu2', 'betx', 'bety', 'alfx', 'alfy', 'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_',
+                 'f300000', 'f210000', 'f120000', 'f030000', 'f102000', 'f100200' }
+
+  local function ring (th, rot)
+    local els = {}
+    for c=0,5 do
+      local tlt = (not rot and (c == 2 or c == 3)) and th or 0
+      if rot and c == 2 then els[#els+1] = srotation 'r1' { angle= th, at=10*c-2 } end
+      if rot and c == 4 then els[#els+1] = srotation 'r2' { angle=-th, at=10*c-2 } end
+      els[#els+1] = quadrupole('qf'..c) { l=1  , k1= 0.05, at=10*c  , tilt=tlt }
+      els[#els+1] = sextupole ('sf'..c) { l=0.3, k2= 8   , at=10*c+2, tilt=tlt }
+      els[#els+1] = quadrupole('qd'..c) { l=1  , k1=-0.04, at=10*c+5, tilt=tlt }
+      els[#els+1] = sextupole ('sd'..c) { l=0.3, k2=-8   , at=10*c+7, tilt=tlt }
+    end
+    local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=4, coupling=true, info=0, save='atall',
+                   trkopt={ 'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_' }, trkrdt=rdts }
+  end
+
+  local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
+
+  for _,deg in ipairs{90, -90, 270} do
+    local A, B = ring(deg*pi/180, true), ring(deg*pi/180, false)
+    local ea, eb = exits(A, 1, true), exits(B, 1, true)
+    assertEquals(#ea, 12) ; assertEquals(#eb, 12)
+    for _,c in ipairs(cols) do
+      local mx = 0
+      for k=1,#eb do mx = math.max(mx, zabs(B[c][eb[k]])) end
+      for k=1,#ea do
+        assertTrue(zabs(A[c][ea[k]] - B[c][eb[k]]) <= 1e-9*math.max(1, mx), c..' '..deg..' exit '..k)
+      end
+    end
+  end
+end
+
 -- fractional tunes of the one-turn matrix of the ring with rotators from its characteristic polynomial
 -- (4x4 matrices of plain numbers, independent of the normal form): the tunes of MAD-NG are the eigentunes
 -- and the phases at the end of the ring, also where MAD-X flips the modes (th = 86 and 95)
