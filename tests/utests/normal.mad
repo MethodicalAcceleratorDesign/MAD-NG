@@ -22,6 +22,8 @@
     permutation or a coupling: the tunes must follow the planes (x, y, t).
   - Check order_eigen (assignment of the eigenvector pairs to the planes, which
     crashed or permuted the tunes when the pairs came in some orders).
+  - Check the phase advances and the betas through rotators (srotation) against
+    MAD-X and PTC (jumps of both signs, no turn added, C++ maps).
   - Check that the cross-checks of the eigentunes do not warn for damped maps
     (radiation) and for twiss in the backward direction.
 
@@ -431,6 +433,60 @@ function TestNormal:testCoupledRing ()
     assertAlmostEquals(mt.mu2[#mt], c[3], 1e-6, 'mu2 tilt '..c[1])
     assertAlmostEquals(nf.q1_, mt.mu1[#mt] % 1, 1e-6, 'q1 tilt '..c[1])
     assertAlmostEquals(nf.q2_, mt.mu2[#mt] % 1, 1e-6, 'q2 tilt '..c[1])
+  end
+end
+
+-- ring of 6 FODO cells (k1 = 0.05, -0.04) with two rotators (srotation patches) of angles +th at s=18
+-- and -th at s=38, the frame of the beam rotates between them (MAD-X 5.08.01 twiss and ptc_twiss, see
+-- normal_ref/ring_rot.madx): the Mais-Ripken betas and the phase advances follow MAD-X and PTC, the
+-- phases jump at the rotators (gauge) by values of both signs (nearest turn) without turn added, and the
+-- rotators go through the C++ maps like any other element (the angle of the patch stayed in the flow
+-- of the maps and rotated the next elements). At th = 90 the planes are exchanged between the rotators:
+-- the Mais-Ripken betas are the ones of PTC, the phases of the exchanged region are not checked
+function TestNormal:testRotators ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole, srotation in element
+  local refs = { -- mu1, mu2, beta11, beta12, beta21, beta22 after rot1, after rot2, end of the ring
+    [60 ] = { {0.1549246518, 0.04310074543, 19.86999656, 73.29078494, 2.797640232, 25.64287354},
+              {0.2978655167, 0.0920062786 , 49.90414447, 14.11433102, 0.4435881922, 41.61527198},
+              {0.3823998562, 0.1767007702} },
+    [90 ] = { {false, false, 0, 100.0413435, 8.336105205, 0},
+              {0.3298028962, 0.1143862216, 83.054941, 0, 0, 22.78150328},
+              {0.3847004474, 0.2755647455} },
+    [120] = { {0.6549246518, -0.4568992546, 19.86999656, 73.29078494, 2.797640232, 25.64287354},
+              {0.2978655167, 0.0920062786 , 49.90414447, 14.11433102, 0.4435881922, 41.61527198},
+              {0.3823998562, 0.1767007702} },
+  }
+  for th,ref in pairs(refs) do
+    local els = {}
+    for c=0,5 do
+      if c == 2 then els[#els+1] = srotation 'r1' { angle= th*pi/180, at=8+10*(c-1) } end
+      if c == 4 then els[#els+1] = srotation 'r2' { angle=-th*pi/180, at=8+10*(c-1) } end
+      els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05, at=10*c   }
+      els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.04, at=10*c+5 }
+    end
+    local bm  = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+    local mt  = twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                        X0={0,0,0,0,0,0}, mapdef=2, saveanf=true, coupling=true, info=0, save='atall' }
+    local function exit (s0) -- row leaving the rotator (second element leaving s0)
+      local n = 0
+      for i=1,#mt do
+        if math.abs(mt.s[i]-s0) < 1e-9 and mt.slc[i] == -2 then
+          n = n+1 ; if n == 2 then return i end
+        end
+      end
+      error('exit row of the rotator not found')
+    end
+    for k,i in ipairs{exit(18), exit(38), #mt} do
+      local r, lbl = ref[k], th..' deg, row '..k
+      for j,v in ipairs{'mu1', 'mu2', 'beta11', 'beta12', 'beta21', 'beta22'} do
+        if r[j] then assertAlmostEquals(mt[v][i], r[j], j <= 2 and 1e-7 or 1e-6, v..' '..lbl) end
+      end
+    end
+    local nf = mt.__nf[1]
+    assertAlmostEquals(nf.q1_, mt.mu1[#mt] % 1, 1e-7, 'q1 '..th)
+    assertAlmostEquals(nf.q2_, mt.mu2[#mt] % 1, 1e-7, 'q2 '..th)
   end
 end
 
