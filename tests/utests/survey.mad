@@ -905,37 +905,40 @@ function TestSurvey:testSPSLine ()
 end
 
 -- a subelement replaces the parent on its length: its rows run from sat to sat + l (s in the
--- sequence, l from the subelement start), the rows of the parent skip it, for the directions
--- of the sequence (edir) and of the survey (sdir)
+-- sequence, l from the subelement start), the rows of the parent skip it and the parent is
+-- extended by the subelement if it overshoots its end, for the directions of
+-- the sequence (edir) and of the survey (sdir)
 function TestSurvey:testSubelementRows ()
   local sequence, survey, element in MAD
   local quadrupole, drift in element
-  for _,edir in ipairs{ 1, -1 } do
-    for _,sdir in ipairs{ 1, -1 } do
-      local seq = sequence 'SEQ' { l=4, dir=edir, refer='entry', quadrupole 'P' { l=2, k1=0.1, at=1 } }
-      seq:install { drift 'D' { l=0.5, at=1.5 }, subelem=true }
-      local mt = survey { sequence=seq, X0={0,0,0}, A0={0,0,0}, dir=sdir, save='atall' }
-      local lo, hi, plo, phi = 1e9, -1e9, 1e9, -1e9
-      for i=1,#mt do
-        local row = mt[i]
-        if row.name == 'D' then lo, hi = math.min(lo, row.s), math.max(hi, row.s)
-        elseif row.name == 'P' then plo, phi = math.min(plo, row.s), math.max(phi, row.s) end
-      end
-      local msg = ' edir '..edir..' sdir '..sdir
-      assertAlmostEquals(phi-plo, 2.0, 1e-12, 'P length'..msg)
-      assertAlmostEquals(lo-plo , 0.5, 1e-12, 'D start' ..msg)    -- from the start of the parent
-      assertAlmostEquals(hi-lo  , 0.5, 1e-12, 'D length'..msg)
-      local prev
-      for i=1,#mt do
-        local row = mt[i]
-        if row.name == 'D' then
-          assertTrue(math.abs(row.l) <= 0.5 + 1e-12, 'l D'..msg)
-        elseif row.name == 'P' then
-          assertTrue(row.s <= lo + 1e-12 or row.s >= hi - 1e-12, 'P under D'..msg)
+  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2.5} } do -- inside, overshooting the end
+    for _,edir in ipairs{ 1, -1 } do
+      for _,sdir in ipairs{ 1, -1 } do
+        local seq = sequence 'SEQ' { l=5, dir=edir, refer='entry', quadrupole 'P' { l=2, k1=0.1, at=1 } }
+        seq:install { drift 'D' { l=d.l, at=d.at }, subelem=true }
+        local mt = survey { sequence=seq, X0={0,0,0}, A0={0,0,0}, dir=sdir, save='atall' }
+        local lo, hi, alo, ahi = 1e9, -1e9, 1e9, -1e9
+        for i=1,#mt do
+          local row = mt[i]
+          if row.name == 'D' or row.name == 'P' then alo, ahi = math.min(alo, row.s), math.max(ahi, row.s) end
+          if row.name == 'D' then lo, hi = math.min(lo, row.s), math.max(hi, row.s) end
         end
-        if row.name == 'D' or row.name == 'P' then
-          assertTrue(prev == nil or (row.s - prev)*sdir >= -1e-12, 'monotonic s'..msg)
-          prev = row.s
+        local msg = ' at '..d.at..' l '..d.l..' edir '..edir..' sdir '..sdir
+        assertAlmostEquals(ahi-alo, math.max(3, d.at+d.l) - math.min(1, d.at), 1e-12, 'extent'..msg)
+        assertAlmostEquals(lo-alo , d.at - math.min(1, d.at), 1e-12, 'D start'..msg)
+        assertAlmostEquals(hi-lo  , d.l, 1e-12, 'D length'..msg)
+        local prev
+        for i=1,#mt do
+          local row = mt[i]
+          if row.name == 'D' then
+            assertTrue(math.abs(row.l) <= d.l + 1e-12, 'l D'..msg)
+          elseif row.name == 'P' then
+            assertTrue(row.s <= lo + 1e-12 or row.s >= hi - 1e-12, 'P under D'..msg)
+          end
+          if row.name == 'D' or row.name == 'P' then
+            assertTrue(prev == nil or (row.s - prev)*sdir >= -1e-12, 'monotonic s'..msg)
+            prev = row.s
+          end
         end
       end
     end

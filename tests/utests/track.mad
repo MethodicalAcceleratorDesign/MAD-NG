@@ -47,7 +47,8 @@ Usage of directions:
 
 -- locals ---------------------------------------------------------------------o
 
-local assertTrue, assertEquals, assertAllAlmostEquals           in MAD.utest
+local assertTrue, assertEquals, assertAllAlmostEquals,
+      assertAlmostEquals                                        in MAD.utest
 local printf, errorf, openfile, collectlocal                    in MAD.utility
 local is_number                                                 in MAD.typeid
 local eps, pi                                                   in MAD.constant
@@ -692,35 +693,61 @@ end -- for e
 TestTrackSubelem = {}
 
 -- a subelement replaces the parent on its length: its rows run from sat to sat + l (s in the
--- sequence, l from the subelement start), the rows of the parent skip it, for the directions
--- of the sequence (edir) and of the tracking (sdir)
+-- sequence, l from the subelement start), the rows of the parent skip it and the parent is
+-- extended by the subelement if it overshoots its end, for the directions of
+-- the sequence (edir) and of the tracking (sdir); the particle is tracked through the
+-- subelement and the rest of the body, as in the sequence where the parent is split
 function TestTrackSubelem:testRows ()
   local bm = beam { particle='proton', energy=7000 }
-  for _,edir in ipairs{ 1, -1 } do
-    for _,sdir in ipairs{ 1, -1 } do
-      local seq = sequence 'SEQ' { l=4, dir=edir, refer='entry', beam=bm,
-                                   quadrupole 'P' { l=2, k1=0.01, at=1 } }
-      seq:install { drift 'D' { l=0.5, at=1.5 }, subelem=true }
-      local mt = track { sequence=seq, beam=bm, X0={0,0,0,0,0,0}, dir=sdir, nslice=3, observe=0, save='atall' }
-      local lo, hi, plo, phi = 1e9, -1e9, 1e9, -1e9
-      for i=1,#mt do
-        local row = mt[i]
-        if row.name == 'D' then lo, hi = math.min(lo, row.s), math.max(hi, row.s)
-        elseif row.name == 'P' then plo, phi = math.min(plo, row.s), math.max(phi, row.s) end
-      end
-      local msg = ' edir '..edir..' sdir '..sdir
-      assertAllAlmostEquals({phi-plo, lo-plo, hi-lo}, {2.0, 0.5, 0.5}, {1e-12, 1e-12, 1e-12}, msg)
-      local prev
-      for i=1,#mt do
-        local row = mt[i]
-        if row.name == 'D' then
-          assertTrue(math.abs(row.l) <= 0.5 + 1e-12, 'l D'..msg)
-        elseif row.name == 'P' then
-          assertTrue(row.s <= lo + 1e-12 or row.s >= hi - 1e-12, 'P under D'..msg)
+  local X0 = {1e-3, 2e-4, -5e-4, 1e-4, 0, 0}
+  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2.5} } do -- inside, overshooting the end
+    for _,edir in ipairs{ 1, -1 } do
+      for _,sdir in ipairs{ 1, -1 } do
+        local function run (seq)
+          return track { sequence=seq, beam=bm, X0=X0, dir=sdir, nslice=3, observe=0, save='atall' }
         end
-        if row.name == 'D' or row.name == 'P' then
-          assertTrue(prev == nil or (row.s - prev)*sdir >= -1e-12, 'monotonic s'..msg)
-          prev = row.s
+        local seq = sequence 'SEQ' { l=5, dir=edir, refer='entry', beam=bm,
+                                     quadrupole 'P' { l=2, k1=0.5, at=1 } }
+        seq:install { drift 'D' { l=d.l, at=d.at }, subelem=true }
+        local mt = run(seq)
+        local lo, hi, alo, ahi = 1e9, -1e9, 1e9, -1e9
+        for i=1,#mt do
+          local row = mt[i]
+          if row.name == 'D' or row.name == 'P' then alo, ahi = math.min(alo, row.s), math.max(ahi, row.s) end
+          if row.name == 'D' then lo, hi = math.min(lo, row.s), math.max(hi, row.s) end
+        end
+        local msg = ' at '..d.at..' l '..d.l..' edir '..edir..' sdir '..sdir
+        assertAllAlmostEquals({ahi-alo, lo-alo, hi-lo},
+                              {math.max(3, d.at+d.l) - math.min(1, d.at), d.at - math.min(1, d.at), d.l},
+                              {1e-12, 1e-12, 1e-12}, msg)
+        local prev
+        for i=1,#mt do
+          local row = mt[i]
+          if row.name == 'D' then
+            assertTrue(math.abs(row.l) <= d.l + 1e-12, 'l D'..msg)
+          elseif row.name == 'P' then
+            assertTrue(row.s <= lo + 1e-12 or row.s >= hi - 1e-12, 'P under D'..msg)
+          end
+          if row.name == 'D' or row.name == 'P' then
+            assertTrue(prev == nil or (row.s - prev)*sdir >= -1e-12, 'monotonic s'..msg)
+            prev = row.s
+          end
+        end
+
+        -- the same line with the parent split around the subelement, alone in the sequence (no drift
+        -- before or after: the particle goes through the subelement and the rest of the body)
+        local at = d.at - 1                                         -- of the subelement in the parent
+        local sa = sequence 'A' { l=2, dir=edir, refer='entry', beam=bm,
+                                  quadrupole 'P' { l=2, k1=0.5, at=0 } }
+        sa:install { drift 'D' { l=d.l, at=at }, subelem=true }
+        local els = {}
+        if at > 0 then els[#els+1] = quadrupole 'Q1' { l=at, k1=0.5, at=0 } end
+        els[#els+1] = drift 'D' { l=d.l, at=at }
+        if at+d.l < 2 then els[#els+1] = quadrupole 'Q2' { l=2-at-d.l, k1=0.5, at=at+d.l } end
+        local sb = sequence 'B' { l=math.max(2, at+d.l), dir=edir, refer='entry', beam=bm, table.unpack(els) }
+        local ta, tb = run(sa), run(sb)
+        for _,k in ipairs{ 'x', 'px', 'y', 'py', 't', 'pt' } do
+          assertAlmostEquals(ta[k][#ta], tb[k][#tb], 1e-12, k..msg)
         end
       end
     end
