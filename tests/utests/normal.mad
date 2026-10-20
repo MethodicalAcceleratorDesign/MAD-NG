@@ -438,7 +438,7 @@ end
 
 -- ring of 6 FODO cells (quadrupoles of 1 m at 0, 5, 10, ... m, k1 = kf, -kd) with two rotators of the
 -- frame (srotation) of angles +th at s=18 and -th at s=38
-local function rotring (kf, kd, th, nsl, dir, chg)
+local function rotring (kf, kd, th, nsl, dir, chg, edir)
   local beam, sequence, element, twiss in MAD
   local quadrupole, srotation, changeref in element
   local function patch (name, ang, at) -- rotator of the frame: srotation, or the roll dpsi of changeref
@@ -453,7 +453,7 @@ local function rotring (kf, kd, th, nsl, dir, chg)
     els[#els+1] = quadrupole('qd'..c) { l=1, k1=-kd, at=10*c+5 }
   end
   local bm  = beam { particle='electron', energy=20 }
-  local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+  local seq = sequence 'ring' { l=60, dir=edir or 1, refer='entry', beam=bm, table.unpack(els) }
   return twiss { sequence=seq, beam=bm, method=4, nslice=nsl or 3, implicit=true, cofind=true,
                  X0={0,0,0,0,0,0}, mapdef=2, saveanf=true, coupling=true, info=0, save='atall',
                  dir=dir or 1 }
@@ -529,20 +529,26 @@ function TestNormal:testRotators ()
   end
 end
 
--- the roll dpsi of changeref is the rotation of the frame of srotation (same linear map, same angle):
--- the tables of twiss of the rings with the rotators made of one or of the other are the same, planes
--- exchanged included (th = 90)
+-- the roll dpsi of changeref (patch) is the rotation of the frame of srotation: the same linear map
+-- and the same sensitivity to the directions (angle * sdir * edir), so the tables of twiss of the rings
+-- with the rotators made of one or of the other are the same for the four combinations of the element
+-- direction (sequence dir) and of the tracking direction (twiss dir), planes exchanged included (th = 90).
+-- It is not the dpsi of the misalignments (not sensitive to edir, opposite to the tilt for edir = -1)
 function TestNormal:testRotatorsChangeref ()
   for _,th in ipairs{60, 90, 120} do
-    local A = rotring(0.05, 0.04, th*pi/180)
-    local B = rotring(0.05, 0.04, th*pi/180, 3, 1, true)
-    assertEquals(#A, #B)
-    for _,c in ipairs(A:colnames()) do
-      for i=1,#A do
-        local x, y = A[c][i], B[c][i]
-        if type(x) == 'number' then
-          assertTrue(x == y or math.abs(x-y) <= 1e-12*math.max(1, math.abs(x)) or (x ~= x and y ~= y),
-                     c..' row '..i..' th '..th)
+    for _,edir in ipairs{1, -1} do
+      for _,sdir in ipairs{1, -1} do
+        local A = rotring(0.05, 0.04, th*pi/180, 3, sdir, false, edir)
+        local B = rotring(0.05, 0.04, th*pi/180, 3, sdir, true , edir)
+        assertEquals(#A, #B)
+        for _,c in ipairs(A:colnames()) do
+          for i=1,#A do
+            local x, y = A[c][i], B[c][i]
+            if type(x) == 'number' then
+              assertTrue(x == y or math.abs(x-y) <= 1e-12*math.max(1, math.abs(x)) or (x ~= x and y ~= y),
+                         c..' row '..i..' th '..th..' edir '..edir..' sdir '..sdir)
+            end
+          end
         end
       end
     end
@@ -589,7 +595,7 @@ function TestNormal:testRotatorsRelabel ()
   local cols = { 'mu1', 'mu2', 'betx', 'bety', 'alfx', 'alfy', 'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_',
                  'f300000', 'f210000', 'f120000', 'f030000', 'f102000', 'f100200' }
 
-  local function ring (th, rot)
+  local function ring (th, rot, edir)
     local els = {}
     for c=0,5 do
       local tlt = (not rot and (c == 2 or c == 3)) and th or 0
@@ -600,7 +606,7 @@ function TestNormal:testRotatorsRelabel ()
       els[#els+1] = quadrupole('qd'..c) { l=1  , k1=-0.04, at=10*c+5, tilt=tlt }
       els[#els+1] = sextupole ('sd'..c) { l=0.3, k2=-8   , at=10*c+7, tilt=tlt }
     end
-    local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+    local seq = sequence 'ring' { l=60, dir=edir, refer='entry', beam=bm, table.unpack(els) }
     return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
                    X0={0,0,0,0,0,0}, mapdef=4, coupling=true, info=0, save='atall',
                    trkopt={ 'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_' }, trkrdt=rdts }
@@ -608,15 +614,18 @@ function TestNormal:testRotatorsRelabel ()
 
   local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
 
-  for _,deg in ipairs{90, -90, 270} do
-    local A, B = ring(deg*pi/180, true), ring(deg*pi/180, false)
-    local ea, eb = exits(A, 1, true), exits(B, 1, true)
-    assertEquals(#ea, 12) ; assertEquals(#eb, 12)
-    for _,c in ipairs(cols) do
-      local mx = 0
-      for k=1,#eb do mx = math.max(mx, zabs(B[c][eb[k]])) end
-      for k=1,#ea do
-        assertTrue(zabs(A[c][ea[k]] - B[c][eb[k]]) <= 1e-9*math.max(1, mx), c..' '..deg..' exit '..k)
+  for _,edir in ipairs{1, -1} do -- the tilt is sensitive to the element direction (rotation tilt*edir)
+    for _,deg in ipairs{90, -90, 270} do
+      local A, B = ring(deg*pi/180, true, edir), ring(deg*pi/180, false, edir)
+      local ea, eb = exits(A, 1, true), exits(B, 1, true)
+      assertEquals(#ea, 12) ; assertEquals(#eb, 12)
+      for _,c in ipairs(cols) do
+        local mx = 0
+        for k=1,#eb do mx = math.max(mx, zabs(B[c][eb[k]])) end
+        for k=1,#ea do
+          assertTrue(zabs(A[c][ea[k]] - B[c][eb[k]]) <= 1e-9*math.max(1, mx),
+                     c..' '..deg..' edir '..edir..' exit '..k)
+        end
       end
     end
   end
