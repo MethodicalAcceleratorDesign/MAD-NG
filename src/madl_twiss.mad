@@ -194,12 +194,47 @@ local function fill_sum (mflw)
   end
 end
 
+-- optical functions of the damaps of the flow at its current point (beta0 blocks), with their chromatic
+-- functions; the actions (twissact, fill_row) call it for the points they need, map2bet does not know them
+local function ofun_update (mflw)
+  local ofun, chrm, npar in mflw.__twdat
+
+  -- map to beta0 block
+  for i=1,mflw.npar do
+    local m = mflw[i]
+    ofun[m.id].roll = mflw.frot -- frame of the element
+    map2bet(m, ofun[m.id])
+  end
+
+  -- chromatic functions
+  if chrm then
+    local beam in mflw
+    local dpt = dp2pt(chrm, beam.beta)
+    for i=1,mflw.npar do
+      local id, beam in mflw[i]
+      if id > npar then
+        local beam in mflw[i]
+        local dpt = beam and dp2pt(chrm, beam.beta) or dpt
+        local id0 = mflw[mflw[i].nosave].id
+        assert(ofun[id].id == id, "unexpected corrupted optical function index (dp)")
+        assert(id0+npar    == id, "unexpected corrupted optical function index")
+        chr2bet(ofun[id0], ofun[id], dpt)
+      end
+    end
+  end
+end
+
 local function fill_row (elm, mflw, lw, islc)
   if not mflw.__twdat then return end -- not yet in twiss
 
   local beam, mtbl, info, trkopt, trkrdt, saveanf in mflw
   local nrow, ofun, nf0, opts, rdts, onam in mflw.__twdat
   local mt = trkopt and table.new(0,64) or nil
+
+  -- the row is saved at any point chosen by the user (save, savesel): the optical functions are those
+  -- of this point, computed by twissact only where twiss needs them
+  local tw = mflw.__twdat
+  if tw.nofun ~= tw.nact then ofun_update(mflw) ; tw.nofun = tw.nact end
 
 -- printf("tw_fill: islc=%2d, nrow=%4d, elm=%s\n", islc, nrow, elm.name)
 
@@ -270,49 +305,29 @@ end
 -- beta0 (action) -------------------------------------------------------------o
 
 local function twissact (elm, mflw, lw, islc)
-  if not mflw.__twdat then return end -- not yet in twiss
+  local tw = mflw.__twdat
+  if not tw then return end -- not yet in twiss
 
 ! printf("\ntw_ofun: islc=%2d, npar=%2d, elem=%s\n", islc, mflw.npar, elm.name)
+
+  tw.nact = tw.nact+1 -- call of the actions, stamps the optical functions (see fill_row)
 
   local fst = atentry(nil, nil , nil, islc)
   local std = atstd  (nil, mflw, nil, islc)
 
   if not (fst or std) then return end
 
-  local ofun, chrm, npar in mflw.__twdat
-
-  -- map to beta0 block
+  -- optical functions
   if std then
-    for i=1,mflw.npar do
-      local m = mflw[i]
-      ofun[m.id].roll = mflw.frot -- frame of the element
-      map2bet(m, ofun[m.id])
-    end
+    ofun_update(mflw) ; tw.nofun = tw.nact
   end
 
   -- synchrotron integrals
-  if chrm and fst then
+  if tw.chrm and fst then
+    local ofun, npar in tw
     for i=1,mflw.npar do
       local id in mflw[i]
       if id <= npar then syn2bet(ofun[id], mflw, elm) end
-    end
-  end
-
-  -- chromatic functions
-  if chrm and std then
-    local beam in mflw
-    local dpt = dp2pt(chrm, beam.beta)
-    for i=1,mflw.npar do
-      local id, beam in mflw[i]
-      if id > npar then
-        local beam in mflw[i]
-        local dpt = beam and dp2pt(chrm, beam.beta) or dpt
-        local id0 = mflw[mflw[i].nosave].id
---      print(id, id1, ofun[id].id, ofun[id1].id, mflw[i].nosave)
-        assert(ofun[id].id == id, "unexpected corrupted optical function index (dp)")
-        assert(id0+npar    == id, "unexpected corrupted optical function index")
-        chr2bet(ofun[id0], ofun[id], dpt)
-      end
     end
   end
 end
@@ -455,7 +470,7 @@ local function twiss_nform (self, mflw0)
   end
 
   -- prepare mflw0 to twiss extensions
-  mflw0.__twdat = {ofun={}, nf0={}}
+  mflw0.__twdat = {ofun={}, nf0={}, nact=0, nofun=0}
   local ofun, nf0 in mflw0.__twdat
 
   for i=1,npar do
