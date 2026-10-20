@@ -657,6 +657,42 @@ function TestNormal:testSubelementsRotators ()
   end
 end
 
+-- tilt given as a parameter (TPSA): the rows inside the tilted quadrupoles equal those of the numeric
+-- tilt and the derivatives of the functions by the tilt equal the finite differences
+function TestNormal:testTiltedParametric ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole in element
+  local function ring (tilt)
+    local els = {}
+    for c=0,5 do
+      for i,k in ipairs{ 0.05, -0.055 } do
+        els[#els+1] = quadrupole('q'..c..i) { l=1, k1=k, tilt=tilt, at=10*c+5*(i-1) }
+      end
+    end
+    local bm = beam { particle='electron', energy=20 }
+    return sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }, bm
+  end
+  local function run (tilt, X0, opt)
+    local seq, bm = ring(tilt)
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true, X0=X0,
+                   mapdef=2, info=0, save='atall', coupling=true, trkopt=opt }
+  end
+  local th, h = 0.3, 1e-5
+  local x0 = damap { nv=6, mo=3, np=1, po=1, pn={'kt'} }
+  local cols = { 'beta11', 'beta12', 'beta21', 'beta22', 'mu1', 'mu2', 'kpa', 'r11' }
+  local opt = {} for k,c in ipairs(cols) do opt[k] = c..'_1' end
+  local A, P, M = run(th, {0,0,0,0,0,0}), run(th+h, {0,0,0,0,0,0}), run(th-h, {0,0,0,0,0,0})
+  local T = run(th + x0.kt, x0, opt)
+  assertEquals(#T, #A)
+  for i=1,#T do
+    for _,k in ipairs(cols) do
+      local fd = (P[k][i]-M[k][i])/(2*h)
+      assertAlmostEquals(T[k][i], A[k][i], 1e-10*math.max(1, math.abs(A[k][i])), k..' row '..i)
+      assertAlmostEquals(T[k..'_1'][i], fd, 1e-7*math.max(1, math.abs(fd)), k..'_1 row '..i)
+    end
+  end
+end
+
 -- strongly coupled ring (normal_ref/ring_coupl.madx): phases of MAD-X
 function TestNormal:testCoupledRing ()
   local beam, sequence, element, twiss in MAD
