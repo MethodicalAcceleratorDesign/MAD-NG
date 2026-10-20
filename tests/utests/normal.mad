@@ -458,29 +458,86 @@ function TestNormal:testCouplingContinuity ()
   end
 end
 
--- frame rotation by th of uncoupled optics (also kx2 = ky2, identical optics): kpa = cos^2, r = tan(th) I
+-- normalizing map A = frame rotation by th of uncoupled optics (bx=10, ax=0.3, by, ay), as a damap of the
+-- first order; np > 0: th + p1 and by (1 + p2) with two parameters p1, p2 (order 2) of the damap
+local function rotmap (th, by, ay, np)
+  local m = damap{nv=6, mo=3, np=np, po=2}
+  m:eye()
+  local names, var = {'x', 'px', 'y', 'py', 't', 'pt'}, {}
+  for i,n in ipairs(names) do var[i] = m[n]:copy() end
+  if np > 0 then
+    th = var[1]:same():set('00000010', 1) + th
+    by = (var[1]:same():set('00000001', 1) + 1) * by
+  end
+  local bx, ax = 10, 0.3
+  local c, s = MAD.gmath.cos(th), MAD.gmath.sin(th)
+  local sbx, sby = math.sqrt(bx), MAD.gmath.sqrt(by)
+  local A0, T = {}, {}
+  for i=1,6 do A0[i], T[i] = {}, {} for j=1,6 do A0[i][j], T[i][j] = 0, i == j and 1 or 0 end end
+  A0[1][1], A0[2][1], A0[2][2] = sbx, -ax/sbx, 1/sbx
+  A0[3][3], A0[4][3], A0[4][4] = sby, -ay/sby, 1/sby
+  A0[5][5], A0[6][6] = 1, 1
+  T[1][1], T[1][3], T[3][1], T[3][3] = c, s, -s, c
+  T[2][2], T[2][4], T[4][2], T[4][4] = c, s, -s, c
+  for i=1,6 do
+    local acc = var[1]:same()
+    for j=1,6 do
+      local e = 0
+      for k=1,6 do e = e + T[i][k]*A0[k][j] end
+      acc = acc + e*var[j]
+    end
+    m[names[i]] = acc
+  end
+  m.status = 'Aset'
+  return m
+end
+
+-- frame rotation of uncoupled optics (also kx2 = ky2, identical optics): kpa = cos^2, r = tan(th) I
 function TestNormal:testCouplingRotatedOptics ()
   local map2bet, optfun in MAD.gphys
-  local function Amap (th, by, ay)
-    local A0, T = matrix(6):eye(), matrix(6):eye()
-    local bx, ax, c, s = 10, 0.3, math.cos(th), math.sin(th)
-    A0:set(1,1, math.sqrt(bx)) ; A0:set(2,1, -ax/math.sqrt(bx)) ; A0:set(2,2, 1/math.sqrt(bx))
-    A0:set(3,3, math.sqrt(by)) ; A0:set(4,3, -ay/math.sqrt(by)) ; A0:set(4,4, 1/math.sqrt(by))
-    T:set(1,1,c) ; T:set(1,3, s) ; T:set(3,1,-s) ; T:set(3,3,c)
-    T:set(2,2,c) ; T:set(2,4, s) ; T:set(4,2,-s) ; T:set(4,4,c)
-    local m = damap{nv=6, mo=2, np=0}
-    m:set1(T*A0) ; m.status = 'Aset'
-    return m
-  end
   for _,th in ipairs{ 0.3, 0.7, 1.2 } do
     for _,o in ipairs{ {10, 0.3}, {10, -0.3}, {10*(1+1e-6), 0.3}, {11, 0.3} } do
-      local m  = Amap(th, o[1], o[2])
+      local m  = rotmap(th, o[1], o[2], 0)
       local bb = map2bet(m, 4, true)
       local mt = { beta=1 }
       for k,e in pairs{ kpa=math.cos(th)^2, r11=math.tan(th), r22=math.tan(th), r12=0, r21=0 } do
         local msg = k..' th '..th..' by '..o[1]..' ay '..o[2]
         assertAlmostEquals(bb[k]                , e, 1e-9, msg)
         assertAlmostEquals(optfun(m, k..'_', mt), e, 1e-9, msg)
+      end
+    end
+  end
+end
+
+-- same with the parameters th + p1 and by (1 + p2) (functions of the damap): derivatives of kpa and r
+-- are analytic, those of ev1, ev2 (and r12, r21) vanish, those of f1001, f1010 are finite differences
+function TestNormal:testCouplingRotatedParams ()
+  local map2bet, optfun in MAD.gphys
+  local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
+  for _,th in ipairs{ 0.3, 0.7 } do
+    for _,ay in ipairs{ 0.3, -0.3 } do                    -- ay = 0.3: identical optics at p = 0
+      local m, t = rotmap(th, 10, ay, 2), math.tan(th)
+      local function d (f, ki, ko, mt) return optfun(m, f, ki, ko, mt) end
+      local mt = { beta=1 }
+      local msg = ' th '..th..' ay '..ay
+      -- {value, dp1, dp1^2, dp2, dp2^2, dp1 dp2}
+      local ref = { kpa = { math.cos(th)^2, -math.sin(2*th), -2*math.cos(2*th) },
+                    r11 = { t, 1+t*t, 2*t*(1+t*t) }, r22 = { t, 1+t*t, 2*t*(1+t*t) },
+                    r12 = {}, r21 = {}, ev1 = { -1 }, ev2 = { 1 } }
+      for k,r in pairs(ref) do
+        local f = k..'_'
+        assertTrue(zabs(optfun(m, f, mt) - (r[1] or 0)) < 1e-9, f..msg)
+        assertTrue(zabs(d(f, 1, 1, mt) - (r[2] or 0)) < 1e-9, f..' dp1'  ..msg)
+        assertTrue(zabs(d(f, 1, 2, mt) - (r[3] or 0)) < 1e-9, f..' dp1^2'..msg)
+        assertTrue(zabs(d(f, 2, 1, mt))                < 1e-9, f..' dp2'  ..msg)
+        assertTrue(zabs(d(f, 2, 2, mt))                < 1e-9, f..' dp2^2'..msg)
+        assertTrue(zabs(d(f, '11', nil, mt))           < 1e-9, f..' dp1dp2'..msg)
+      end
+      local h = 1e-5                                       -- f1001, f1010: finite differences
+      for _,f in ipairs{ 'f1001', 'f1010' } do
+        local function v (p1, p2) return map2bet(rotmap(th+p1, 10*(1+p2), ay, 0), 4, true)[f] end
+        assertTrue(zabs(d(f..'_', 1, 1, mt) - (v(h,0)-v(-h,0))/(2*h)) < 1e-6, f..' dp1'..msg)
+        assertTrue(zabs(d(f..'_', 2, 1, mt) - (v(0,h)-v(0,-h))/(2*h)) < 1e-6, f..' dp2'..msg)
       end
     end
   end
