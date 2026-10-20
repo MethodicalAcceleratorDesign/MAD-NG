@@ -712,12 +712,9 @@ if cplg_tol_chk then MAD.utility.atexit(cplg_tol_chk) end
 
 -- exchange of the planes (mode flip) -----------------------------------------o
 --
--- Strongly coupled modes (frame rotator of 90 degrees, skew quadrupoles) live in the plane opposite to
--- their label: when kpa = 1-det(C) of Edwards-Teng is below qrt.tol (the criterion of MAD-X) the optics
--- and the phases of the modes are read in the planes rotated by a quarter of turn, (x,y) -> (y,-x), i.e.
--- with the rows of A permuted: nq counts the quarters of turn (the parity of nq is the flip), its
--- direction (nq+1 or nq-1) is the one that keeps the phases continuous. The getter get(a,i,j) gives
--- the element i,j of the first order of A (matrix, damap, or function of a damap).
+-- Strongly coupled modes (kpa = 1-det(C) <= qrt.tol, as MAD-X) are read in the planes rotated by nq
+-- quarters of turn, (x,y) -> (y,-x), i.e. the rows of A permuted; nq%2 is the flip. get(a,i,j) is the
+-- element i,j of A (matrix, damap or function of a damap).
 
 local qrt = {
   tol = 0.1,
@@ -732,9 +729,7 @@ function qrt.kpa (get, a)
               (get(a,3,3)*get(a,4,4) - get(a,3,4)*get(a,4,3)))
 end
 
--- phase (turn, in ]-1/2,1/2]) of the mode m (1 or 2) read in the row of its plane after nq quarters of
--- turn: the mode 1 is read in the row x (even nq) or y, the mode 2 in the row y or x, the opposite sign
--- of the row (-y for the mode 1 at nq=1, -x for the mode 2 at nq=3, both at nq=2) is a half turn
+-- phase (turn, in ]-1/2,1/2]) of the mode m read in its plane after nq quarters of turn
 function qrt.angle (get, a, m, nq)
   local r, c = (m == 1) == (nq % 2 == 0) and 1 or 3, 2*m-1
   local pha = atan2(get(a,r,c+1), get(a,r,c))/twopi
@@ -742,20 +737,18 @@ function qrt.angle (get, a, m, nq)
   return pha
 end
 
--- element i,j of A in the planes of the labelling: the rows 1,2 are the rows 3,4 and the rows 3,4 the
--- opposite of the rows 1,2 when the planes are exchanged
+-- element i,j of A in the planes of the labelling (rows 1,2 <-> 3,4, with a sign)
 function qrt.elem (flip, get, a, i, j)
   if not flip then return get(a, i, j) end
   return (i > 2 and -1 or 1) * get(a, qrt.row[i], j)
 end
 
--- step of a phase (turn) between two rows: nearest turn, the principal value of the atan2 of MAD-X
+-- step of a phase between two rows: nearest turn
 function qrt.unwrap (d)
   return d - floor(d+0.5)
 end
 
--- exchange of the planes: nq+1 or nq-1 (whichever keeps the phases mu1_ and mu2_ of the previous
--- row continuous) and the phases of the modes of the row in the new planes
+-- nq+1 or nq-1, whichever keeps mu1_, mu2_ continuous; returns nq and the new phases
 function qrt.turn (get, a, nq, mu1_, mu2_)
   local best
   for _,d in ipairs{1, -1} do
@@ -782,7 +775,7 @@ local function nf_cplg (a, mt_, flip_)
   local bet0 = assert(a.beta or mt_.beta, "unable to retrieve beta0")
   local dpp1 = sqrt(1 + 2/bet0*a.pt + a.pt^2)
 
-  -- beta, alfa and A in the planes of the row (exchanged if flip_), functions or values
+  -- beta, alfa and A in the planes of the row (exchanged if flip_)
   local sw  = flip_ and qrt.ij or qrt.id
   local get = \a,i,j -> fun and nf_A(a, i..j, mt_) or a.A:get(i, j)
   local bet = \ij -> fun and nf_bet(a, sw[ij], nil, mt_) or a["beta"..sw[ij]]
@@ -888,13 +881,8 @@ local function nf_cplg (a, mt_, flip_)
     local ev2_re, ev2_im = real(ev2), imag(ev2)
 
     do -- Disambiguate branch of eq. 4.11 using A (align with phase_eigen)
-      -- ev1 and ev2 are square roots, known up to their sign: each one takes the sign that makes it
-      -- equal to the value read in A, a unit complex number (vector of the mode in its other plane
-      -- relative to its vector in its own plane, independent of the phase of the mode). The relative
-      -- sign of ev1 and ev2 is not taken from eq. 7.12 (imaginary parts of the same sign): both
-      -- imaginary parts vanish when the coupling is a pure rotation of the frame (e.g. quadrupoles
-      -- all tilted by the same angle) and the signs of their rounding errors decide nothing. The
-      -- result satisfies eq. 7.12 when the imaginary parts do not vanish.
+      -- ev1, ev2 are known up to a sign: take the one of the value read in A (eq. 7.12 is not used,
+      -- its imaginary parts vanish for a pure rotation of the frame)
       local A   = fun and a:get1() or a.A -- values
       local Aij = \i,j -> qrt.elem(flip_, A.get, A, i, j)
 
@@ -912,7 +900,6 @@ local function nf_cplg (a, mt_, flip_)
       local   ev2a_re = (a13*c2 + a14*s2) / sb12
       local   ev2a_im = (a13*s2 - a14*c2) / sb12
 
-      -- the sign of each root is the sign of its scalar product with the value read in A
       if fval(ev1_re)*ev1a_re + fval(ev1_im)*ev1a_im < 0 then
         ev1_re, ev1_im = -ev1_re, -ev1_im
       end
@@ -1076,9 +1063,9 @@ local function nf_pha (a, p, mt)
   local pha = mt["pha"..p] --; io.write("pha"..p, "\n")
   if not pha then
     if p == 3 then
-      pha = -atan2(nf_A(a, "56", mt), nf_A(a, "55", mt))/twopi -- signed as PTC (mu3 > 0 above transition)
+      pha = -atan2(nf_A(a, "56", mt), nf_A(a, "55", mt))/twopi -- signed as PTC
     else
-      pha = qrt.angle(\a,i,j -> nf_A(a, i..j, mt), a, p, mt.nq or 0) -- planes of the row (mode flip)
+      pha = qrt.angle(\a,i,j -> nf_A(a, i..j, mt), a, p, mt.nq or 0) -- planes of the row
     end
     mt["pha"..p] = pha
   end
@@ -1258,9 +1245,7 @@ local nf_knd = {anh=1, gnf=2, ham=3, all=3}
 -- element i,j of the first order of a damap
 local damget = \a,i,j -> a[i]:get(j+1)
 
--- analysis of the normal form (anh, gnf, ham) of the damap a_ (Aset, propagated normalizing map), nq_
--- quarters of turn of the planes of the modes (exchange of the planes, see qrt), the phases of a_ are
--- removed in the planes of the modes to rephase the RDTs (a_ in the form of Courant-Snyder)
+-- analysis of the normal form of the damap a_; nq_ quarters of turn of the planes (see qrt)
 local function nfana (nf, k_, a_, nq_)
   if is_damap(k_) then k_, a_, nq_ = nil, k_, a_ end -- right shift
 
@@ -1837,7 +1822,7 @@ end
 
 -- fill beta0 block (optical functions) from A (normalising form) and W (tunes)
 
--- rotation by the angle roll of the pairs (x,y) and (px,py) of the rows of M (all columns)
+-- rotation by roll of the pairs (x,y), (px,py) of the rows of M
 local function rotxy (M, roll)
   local c, s = cos(roll), sin(roll)
   for _,i in ipairs{1,2} do
@@ -1963,7 +1948,7 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
     bb0.dy, bb0.dpy = oval( get(A,3,6) ), oval( get(A,4,6) )
   end
 
-  -- ongoing (cumulated calculation), the planes of the modes are exchanged if the coupling is too strong
+  -- ongoing (cumulated calculation), planes exchanged if the coupling is too strong
 
   local flip = qrt.kpa(get, A) <= qrt.tol
 
