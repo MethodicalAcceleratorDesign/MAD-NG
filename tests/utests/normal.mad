@@ -438,13 +438,17 @@ end
 
 -- ring of 6 FODO cells (quadrupoles of 1 m at 0, 5, 10, ... m, k1 = kf, -kd) with two rotators of the
 -- frame (srotation) of angles +th at s=18 and -th at s=38
-local function rotring (kf, kd, th, nsl, dir)
+local function rotring (kf, kd, th, nsl, dir, chg)
   local beam, sequence, element, twiss in MAD
-  local quadrupole, srotation in element
+  local quadrupole, srotation, changeref in element
+  local function patch (name, ang, at) -- rotator of the frame: srotation, or the roll dpsi of changeref
+    if chg then return changeref(name) { dpsi=ang, at=at } end
+    return srotation(name) { angle=ang, at=at }
+  end
   local els = {}
   for c=0,5 do
-    if c == 2 then els[#els+1] = srotation 'r1' { angle= th, at=10*c-2 } end
-    if c == 4 then els[#els+1] = srotation 'r2' { angle=-th, at=10*c-2 } end
+    if c == 2 then els[#els+1] = patch('r1',  th, 10*c-2) end
+    if c == 4 then els[#els+1] = patch('r2', -th, 10*c-2) end
     els[#els+1] = quadrupole('qf'..c) { l=1, k1= kf, at=10*c   }
     els[#els+1] = quadrupole('qd'..c) { l=1, k1=-kd, at=10*c+5 }
   end
@@ -519,6 +523,26 @@ function TestNormal:testRotators ()
         local i = exits(mt, s0)[2]
         for j,v in ipairs{'beta11', 'beta12', 'beta21', 'beta22'} do
           assertAlmostEquals(mt[v][i], ptc[th][k][j], 1e-6, v..' ptc '..th..' s='..s0)
+        end
+      end
+    end
+  end
+end
+
+-- the roll dpsi of changeref is the rotation of the frame of srotation (same linear map, same angle):
+-- the tables of twiss of the rings with the rotators made of one or of the other are the same, planes
+-- exchanged included (th = 90)
+function TestNormal:testRotatorsChangeref ()
+  for _,th in ipairs{60, 90, 120} do
+    local A = rotring(0.05, 0.04, th*pi/180)
+    local B = rotring(0.05, 0.04, th*pi/180, 3, 1, true)
+    assertEquals(#A, #B)
+    for _,c in ipairs(A:colnames()) do
+      for i=1,#A do
+        local x, y = A[c][i], B[c][i]
+        if type(x) == 'number' then
+          assertTrue(x == y or math.abs(x-y) <= 1e-12*math.max(1, math.abs(x)) or (x ~= x and y ~= y),
+                     c..' row '..i..' th '..th)
         end
       end
     end
