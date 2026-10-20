@@ -543,6 +543,100 @@ function TestNormal:testCouplingRotatedParams ()
   end
 end
 
+-- sub-elements (own tilt) inside tilted and untilted parents: the rows of the sub-elements and of the
+-- parents equal those of the ring where the parents are split in elements of tilt parent + sub-element
+function TestNormal:testSubelementsTilt ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole in element
+  local bm  = beam { particle='electron', energy=20 }
+  local TH  = { 0.5, 0, 0.5, 0, 0, 0.5 }                     -- tilt of the parents of the cells
+  local PHI = { 0, 0.3 }                                     -- tilt of the sub-elements
+  local opt = { 'beta11_', 'beta22_', 'beta12_', 'beta21_', 'kpa_', 'r11_', 'r22_' }
+  local function ring (split)
+    local seq, els = sequence 'ring' { l=60, refer='entry', beam=bm }, {}
+    for c=0,5 do
+      for i,k in ipairs{ 0.05, -0.055 } do
+        local n, s0, th = 2*c+i, 10*c+5*(i-1), TH[c+1]
+        if split then
+          els[#els+1] = quadrupole('a'..n) { l=0.4, k1=k, tilt=th, at=s0 }
+          els[#els+1] = quadrupole('d'..n) { l=0.1, k1=0.02*i, tilt=th+PHI[i], at=s0+0.4 }
+          els[#els+1] = quadrupole('p'..n) { l=0.5, k1=k, tilt=th, at=s0+0.5 }
+        else
+          seq:install { quadrupole('p'..n) { l=1, k1=k, tilt=th, at=s0 } }
+          seq:install { quadrupole('d'..n) { l=0.1, k1=0.02*i, tilt=PHI[i], at=s0+0.4 }, subelem=true }
+        end
+      end
+    end
+    if split then seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) } end
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=3, info=0, save='atall', coupling=true, trkopt=opt }
+  end
+  local function rowof (mt, name, slc)
+    for i=1,#mt do if mt[i].name == name and mt.slc[i] == slc then return i end end
+  end
+  local S, P = ring(false), ring(true)
+  local cols = { 'beta11', 'beta22', 'beta12', 'beta21', 'mu1', 'mu2', 'kpa', 'r11', 'r22',
+                 'beta11_', 'beta12_', 'kpa_', 'r11_' }
+  for n=1,12 do
+    for _,name in ipairs{ 'p'..n, 'd'..n } do
+      local i, j = rowof(S, name, -2), rowof(P, name, -2)
+      assertTrue(i ~= nil and j ~= nil, name)
+      for _,k in ipairs(cols) do
+        assertAlmostEquals(S[k][i], P[k][j], 1e-9, k..' '..name)
+      end
+    end
+  end
+end
+
+-- exchange of the planes with sub-elements (drifts inside the quadrupoles): rows of the quadrupoles and of the
+-- sub-elements equal those of the ring where each quadrupole is split around the drift
+function TestNormal:testSubelementsRotators ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole, srotation, drift in element
+  local opt = { 'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_', 'f1001_', 'r11_' }
+  local cols = { 'mu1', 'mu2', 'betx', 'bety', 'alfx', 'alfy', 'kpa', 'beta11', 'beta12',
+                 'mu1_', 'mu2_', 'betx_', 'kpa_', 'r11_' }
+  local function ring (th, sub, dir, edir)
+    local bm  = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=60, dir=edir, refer='entry', beam=bm }
+    for c=0,5 do
+      if c == 2 then seq:install { srotation('r1') { angle= th, at=10*c-2 } } end
+      if c == 4 then seq:install { srotation('r2') { angle=-th, at=10*c-2 } } end
+      for i,k in ipairs{ 0.05, -0.04 } do
+        local n, s0 = 'q'..i..c, 10*c+5*(i-1)
+        if sub then
+          seq:install { quadrupole(n) { l=1, k1=k, at=s0 } }
+          seq:install { drift('s'..i..c) { l=0.2, at=s0+0.4 }, subelem=true }
+        else
+          seq:install { quadrupole('x'..i..c) { l=0.4, k1=k, at=s0 } }
+          seq:install { drift('s'..i..c) { l=0.2, at=s0+0.4 } }
+          seq:install { quadrupole(n) { l=0.4, k1=k, at=s0+0.6 } }
+        end
+      end
+    end
+    return twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=3, info=0, save='atall', coupling=true, dir=dir, trkopt=opt }
+  end
+  local function rowof (mt, name, slc)
+    for i=1,#mt do if mt[i].name == name and mt.slc[i] == slc then return i end end
+  end
+  local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
+  for _,c in ipairs{ {pi/3, 1, 1}, {pi/2, 1, 1}, {pi/2, -1, -1}, {pi/2, 1, -1} } do
+    local S, P = ring(c[1], true, c[2], c[3]), ring(c[1], false, c[2], c[3])
+    for cell=0,5 do
+      for i=1,2 do
+        for _,name in ipairs{ 'q'..i..cell, 's'..i..cell } do
+          local a, b = rowof(S, name, -2), rowof(P, name, -2)
+          assertTrue(a ~= nil and b ~= nil, name)
+          for _,k in ipairs(cols) do
+            assertTrue(zabs(S[k][a] - P[k][b]) < 1e-8, k..' '..name..' th '..c[1]..' dir '..c[2]..' edir '..c[3])
+          end
+        end
+      end
+    end
+  end
+end
+
 -- strongly coupled ring (normal_ref/ring_coupl.madx): phases of MAD-X
 function TestNormal:testCoupledRing ()
   local beam, sequence, element, twiss in MAD
