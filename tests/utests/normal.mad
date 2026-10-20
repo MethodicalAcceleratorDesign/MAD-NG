@@ -555,6 +555,43 @@ function TestNormal:testRotatorsChangeref ()
   end
 end
 
+-- the pitch (xrotation) and yaw (yrotation) patches never exchange the planes (their linear map acts on
+-- (y,py,t,pt) and on (x,px,t,pt)): pairs of +-0.5 and +-2 degrees in a ring stable without them keep
+-- kpa = 1 (no flip), the phases at the end of the ring are the eigentunes (no turn added), and they only
+-- create dispersion, vertical for the pitch and horizontal for the yaw
+function TestNormal:testRotatorsPitchYaw ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole = element.quadrupole
+  local bm = beam { particle='electron', energy=20 }
+  for _,kind in ipairs{'xrotation', 'yrotation'} do
+    for _,deg in ipairs{0.5, 2} do
+      local els = {}
+      for c=0,5 do
+        if c == 2 then els[#els+1] = element[kind]('r1') { angle= deg*pi/180, at=10*c-2 } end
+        if c == 4 then els[#els+1] = element[kind]('r2') { angle=-deg*pi/180, at=10*c-2 } end
+        els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05 , at=10*c   }
+        els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.055, at=10*c+5 }
+      end
+      local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+      local mt  = twiss { sequence=seq, beam=bm, method=4, nslice=3, implicit=true, cofind=true,
+                          X0={0,0,0,0,0,0}, mapdef=2, saveanf=true, coupling=true, info=0, save='atall' }
+      local nf, kpa, dx, dy = mt.__nf[1], 1, 0, 0
+      for i=1,#mt do
+        kpa = math.min(kpa, mt.kpa[i])
+        dx, dy = math.max(dx, math.abs(mt.dx[i])), math.max(dy, math.abs(mt.dy[i]))
+      end
+      local lbl = kind..' '..deg
+      assertTrue(kpa > 0.99, 'kpa '..lbl)
+      assertAlmostEquals(mt.mu1[#mt], nf.q1_, 1e-7, 'mu1 '..lbl)
+      assertAlmostEquals(mt.mu2[#mt], nf.q2_, 1e-7, 'mu2 '..lbl)
+      local plane, other = dy, dx                       -- pitch: vertical dispersion
+      if kind == 'yrotation' then plane, other = dx, dy end
+      assertTrue(plane > 1e-3, 'dispersion '..lbl)
+      assertTrue(other < 1e-12, 'no dispersion in the other plane '..lbl)
+    end
+  end
+end
+
 -- the functions (trkopt) of the damap are the scalars of the same rows, planes exchanged included
 function TestNormal:testRotatorsFunctions ()
   local beam, sequence, element, twiss in MAD
