@@ -1459,7 +1459,7 @@ inline void mad8_wedge (cflw<M> &m, num_t lw, const V &e)
 
   mdump(0);
   num_t wc = m.frng <= 1 ? 0 : 0.25;
-  P k1e = R(m.knl[1])/R(m.el)*e;
+  P k1e = R(m.knl[1])/R(m.el)*e*m.sdir; // kick inverted backward (edir cancels in e*k1)
   P  c1 = (1+wc)*m.charge*k1e;
   P  c2 = (1-wc)*m.charge*k1e;
 
