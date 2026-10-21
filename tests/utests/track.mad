@@ -1060,4 +1060,38 @@ function TestTrackRad:testAverageLoss ()
   assertTrue(not pcall(run, 'nothing'))
 end
 
+-- taper: the tapering cancels the energy sawtooth orbit; select was ignored (read as selector)
+function TestTrackRad:testTaper ()
+  local taper, cofind in MAD
+  local rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for c=0,9 do
+    els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.2 , at=10*c }
+    els[#els+1] = sbend     ('b1'..c) { l=2, angle=ang, at=10*c+2 }
+    els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.21, at=10*c+5 }
+    els[#els+1] = sbend     ('b2'..c) { l=2, angle=ang, at=10*c+7 }
+  end
+  els[#els+1] = rfcavity 'rf' { l=0, volt=150, harmon=100, lag=0.4, at=99.5 }
+  local bm  = beam { particle='positron', energy=10 }
+  local seq = sequence 'ring' { l=100, refer='entry', beam=bm, table.unpack(els) }
+  local function maxx ()
+    local _, mc = cofind { sequence=seq, radiate=true, X0={0,0,0,0,0,0}, info=0 }
+    local c, v = mc[1], \a -> a:get0()
+    local t = track { sequence=seq, radiate=true, X0={v(c.x), v(c.px), v(c.y), v(c.py), v(c.t), v(c.pt)}, info=0 }
+    local mx = 0
+    for i=1,#t do mx = math.max(mx, math.abs(t.x[i])) end
+    return mx
+  end
+  local x0 = maxx()
+  taper { sequence=seq, taper=true, info=0 }
+  local x1 = maxx()
+  assertTrue(x0 > 1e-3 and x1 < 1e-7, 'orbit '..x0..' -> '..x1)
+  taper { sequence=seq, clear=true, select={pattern='^q'} }
+  local nq, nb = 0, 0
+  for _,e in seq:iter() do
+    if (e.ktap or 0) ~= 0 then if e.kind == 'quadrupole' then nq = nq+1 else nb = nb+1 end end
+  end
+  assertTrue(nq == 0 and nb > 0, 'cleared quads '..nq..' kept others '..nb)
+end
+
 -- end ------------------------------------------------------------------------o
