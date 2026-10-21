@@ -85,7 +85,7 @@ local pt2beta                                                    in MAD.gphys
 
 local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin, acos,
       atan, atan2, sinh, cosh, sinc, sinhc, asinc, fval, fabs, fchk,
-      sincosq, sincoshq, sincosmq, sincoshmq                     in MAD.gmath
+      sincosq, sincoshq, sincosmq, sincoshmq, cplx, real, imag   in MAD.gmath
 
 local vec, mat in require("madl_tmat")
 
@@ -1380,7 +1380,7 @@ function M.wire_kick (elm, m, lw, istp)                                       --
   m.atdebug(elm, m, 'wire_kick:0')
 
   local korb = elm.kckorbit or option.kckorbit
-  local sdir, beam in m
+  local beam in m
   local nwire, xma, yma, l_int, l_phy, current, dpx, dpy in m
   local pc, chg = beam.pc, beam.charge
   local lwa = 1e-16*clight*lw
@@ -1413,8 +1413,8 @@ function M.wire_kick (elm, m, lw, istp)                                       --
       wpy:set0(0)
     end
 
-    m[i].px = px - sdir*wpx - dpx
-    m[i].py = py - sdir*wpy - dpy
+    m[i].px = px - wpx - lw*dpx -- lw carries sdir (backward inverse)
+    m[i].py = py - wpy - lw*dpy
   ::continue::
   end
 
@@ -1461,8 +1461,8 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
       bpy:set0(0)
     end
 
-    m[i].px = px + sdir*bpx - dpx
-    m[i].py = py + sdir*bpy - dpy
+    m[i].px = px + sdir*(bpx - dpx) -- backward inverse
+    m[i].py = py + sdir*(bpy - dpy)
 
     ::continue::
   end
@@ -1490,42 +1490,18 @@ function M.nllens_kick (elm, m, lw, istp)                                     --
   assert(cnll ~= 0, "invalid cnll (non-zero expected)")
   knll = knll/cnll
 
+  -- Danilov-Nagaitsev potential U = Re F(z), F(z) = -z asin(z)/sqrt(1-z^2), z = (x+iy)/cnll;
+  -- dU/dx = Re F', dU/dy = -Im F': analytic for |x|<1 at y=0 (elliptic u,v are singular there)
   for i=1,m.npar do
     local x, px, y, py, beam in m[i]
     local chg = beam and beam.charge*edir*sdir or chg
 
-    x = x/cnll
-    y = y/cnll
+    local  z = cplx(x/cnll, y/cnll)
+    local  w = 1 - z*z
+    local dF = -(z/w + asin(z)/(w*sqrt(w)))
 
-    local  xp1 = x+1
-    local  xm1 = x-1
-    local  xpy = 0.5*sqrt(xp1^2+y^2)
-    local  xmy = 0.5*sqrt(xm1^2+y^2)
-    local _xpy = 0.25/xpy
-    local _xmy = 0.25/xmy
-
-    local    u = xmy + xpy
-    local    v = xpy - xmy
-    local   u2 = u^2
-    local   v2 = v^2
-    local _uv2 = 1/(u2-v2)
-    local  um1 = sqrt(u2-1)
-    local  mv1 = sqrt(1-v2)
-    local  lum = log(u+um1)*um1
-    local  acv = (acos(v)-pi_2)*mv1
-    local  duv = 1 - 2*(u*lum+v*acv)*_uv2
-    local   dd = u == 1 and 0 or lum*(u/um1)^2
-
-    local  dUu = (lum+dd            + u*duv)*_uv2
-    local  dUv = (acv*(1-(v/mv1)^2) - v*duv)*_uv2
-
-    local  dux = xm1*_xmy + xp1*_xpy
-    local  duy =  y *_xmy +  y *_xpy
-    local  dvx = xp1*_xpy - xm1*_xmy
-    local  dvy =  y *_xpy -  y *_xmy
-
-    m[i].px = px + (chg*knll)*(dUu*dux + dUv*dvx)
-    m[i].py = py + (chg*knll)*(dUu*duy + dUv*dvy)
+    m[i].px = px + (chg*knll)*real(dF)
+    m[i].py = py - (chg*knll)*imag(dF)
   end
 
   m.atdebug(elm, m, 'nllens_kick:1')
