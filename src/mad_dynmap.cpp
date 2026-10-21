@@ -1159,19 +1159,14 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
     FOR (i,m.npar) {
       M p(m,i);
       T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
-      T  pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
-      T lhx = lh*p.x/pz;
+      T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta: pure kick (PTC KICKTKT7)
       T rho = 1 + eh*p.x;
-      T  nx = p.px*lhx;
-      T  ny = p.py*lhx;
 
       bxby(m, p.x, p.y, bx, by);
 
-      p.px -= wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) - lh*(pz - (p.pt/m.beta));
+      p.px -= wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) - lh*(dp1 - (p.pt/m.beta));
       p.py += wchg*(bx*rho - kyl*p.y);
-      p.t  -= lh*((1/m.beta+p.pt)/pz - 1/m.beta)*p.x;
-      p.x  += nx;
-      p.y  += ny;
+      p.t  -= lh*((1/m.beta+p.pt)/dp1 - 1/m.beta)*p.x;
     }
   }
   mdump(1);
