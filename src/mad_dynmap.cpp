@@ -1536,14 +1536,14 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
     T xyp = xp*yp  ,  yp2 = 1+sqr(yp);
     T xp2 = sqr(xp), _yp2 = 1/yp2;
 
-    T fi0 = atan((xp*_yp2)) - c2*(1 + xp2*(1+yp2))*_pz;
+    T fi0 = atan((xp*_yp2)) - c2*(1 + xp2*(1+yp2))*pz; // PTC: *pz (not /pz)
     T co2 = b0/sqr(cos(fi0));
     T co1 = co2/(1 + sqr(xp*_yp2))*_yp2;
     T co3 = co2*c2;
 
-    T fi1 =    co1          - co3*2*xp*(1+yp2)*_pz;
-    T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *_pz;
-    T fi3 =                 + co3*(1 + xp2*(1+yp2))*_pz2;
+    T fi1 =    co1          - co3*2*xp*(1+yp2)*pz;
+    T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *pz;
+    T fi3 =                 - co3*(1 + xp2*(1+yp2)); // d/dpz
 
     T kx = fi1*(1+xp2)*_pz  + fi2*xyp*_pz      - fi3*xp;
     T ky = fi1*xyp*_pz      + fi2*yp2*_pz      - fi3*yp;
@@ -1585,7 +1585,7 @@ inline void bend_fringe_coefficients (const T &dpp, const X &px, const Y &py,
   T yp2 = 1+sqr(yp);
   T xp2 = sqr(xp), _yp2 = 1/yp2;
 
-  fi0 = atan(xp*_yp2) - c2*(1 + xp2*(1+yp2))*_pz;
+  fi0 = atan(xp*_yp2) - c2*(1 + xp2*(1+yp2))*pz; // PTC: *pz (not /pz)
   if (kx == nullptr) return;
 
   T xyp = xp*yp, _pz2 = sqr(_pz);
@@ -1593,9 +1593,9 @@ inline void bend_fringe_coefficients (const T &dpp, const X &px, const Y &py,
   T co1 = co2/(1 + sqr(xp*_yp2))*_yp2;
   T co3 = co2*c2;
 
-  T fi1 =    co1          - co3*2*xp*(1+yp2)*_pz;
-  T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *_pz;
-  T fi3 =                 + co3*(1 + xp2*(1+yp2))*_pz2;
+  T fi1 =    co1          - co3*2*xp*(1+yp2)*pz;
+  T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *pz;
+  T fi3 =                 - co3*(1 + xp2*(1+yp2)); // d/dpz
 
   *kx = fi1*(1+xp2)*_pz  + fi2*xyp*_pz      - fi3*xp;
   *ky = fi1*xyp*_pz      + fi2*yp2*_pz      - fi3*yp;
