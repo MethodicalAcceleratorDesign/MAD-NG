@@ -48,6 +48,43 @@ toolbox.fixture(TestCOFind, {numfmt="%-.10g", rundir=rundir})
 
   -- TODO: 6D case
 
+-- the tolerance applies to the Newton step, not to the residual: near an integer tune (R-I)^-1
+-- amplifies the residual (a residual of 1e-9 left an orbit wrong by 6e-7, the optics by 1e-4)
+function TestCOFind:testCONearIntegerTune ()
+  local quadrupole, sextupole in MAD.element
+  local bm = beam { particle='electron', energy=20 }
+  local kf, kd = 0.033445043024784, -0.03305584472953
+  local tl = { [3]=0.32833585104458, [5]=-0.039171988026776, [8]=0.050544998728967 }
+  local ml = { [7]={dx=-2.733481794037478e-05, dpsi=-0.0040518533289389484},
+               [8]={dx=-4.1929140024744862e-05, dpsi=-0.0023227833127560651},
+               [11]={dx=-3.3015858958930027e-05, dpsi=-0.0047849044360173676} }
+  local els, n = {}, 0
+  for c=1,6 do
+    for i,k in ipairs{ kf, kd } do
+      n = n+1
+      els[#els+1] = quadrupole('q'..n) { l=1, k1=k, tilt=tl[n] or 0, misalign=ml[n], at=10*(c-1)+5*(i-1) }
+    end
+  end
+  local sxt = { {12, -0.7223790678946}, {27, 0.35083860806559}, {42, 0.42497712153701},
+                {47, 0.492888678418}, {52, 0.82850750529765} }
+  for i,v in ipairs(sxt) do els[#els+1] = sextupole('s'..i) { l=0.3, k2=v[2], at=v[1] } end
+  table.sort(els, \a,b -> a.at < b.at)
+  local seq = sequence 'ring' { l=60, dir=-1, refer='entry', beam=bm, table.unpack(els) }
+  local function co (tol, dir)
+    local _, mf = cofind { sequence=seq, beam=bm, method=4, nslice=2, misalign=true, cotol=tol,
+                           coitr=50, dir=dir, save=false, info=0 }
+    return mf[1]
+  end
+  for _,dir in ipairs{ 1, -1 } do
+    local a, b = co(1e-8, dir), co(1e-15, dir)
+    for _,k in ipairs{ 'x', 'px', 'y', 'py' } do
+      local va = type(a[k]) == 'number' and a[k] or a[k]:get0()
+      local vb = type(b[k]) == 'number' and b[k] or b[k]:get0()
+      assertAlmostEquals(va, vb, 1e-8, k..' dir '..dir)
+    end
+  end
+end
+
 function TestCOFind:testCOThinFODOda ()
   local nsl = 10
   local dl  = 1/nsl
@@ -72,7 +109,7 @@ function TestCOFind:testCOThinFODOda ()
 ! print("X0=", mflw[1]:get0():totable())
 
   -- closed orbit
-  local X0r = {-8.7643005157977e-10, -3.5174071945018e-10, -8.4418754343722e-10, 1.9303474845054e-10, 0, 0}
+  local X0r = {0, 0, 0, 0, 0, 0} -- perfect FODO
   assertEquals(mflw.npar, 1)
   assertEquals(mflw[1].status, 'stable')
   assertEquals(mflw[1].rank, 4)
