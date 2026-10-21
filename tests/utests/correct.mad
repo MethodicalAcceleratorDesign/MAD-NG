@@ -1,0 +1,110 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Orbit correction tests
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Provide regression test suites for the correct module.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertTrue, assertNil                                      in MAD.utest
+
+local beam, sequence, twiss, correct, matrix                     in MAD
+local quadrupole, sbend, hkicker, vkicker, monitor               in MAD.element
+local pi                                                         in MAD.constant
+
+-- helpers --------------------------------------------------------------------o
+
+-- ring of 8 cells with misaligned quadrupoles, 2 monitors and 2 correctors per plane and cell
+local function mkring ()
+  local els, ang = {}, 2*pi/16
+  local dq = { 0.7, -0.3, 0.2, -0.9, 0.5, 0.1, -0.6, 0.8, -0.2, 0.4, -0.8, 0.3, 0.9, -0.5, 0.6, -0.1 }
+  for c=0,7 do
+    local s, a, b = 20*c, dq[2*c+1]*1e-4, dq[2*c+2]*1e-4
+    els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.12, at=s   , misalign={dx=a, dy=-b} }
+    els[#els+1] = monitor   ('bf'..c) { at=s+1.2 }
+    els[#els+1] = hkicker   ('hk'..c) { at=s+1.5 }
+    els[#els+1] = vkicker   ('va'..c) { at=s+1.7 }
+    els[#els+1] = sbend     ('b1'..c) { l=3, angle=ang, at=s+3 }
+    els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.12, at=s+10, misalign={dx=b, dy=a} }
+    els[#els+1] = monitor   ('bd'..c) { at=s+11.2 }
+    els[#els+1] = vkicker   ('vk'..c) { at=s+11.5 }
+    els[#els+1] = hkicker   ('ha'..c) { at=s+11.7 }
+    els[#els+1] = sbend     ('b2'..c) { l=3, angle=ang, at=s+13 }
+  end
+  return sequence 'ring' { l=160, refer='entry', table.unpack(els) }
+end
+
+-- correct one plane, apply the correction and compare the new orbit with the prediction
+local function run (opt)
+  local seq = mkring()
+  local bm  = beam { particle='proton', energy=10 }
+  local mod = twiss { sequence=seq, beam=bm, info=0 }
+  local orb = twiss { sequence=seq, beam=bm, info=0, misalign=true }
+  local cfg = { sequence=seq, model=mod, orbit=orb, info=0, corset=true }
+  for k,v in pairs(opt) do cfg[k] = v end
+  local r   = correct(cfg)
+  local new = twiss { sequence=seq, beam=bm, info=0, misalign=true }
+  local q   = opt.plane
+  local err, rms0, rms1, nmon, ncor = 0, 0, 0, 0, 0
+  for i=1,#r do
+    if r.kind[i] == 'monitor' then
+      local j = new:index_of(r.ename[i])
+      err  = math.max(err, math.abs(new[q][j] - r[q][i]))
+      rms0, rms1, nmon = rms0 + r[q..'_old'][i]^2, rms1 + new[q][j]^2, nmon+1
+    else ncor = ncor+1 end
+  end
+  return err, math.sqrt(rms0/nmon), math.sqrt(rms1/nmon), nmon, ncor
+end
+
+-- Tests ----------------------------------------------------------------------o
+
+TestCorrect = {}
+
+-- the corrected orbit is the predicted one (all options, after removal of monitors/correctors)
+function TestCorrect:testPredictedOrbit ()
+  for _,opt in ipairs{
+      { plane='x' }, { plane='y' }, { plane='x', method='svd' }, { plane='y', method='micado', ncor=3 },
+      { plane='x', monon=0.7 }, { plane='y', moncut=1, method='svd' },
+      { plane='x', corcnd=true }, { plane='y', corcnd='pcacnd', corcut=0.5 } } do
+    local err, rms0, rms1, nmon, ncor = run(opt)
+    local tag = string.format('%s %s err=%.2e rms %.2e -> %.2e', opt.method or 'lsq', opt.plane, err, rms0, rms1)
+    assertTrue(err < 5e-3*rms0, 'predicted orbit '..tag) -- linear prediction
+    assertTrue(rms1 < rms0, 'orbit not improved '..tag)
+  end
+end
+
+-- monon, moncut failed (undeclared idx, im); corcnd failed (svdcnd binding, empty sort, idx, jc)
+function TestCorrect:testRemoval ()
+  local _, _, _, nmon = run { plane='x', monon=0.7 }
+  assertTrue(nmon < 16)
+  local _, _, _, nmon = run { plane='y', moncut=1, method='svd' }
+  assertTrue(nmon < 16)
+  local _, _, _, _, ncor = run { plane='y', corcnd='pcacnd', corcut=0.5 }
+  assertTrue(ncor < 16)
+end
+
+-- svdcnd and pcacnd with no column to remove return nil (it failed on an empty sort)
+function TestCorrect:testCondNothing ()
+  local A = matrix(3,3):eye()
+  assertNil( (A:svdcnd()) )
+  assertNil( (A:pcacnd()) )
+end
+
+-- end ------------------------------------------------------------------------o

@@ -2406,7 +2406,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, nc, true);
+  return nc > 0 ? mad_ivec_sort(c, nc, true) : 0; // nothing to remove
 }
 
 int // Matrix preconditionning using SVD, return indexes of columns to remove.
@@ -2478,7 +2478,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, nc, true);
+  return nc > 0 ? mad_ivec_sort(c, nc, true) : 0; // nothing to remove
 }
 
 int // Matrix reconditionning using SVD.
@@ -2530,7 +2530,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, n-N, false);
+  return n > N ? mad_ivec_sort(c, n-N, false) : 0; // nothing to remove
 }
 
 int // Matrix reconditionning using SVD.
@@ -2584,7 +2584,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, n-N, false);
+  return n > N ? mad_ivec_sort(c, n-N, false) : 0; // nothing to remove
 }
 
 /*
