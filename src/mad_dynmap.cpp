@@ -681,7 +681,7 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
     if (m.nmul > 0) {
       T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
       bxby(m, p.x, p.y, bx, by);
-      bool dip = fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr);
+      bool dip = fchk(m.mang, minang) && (fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr)); // thin bend
 
       if (m.sdir == -1 && dip) {
         // backward: exact inverse of the forward map (wchg < 0), steps in reverse order
