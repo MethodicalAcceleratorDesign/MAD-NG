@@ -647,7 +647,7 @@ template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void strex_kicks (cflw<M> &m, num_t lw, M &p)
 {
   num_t wchg = lw*m.edir*m.charge;
-  P  hss = lw*R(m.lrad)*sqr(R(m.ks));
+  P  hss = sqr(wchg)/lw*R(m.lrad)*sqr(R(m.ks)); // (charge*ks)^2
   T  _pz = invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
   T  ang = (0.5*wchg)*R(m.lrad)*R(m.ks)*_pz;
   T  ca  = cos(ang), sa = sin(ang);
@@ -924,7 +924,7 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
   if (!m.charge) return strex_drift<M>(m, lw, is);
 
   mdump(0);
-  int ws = fval(m.k1)*m.edir < 0 ? -1 : 1;
+  int ws = fval(m.k1)*m.charge*m.edir < 0 ? -1 : 1; // k1*charge, x focusing if > 0
   P l = R(m.el)*lw;
   P cx(R(m.k1)), sx(R(m.k1)), mx1(R(m.k1)), mx2(R(m.k1));
   P cy(R(m.k1)), sy(R(m.k1)), my1(R(m.k1)), my2(R(m.k1));
@@ -935,7 +935,7 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
 //  cy = cosh(w*l), sy  = sinh(w*l);
 //  mx1 = sx/w    , mx2 = -sx*w;
 //  my1 = sy/w    , my2 =  sy*w;
-    P w = R(m.k1)*m.edir*ws;
+    P w = R(m.k1)*(m.charge*m.edir*ws);
     P wl2 = w*sqr(l);
     std::tie(sx, cx) = sincosq (wl2);
     std::tie(sy, cy) = sincoshq(wl2);
@@ -946,7 +946,7 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
     sy = 0., cy = 1., my1 = l, my2 = 0.;
   }
 
-  if (ws != m.charge) ws = -ws, swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
+  if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
 
   FOR(i,m.npar) {
     M p(m,i);
@@ -1000,14 +1000,14 @@ inline void quad_thicks (cflw<M> &m, num_t lw, int is)
   if (!m.charge) return strex_drift<M>(m, lw, is);
 
   mdump(0);
-  int ws = fval(m.k1)*m.edir < 0 ? -1 : 1;
+  int ws = fval(m.k1)*m.charge*m.edir < 0 ? -1 : 1; // k1*charge, x focusing if > 0
   P l   = R(m.el)*lw;
 //P w   = sqrt(abs(R(m.k1)))*m.sdir*m.edir*ws;
 //P cx  = cos (w*l), sx  = sin (w*l);
 //P cy  = cosh(w*l), sy  = sinh(w*l);
 //P mx1 = sx/w     , mx2 = -sx*w;
 //P my1 = sy/w     , my2 =  sy*w;
-  P w   = abs(R(m.k1));
+  P w   = abs(R(m.k1)*m.charge);
   P wl2 = w*sqr(l);
   auto [sx, cx] = sincosq (wl2);
   auto [sy, cy] = sincoshq(wl2);
@@ -1015,7 +1015,7 @@ inline void quad_thicks (cflw<M> &m, num_t lw, int is)
   P my1 = l*sy, my2 =  l*w*sy;
   num_t ca = m.ca, sa = m.sa;
 
-  if (ws != m.charge) ws = -ws, swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
+  if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
 
   FOR(i,m.npar) {
     M p(m,i);
@@ -1084,9 +1084,9 @@ inline void quad_thickh (cflw<M> &m, num_t lw, int is)
   P mx31(kx), mx32(kx), mx33(kx);
 
   if (fchk(kx, minstr) || fchk(l, minlen)) {
-    P w = abs(kx);
+    P w = abs(kx*m.charge);
     P wl2 = w*l2;
-    num_t xs = -wxs*m.charge;
+    num_t xs = wxs*m.charge < 0 ? 1 : -1; // sign of -kx*charge
     P sx(R(m.k1)), cx(R(m.k1)), smx(R(m.k1)), cmx(R(m.k1));
 
     if (xs < 0) {
@@ -1107,9 +1107,9 @@ inline void quad_thickh (cflw<M> &m, num_t lw, int is)
   }
 
   if (fchk(ky, minstr) || fchk(l, minlen)) {
-    P w = abs(ky);
+    P w = abs(ky*m.charge);
     P wl2 = w*l2;
-    num_t ys = -wys*m.charge;
+    num_t ys = wys*m.charge < 0 ? 1 : -1; // sign of -ky*charge
     P sy(R(m.k1)), cy(R(m.k1));
 
     if (ys < 0) std::tie(sy, cy) = sincosq (wl2);
