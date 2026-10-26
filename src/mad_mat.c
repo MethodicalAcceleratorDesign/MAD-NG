@@ -2506,19 +2506,19 @@ mad_mat_pcacnd(const num_t a[], idx_t c[], ssz_t m, ssz_t n,
   // Tolerance on keeping singular values.
   rcond = MAX(fabs(rcond), DBL_EPSILON);
 
-  FOR(i,N) if (S[i] <= rcond*S[0]) { N=i; break; }
+  FOR(i,MIN(N,mn)) if (S[i] <= rcond*S[0]) { N=i; break; } // S has mn values
 
   if (N == 0) {
     FOR(i,n) c[i] = i+1;
     goto finalize;
   }
 
-  // Compute projections on Principal Components, i.e. S V.
-  mad_vec_abs(V, V, N*n);
-  mad_mat_mul(S, V, P, 1, n, N);
+  // Compute projections on Principal Components, i.e. S |V^T| (columns of V).
+  FOR(j,n) { num_t p=0; FOR(i,MIN(N,mn)) p += S[i]*fabs(V[j*n+i]); P[j]=p; }
 
-  // Sort projections by ascending order.
+  // Sort projections by ascending order, column indexes start at 1.
   mad_vec_sort(P, c, n);
+  FOR(i,n) c[i] += 1;
 
 finalize:
 
@@ -2543,7 +2543,6 @@ mad_cmat_pcacnd(const cpx_t a[], idx_t c[], ssz_t m, ssz_t n,
 
   mad_alloc_tmp(cpx_t, U, m*m);
   mad_alloc_tmp(cpx_t, V, n*n);
-  mad_alloc_tmp(num_t, R, n*n);
   mad_alloc_tmp(num_t, S, mn );
   mad_alloc_tmp(num_t, P, n  );
 
@@ -2559,25 +2558,24 @@ mad_cmat_pcacnd(const cpx_t a[], idx_t c[], ssz_t m, ssz_t n,
   // Tolerance on keeping singular values.
   rcond = MAX(fabs(rcond), DBL_EPSILON);
 
-  FOR(i,N) if (S[i] <= rcond*S[0]) { N=i; break; }
+  FOR(i,MIN(N,mn)) if (S[i] <= rcond*S[0]) { N=i; break; } // S has mn values
 
   if (N == 0) {
     FOR(i,n) c[i] = i+1;
     goto finalize;
   }
 
-  // Compute projections on Principal Components, i.e. S V.
-  mad_cvec_abs(V, R, N*n);
-  mad_mat_mul (S, R, P, 1, n, N);
+  // Compute projections on Principal Components, i.e. S |V^T| (columns of V).
+  FOR(j,n) { num_t p=0; FOR(i,MIN(N,mn)) p += S[i]*cabs(V[j*n+i]); P[j]=p; }
 
-  // Sort projections by ascending order.
+  // Sort projections by ascending order, column indexes start at 1.
   mad_vec_sort(P, c, n);
+  FOR(i,n) c[i] += 1;
 
 finalize:
 
   mad_free_tmp(U);
   mad_free_tmp(V);
-  mad_free_tmp(R);
   mad_free_tmp(S);
   mad_free_tmp(P);
 
