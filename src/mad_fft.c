@@ -206,13 +206,13 @@ void // time to frequency
 mad_cvec_nfft (const cpx_t x[], const num_t x_node[], cpx_t r[], ssz_t n, ssz_t nr)
 {
   assert( x && r );
-  int precomp = 0;
   if (n != p_n || nr != p_m) {
+    ensure(x_node, "invalid argument #2 (nodes expected for a new plan)");
     nfft_finalize(&p);
-    nfft_init_1d (&p, n, nr);
-    p_n = n, p_m = nr, precomp = 1;
+    nfft_init_1d (&p, nr, n); // N frequencies, M nodes
+    p_n = n, p_m = nr, p_n1 = p_n2 = 0;
   }
-  if (x_node || precomp) {
+  if (x_node) {
     for (idx_t i=0; i < n; i++)  // adjoint transform needs -x_node
       p.x[i] = x_node[i] == -0.5 ? 0.4999999999999999 : -x_node[i];
     if(p.flags & PRE_ONE_PSI) nfft_precompute_one_psi(&p);
@@ -229,13 +229,13 @@ void // frequency to time
 mad_cvec_infft (const cpx_t x[], const num_t r_node[], cpx_t r[], ssz_t n, ssz_t nx)
 {
   assert( x && r );
-  int precomp = 0;
   if (n != p_n || nx != p_m) {
+    ensure(r_node, "invalid argument #2 (nodes expected for a new plan)");
     nfft_finalize(&p);
-    nfft_init_1d (&p, n, nx);
-    p_n = n, p_m = nx, precomp = 1;
+    nfft_init_1d (&p, nx, n); // N frequencies, M nodes
+    p_n = n, p_m = nx, p_n1 = p_n2 = 0;
   }
-  if (r_node || precomp) {
+  if (r_node) {
     for (idx_t i=0; i < n; i++) // forward transform needs -r_node
       p.x[i] = r_node[i] == -0.5 ? 0.4999999999999999 : -r_node[i];
     if(p.flags & PRE_ONE_PSI) nfft_precompute_one_psi(&p);
@@ -267,7 +267,7 @@ mad_cmat_nfft (const cpx_t x[], const num_t x_node[], cpx_t r[], ssz_t m, ssz_t 
   if (m != p_n1 || n != p_n2 || nr != p_m) {
     nfft_finalize(&p);
     nfft_init_2d (&p, m, n, nr);
-    p_n1 = m, p_n2 = n, p_m = nr, precomp = 1;
+    p_n1 = m, p_n2 = n, p_m = nr, p_n = 0, precomp = 1;
   }
   if (x_node || precomp) {
     for (ssz_t i=0; i < m*n; i++)  // adjoint transform needs -x_node
@@ -290,7 +290,7 @@ mad_cmat_infft (const cpx_t x[], const num_t r_node[], cpx_t r[], ssz_t m, ssz_t
   if (m != p_n1 || n != p_n2 || nx != p_m) {
     nfft_finalize(&p);
     nfft_init_2d (&p, m, n, nx);
-    p_n1 = m, p_n2 = n, p_m = nx, precomp = 1;
+    p_n1 = m, p_n2 = n, p_m = nx, p_n = 0, precomp = 1;
   }
   if (r_node || precomp) {
     for (ssz_t i=0; i < m*n; i++) // forward transform needs -r_node
