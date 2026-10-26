@@ -244,6 +244,23 @@ function TestSequenceOrig:testConvertApertype()
 end
 
 -- errors: clear always failed (misalign of nil); save, clear and table round trip
+-- errors fcomp given as a table: all elements shared the same dknl table, and fadd accumulated the
+-- errors of the previous elements in it
+function TestSequenceOrig:testErrorsFcompShared()
+  local errors in MAD
+  local function mk () return sequence 's' { l=10, refer='entry', quadrupole 'q1' { l=1, at=1 },
+    quadrupole 'q2' { l=1, at=3, dknl={0, 5e-5} }, quadrupole 'q3' { l=1, at=5 } } end
+  local seq = mk()
+  errors { sequence=seq, fcomp={dknl={0,1e-4}}, select={pattern='^q'} }
+  assertTrue(not rawequal(seq.q1.dknl, seq.q3.dknl))
+  seq.q1.dknl[2] = 0
+  assertEquals(seq.q3.dknl[2], 1e-4)
+  seq = mk()
+  errors { sequence=seq, fcomp={dknl={0,1e-4}}, fadd=true, select={pattern='^q[23]'} }
+  assertAlmostEquals(seq.q2.dknl[2], 1.5e-4, 1e-19)
+  assertEquals(seq.q3.dknl[2], 1e-4)
+end
+
 function TestSequenceOrig:testErrorsRoundTrip()
   local assertTrue, assertEquals in MAD.utest
   local errors in MAD
@@ -3714,6 +3731,20 @@ function TestSequenceErrorsAlign:testIndexOfElemDir ()
         assertEquals(seq:index_of(e, r, d), ref, e.name..' ref='..r..' dir='..d)
       end
     end
+  end
+end
+
+-- sub-elements removed from a selection while iterating forward: the next one was skipped and the
+-- count too small (the last selected element was not misaligned)
+function TestSequenceErrorsAlign:testSubelemSelection ()
+  local q1 = quadrupole 'q1' { l=1, at=1 }
+  q1:insert_sat(marker 'mq' { sat=0.5 })
+  local seq = sequence 's' { l=10, refer='entry', q1, quadrupole 'q2' { l=1, at=3 },
+                             quadrupole 'q3' { l=1, at=5 }, quadrupole 'q4' { l=1, at=7 } }
+  seq:misalign({dx=1e-3}, {pattern='^[qm]', subelem=true})
+  for _,nm in ipairs{'q1','q2','q3','q4'} do
+    local a = seq:ealign(seq:index_of(nm))
+    assertEquals(a and a.dx, 1e-3, nm)
   end
 end
 
