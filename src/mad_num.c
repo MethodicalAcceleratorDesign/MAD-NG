@@ -90,8 +90,11 @@ num_t mad_num_fact2 (int n)
 num_t mad_num_binom (int n, int k)
 {
   if (k < 0 || k > n) return 0;
+  if (k > n-k) k = n-k;
 
-  return (mad_num_fact(n)/mad_num_fact(k)) / mad_num_fact(n-k);
+  num_t r = 1; // exact while r*(n-k+i) < 2^53 (divisible by i), no overflow of n!
+  for (int i=1; i <= k; i++) r = r*(n-k+i)/i;
+  return r;
 }
 
 num_t mad_num_sinc (num_t x)
