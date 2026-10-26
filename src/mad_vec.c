@@ -394,7 +394,7 @@ void mad_vec_sort (num_t x[], idx_t r[], ssz_t n)
   CHKX; ensure(n>0, "invalid vector/matrix size %d", n);
   num_t t;
   if (!r) {
-    FOR(i,1,n) RFOR(j,i+1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], t);
+    FOR(i,1,n) RFOR(j,i+1,1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], t);
     return;
   }
 
@@ -403,7 +403,7 @@ void mad_vec_sort (num_t x[], idx_t r[], ssz_t n)
 
   // Sort values by ascending order.
   idx_t tr;
-  FOR(i,1,n) RFOR(j,i+1) if (x[j-1] > x[j]) {
+  FOR(i,1,n) RFOR(j,i+1,1) if (x[j-1] > x[j]) {
     SWAP(x[j-1], x[j], t );
     SWAP(r[j-1], r[j], tr);
   }
@@ -793,7 +793,7 @@ ssz_t mad_ivec_sort (idx_t x[], ssz_t n, log_t rmdup)
   idx_t ti;
 
   // Sort indexes by ascending order.
-  FOR(i,1,n) RFOR(j,i+1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], ti);
+  FOR(i,1,n) RFOR(j,i+1,1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], ti);
 
   // Remove duplicates.
   if (rmdup) {
