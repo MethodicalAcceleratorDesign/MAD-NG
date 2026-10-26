@@ -764,8 +764,8 @@ function TestMatch:testMatchFuncMMA3 ()
 --  print(status, fmin, ncall) ; x:print('x')
   -- MMA does not enforce the equality constraints, the solution is not the
   -- optimum (0.053950): only check that the stop is reported
-  assertStop(status, 'MAXCALL', 'FMIN')                                     -- FAILURE
-  assertCalls(ncall, 181)
+  assertStop(status, 'FTOL', 'MAXCALL')                                     -- FAILURE
+  assertCalls(ncall, 204)
 end
 
 function TestMatch:testMatchFuncMMA4 () -- difficult problem...
@@ -954,6 +954,94 @@ function TestMatch:testMatchFuncLMD5 () -- MAD-X example, only x[1] is a variabl
   assertAlmostEquals(fmin, 0  , 1e-9)
   assertAlmostEquals(x[1], 3.5, 1e-6)  -- common root of the two equalities
   assertAllAlmostEquals({x[2], x[3], x[4]}, {5, 5, 1}, 0) -- not variables
+end
+
+-- Options and special cases ------------------------------------------------o
+
+function TestMatch:testMatchLocalVarDirect () -- local variables without get/set
+  for i=1,12 do -- repeated: traces fold never assigned upvalues (jit.flush)
+    local mth = ({'LD_JACOBIAN', 'LD_LMDIF', 'LN_COBYLA', 'LD_SLSQP'})[(i-1)%4+1]
+    local a, b = 3, 4
+    local status, fmin, ncall = match {
+      variables  = { nowarn=true, { var='a' }, { var='b' } },
+      equalities = { { expr = \ -> a-1 }, { expr = \ -> b-2 } },
+      objective  = { method=mth },
+      maxcall=100,
+    }
+    assertEquals(status, 'FMIN')
+    assertAlmostEquals(a, 1, 1e-10)
+    assertAlmostEquals(b, 2, 1e-10)
+  end
+end
+
+function TestMatch:testMatchBestStrategy () -- scripted values, independent of x
+  local cval = { {1,1}, {0,2}, {2,2} } -- f = |c|/sqrt(2) = 1, sqrt(2), 2
+  for _,c in ipairs{ {0, 1}, {1, 1}, {nil, sqrt(2)} } do -- {bstra, best f}
+    local x, k = {0}, 0
+    local status, fmin, ncall = match {
+      command    = \ => k = k+1 ; return cval[k] end,
+      variables  = { { var='x[1]' } },
+      equalities = { { expr = \r -> r[1] }, { expr = \r -> r[2] } },
+      objective  = { method='LD_JACOBIAN', bstra=c[1], bisec=0 },
+      maxcall=3,
+    }
+    assertEquals(status, 'MAXCALL')
+    assertEquals(ncall , 3)
+    assertAlmostEquals(fmin, c[2], 1e-15)
+  end
+end
+
+function TestMatch:testMatchInvalidDomain () -- then x=nan, nan is not fulfilled
+  local x = {3}
+  local status, fmin, ncall = match {
+    command    = \ => if x[1] > 0.5 and x[1] < 1.5 then return nil end return x[1] end,
+    variables  = { { var='x[1]' } },
+    equalities = { { expr = \r -> r^2-1 } },
+    objective  = { method='LN_COBYLA' },
+    maxcall=50,
+  }
+  assertTrue(fmin == fmin and x[1] == x[1], "nan selected as best case")
+  assertTrue(x[1] <= 0.5 or x[1] >= 1.5)
+end
+
+function TestMatch:testMatchBroydenNegStep () -- |h_i| >= 0.8 |h|, any sign
+  local ncall = {}
+  for _,bro in ipairs{false, true} do
+    local x = {5} -- decreasing steps
+    local status, fmin
+    status, fmin, ncall[#ncall+1] = match {
+      variables  = { { var='x[1]' } },
+      equalities = { { expr = \ -> x[1]^3-8 } },
+      objective  = { method='LD_JACOBIAN', broyden=bro, fmin=1e-12 },
+      maxcall=100,
+    }
+    assertEquals(status, 'FMIN')
+    assertAlmostEquals(x[1], 2, 1e-12)
+  end
+  assertTrue(ncall[2] < ncall[1], "Broyden update not used")
+end
+
+function TestMatch:testMatchObjectiveOnly () -- default method, no fmin target
+  local x = {3, 4} -- no constraint
+  local status, fmin = match {
+    variables = { { var='x[1]' }, { var='x[2]' } },
+    objective = { exec = \x -> ((x[1]-1)^2 + (x[2]-2)^2 - 5), tol=1e-12 },
+    maxcall=500,
+  }
+  assertEquals(status, 'FTOL')
+  assertAlmostEquals(fmin, -5, 1e-12)
+  assertAllAlmostEquals({x[1], x[2]}, {1, 2}, 1e-6)
+  x = {4} -- negative minimum with an inactive constraint
+  for _,mth in ipairs{'LN_COBYLA', 'LD_SLSQP', 'LD_MMA'} do
+    status, fmin = match {
+      variables    = { { var='x[1]' }, rtol=1e-10 },
+      inequalities = { { expr = \ -> x[1]-10 } },
+      objective    = { exec = \x -> ((x[1]-1)^2-5), method=mth },
+      maxcall=200,
+    }
+    assertEquals(status, 'XTOL')
+    assertAlmostEquals(fmin, -5, 1e-12)
+  end
 end
 
 -- end ------------------------------------------------------------------------o

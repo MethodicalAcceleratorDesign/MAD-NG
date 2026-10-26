@@ -191,33 +191,29 @@ local expr_weights = { -- default weight = 1
 
 local isa_tpsa in MAD.typeid
 
+local function getlvl (fun) -- stack level of fun seen from the accessor
+  for i=3,1e6 do
+    local info = debug.getinfo(i, 'f')
+    assert(info, 'local not found in accessor (unexpected)')
+    if info.func == fun then return i-1 end
+  end
+end
+
 local function mklocacc (env, fun, vnam, vidx)
-  local var, scp = env.__var, env.__var.scope
-  return \ => if scp[vnam] == nil then
-                for i=3,1e6 do
-                  local info = debug.getinfo(i, 'f')
-                  assert(info, 'local not found in getter (unexpected)')
-                  if info.func == fun then scp[vnam]=i; break end
-                end
-              end
-              local k, v = debug.getlocal(scp[vnam], vidx)
+  local var = env.__var
+  return \ => local lvl = getlvl(fun) -- depth differs between calls
+              local k, v = debug.getlocal(lvl, vidx)
               assert(k == vnam, 'invalid local variable in getter')
               return isa_tpsa(v) and v:get0() or v
             end,
-        \x => if scp[vnam] == nil then
-                for i=3,1e6 do
-                  local info = debug.getinfo(i, 'f')
-                  assert(info, 'local not found in setter (unexpected)')
-                  if info.func == fun then scp[vnam]=i; break end
-                end
-              end
-              local k, v = debug.getlocal(scp[vnam], vidx)
+        \x => local lvl = getlvl(fun) -- depth differs between calls
+              local k, v = debug.getlocal(lvl, vidx)
               assert(k == vnam, 'invalid local variable in setter')
               if isa_tpsa(v) then
                 v:set0(x)
               else
-                debug.setlocal(scp[vnam], vidx, x)
-                var.flush = var.jitf
+                debug.setlocal(lvl, vidx, x)
+                var.flush = true -- folded upvalues
               end
             end
 end
@@ -234,7 +230,7 @@ local function mkupvacc (env, fun, vnam, vidx)
                 v:set0(x)
               else
                 debug.setupvalue(fun, vidx, x)
-                var.flush = var.jitf
+                var.flush = true -- folded upvalues
               end
             end
 end
@@ -520,15 +516,15 @@ local function compute_fval (env)
   c:emul(var.cwgt, c)                         -- apply weights
 
   -- compute penalty function, count invalid constraints
-  local cv = 0 ; cn:zeros()
+  local cv = 0 ; cn:zeros() -- nan fails
   for i=1,p do
-    if abs(c[i]) > ctol[i] then cn[i] = 1 end cv = cv+c[i]^2
+    if not (abs(c[i]) <= ctol[i]) then cn[i] = 1 end cv = cv+c[i]^2
   end
   if var.optf
   then for i=p+1,m do -- nlopt algorithms prefer to have full jacobian
-    if c[i] > ctol[i] then cn[i] = 1               end cv = cv+c[i]^2 end
+    if not (c[i] <= ctol[i]) then cn[i] = 1               end cv = cv+c[i]^2 end
   else for i=p+1,m do -- madng algorithms prefer to have reduced jacobian
-    if c[i] > ctol[i] then cn[i] = 1 else c[i] = 0 end cv = cv+c[i]^2 end
+    if not (c[i] <= ctol[i]) then cn[i] = 1 else c[i] = 0 end cv = cv+c[i]^2 end
   end
 
   -- the objective is the penalty function
@@ -538,11 +534,13 @@ local function compute_fval (env)
   var.fval, var.fstp, var.ccnt = fval, fval-var.fval, cn:sum() -- prv.fval better?
 
   -- backup best result according to selected strategy (bstra)
-  local bakbst
-  if  env.ncall == 1 or
-     (obj.bstra == 0 and var.fval < bst.fval) or
-     (obj.bstra == 1 and var.ccnt <= bst.ccnt and var.fval < bst.fval) or
-     (var.ccnt < bst.ccnt or var.ccnt == bst.ccnt and var.fval < bst.fval) then
+  local bstra, bakbst = obj.bstra
+  if env.ncall == 1 then bakbst = true
+  elseif bstra == 0 then bakbst = var.fval < bst.fval
+  elseif bstra == 1 then bakbst = var.ccnt <= bst.ccnt and var.fval < bst.fval
+  else bakbst = var.ccnt < bst.ccnt or var.ccnt == bst.ccnt and var.fval < bst.fval
+  end
+  if bakbst then
     if env.debug >= 2 then io.write("nlopt: best case updated\n") end
     backup(var, bst) ; bst.ncall = env.ncall
   end
@@ -585,7 +583,7 @@ local function compute_fgrd (env)
 
   -- compute jacobian
   for iv=1,n do
-    if bro and h[iv] >= 0.8*hn then             -- Broyden's rank one update
+    if bro and abs(h[iv]) >= 0.8*hn then        -- Broyden's rank one update
       cjac:setcol(iv, Bc:getcol(iv))
       if trc then
         printf("nlopt: Broyden's update for variable %d (%-.5e)\n", iv, h[iv])
@@ -701,7 +699,7 @@ local function exec (self)
   assert(is_callable(inqexec)     , "invalid inequality function (callable expected)")
 
   -- check selected method (and submethod)
-  local mthd = objective.method or objective.exe and 'LN_COBYLA' or 'LD_JACOBIAN'
+  local mthd = objective.method or objective.exec and 'LN_COBYLA' or 'LD_JACOBIAN'
   local mopt = assertf(optalgo[mthd], "unknown optimisation method '%s'", mthd)
   local sopt = nil
 
@@ -731,6 +729,8 @@ local function exec (self)
 
   -- check sizes compatiblity
   assert(n > 0, "invalid objective (variables expected)")
+  assert(m > 0 or objective.exec, "invalid objective (constraints or function expected)")
+  local mc = max(m,1) -- unconstrained: one null constraint
 
   -- matching environment
   local env = {
@@ -771,11 +771,11 @@ local function exec (self)
       xadj  = {n=0, cur={n=0}},           -- variables adjusted (index)
       xrej  = {n=0, cur={n=0}},           -- variables rejected (index)
 
-      c     = vector(m),                  -- constraints values
-      cn    = vector(m),                  -- constraints validity (failed: ~=0)
-      cwgt  = vector(m),                  -- constraints weights
-      ctol  = vector(m),                  -- constraints tolerances
-      cjac  = grdm and matrix(m,n) or nil,-- constraints jacobian
+      c     = vector(mc),                 -- constraints values
+      cn    = vector(mc),                 -- constraints validity (failed: ~=0)
+      cwgt  = vector(mc),                 -- constraints weights
+      ctol  = vector(mc),                 -- constraints tolerances
+      cjac  = grdm and matrix(mc,n) or nil,-- constraints jacobian
       ccnt  = inf,                        -- constraints violated count
       crej  = {n=0, cur={n=0}},           -- constraints rejected (index)
       edsp  = equalities.disp ~= false,   -- constraints display (e.g. data fit)
@@ -803,8 +803,6 @@ local function exec (self)
       submthd = sopt,                     -- algorithm submethod (optalgo row)
       status  = _C.NLOPT_RUNNING,         -- algorithm status
       errmsg  = nil,                      -- algorithm error message
-      jitf    = false,                    -- JIT must be flushed (C API)
-      scope   = {},                       -- local variables scope level
 
       maxcall = self.maxcall or 0,        -- call limit
       maxtime = self.maxtime or 0,        -- time limit
@@ -875,7 +873,9 @@ local function exec (self)
   var.fwgt = var.cwgt:norm()
 
   -- adjust fmin
-  if var.fmin == nil then var.fmin = var.ctol:norm()/var.fwgt end
+  if var.fmin == nil then -- penalty tolerance, no target for objective.exec
+    var.fmin = objective.exec and -inf or var.ctol:norm()/var.fwgt
+  end
 
   -- build optimizer functions
   var.fun, var.efun, var.lfun = opt_fun(env)
