@@ -599,6 +599,57 @@ function TestTwiss:testTwissRowsOptics ()
   end
 end
 
+-- rows saved with any selector: scalars and exit rows equal save=true, no phase jump of a turn (no
+-- extra turn from the tilt rotation at slices -3, -4), sub-elements, slice lists, chrom
+function TestTwiss:testTwissRowsSync ()
+  local sbend, multipole = element.sbend, element.multipole
+  local mb = sbend { l=2, k0=\s s.angle/s.l }
+  local function cell (a, tlt, mis)
+    local q = quadrupole 'mq1' { l=1, k1= 0.20, tilt=tlt, misalign=mis, at=0 }
+    q:insert_sat(multipole 'mk' { sat=0.3, knl={0, 0.001} })
+    return sequence { l=10, refer='entry', q, mb 'mb1' { at=2, angle=a },
+      quadrupole 'mq2' { l=1, k1=-0.21, at=5 }, mb 'mb2' { at=7, angle=a } } end
+  local a = 2*pi/10
+  local ring = sequence 'ring' { l=50, refer='entry', cell(a, 0), cell(a, 0.3),
+      cell(a, 0, {dx=1e-3, dy=-5e-4, dpsi=0.2}), cell(a, 0.15), cell(a, 0) }
+  local bm   = beam { particle='electron', energy=20 }
+  local cols = {'beta11','beta22','alfa11','alfa22','beta12','beta21','mu1','mu2','dx','dpx',
+                'dy','dpy','r11','r12','r21','r22','wx','wy','dmu1','dmu2','ddx','ddy'}
+  local sels = {'atall', 'atslice', 'atbody', 'atbound', 'atborder', 'atsample', 'atend', 'atstd', 'atfull'}
+  for _,dir in ipairs{1, -1} do
+    for _,nsl in ipairs{3, {0.2,0.3,0.5}} do
+      local function run (sv) return twiss { sequence=ring, beam=bm, method=4, nslice=nsl,
+        implicit=true, X0={0,0,0,0,0,0}, cofind=true, info=0, coupling=true, dir=dir, chrom=true,
+        save=sv } end
+      local ref = run(true)
+      local rnam = ref:getcol'name'
+      for _,sel in ipairs(sels) do
+        local mt  = run(sel)
+        local lbl = ' '..sel..' dir '..dir..' nslice '..(type(nsl) == 'number' and nsl or 'list')
+        for _,k in ipairs{'q1','q2','dq1','dq2'} do
+          assertAlmostEquals(mt[k], ref[k], 1e-10, k..lbl)
+        end
+        local sgn = mt.mu1[#mt] < 0 and -1 or 1
+        for i=2,#mt do
+          for _,k in ipairs{'mu1','mu2'} do
+            local d = (mt[k][i]-mt[k][i-1])*sgn
+            assertTrue(math.abs(d) < 0.6, k..' step '..d..' row '..i..lbl) -- no extra turn
+          end
+        end
+        local mnam, mslc, j = mt:getcol'name', mt:getcol'slc', 0
+        for i=1,#mt do
+          if mslc[i] == -2 then
+            repeat j = j+1 until rnam[j] == mnam[i]
+            for _,c in ipairs(cols) do
+              assertAlmostEquals(mt[c][i], ref[c][j], 1e-9*math.max(1,math.abs(ref[c][j])), c..' row '..i..lbl)
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 -- functions and RDTs of any selector equal those of save='atall' (rotators, tilt, misalignment)
 function TestTwiss:testTwissRowsFunctions ()
   local sextupole, srotation = element.sextupole, element.srotation
