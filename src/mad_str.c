@@ -236,7 +236,7 @@ mad_str_num (str_t str, ssz_t arg[5])
 
     // concat ..
     if (i < k && str[i] == '.') {
-      if (n) { i -= 2, d = -1; goto fini; }
+      if (n) { i -= 1, d = -1; goto fini; } // integer before .., back to the 1st .
       arg[1] = 0, arg[2] = arg[3] = arg[4] = -1; // no number found
       return str;
     }
