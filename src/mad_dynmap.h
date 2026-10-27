@@ -144,16 +144,19 @@ void mad_trk_quad_kickh__p  (mflw_t *m, num_t lw, int is);
 // -- other maps
 void mad_trk_solen_thick_r  (mflw_t *m, num_t lw, int _);
 void mad_trk_esept_thick_r  (mflw_t *m, num_t lw, int _);
+void mad_trk_esept_kick_r   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kick_r   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kickn_r  (mflw_t *m, num_t lw, int _);
 
 void mad_trk_solen_thick_t  (mflw_t *m, num_t lw, int _);
 void mad_trk_esept_thick_t  (mflw_t *m, num_t lw, int _);
+void mad_trk_esept_kick_t   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kick_t   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kickn_t  (mflw_t *m, num_t lw, int _);
 
 void mad_trk_solen_thick_p  (mflw_t *m, num_t lw, int _);
 void mad_trk_esept_thick_p  (mflw_t *m, num_t lw, int _);
+void mad_trk_esept_kick_p   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kick_p   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kickn_p  (mflw_t *m, num_t lw, int _);
 

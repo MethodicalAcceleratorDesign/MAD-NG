@@ -230,7 +230,7 @@ end
 
 local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             -- checked
   local az = dpsi_ or m.ang
-  if fchk(az, minang) then srot(elm, m, az*(lw_ or m.sdir)*m.edir) end
+  if fchk(az, minang) then srot(elm, m, az*(lw_ or m.sdir)) end -- x-y rotation: no edir
 end
 
 M.srotation = srotation
@@ -247,10 +247,9 @@ local function translate (elm, m, lw_, dx_, dy_, ds_) -- [TRANS]              --
 
   m.atdebug(elm, m, 'translate:0')
 
-  local edir, sdir in m
-  local lw = lw_ or sdir
-  dx = dx*lw*edir
-  dy = dy*lw*edir
+  local lw = lw_ or m.sdir
+  dx = dx*lw -- transverse offsets: no edir
+  dy = dy*lw
   ds = ds*lw
 
   if not fchk(ds, 0) then
@@ -297,16 +296,15 @@ end
 
 local function changeref (elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot, e_)
   local sdir, edir in m
-  local e = e_ or edir -- e = 1 for a misalignment, which is not sensitive to edir
+  local e = e_ or edir -- e = 1 for a misalignment, edir for a patch (dthe, dphi only)
   local inv = sdir > 0
-  local ex = e*edir    -- translate multiplies by edir
 
   if sdir > 0 then
-    if trn then translate(elm, m, sdir, dx*ex, dy*ex, ds) end
-    if rot then rotrf(elm, m, e*dthe, e*dphi, e*dpsi, inv) end
+    if trn then translate(elm, m, sdir, dx, dy, ds) end
+    if rot then rotrf(elm, m, e*dthe, e*dphi, dpsi, inv) end
   else
-    if rot then rotrf(elm, m, e*dthe, e*dphi, e*dpsi, inv) end
-    if trn then translate(elm, m, sdir, dx*ex, dy*ex, ds) end
+    if rot then rotrf(elm, m, e*dthe, e*dphi, dpsi, inv) end
+    if trn then translate(elm, m, sdir, dx, dy, ds) end
   end
 end
 
@@ -442,7 +440,7 @@ local function misalignexi (elm, m)                                           --
     Ve, We = vec{ex, 0, ez}, mat():roty(-emang)
   end
 
-  local t = edir*tlt
+  local t = tlt -- x-y roll: no edir
   if fchk(t, minang) then
     local Rt = mat():rotz(t)
     Ve, We = Rt*Ve, Rt*We*Rt:t()
@@ -454,9 +452,9 @@ local function misalignexi (elm, m)                                           --
 
   if sdir > 0 then
     rotateg(elm, m, Rb)
-    translate(elm, m, -sdir, edir*Tb[1], edir*Tb[2], Tb[3])
+    translate(elm, m, -sdir, Tb[1], Tb[2], Tb[3])
   else
-    translate(elm, m, -sdir, edir*Tb[1], edir*Tb[2], Tb[3])
+    translate(elm, m, -sdir, Tb[1], Tb[2], Tb[3])
     rotateg(elm, m, Rb:t())
   end
 
@@ -1188,11 +1186,11 @@ end
 function M.esept_thick (elm, m, lw, istp) -- [SEP]                            -- checked
   m.atdebug(elm, m, 'elsep_thick:0')
 
-  local el, ca, sa, volt, edir, beam in m
+  local el, ca, sa, volt, beam in m
   local beta = beam.beta
   local  bg2 = beam.betgam2
   local wchg = beam.charge/beam.pc
-  local   k1 = edir*volt*wchg
+  local   k1 = volt*wchg -- electric force: no edir
   local    l = el*lw
 
   for i=1,m.npar do
@@ -1230,6 +1228,34 @@ function M.esept_thick (elm, m, lw, istp) -- [SEP]                            --
   end
 
   m.atdebug(elm, m, 'elsep_thick:1')
+end
+
+function M.esept_kick (elm, m, lw, istp) -- thin limit of esept_thick at first order in volt
+  m.atdebug(elm, m, 'elsep_kick:0')
+
+  local ca, sa, volt, beam in m
+  local beta = beam.beta
+  local  bg2 = beam.betgam2
+  local   vl = lw*volt
+  local wchg = vl*beam.charge/beam.pc -- electric force: no edir
+
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta = beam and beam.beta or beta
+    local  bg2 = beam and beam.betgam2 or bg2
+    local wchg = beam and vl*beam.charge/beam.pc or wchg
+    local kx, ky = -sa*wchg, ca*wchg
+    local e1 = 1/beta+pt
+    local pp = sqrt(e1^2 - 1/bg2) -- 1+delta
+
+    m[i].px = px + kx*e1/pp
+    m[i].py = py + ky*e1/pp
+    m[i].t  = t  + (kx*x + ky*y)/(bg2*pp^3)
+  end
+
+  M.strex_kick(elm, m, lw, istp)
+
+  m.atdebug(elm, m, 'elsep_kick:1')
 end
 
 -- DKD, TKT [INTER_CAV4] ------------------------------------------------------o

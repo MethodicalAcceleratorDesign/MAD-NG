@@ -376,7 +376,7 @@ inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
 {
   if (!(fchk(dpsi_, minang) || fchk(m.ang, minang))) return;
   P a(R(m.ang));
-  if (fchk(dpsi_, minang)) a = lw*m.edir*dpsi_; else a = lw*m.edir*R(m.ang);
+  if (fchk(dpsi_, minang)) a = lw*dpsi_; else a = lw*R(m.ang); // x-y rotation: no edir
   srotation<M>(m, a);
 }
 
@@ -388,8 +388,8 @@ inline void translate (cflw<M> &m, num_t lw, const X &dx_, const Y &dy_, const Z
   if (!(fchk(dx_, 0.0) || fchk(dy_, 0.0) || fchk(dz_, 0.0))) return;
   mdump(0);
   P dx(R(m.dx)), dy(R(m.dy)), dz(R(m.ds));
-  dx = lw*m.edir*dx_;
-  dy = lw*m.edir*dy_;
+  dx = lw*dx_; // transverse offsets: no edir
+  dy = lw*dy_;
   dz = lw       *dz_;
 
   if (!fchk(dz, 0.0))
@@ -430,12 +430,12 @@ inline void rot_z (cflw<M> &m, const V &a_)
 { if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; srotation<M>(m, a); } }
 
 // particle-side of survey's changeref (V = V+W*T, W = W*Rf)
-// sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, Rf = rotzxy(-e*dphi, e*dthe, e*dpsi), e = edir for a patch, 1 for a misalignment
+// sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, Rf = rotzxy(-e*dphi, e*dthe, dpsi), e = edir for a patch, 1 for a misalignment
 template <typename M, typename R=M::R>
 inline void rotrf (cflw<M> &m, bool inv)
 {
-  if (inv) { rot_y<M>(m, -(m.edir*R(m.dthe))); rot_x<M>(m,  m.edir*R(m.dphi)); rot_z<M>(m, -(m.edir*R(m.dpsi))); }
-  else     { rot_z<M>(m,  m.edir*R(m.dpsi)); rot_x<M>(m, -(m.edir*R(m.dphi))); rot_y<M>(m,  m.edir*R(m.dthe)); }
+  if (inv) { rot_y<M>(m, -(m.edir*R(m.dthe))); rot_x<M>(m,  m.edir*R(m.dphi)); rot_z<M>(m, -R(m.dpsi)); }
+  else     { rot_z<M>(m,  R(m.dpsi)); rot_x<M>(m, -(m.edir*R(m.dphi))); rot_y<M>(m,  m.edir*R(m.dthe)); }
 }
 
 template <typename M, typename R=M::R>
@@ -531,7 +531,7 @@ inline void misalignexi (cflw<M> &m)
 
   // tilt: conjugation by Rz(tilt)
   P t(pr);
-  t = edir*R(m.tlt);
+  t = R(m.tlt); // x-y roll: no edir
   if (fchk(t, minang)) {
     mat3<P> Rt(pr);
     mat_rotz (Rt, t);
@@ -565,9 +565,9 @@ inline void misalignexi (cflw<M> &m)
 
   if (m.sdir > 0) {
     rotateg<M>(m, Rb, false);
-    translate<M>(m, -m.sdir, edir*Tb.a[0], edir*Tb.a[1], Tb.a[2]);
+    translate<M>(m, -m.sdir, Tb.a[0], Tb.a[1], Tb.a[2]);
   } else {
-    translate<M>(m, -m.sdir, edir*Tb.a[0], edir*Tb.a[1], Tb.a[2]);
+    translate<M>(m, -m.sdir, Tb.a[0], Tb.a[1], Tb.a[2]);
     rotateg<M>(m, Rb, true);
   }
   mdump(1);
@@ -1218,7 +1218,7 @@ inline void esept_thick (cflw<M> &m, num_t lw, int is)
 
   mdump(0);
   P l  = R(m.el)*lw;
-  P k1 = R(m.volt)*(m.edir*m.charge/m.pc);
+  P k1 = R(m.volt)*(m.charge/m.pc); // electric force: no edir
   num_t ca = m.ca, sa = m.sa;
 
   FOR (i,m.npar) {
@@ -1251,6 +1251,33 @@ inline void esept_thick (cflw<M> &m, num_t lw, int is)
     p.t  = p.t - dt + (1-m.T)/m.beta*l;
   }
   mdump(1);
+}
+
+// thin limit of esept_thick at first order in volt
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+inline void esept_kick (cflw<M> &m, num_t lw, int is)
+{
+  if (!m.charge) return;
+
+  mdump(0);
+  P k  = R(m.volt)*(lw*m.charge/m.pc); // electric force: no edir
+  P kx(k), ky(k);
+  kx = -m.sa*k, ky = m.ca*k;
+  num_t bg2 = sqr(m.betgam);
+
+  FOR (i,m.npar) {
+    M p(m,i);
+    T e1 = 1/m.beta+p.pt;
+    T pp = sqrt(sqr(e1) - 1/bg2); // 1+delta
+    T we = e1/pp;
+
+    p.t  += (kx*p.x + ky*p.y)/(bg2*pp*sqr(pp));
+    p.px += kx*we;
+    p.py += ky*we;
+  }
+  mdump(1);
+
+  strex_kick<M>(m, lw, is);
 }
 
 // --- rfcavity ---
@@ -2289,6 +2316,19 @@ void mad_trk_esept_thick_t (mflw_t *m, num_t lw, int is) {
 void mad_trk_esept_thick_p (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->pflw.knd) == 'p');
   esept_thick<prm_t>(m->pflw,lw,is);
+}
+
+void mad_trk_esept_kick_r (mflw_t *m, num_t lw, int is) {
+  assert(m && tolower(m->rflw.knd) == 'r');
+  esept_kick<par_t>(m->rflw,lw,is);
+}
+void mad_trk_esept_kick_t (mflw_t *m, num_t lw, int is) {
+  assert(m && tolower(m->tflw.knd) == 't');
+  esept_kick<map_t>(m->tflw,lw,is);
+}
+void mad_trk_esept_kick_p (mflw_t *m, num_t lw, int is) {
+  assert(m && tolower(m->pflw.knd) == 'p');
+  esept_kick<prm_t>(m->pflw,lw,is);
 }
 
 // --- rfcavity ---

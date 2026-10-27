@@ -59,7 +59,8 @@ local fval                                                      in MAD.gmath
 
 local marker, drift, kicker, multipole, sbend, rbend,
       quadrupole, sextupole, octupole, decapole, dodecapole,
-      solenoid, elseparator, rfcavity                           in element
+      solenoid, elseparator, rfcavity, srotation, translate,
+      changeref                                                 in element
 local fringe                                                    in element.flags
 
 local abs, ceil, max in math
@@ -145,7 +146,7 @@ end
 local function mkQUAD (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt = pi/4*dir*skw
+  local tlt = pi/4*skw
   local k1f = 0.25*dir*chg
   local k1d = -0.2*dir*chg
   local seq = sequence 'seq' { l=10, dir=dir,
@@ -244,7 +245,7 @@ end
 local function mkSEXT (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt = pi/6*dir*skw
+  local tlt = pi/6*skw
   local k2f = 0.25*dir*chg*1e2
   local k2d = -0.2*dir*chg*1e2
   local seq = sequence 'seq' { l=10, dir=dir,
@@ -281,7 +282,7 @@ end
 local function mkOCTU (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt =  pi/8*dir*skw
+  local tlt = pi/8*skw
   local k3f = 0.25*dir*chg*1e4
   local k3d = -0.2*dir*chg*1e4
   local seq = sequence 'seq' { l=10, dir=dir,
@@ -318,7 +319,7 @@ end
 local function mkDECA (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt =  pi/10*dir*skw
+  local tlt = pi/10*skw
   local k4f =  0.25 *dir*chg*1e6
   local k4d = -0.2  *dir*chg*1e6
   local seq = sequence 'seq' { l=10, dir=dir,
@@ -337,7 +338,7 @@ end
 local function mkDODECA (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt =  pi/12*dir*skw
+  local tlt = pi/12*skw
   local k5f =  0.25 *dir*chg*1e8
   local k5d = -0.2  *dir*chg*1e8
   local seq = sequence 'seq' { l=10, dir=dir,
@@ -356,7 +357,7 @@ end
 local function mkKICK (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt = pi/2*dir*skw
+  local tlt = pi/2*skw
   local k0f = 0.25*dir*chg*1e-4
   local k0d = -0.2*dir*chg*1e-4
   local seq = sequence 'seq' { l=10, dir=dir,
@@ -387,9 +388,9 @@ end
 local function mkSEP (dir_, chg_, mul, skw)
   local dir = dir_ or 1 -- sequence direction
   local chg = chg_ or 1 -- particle charge
-  local tlt = pi/2*dir*skw
-  local kf  =  5*dir*chg
-  local kd  = -4*dir*chg
+  local tlt = pi/2*skw
+  local kf  =  5*chg -- electric force: no dir
+  local kd  = -4*chg
   local seq = sequence 'seq' { l=10, dir=dir,
     elseparator 'm1' {at=0.75, l=1.5, ex =kf*(1-skw)*(1-mul)   ,
                                       ey =kf*   skw *(1-mul)   ,
@@ -1301,6 +1302,96 @@ function TestTrackSlcsel:testSaveSelectors ()
     local r = {} for i=1,#t do if t[i].name == 'q' then r[#r+1] = t[i].slc end end
     assertEquals(table.concat(r, ' '), slc, sel)
   end
+end
+
+-- directions: the transverse axes are shared by both element directions (edir), the tilt, the
+-- srotation and the translation are x-y quantities (not sensitive to edir), the magnetic force
+-- flips with the velocity (Lorentz), the electric force does not (qE).
+
+TestTrackEdir = {}
+
+local co6 = {'x','px','y','py','t','pt'}
+beam:new_particle{particle='utest_pb82', mass=193.687, charge=82, spin=0}
+local beams = { beam {particle='proton', energy=7}, beam {particle='antiproton', energy=7},
+                beam {particle='utest_pb82', energy=82*7} }
+local Xd = {x=1e-3, px=2e-4, y=-2e-3, py=1e-4, t=1e-3, pt=2e-3}
+
+local function trkd (elms, edir, sdir, bm, cmap, X)
+  local seq = sequence 'seq' {refer='entry', dir=edir, table.unpack(elms)}
+  local X0 = {} for k,v in pairs(X or Xd) do X0[k] = v end
+  local _, mf = track {sequence=seq, beam=bm, X0={X0}, dir=sdir, cmap=cmap, misalign=true}
+  local r = {} for i,k in ipairs(co6) do r[i] = mf[1][k] end
+  return r, seq
+end
+
+function TestTrackEdir:testTilt ()
+  for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+  for _,bm in ipairs(beams) do for _,cm in ipairs{false,true} do
+    local msg = string.format("edir=%d sdir=%d %s cmap=%s", edir, sdir, bm.particle, cm)
+    local trk = \e -> trkd(e, edir, sdir, bm, cm)
+    -- skew == normal tilted by -pi/(n+1), for both edir
+    local a = trk {quadrupole {at=1, l=0.8, k1s=0.3}, marker {at=3}}
+    local b = trk {quadrupole {at=1, l=0.8, k1=0.3, tilt=-pi/4}, marker {at=3}}
+    assertAllAlmostEquals(a, b, 4*eps, "k1s "..msg)
+    -- roll misalignment == tilt (straight element)
+    local q = quadrupole {at=1, l=0.8, k1=0.3, k1s=0.05, misalign={dpsi=0.37}}
+    local a = trk {q, marker {at=3}}
+    local b = trk {quadrupole {at=1, l=0.8, k1=0.3, k1s=0.05, tilt=0.37}, marker {at=3}}
+    assertAllAlmostEquals(a, b, 4*eps, "dpsi "..msg)
+    -- tilt == srotation(t) . element . srotation(-t)
+    local c = trk {srotation {at=1, angle=0.37}, quadrupole {at=1, l=0.8, k1=0.3, k1s=0.05},
+                   srotation {at=1.8, angle=-0.37}, marker {at=3}}
+    assertAllAlmostEquals(b, c, 4*eps, "srotation "..msg)
+    -- changeref == translate then srotation (sequence order)
+    local a = trk {changeref {at=1, dx=1e-3, dy=-2e-3, dpsi=0.37}, marker {at=3}}
+    local b = trk {translate {at=1, dx=1e-3, dy=-2e-3}, srotation {at=1, angle=0.37}, marker {at=3}}
+    assertAllAlmostEquals(a, b, 4*eps, "changeref "..msg)
+  end end end end
+end
+
+function TestTrackEdir:testLorentz () -- reversed velocity: magnetic kick vector flips
+  local X = {x=1e-3, px=0, y=-2e-3, py=0, t=0, pt=0}
+  for _,bm in ipairs(beams) do for _,cm in ipairs{false,true} do
+    local m = \-> multipole {at=1, knl={1e-3,0.1,1,10}, ksl={2e-4,0.05,-0.5,3}, tilt=0.37}
+    local p = trkd({m(), marker {at=2}},  1, 1, bm, cm, X)
+    local n = trkd({m(), marker {at=2}}, -1, 1, bm, cm, X)
+    assertAlmostEquals(p[2], -n[2], eps*abs(p[2]), bm.particle)
+    assertAlmostEquals(p[4], -n[4], eps*abs(p[4]), bm.particle)
+  end end
+end
+
+function TestTrackEdir:testSeparator () -- E_x pushes along x, qE does not flip with edir
+  local X = {x=0, px=0, y=0, py=0, t=0, pt=0}
+  for _,bm in ipairs(beams) do for _,cm in ipairs{false,true} do
+    local q, msg = bm.charge, bm.particle.." cmap="..tostring(cm)
+    for _,edir in ipairs{1,-1} do
+      for _,e in ipairs{ \-> elseparator {at=1, l=0.5, ex=2}, \-> elseparator {at=1, exl=1} } do
+        local r = trkd({e(), marker {at=2}}, edir, 1, bm, cm, X)
+        assertTrue(r[2]*q > 0 and abs(r[4]) < 1e-15*abs(r[2]), "ex "..msg)
+      end
+      for _,e in ipairs{ \-> elseparator {at=1, l=0.5, ey=2}, \-> elseparator {at=1, eyl=1} } do
+        local r = trkd({e(), marker {at=2}}, edir, 1, bm, cm, X)
+        assertTrue(r[4]*q > 0 and abs(r[2]) < 1e-15*abs(r[4]), "ey "..msg)
+      end
+    end
+    for _,e in ipairs{ \-> elseparator {at=1, l=0.5, ex=2, ey=-1, tilt=0.3},
+                       \-> elseparator {at=1, exl=1, eyl=-0.5, tilt=0.3, knl={0,0.1}} } do
+      local p = trkd({e(), marker {at=2}},  1, 1, bm, cm)
+      local n = trkd({e(), marker {at=2}}, -1, 1, bm, cm)
+      if not e().knl[1] then assertAllAlmostEquals(p, n, eps, "edir "..msg) end -- knl flips
+      -- backtracking returns to the start
+      local f, seq = trkd({e(), marker {at=2}}, -1, 1, bm, cm)
+      local X0 = {} for i,k in ipairs(co6) do X0[k] = f[i] end
+      local _, mf = track {sequence=seq, beam=bm, X0={X0}, dir=-1, cmap=cm}
+      for i,k in ipairs(co6) do assertAlmostEquals(mf[1][k], Xd[k], 4*eps, "back "..msg) end
+    end
+    -- thin kick = q E l/(pc beta), limit of the thick separator (E l fixed)
+    local t = trkd({elseparator {at=1, exl=1}, marker {at=2}}, 1, 1, bm, cm, X)
+    local K = 1e-3*q/bm.pc/bm.beta
+    assertAlmostEquals(t[2], K, 2*eps*abs(K), "thin "..msg)
+    local k = trkd({elseparator {at=1, l=1e-4, ex=1e4}, marker {at=2}}, 1, 1, bm, cm, X)
+    assertAlmostEquals(k[2], K, 1e-7*abs(K), "limit "..msg)
+  end end
 end
 
 -- end ------------------------------------------------------------------------o
