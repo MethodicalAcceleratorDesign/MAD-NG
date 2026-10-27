@@ -1179,6 +1179,36 @@ end
 
 -- radiation: true, 'average' (doc) and 'damping' are the same; the energy lost in one turn is
 -- U0 = Cg E^4 I2/(2 pi) reduced by the energy decreasing along the turn (P ~ E^2): ratio ~0.995
+-- the length of an element is not inherited from the previous one (misalignment, drift)
+function TestTrackBack:testOwnLength ()
+  local hackicker, nllens, beambeam in element
+  local mis = {dx=1e-3, dy=-5e-4, dz=1e-2, dtheta=1e-3, dphi=-2e-3, dpsi=0.2}
+  local X0  = {x=1e-3, px=2e-4, y=-2e-3, py=1e-4, t=1e-3, pt=2e-3}
+  local cp  = \ -> {x=X0.x, px=X0.px, y=X0.y, py=X0.py, t=X0.t, pt=X0.pt}
+  local kinds = {
+    \m -> hackicker {at=1.5, l=0.5, volt=1, freq=0.1, misalign=m},
+    \m -> nllens    {at=1.5, knll=1e-3, cnll=1e-2, enabled=true, misalign=m},
+    \m -> beambeam  {at=1.5, xma=1e-3, sigx=1e-3, sigy=2e-3, npart=1e11, enabled=true, misalign=m},
+  }
+  for _,cm in ipairs{false,true} do
+    -- an inactive thick ackicker is a drift of its own length
+    local mk = \e -> sequence 'seq' {l=4, refer='entry', drift 'd' {at=0, l=1.5}, e, marker 'm' {at=3.5}}
+    local _, m1 = track {sequence=mk(drift 'a' {at=1.5, l=0.5}), beam=beam, X0={cp()}, cmap=cm}
+    local _, m2 = track {sequence=mk(kinds[1]()), beam=beam, X0={cp()}, cmap=cm}
+    for _,k in ipairs{'x','px','y','py','t','pt'} do assertAlmostEquals(m2[1][k], m1[1][k], eps) end
+    -- backtracking of misaligned elements returns to the start
+    for i,e in ipairs(kinds) do
+      local seq = mk(e(mis))
+      local _, mf = track {sequence=seq, beam=beam, X0={cp()}, cmap=cm, misalign=true}
+      local X1 = {} for _,k in ipairs{'x','px','y','py','t','pt'} do X1[k] = mf[1][k] end
+      local _, mb = track {sequence=seq, beam=beam, X0={X1}, cmap=cm, misalign=true, dir=-1}
+      for _,k in ipairs{'x','px','y','py','t','pt'} do
+        assertAlmostEquals(mb[1][k], X0[k], 4*eps, i..' '..k)
+      end
+    end
+  end
+end
+
 TestTrackRad = {}
 
 function TestTrackRad:testAverageLoss ()
