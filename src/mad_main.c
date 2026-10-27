@@ -430,7 +430,8 @@ found:
            + (carg/4)*strlen(home_path) + (carg-carg/4)*strlen(prog_path);
 
   /* LUA_PATH = $MAD_PATH;$LUA_PATH */
-  char env[(mlen>clen?mlen:clen) + strlen(lpath ? lpath : "") + 1];
+  int elen = mlen + (lpath ? strlen(lpath) : 0), eclen = clen + (lcpath ? strlen(lcpath) : 0);
+  char env[(elen>eclen?elen:eclen) + 1];
   ensure(marg == 10 || marg == 12, "invalid number of path argument");
   len = snprintf(env, sizeof env, mpath, /* next args discarded without %s */
                   home_path, home_path, prog_path, prog_path, prog_path,
