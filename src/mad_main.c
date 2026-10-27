@@ -316,13 +316,12 @@ found:
 
   if (no_env) return;
 
-  str_t mpath = getenv("MAD_PATH"); str_t cpath  = getenv("MAD_CPATH");
+  str_t upath = getenv("MAD_PATH"); str_t ucpath = getenv("MAD_CPATH");
   str_t lpath = getenv("LUA_PATH"); str_t lcpath = getenv("LUA_CPATH");
+  str_t mpath, cpath;
   int len, mlen, clen, marg, carg;
 
-  if (mpath) marg = 0, mlen = strlen(mpath)+1; /* user path is literal, add ';' */
-  else
-    mpath = "./?.mad;./?.lua;"                        // CURR_PATH
+  mpath = "./?.mad;./?.lua;"                        // CURR_PATH
             /* MAD modules (user's home) */
             "%s.mad/?.mad;"                           // HOME_PATH  (1)
             "%s.mad/?.lua;"                           // HOME_PATH  (1)
@@ -367,12 +366,10 @@ found:
             "/usr/local/lib/lua/5.1/?/init.lua;",
     marg = 4+8,
 #endif
-    mlen = strlen(mpath)-(2*marg)
-           + 2*strlen(home_path) + (marg-2)*strlen(prog_path);
+  mlen = strlen(mpath)-(2*marg) + (upath ? strlen(upath)+1 : 0) /* literal, add ';' */
+         + 2*strlen(home_path) + (marg-2)*strlen(prog_path);
 
-  if (cpath) carg = 0, clen = strlen(cpath)+1; /* user path is literal, add ';' */
-  else
-    cpath =
+  cpath =
 #if LUAJIT_OS == LUAJIT_OS_WINDOWS
             "./?.dll;./?.so;"                         // CURR_PATH
             /* MAD modules (user's home) */
@@ -426,17 +423,15 @@ found:
             "/usr/local/lib/lua/5.1/?.so;",
     carg = 4,
 #endif
-    clen = strlen(cpath)-(2*carg)
-           + (carg/4)*strlen(home_path) + (carg-carg/4)*strlen(prog_path);
+  clen = strlen(cpath)-(2*carg) + (ucpath ? strlen(ucpath)+1 : 0) /* literal, add ';' */
+         + (carg/4)*strlen(home_path) + (carg-carg/4)*strlen(prog_path);
 
-  /* LUA_PATH = $MAD_PATH;$LUA_PATH */
+  /* LUA_PATH = $MAD_PATH;defaults;$LUA_PATH */
   int elen = mlen + (lpath ? strlen(lpath) : 0), eclen = clen + (lcpath ? strlen(lcpath) : 0);
   char env[(elen>eclen?elen:eclen) + 1];
-  ensure(marg == 0 || marg == 10 || marg == 12, "invalid number of path argument");
-  if (marg == 0)
-    len = snprintf(env, sizeof env, "%s;", mpath);
-  else
-  len = snprintf(env, sizeof env, mpath, /* next args discarded without %s */
+  ensure(marg == 10 || marg == 12, "invalid number of path argument");
+  len  = upath ? snprintf(env, sizeof env, "%s;", upath) : 0;
+  len += snprintf(env+len, sizeof env-len, mpath, /* next args discarded without %s */
                   home_path, home_path, prog_path, prog_path, prog_path,
                   prog_path, prog_path, prog_path, prog_path, prog_path,
                   prog_path, prog_path);
@@ -446,15 +441,14 @@ found:
 #endif
   setenv("LUA_PATH", env, 1);
 
-  /* LUA_CPATH = $MAD_CPATH;$LUA_CPATH */
-  ensure(carg == 0 || carg == 4 || carg == 8, "invalid number of path argument");
-  if (carg == 0)
-    len = snprintf(env, sizeof env, "%s;", cpath);
-  else if (carg == 4)
-    len = snprintf(env, sizeof env, cpath, /* next args discarded without %s */
+  /* LUA_CPATH = $MAD_CPATH;defaults;$LUA_CPATH */
+  ensure(carg == 4 || carg == 8, "invalid number of path argument");
+  len = ucpath ? snprintf(env, sizeof env, "%s;", ucpath) : 0;
+  if (carg == 4)
+    len += snprintf(env+len, sizeof env-len, cpath, /* next args discarded without %s */
                    home_path, prog_path, prog_path, prog_path);
   else
-    len = snprintf(env, sizeof env, cpath, /* next args discarded without %s */
+    len += snprintf(env+len, sizeof env-len, cpath, /* next args discarded without %s */
                    home_path, home_path, prog_path, prog_path,
                    prog_path, prog_path, prog_path, prog_path);
   if (lcpath) strcat(env, lcpath); else if (len>0) env[len-1] = nul;
