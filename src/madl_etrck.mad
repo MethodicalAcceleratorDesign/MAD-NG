@@ -1620,35 +1620,50 @@ local function track_wiggler (elm, m)
 
   get_mult(elm, m, 1)
 
-  local nmul, knl, ksl, edir, sdir in m
+  local nmul, knl, ksl in m
 
   knl[1] = knl[1] - hkick
   ksl[1] = ksl[1] + vkick
-  m.el = l/npole
+  m.el = l
 
-  local dir, k0l, k0sl = edir*sdir, knl[1], ksl[1]
+  local k0l, k0sl = knl[1], ksl[1]
 
   adj_mult(elm, m)
 
-  local xfw = fnil
   if m.cmap then
     if not is_number(m.el) then m.cmap = 'p' end
-    xfw = xflw_wiggler
+    m.xflw = xflw_wiggler
   end
 
   local model  = elm.model  or m.model
   local method = elm.method or m.method
-  local inter  = symint[model][method]
-  local track  = is_nil(elm[1]) and trackelm or tracksub
+  local inter0 = symint[model][method]
+  local nw, np = #wpole, npole
 
-  local nw, np, nm = #wpole, npole, m.nmul
-  for i=1,np do
-    local wp = i <= nw    and dir*wpole[   i  ] or -- ramp up
-               i >  np-nw and dir*wpole[np-i+1] or dir -- ramp down, else full
-    knl[1], ksl[1], m.nmul, m.xflw = wp*k0l, wp*k0sl, nm, xfw -- reset by each track
-    track(elm, m, inter, strex_drift, strex_kick, fnil)
-    dir = -dir
+  -- poles of a single body of length l: alternating field with ramps, pole j counted from the
+  -- entry, each pole of length l/np with the kicks hkick, vkick and multipoles knl, ksl (x np
+  -- for the length weight lw/np); slices are numbered over the body, pole boundaries saved once
+  for i=2,m.nmul do knl[i], ksl[i] = knl[i]*np, ksl[i]*np end
+  local function inter (elm, m, lw, thick, kick)
+    local fsl, j, first = m.atslice
+    m.atslice = \e, mf, lw, i =>
+      local nsl = mf.nsl
+      if first then first = false if j ~= (m.sdir > 0 and 1 or np) then return end end
+      mf.nsl = np*nsl ; fsl(e, mf, lw, (j-1)*nsl+i) ; mf.nsl = nsl
+    end
+    for k=1,np do
+      j, first = m.sdir > 0 and k or np-k+1, true
+      local w = j <= nw and wpole[j] or j > np-nw and wpole[np-j+1] or 1
+      if j%2 == 0 then w = -w end
+      knl[1], ksl[1] = w*k0l*np, w*k0sl*np
+      m:xflw(false)
+      inter0(elm, m, lw/np, thick, kick)
+    end
+    m.nsl, m.atslice = np*m.nsl, fsl
   end
+
+  local track = is_nil(elm[1]) and trackelm or tracksub
+  track(elm, m, inter, strex_drift, strex_kick, fnil)
 end
 
 -- solenoid
