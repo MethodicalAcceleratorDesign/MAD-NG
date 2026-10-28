@@ -71,6 +71,7 @@ local function eval_fun (env)
   var.grdf = false
   local ret = var.fun()   -- compute function (only)
   var.grdf = grdf
+  if ret ~= ret then return nil end -- invalid domain (nan)
   return ret
 end
 
@@ -80,6 +81,7 @@ local function eval_jac (env)
   var.funf = false
   local ret = var.fun()   -- compute jacobian (only)
   var.funf = funf
+  if ret ~= ret then return nil end -- invalid domain (nan)
   return ret
 end
 
@@ -255,24 +257,23 @@ local function bisection (env, bisec)
     if var.chkstp(env) then return true end           -- check criteria
   elseif trc then printf("nlopt: Bisection failed [%d].\n", bisec) end
 
-  return ret ~= nil and nbi or nil
+  return nbi -- an invalid domain is not a better minimum
 end
 
 -- Levenberg-Marquardt --------------------------------------------------------o
 
 local function ld_lmdif (env)
   local var, obj, vars = env.__var, env.objective, env.variables
-  local x, h, c, cjac, xadj, xrej, crej, backup in var
-  local jstra, jiter, jtau, bisec, rcond, ncond in obj
+  local x, h, c, cjac, xadj, crej, backup in var
+  local jtau, bisec, rcond, ncond in obj
 
   -- default setup
-  jstra, jiter, jtau, bisec, rcond, ncond = jstra or 1, max(1, jiter or 10),
-                       max(eps, jtau or 1e-3), bisec or obj.exec and 0 or 3,
-                                            rcond or 1e-12, ncond or 0
+  jtau, bisec, rcond, ncond = max(eps, jtau or 1e-3), bisec or obj.exec and 0 or 3,
+                                                       rcond or 1e-12, ncond or 0
 
   if env.info >= 3 then
-    printf("nlopt: jstra=%d, jiter=%d, jtau=%g, bisec=%d, rcond=%g, ncond=%d\n",
-                   jstra,    jiter,    jtau,    bisec,    rcond,    ncond)
+    printf("nlopt: jtau=%g, bisec=%d, rcond=%g, ncond=%d\n",
+                   jtau,    bisec,    rcond,    ncond)
   end
 
   -- adjust variables (i.e. adjust x to fit bbox if any)
@@ -332,54 +333,38 @@ local function ld_lmdif (env)
 
     if env.debug >= 2 then Amu:print"Amu" end
 
-    -- solve (and reduce) damped system
-    local itr, iv, rx, rdx, rk, sv = 1, {n=0}, x:copy()
-    while itr <= jiter do
-      -- one Gauss-Newton step using SVD to find min_h ||Âh - g||
-      rdx, rk, sv = Amu:ssolve(g, rcond, ncond)
-      adjust_move(env, rdx:unm(rdx))
+    -- solve damped system (no variables reduction: the damping controls the step)
+    -- one Gauss-Newton step using SVD to find min_h ||Âh - g||
+    local rdx, rk, sv = Amu:ssolve(g, rcond, ncond)
+    adjust_move(env, rdx:unm(rdx))
 
-      -- info
-      if env.info >= 3 then
-        printf("nlopt: Gauss-Newton step using SVD, \z
-               rank=%d, rcond=%-.3e, scond=%-.3e\n",
-               rk, rcond, sv[rk]/sv[1])
-      end
-
-      -- debug
-      if env.debug >= 2 then
-        local fmt = option.numfmt ; option.numfmt = "% -.5e"
-        sv :print("JLV", 'line')
-        option.numfmt = fmt
-      end
-
-      -- no variable reduction
-      if jstra == 0 then break end
-
-      -- reject variables with wrong slope and bbox (see jstra)
-      local _iv = reject_vars(env, Amu, rx, rdx, iv)
-      if _iv.n <= 0 then break end -- none or too many variables rejected
-      iv, itr = _iv, itr + 1
+    -- info
+    if env.info >= 3 then
+      printf("nlopt: Gauss-Newton step using SVD, \z
+             rank=%d, rcond=%-.3e, scond=%-.3e\n",
+             rk, rcond, sv[rk]/sv[1])
     end
 
-    disp_adjrej(env, save_adjrej(xrej, iv), "rejecting variables")
-
-    -- update variables, rejected variables don't move
-    h:setvec(range(1,#rdx),rdx):insvec(iv,0) ; x:add(h,x)
-
-    -- change strategy if jiter reached (madx-like)
-    if itr > jiter and jstra >= 3 then
-      if env.info >= 3 then
-        printf("nlopt: max %d reduction attempted, strategy=0\n", itr)
-      end
-      jstra = 0
+    -- debug
+    if env.debug >= 2 then
+      local fmt = option.numfmt ; option.numfmt = "% -.5e"
+      sv :print("JLV", 'line')
+      option.numfmt = fmt
     end
+
+    -- update variables
+    h:setvec(range(1,#rdx),rdx) ; x:add(h,x)
 
     -- check variables (and adjust if needed)
     disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
 
-    -- compute function (only)
-    if eval_fun(env) == nil then return nil end
+    -- compute function (only), invalid domain: cancel step and increase damping
+    if eval_fun(env) == nil then
+      if nu >= 2^16 then return nil end
+      backup(bak, var)
+      mu, nu = mu*nu, 2*nu
+      goto damping_loop
+    end
 
     -- check stopping criteria
     if var.chkstp(env) then return true end
@@ -392,7 +377,7 @@ local function ld_lmdif (env)
     end
 
     -- check LM-step quality (vs linear model)
-    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), h:dot(mu*h-g)
+    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), nrm*h:dot((mu*A:getdiag()):emul(h)-g)
     local rho = dF/dL
 
     -- debug info
@@ -510,8 +495,12 @@ local function ld_jacobian (env)
     -- check variables (and adjust if needed)
     disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
 
-    -- compute function (only)
-    if eval_fun(env) == nil then return nil end
+    -- compute function (only), invalid domain: halve the step
+    local nh, f0 = 0, var.fval
+    while eval_fun(env) == nil do
+      if nh >= 16 then return nil end
+      h:div(2,h) ; x:sub(h,x) ; nh, var.fval = nh+1, f0 -- for proper var.fstp
+    end
 
     -- check stopping criteria
     if var.chkstp(env) then return true end

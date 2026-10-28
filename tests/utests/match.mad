@@ -441,7 +441,7 @@ function TestMatch:testMatchFitLMDNoise ()
   local fmt = "ncall=%d, fmin=%.16e, a=%.16e, f1=%.16e, f2=%.16e\n"
   !printf(fmt, ncall, fmin, p.a, p.f1, p.f2)
   assertStop(status, 'XTOL', 'MAXCALL', 'FMIN')                                  -- SUCCESS
-  assertCalls(ncall, 404)
+  assertCalls(ncall, 750) -- to maxcall, fmin 26.9009 (minimum 26.8989), was a false XTOL at 26.9233
   assertAlmostEquals(fmin  , 26.91, 0.05) -- same noise, least-squares minimum
   assertAlmostEquals(p.a   , 5, 0.1) -- generating parameters, up to the noise
   assertAlmostEquals(p.f1  , 3, 0.01)
@@ -1041,6 +1041,38 @@ function TestMatch:testMatchObjectiveOnly () -- default method, no fmin target
     }
     assertEquals(status, 'XTOL')
     assertAlmostEquals(fmin, -5, 1e-12)
+  end
+end
+
+-- maxcall counts the calls of command (NLopt counted its own evaluations: 66 calls for 12)
+function TestMatch:testMatchMaxcallNLopt ()
+  local p, n = {}, 5
+  local vars = {} for i=1,n do p[i] = 1 ; vars[i] = { var='p['..i..']' } end
+  local nc = 0
+  local status, fmin, ncall = match {
+    command   := (function() nc = nc+1 ; return true end)(),
+    variables = vars,
+    objective = { method='LD_LBFGS',
+                  exec = \x -> ((function() local f=0 for i=1,n do f=f+(x[i]-i)^2 end return f end)()) },
+    maxcall=12, info=0,
+  }
+  assertEquals(status, 'MAXCALL')
+  assertEquals(ncall, nc)
+  assertTrue(ncall <= 12+n+1) -- last call computes the function and its gradient (n+1 calls)
+end
+
+-- invalid domain (command returns nil): step cancelled (was ignored, nan fval: Newton stuck)
+function TestMatch:testMatchInvalidDomainLS ()
+  for _,m in ipairs{'LD_LMDIF', 'LD_JACOBIAN'} do
+    local q = { x=0.5 }
+    local status, fmin = match {
+      command    := q.x <= 3 and q.x or nil,  -- invalid for x > 3, first Newton step to 4.25
+      variables  = { { var='q.x' } },
+      equalities = { { expr=\r -> r^2-4 } },
+      objective  = { method=m, fmin=1e-12 }, maxcall=200, info=0,
+    }
+    assertEquals(status, 'FMIN', m)
+    assertAlmostEquals(q.x, 2, 1e-12)
   end
 end
 
