@@ -49,6 +49,12 @@ local I6 = matrix(6):eye()
 
 -- helpers --------------------------------------------------------------------o
 
+-- path length per unit of pt along the closed dispersive orbit of the one-turn-map R
+local function sd4 (R)
+  local D = (I4 - R:getsub(r4,r4)):solve(R:getsub(r4,6))
+  return R:get(5,6) + (R:getsub(5,r4)*D):get(1,1)
+end
+
 local function mdump (mflw, msg_)
   io.write('\n', msg_, '\n')
   for i=1,mflw.tpar do
@@ -159,7 +165,7 @@ local function fill_sum (mflw)
       -- relative momentum deviation of the closed orbit (checked against the ALFA of
       -- MAD-X and the path length of off-momentum closed orbits, see tests/utests/twiss.mad)
       local R  = m:get1()
-      local sd = R:get(5,6)
+      local sd = m.__sd4 or R:get(5,6) -- with cavities: 4D map without cavities
 
       etap   [id] = -sd*beam.beta^2 / len
       alfap  [id] = 1/beam.gamma^2 + etap[id]
@@ -439,6 +445,21 @@ local function twiss_track (self, mflw0)
 
   -- restore id, clear nocopy
   for i=1,j do X0[i].id, X0[i].nocopy = Xi[i], nil end
+
+  -- momentum compaction with cavities: path length of the 4D (no cavity) one-turn-map
+  local X4, k = {}, 1
+  for i=1,j do
+    local m = X0[i]
+    if m.status ~= 'lost' and m:get1():get(6,5) ~= 0 then
+      X4[k] = m:copy():clr0()
+      X4[k].beam, X4[k].nocopy, X4[k].__m6, k = m.beam, k, m, k+1
+    end
+  end
+  if k > 1 then
+    track { exec=false } :copy_variables(self)
+          { X0=X4, save=false, taper=false, nstep=-1, nocavity=true }
+    for i=1,k-1 do X4[i].__m6.__sd4 = X4[i].status ~= 'lost' and sd4(X4[i]:get1()) or nil end
+  end
 
   -- report
   if mflw.npar ~= mflw.tpar then
