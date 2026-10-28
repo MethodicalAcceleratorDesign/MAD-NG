@@ -787,4 +787,46 @@ function TestTwiss:testMflowAgain ()
   assertTrue(c1 ~= nil and c2 ~= nil and #c2 == #c1)
 end
 
+-- restart from a beta0 row of a coupled ring: bet2map ignored the coupling (beta11 off by 0.15)
+function TestTwiss:testTwissRestartCoupled ()
+  local sbend in element
+  local beta0 in MAD
+  local cabs  in MAD.gmath
+  local els = {}
+  for i=0,7 do
+    els[#els+1] = quadrupole('qf'..i) { l=1, k1= 0.2, at=10*i   }
+    els[#els+1] = sbend     ('b' ..i) { l=2, angle=pi/8, at=10*i+2 }
+    els[#els+1] = quadrupole('qd'..i) { l=1, k1=-0.2, at=10*i+5 }
+    els[#els+1] = sbend     ('c' ..i) { l=2, angle=pi/8, at=10*i+7 }
+  end
+  local seq = sequence 'ring' { l=80, refer='entry', table.unpack(els) }
+  local bm  = beam { energy=3 }
+  local ini = {'x','px','y','py','t','pt','beta11','alfa11','gama11','beta22','alfa22','gama22',
+               'beta12','alfa12','beta21','alfa21','dx','dpx','dy','dpy','kpa','ev1','ev2'}
+  local cmp = {'beta11','alfa11','beta22','alfa22','beta12','alfa12','beta21','alfa21','gama12','gama21',
+               'betx','alfx','bety','alfy','kpa','r11','r12','r21','r22','f1001','f1010','dx','dpx'}
+  for _,c in ipairs{ {0.02,-0.01,-0.2}, {0.15,-0.1,-0.268} } do -- kpa >= 0.99, 0.59
+    for i=0,7 do seq['qd'..i].k1 = c[3] end
+    seq.qf3.k1s, seq.qd1.k1s = c[1], c[2]
+    local tf = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0 }
+    local nf = tf:getcol'name'
+    for _,drop in ipairs{'', 'kpa'} do -- kpa or gama11
+      for i1=3,#tf-1 do
+        if tf.kind[i1] ~= 'drift' then
+          local X0 = {}
+          for _,k in ipairs(ini) do if k ~= drop then X0[k] = tf[k][i1-1] end end
+          local tr = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0,
+                             range={nf[i1], '#e'}, X0=beta0(X0) }
+          for j=1,#tr-1 do
+            for _,k in ipairs(cmp) do
+              assertTrue(cabs(tr[k][j]-tf[k][i1-1+j]) < 1e-10)
+            end
+          end
+        end
+      end
+    end
+  end
+  seq.qf3.k1s, seq.qd1.k1s = 0, 0
+end
+
 -- end ------------------------------------------------------------------------o
