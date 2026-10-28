@@ -448,6 +448,42 @@ function TestMatch:testMatchFitLMDNoise ()
   assertAlmostEquals(p.f2  , 7, 0.01)
 end
 
+-- same data fitted by least-squares on the n residuals (not on their norm)
+local function fitres (mthd, noise)
+  local n, k, a, f1, f2 = 1000, pi/1000, 5, 3, 7
+  local d = vector(n):seq():map\i -> a*sin(i*k*f1)*cos(i*k*f2)
+  if noise then d=d:map \x -> x+randtn(noise) end
+
+  local p, m, eqs = { a=4, f1=2.8, f2=7.2 }, vector(n), {}
+  for i=1,n do eqs[i] = { expr = \m -> d[i]-m[i] } end
+  local status, fmin, ncall = match {
+    command := m:seq():map\i -> p.a*sin(i*k*p.f1)*cos(i*k*p.f2),
+    variables = {
+      { var = 'p.a' , min=1, max=10 },
+      { var = 'p.f1', min=1, max=10 },
+      { var = 'p.f2', min=1, max=10 },
+    },
+    equalities = eqs,
+    objective = { method=mthd, fmin=1e-9, bstra=0 },
+    maxcall=3000,
+  }
+  m:seq():map(\i -> p.a*sin(i*k*p.f1)*cos(i*k*p.f2),'in')
+  return status, (d-m):norm(), ncall, p
+end
+
+function TestMatch:testMatchFitResNoise ()
+  for _,mthd in ipairs{'LD_JACOBIAN', 'LD_LMDIF'} do
+    local rng=randseed(12345678) -- reset seed
+    local status, res, ncall, p = fitres(mthd, 2)
+    assertStop(status, 'FTOL', 'XTOL')    -- converged, was MAXCALL (Jacobian roundoff)
+    assertCalls(ncall, 150)               -- was 2641 (LMDIF) and 3000 (Jacobian)
+    assertAlmostEquals(res , 26.8988738997, 1e-9) -- least-squares minimum
+    assertAlmostEquals(p.a , 5, 0.1) -- generating parameters, up to the noise
+    assertAlmostEquals(p.f1, 3, 0.01)
+    assertAlmostEquals(p.f2, 7, 0.01)
+  end
+end
+
 local function fitdat2 (mthd)
   local x = vector{0.038, 0.194, 0.425, 0.626 , 1.253 , 2.500 , 3.740 }
   local y = vector{0.050, 0.127, 0.094, 0.2122, 0.2729, 0.2665, 0.3317}
