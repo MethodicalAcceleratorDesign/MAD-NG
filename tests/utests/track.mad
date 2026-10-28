@@ -964,8 +964,8 @@ function TestTrackBack:testQuadAngleDKD ()
     local _, f = track { sequence=sequence { l=3, refer='entry', quadrupole(o) }, beam=bm, X0=X0, save=false }
     return f[1]
   end
-  local a = run { l=1, k1=0.2, angle=0.01, model='DKD', nslice=4, at=1 }
-  local b = run { l=1, k1=0.2, angle=0.01, model='DKD', nslice=4, fastmap=true, at=1 }
+  local a = run { l=1, k1=0.2, angle=0.01, model='DKD', nslice=4, straight_field=false, at=1 }
+  local b = run { l=1, k1=0.2, angle=0.01, model='DKD', nslice=4, straight_field=false, fastmap=true, at=1 }
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertEquals(b[k], a[k], k) end
 end
 
@@ -1045,7 +1045,7 @@ function TestTrackBack:testQuadAngleFastmap ()
     local _, f = track { sequence=seq, beam=bm, X0=X, cmap=cmap, dir=dir, save=false }
     return f[1]
   end
-  local o = { l=1, k1=0.2, angle=0.01, fastmap=true, at=0 }
+  local o = { l=1, k1=0.2, angle=0.01, fastmap=true, straight_field=false, at=0 }
   local D = damap{nv=6, mo=2}
   for j,k in ipairs{'x','px','y','py','t','pt'} do D[k]:set0(X0[j]) end
   local m1, m2 = run(o, D, true), run(o, D, false)
@@ -1053,7 +1053,7 @@ function TestTrackBack:testQuadAngleFastmap ()
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue((m1[k]-m2[k]):norm() < 1e-15, k) end
   local b = run(o, run(o, X0), nil, -1)
   for j,k in ipairs{'x','px','y','py','t','pt'} do assertTrue(math.abs(b[k]-X0[j]) < 1e-15, k) end
-  local e = run({ l=1, k1=0.2, angle=0.01, at=0 }, X0) -- sbend maps
+  local e = run({ l=1, k1=0.2, angle=0.01, straight_field=false, at=0 }, X0) -- sbend maps
   local f = run(o, X0)
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue(math.abs(f[k]-e[k]) < 1e-5, k) end
 end
@@ -1161,7 +1161,7 @@ function TestTrackBack:testIonCharge ()
     \s -> E.quadrupole { at=0, l=1, k1=0.08*s, k1s=0.02*s, tilt=0.2 },
     \s -> E.quadrupole { at=0, l=1, k1=0.08*s, model='DKD', nslice=3 },
     \s -> E.quadrupole { at=0, l=1, k0=0.01*s, k1=0.08*s, knl={0,0,0.1*s} },
-    \s -> E.quadrupole { at=0, l=1, k1=0.08*s, angle=0.05, k0=0.05*s, fastmap=true },
+    \s -> E.quadrupole { at=0, l=1, k1=0.08*s, angle=0.05, k0=0.05*s, fastmap=true, straight_field=false },
     \s -> E.sextupole  { at=0, l=0.5, k2=1.2*s, k2s=0.3*s },
     \s -> E.octupole   { at=0, l=0.5, k3=10*s, k3s=2*s },
     \s -> E.decapole   { at=0, l=0.5, k4=50*s },
@@ -1305,6 +1305,38 @@ function TestTrackBack:testWiggler ()
     local _, mb = track { sequence=seq, beam=beam, X0={X1}, cmap=cm, misalign=true, dir=-1 }
     for _,k in ipairs{'x','px','y','py','t','pt'} do assertAlmostEquals(mb[1][k], X0[k], 4*eps, k) end
   end end end
+end
+
+-- straight_field: thick multipoles with an angle are bends with a straight (rbend) or a curved
+-- (sbend) field, true_rbend is its alias (MAD-X, backward compatibility); survey consistent
+function TestTrackBack:testStraightField ()
+  local survey in MAD
+  local X0 = {x=1e-3, px=2e-4, y=-2e-3, py=1e-4, t=1e-3, pt=2e-3}
+  local cp = \ -> {x=X0.x, px=X0.px, y=X0.y, py=X0.py, t=X0.t, pt=X0.pt}
+  local function run (e, cm)
+    local seq = sequence { l=2, refer='entry', e, marker 'm' {at=1.9} }
+    local _, mf = track { sequence=seq, beam=beam, X0={cp()}, cmap=cm }
+    local srv = survey { sequence=seq }
+    return mf[1], srv
+  end
+  local function same (a, b, tol, msg)
+    for _,k in ipairs{'x','px','y','py','t','pt'} do assertAlmostEquals(a[k], b[k], tol, msg..' '..k) end
+  end
+  local mult = { quadrupole={k1=0.3}, sextupole={k2=2}, octupole={k3=20}, decapole={k4=100},
+                 dodecapole={k5=1e3} }
+  for kn,ks in pairs(mult) do for _,sf in ipairs{true,false} do for _,cm in ipairs{false,true} do
+    local a = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, straight_field=sf}
+    local b = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, k0=0, true_rbend=sf}
+    for k,v in pairs(ks) do a[k], b[k] = v, v end
+    local p, ps = run(element[kn](a), cm)
+    local q, qs = run((sf and rbend or sbend)(b), cm)
+    same(p, q, 0, kn..' straight_field='..tostring(sf))
+    for _,k in ipairs{'x','y','z','theta','phi','psi'} do assertEquals(ps[k][#ps], qs[k][#qs], kn..' survey '..k) end
+  end end end
+  -- alias of the rbend
+  local a = run(rbend {at=0.5, l=1, angle=0.1, e1=0.02, k1=0.1, true_rbend=true})
+  local b = run(rbend {at=0.5, l=1, angle=0.1, e1=0.02, k1=0.1, straight_field=true})
+  same(a, b, 0, 'true_rbend alias')
 end
 
 -- MAD-X elements (MADX env) ------------------------------------------------o
