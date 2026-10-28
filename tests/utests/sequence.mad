@@ -221,6 +221,52 @@ function TestSequenceOrig:testConvertLogical()
   MADX.mblog, MADX.qlog = nil, nil -- cleanup
 end
 
+-- MAD-X 'from' is the centre of the element whatever refer (was its refer point: refer=entry failed)
+function TestSequenceOrig:testConvertFromRefer()
+  local fnam = rundir('madxfrom.seq')
+  local ref = { centre={2.5, 6, 6.5, 9}, entry={3, 7, 7.5, 10.5}, exit={2, 5, 5.5, 7.5} } -- MAD-X 5.09.03
+  for r,v in pairs(ref) do
+    local f = io.open(fnam, 'w')
+    f:write("fq: quadrupole, l=1; fb: sbend, l=2, angle=0.01; fm: marker;\n",
+            "madxfrom: sequence, l=20, refer=", r, ";\n",
+            "fq1: fq, at=2; fb1: fb, at=5; fm1: fm, at=1.5, from=fb1; fq2: fq, at=2, from=fm1;\n",
+            "endsequence;\n")
+    f:close()
+    MADX:load(fnam)
+    local madxfrom in MADX
+    for i,n in ipairs{'fq1', 'fb1', 'fm1', 'fq2'} do
+      local j = madxfrom:index_of(n:upper())
+      assertEquals(madxfrom:spos(j)+madxfrom[j].l, v[i], n..' '..r)
+    end
+    MADX.madxfrom, MADX.fq, MADX.fb, MADX.fm = nil, nil, nil, nil -- cleanup
+  end
+end
+
+-- MAD-X octagon {w, h, angle1, angle2} (was undefined and taken as MAD-NG {w, h, l1, l2})
+function TestSequenceOrig:testConvertOctagon()
+  local fnam = rundir('madxoct.seq')
+  local w, h, a1, a2 = 0.03, 0.02, 0.3, 1.2
+  local f = io.open(fnam, 'w')
+  f:write("oq: quadrupole, l=0.1, apertype=octagon, aperture={", w, ",", h, ",", a1, ",", a2, "};\n",
+          "madxoct: sequence, l=2, refer=entry; oq, at=1; endsequence;\n")
+  f:close()
+  MADX:load(fnam)
+  local madxoct in MADX
+  local X0, inside = {}, {}
+  local x1, y1, x2, y2 = w, w*math.tan(a1), h/math.tan(a2), h -- MAD-X vertices
+  for i=-9,8 do for j=-9,8 do
+    local x, y = (i+0.37)*w/8, (j+0.29)*h/8 -- off the edges
+    local ax, ay = math.abs(x), math.abs(y)
+    local ins = ax < w and ay < h and (x2-x1)*(ay-y1) - (y2-y1)*(ax-x1) > 0 -- inside the cut
+    X0[#X0+1], inside[#X0+1] = {x=x, y=y}, ins
+  end end
+  local _, m = MAD.track { sequence=madxoct, beam=MAD.beam, X0=X0, save=false }
+  local n = 0 for _,v in ipairs(inside) do if v then n = n+1 end end
+  assertEquals(m.npar, n)
+  for i=1,m.npar do assertTrue(inside[m[i].id]) end
+  MADX.madxoct, MADX.oq = nil, nil -- cleanup
+end
+
 -- MAD-X aperture types rectangle, lhcscreen, rectcircle, racetrack were undefined (zero)
 function TestSequenceOrig:testConvertApertype()
   local assertEquals in MAD.utest
@@ -664,8 +710,8 @@ function TestSequence:testInitElemFromPos()
     prev       = 0,    -- 'prev' is the exit of the previous element
     next       =-1,
     ["end"]    =-2,
-    prv        = 1,
-    nxt        =-1,
+    prv        = 0.5,  -- from an element: its centre (MAD-X)
+    nxt        =-1.5,
     ["$start"] = 2,
     ["$end"]   =-2,
     [false]    =-2,
@@ -682,7 +728,7 @@ end
 -- 'from' is an element of the sequence (the object, not a name), also when it precedes the element
 function TestSequence:testInitElemFromPosWithElement()
   local a = drift "a" { l = 1, at = 2 }
-  local b = drift "b" { l = 1, at = 1, from = a }
+  local b = drift "b" { l = 1, at = 0.5, from = a } -- from the centre of a (MAD-X)
   local seq = sequence "seq" { l = 6, refer = "entry", a, b }
   assertEquals(seq:upos(2), 2)
   assertEquals(seq:upos(3), 3)
@@ -690,15 +736,15 @@ end
 
 function TestSequence:testInitElemFromPosWithName()
   local params = {
-    ["name1"    ] = 1,
-    ["name1[1]" ] = 1,
-    ["name1[2]" ] =-1,
-    ["name1[3]" ] =-2,
-    ["name1[-1]"] =-2,
-    ["name1[-2]"] =-1,
-    ["name1[-3]"] = 1,
-    ["name1{1}" ] =-1,
-    ["name1{-1}"] = 1,
+    ["name1"    ] = 0.5, -- from the centre of name1 (MAD-X)
+    ["name1[1]" ] = 0.5,
+    ["name1[2]" ] =-1.5,
+    ["name1[3]" ] =-2.5,
+    ["name1[-1]"] =-2.5,
+    ["name1[-2]"] =-1.5,
+    ["name1[-3]"] = 0.5,
+    ["name1{1}" ] =-1.5,
+    ["name1{-1}"] = 0.5,
   }
 
   for from,at in pairs(params) do
@@ -854,8 +900,8 @@ end
 function TestSequence:testInitFlattenSeq()
   local case = {
     { at = 2                , refpos = "entry" },
-    { at =-3  , from = "d2'", refpos = "entry" },
-    { at =-1.5, from = "d2'", refpos = "d2"    },
+    { at =-3.5, from = "d2'", refpos = "entry" }, -- from the centre of d2' (MAD-X)
+    { at =-2  , from = "d2'", refpos = "d2"    },
     { at = 3.5, l    = 3    , refpos = "centre"},
   }
   local elms = \ -> {
