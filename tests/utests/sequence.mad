@@ -289,6 +289,43 @@ function TestSequenceOrig:testConvertApertype()
   end
 end
 
+-- MAD-X hacdipole, vacdipole and matrix were undefined (zero)
+function TestSequenceOrig:testConvertACDipoleMatrix()
+  local assertAlmostEquals in MAD.utest
+  local beam, track in MAD
+  local pi in MAD.constant
+  local fnam = rundir('madxacmat.seq')
+  local f = io.open(fnam, 'w')
+  f:write("hac: hacdipole, l=0, volt=0.5, freq=0.27, lag=0.1, ramp1=1, ramp2=3, ramp3=5, ramp4=8;\n",
+          "vac: vacdipole, l=0.2, volt=0.3, freq=0.31, lag=0.2, ramp1=0, ramp2=2, ramp3=4, ramp4=6;\n",
+          "mat: matrix, l=1.5, kick1=1e-3, kick4=-2e-4, rm12=1.5, rm34=1.5, rm56=0.1, tm111=2, tm126=0.5;\n",
+          "madxac: sequence, l=10, refer=centre; hac, at=2; vac, at=5; endsequence;\n",
+          "madxmat: sequence, l=1.5, refer=centre; mat, at=0.75; endsequence;\n")
+  f:close()
+  MADX:load(fnam)
+  local madxac, madxmat in MADX
+  local bm = beam { particle='proton', energy=450 }
+
+  -- MAD-X tthacdip/ttvacdip: kick 0.3 volt/pc sin(2pi(freq turn + lag)), ramped
+  local mtbl = track { sequence=madxac, beam=bm, nturn=10 }
+  local vs = \t,r -> t < r[1] and 0 or t < r[2] and (t-r[1])/(r[2]-r[1]) or t < r[3] and 1
+                  or t < r[4] and (r[4]-t)/(r[4]-r[3]) or 0
+  local px, py = 0, 0
+  for t=1,10 do
+    px = px + 0.3*0.5/bm.pc*vs(t,{1,3,5,8})*math.sin(2*pi*(0.27*t+0.1))
+    py = py + 0.3*0.3/bm.pc*vs(t,{0,2,4,6})*math.sin(2*pi*(0.31*t+0.2))
+  end
+  assertAlmostEquals(mtbl.px[#mtbl], px, 1e-18)
+  assertAlmostEquals(mtbl.py[#mtbl], py, 1e-18)
+
+  -- MAD-X tmtrak: x_i = kick_i + rm_ij x_j + tm_ijk x_j x_k, rm defaults to identity
+  local x, px, y, py, t, pt = 1e-3, 2e-4, -1e-3, 3e-4, 1e-4, 2e-3
+  local _, m = track { sequence=madxmat, beam=bm, X0={x,px,y,py,t,pt}, save=false }
+  local ref = {1e-3+x+1.5*px+2*x^2+0.5*px*pt, px, y+1.5*py, py-2e-4, t+0.1*pt, pt}
+  for i,k in ipairs{'x','px','y','py','t','pt'} do assertAlmostEquals(m[1][k], ref[i], 1e-18, k) end
+  MADX.madxac, MADX.madxmat, MADX.hac, MADX.vac, MADX.mat = nil, nil, nil, nil, nil -- cleanup
+end
+
 -- errors: clear always failed (misalign of nil); save, clear and table round trip
 -- errors fcomp given as a table: all elements shared the same dknl table, and fadd accumulated the
 -- errors of the previous elements in it

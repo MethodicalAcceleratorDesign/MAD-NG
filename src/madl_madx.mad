@@ -746,7 +746,8 @@ MADX:set_variables(MAD.constant)
 -- elements
 MADX:set_variables(MAD.element)
 
-local bline, multipole, collimator, translate, elseparator, beambeam in MAD.element
+local bline, multipole, collimator, translate, elseparator, beambeam,
+      hackicker, vackicker, genmap                                in MAD.element
 
 -- backward compatibility (survey)
 -- note: only Mutipole knl[1] should affect the global frame,
@@ -760,6 +761,35 @@ MADX.ecollimator = collimator 'ecollimator' { }
 MADX.translation = translate  'translation' { ds=0, dz=\s->s.ds } -- MAD-X ds
 MADX.elseparator = elseparator 'elseparator' { ex_l=0, ey_l=0, exl=\s->s.ex_l, eyl=\s->s.ey_l }
 MADX.beambeam    = beambeam    'beambeam'    { enabled=true, npart=false } -- MAD-X: always on, npart of the beam
+
+-- MAD-X ac dipoles: ramp1..ramp4 [turn] -> ramp
+local acramp = \s -> {s.ramp1, s.ramp2, s.ramp3, s.ramp4}
+MADX.hacdipole = hackicker 'hacdipole' { ramp1=0, ramp2=0, ramp3=0, ramp4=0, ramp=acramp }
+MADX.vacdipole = vackicker 'vacdipole' { ramp1=0, ramp2=0, ramp3=0, ramp4=0, ramp=acramp }
+
+-- MAD-X arbitrary matrix: x_i = kick_i + rm_ij x_j + tm_ijk x_j x_k (rm defaults to identity)
+local function matrix_map (s)
+  local mo = 1
+  for i=1,6 do for j=1,6 do for k=1,6 do
+    if (s['tm'..i..j..k] or 0) ~= 0 then mo = 2 end
+  end end end
+  local M, e = MAD.damap {nv=6, mo=mo}, {0,0,0,0,0,0}
+  for i=1,6 do
+    local t = M[i]:clear():set0(s['kick'..i] or 0)
+    for j=1,6 do
+      e[j] = 1 ; t:set(e, s['rm'..i..j] or i == j and 1 or 0)
+      if mo == 2 then
+        for k=1,6 do
+          local v = s['tm'..i..j..k] or 0
+          if v ~= 0 then e[k] = e[k]+1 ; t:set(e, 1, v) ; e[k] = e[k]-1 end
+        end
+      end
+      e[j] = 0
+    end
+  end
+  return M
+end
+MADX.matrix = genmap 'matrix' { damap=matrix_map }
 
 -- strings as identifiers (should be detected by parser?)
 do
