@@ -195,8 +195,12 @@ local function reject_vars (env, A, rx, rdx, iv)
   local n, xslp, xmin, xmax in var
   local iiv, _iv = {n=0}, {n=0}
 
-  -- keep system over determined
-  if A.ncol <= A.nrow then return _iv end
+  -- square system: exact solution or none
+  if A.ncol == A.nrow then return _iv end
+
+  -- least squares (over determined): active set, only at a bound pushed outward
+  local ls = A.ncol < A.nrow
+  local nmx = ls and A.ncol-1 or A.ncol-A.nrow
 
   -- check slope and bounding box, collect index of variables to remove
   local j = 1
@@ -208,9 +212,9 @@ local function reject_vars (env, A, rx, rdx, iv)
       local xi = rx[ii]+rdx[ii]
       if rdx[ii]*xslp[i] < 0 then    -- bad slope
         if trc then printf("nlopt: rejecting variable (slope) no %d\n", i) end
-      elseif xi < xmin[i] then       -- outside bounding box
+      elseif xi < xmin[i] and (not ls or rx[ii] <= xmin[i]) then -- outside bbox
         if trc then printf("nlopt: rejecting variable (< min) no %d\n", i) end
-      elseif xi > xmax[i] then       -- outside bounding box
+      elseif xi > xmax[i] and (not ls or rx[ii] >= xmax[i]) then -- outside bbox
         if trc then printf("nlopt: rejecting variable (> max) no %d\n", i) end
       else rj = false end
       if rj then
@@ -221,7 +225,7 @@ local function reject_vars (env, A, rx, rdx, iv)
   end
 
   local trc = env.info >= 3
-  if iiv.n > A.ncol-A.nrow then      -- too many variables removed
+  if iiv.n > nmx then                -- too many variables removed
     if trc then printf("nlopt: %d variables can't be rejected\n", _iv.n) end
     _iv.n = -1
   elseif iiv.n > 0 then              -- remove selected variables
@@ -230,6 +234,32 @@ local function reject_vars (env, A, rx, rdx, iv)
   end
 
   return _iv
+end
+
+-- Active set: variables at a bound or with bad slope pushed outward are fixed --o
+
+local function solve_actset (env, A, g, h, rcond, ncond)
+  local var = env.__var
+  local n, x, xslp, xmin, xmax in var
+  local fix, nfx, rk, sv = {}, 0
+
+  while true do
+    local jf = {}
+    for i=1,n do if not fix[i] then jf[#jf+1] = i end end
+    h:zeros() ; if #jf == 0 then return h, 0, vector(1), nfx end
+    local Ar, gr = nfx > 0 and A:getsub(jf,jf) or A, nfx > 0 and g:getsub(jf,1) or g
+    local rdx ; rdx, rk, sv = Ar:ssolve(gr, rcond, ncond)
+    for k=1,#jf do h[jf[k]] = -rdx[k] end
+
+    local nf = nfx
+    for i=1,n do
+      local hi = h[i]
+      if hi*xslp[i] < 0 or hi < 0 and x[i] <= xmin[i] or hi > 0 and x[i] >= xmax[i] then
+        fix[i], nfx = true, nfx+1
+      end
+    end
+    if nfx == nf then return h, rk, sv, nfx end
+  end
 end
 
 -- Bisection ------------------------------------------------------------------o
@@ -333,16 +363,16 @@ local function ld_lmdif (env)
 
     if env.debug >= 2 then Amu:print"Amu" end
 
-    -- solve damped system (no variables reduction: the damping controls the step)
+    -- solve damped system on free variables (active set)
     -- one Gauss-Newton step using SVD to find min_h ||Âh - g||
-    local rdx, rk, sv = Amu:ssolve(g, rcond, ncond)
-    adjust_move(env, rdx:unm(rdx))
+    local _, rk, sv, nfx = solve_actset(env, Amu, g, h, rcond, ncond)
+    adjust_move(env, h)
 
     -- info
     if env.info >= 3 then
       printf("nlopt: Gauss-Newton step using SVD, \z
-             rank=%d, rcond=%-.3e, scond=%-.3e\n",
-             rk, rcond, sv[rk]/sv[1])
+             rank=%d, rcond=%-.3e, scond=%-.3e, fixed=%d\n",
+             rk, rcond, rk > 0 and sv[rk]/sv[1] or 0, nfx)
     end
 
     -- debug
@@ -353,7 +383,7 @@ local function ld_lmdif (env)
     end
 
     -- update variables
-    h:setvec(range(1,#rdx),rdx) ; x:add(h,x)
+    x:add(h,x)
 
     -- check variables (and adjust if needed)
     disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
@@ -377,7 +407,7 @@ local function ld_lmdif (env)
     end
 
     -- check LM-step quality (vs linear model)
-    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), nrm*h:dot((mu*A:getdiag()):emul(h)-g)
+    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), -nrm*(2*h:dot(g)+h:dot(A*h))
     local rho = dF/dL
 
     -- debug info

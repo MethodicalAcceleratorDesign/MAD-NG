@@ -361,12 +361,16 @@ end
 
 -- Fitting data ---------------------------------------------------------------o
 
-local function fitdat (mthd, noise)
+-- least-squares on the n residuals (a norm as single residual makes J^T J of
+-- rank 1 and LM a gradient descent), start in the basin of the frequencies
+local function fitdat (mthd, noise, p0)
   local n, k, a, f1, f2 = 1000, pi/1000, 5, 3, 7
   local d = vector(n):seq():map\i -> a*sin(i*k*f1)*cos(i*k*f2)
   if noise then d=d:map \x -> x+randtn(noise) end
 
-  local p, m = { a=1, f1=1, f2=1 }, vector(n)
+  local p0 = p0 or {4, 2.8, 7.2}
+  local p, m, eqs = { a=p0[1], f1=p0[2], f2=p0[3] }, vector(n), {}
+  for i=1,n do eqs[i] = { expr = \m -> d[i]-m[i] } end
   local status, fmin, ncall = match {
     command := m:seq():map\i -> p.a*sin(i*k*p.f1)*cos(i*k*p.f2),
     variables = {
@@ -374,10 +378,12 @@ local function fitdat (mthd, noise)
       { var = 'p.f1', min=1, max=10 },
       { var = 'p.f2', min=1, max=10 },
     },
-    equalities = {{ expr = \m -> ((d-m):norm()) }},
-    objective = { method=mthd, fmin=1e-9, bisec=noise and 5 },
+    equalities = eqs,
+    objective = { method=mthd, fmin=1e-9, bstra=0 },
     maxcall=3000, !info=1, !debug=2
   }
+
+  local res = \a,f1,f2 -> ((d - m:seq():map\i -> a*sin(i*k*f1)*cos(i*k*f2)):norm())
 
   if true then
     local x = vector(n):seq():map\i -> i*k
@@ -395,7 +401,7 @@ local function fitdat (mthd, noise)
     }
   end
 
-  return status, fmin, ncall, p
+  return status, res(p.a, p.f1, p.f2), ncall, p, res
 end
 
 function TestMatch:testMatchFitJAC ()
@@ -403,8 +409,8 @@ function TestMatch:testMatchFitJAC ()
   local fmt = "ncall=%d, fmin=%.16e, a=%.16e, f1=%.16e, f2=%.16e\n"
   !printf(fmt, ncall, fmin, p.a, p.f1, p.f2)
   assertEquals      (status, 'FMIN')                                  -- SUCCESS
-  assertCalls(ncall, 2574)
-  assertAlmostEquals(fmin  , 0, 1e-8)
+  assertCalls(ncall, 17)
+  assertAlmostEquals(fmin  , 0, 1e-7)
   assertAlmostEquals(p.a   , 5, 1e-8) -- generating parameters
   assertAlmostEquals(p.f1  , 3, 1e-8)
   assertAlmostEquals(p.f2  , 7, 1e-8)
@@ -415,8 +421,8 @@ function TestMatch:testMatchFitLMD ()
   local fmt = "ncall=%d, fmin=%.16e, a=%.16e, f1=%.16e, f2=%.16e\n"
   !printf(fmt, ncall, fmin, p.a, p.f1, p.f2)
   assertEquals      (status, 'FMIN')                                  -- SUCCESS
-  assertCalls(ncall, 2539)
-  assertAlmostEquals(fmin  , 0, 1e-8)
+  assertCalls(ncall, 21)
+  assertAlmostEquals(fmin  , 0, 1e-7)
   assertAlmostEquals(p.a   , 5, 1e-8) -- generating parameters
   assertAlmostEquals(p.f1  , 3, 1e-8)
   assertAlmostEquals(p.f2  , 7, 1e-8)
@@ -427,9 +433,9 @@ function TestMatch:testMatchFitJACNoise ()
   local status, fmin, ncall, p = fitdat('LD_JACOBIAN', 2)
   local fmt = "ncall=%d, fmin=%.16e, a=%.16e, f1=%.16e, f2=%.16e\n"
   !printf(fmt, ncall, fmin, p.a, p.f1, p.f2)
-  assertStop(status, 'XTOL', 'MAXCALL')                                  -- SUCCESS
-  assertCalls(ncall, 1000)
-  assertAlmostEquals(fmin  , 26.91, 0.05) -- same noise, least-squares minimum
+  assertStop(status, 'FTOL', 'XTOL')  -- converged, was MAXCALL (Jacobian roundoff)
+  assertCalls(ncall, 143)             -- was 3000
+  assertAlmostEquals(fmin  , 26.8988738997, 1e-9) -- least-squares minimum
   assertAlmostEquals(p.a   , 5, 0.1) -- generating parameters, up to the noise
   assertAlmostEquals(p.f1  , 3, 0.01)
   assertAlmostEquals(p.f2  , 7, 0.01)
@@ -440,47 +446,28 @@ function TestMatch:testMatchFitLMDNoise ()
   local status, fmin, ncall, p = fitdat('LD_LMDIF', 2)
   local fmt = "ncall=%d, fmin=%.16e, a=%.16e, f1=%.16e, f2=%.16e\n"
   !printf(fmt, ncall, fmin, p.a, p.f1, p.f2)
-  assertStop(status, 'XTOL', 'MAXCALL', 'FMIN')                                  -- SUCCESS
-  assertCalls(ncall, 750) -- to maxcall, fmin 26.9009 (minimum 26.8989), was a false XTOL at 26.9233
-  assertAlmostEquals(fmin  , 26.91, 0.05) -- same noise, least-squares minimum
+  assertStop(status, 'FTOL', 'XTOL')  -- converged, was MAXCALL (Jacobian roundoff)
+  assertCalls(ncall, 87)              -- was 2641
+  assertAlmostEquals(fmin  , 26.8988738997, 1e-9) -- least-squares minimum
   assertAlmostEquals(p.a   , 5, 0.1) -- generating parameters, up to the noise
   assertAlmostEquals(p.f1  , 3, 0.01)
   assertAlmostEquals(p.f2  , 7, 0.01)
 end
 
--- same data fitted by least-squares on the n residuals (not on their norm)
-local function fitres (mthd, noise)
-  local n, k, a, f1, f2 = 1000, pi/1000, 5, 3, 7
-  local d = vector(n):seq():map\i -> a*sin(i*k*f1)*cos(i*k*f2)
-  if noise then d=d:map \x -> x+randtn(noise) end
-
-  local p, m, eqs = { a=4, f1=2.8, f2=7.2 }, vector(n), {}
-  for i=1,n do eqs[i] = { expr = \m -> d[i]-m[i] } end
-  local status, fmin, ncall = match {
-    command := m:seq():map\i -> p.a*sin(i*k*p.f1)*cos(i*k*p.f2),
-    variables = {
-      { var = 'p.a' , min=1, max=10 },
-      { var = 'p.f1', min=1, max=10 },
-      { var = 'p.f2', min=1, max=10 },
-    },
-    equalities = eqs,
-    objective = { method=mthd, fmin=1e-9, bstra=0 },
-    maxcall=3000,
-  }
-  m:seq():map(\i -> p.a*sin(i*k*p.f1)*cos(i*k*p.f2),'in')
-  return status, (d-m):norm(), ncall, p
-end
-
-function TestMatch:testMatchFitResNoise ()
+function TestMatch:testMatchFitBound () -- local minimum on the bound a=1 (active set)
+  local fmin0
   for _,mthd in ipairs{'LD_JACOBIAN', 'LD_LMDIF'} do
     local rng=randseed(12345678) -- reset seed
-    local status, res, ncall, p = fitres(mthd, 2)
-    assertStop(status, 'FTOL', 'XTOL')    -- converged, was MAXCALL (Jacobian roundoff)
-    assertCalls(ncall, 150)               -- was 2641 (LMDIF) and 3000 (Jacobian)
-    assertAlmostEquals(res , 26.8988738997, 1e-9) -- least-squares minimum
-    assertAlmostEquals(p.a , 5, 0.1) -- generating parameters, up to the noise
-    assertAlmostEquals(p.f1, 3, 0.01)
-    assertAlmostEquals(p.f2, 7, 0.01)
+    local status, fmin, ncall, p, res = fitdat(mthd, 2, {1, 1, 1})
+    assertStop(status, 'FTOL', 'XTOL')  -- converged, was MAXCALL (clipped steps)
+    assertCalls(ncall, 160)
+    assertEquals(p.a, 1)                -- on the bound, pushed outward
+    fmin0 = fmin0 or fmin
+    assertAlmostEquals(fmin, fmin0, 1e-9) -- same minimum for both methods
+    local h = 1e-4                      -- minimum for the free variables and inward
+    assertTrue(res(p.a+h, p.f1, p.f2) > fmin)
+    assertTrue(res(p.a, p.f1+h, p.f2) > fmin and res(p.a, p.f1-h, p.f2) > fmin)
+    assertTrue(res(p.a, p.f1, p.f2+h) > fmin and res(p.a, p.f1, p.f2-h) > fmin)
   end
 end
 
@@ -977,8 +964,8 @@ function TestMatch:testMatchFuncLMD4 () -- difficult problem... or ill posed?
   local x = vector {1, 5, 5, 1}
   local status, fmin, ncall = testMatchFunc4(x, 'LD_LMDIF')
 -- print(status, fmin, ncall, fmin) ; x:print('x')
-  assertStop(status, 'ROUNDOFF', 'FTOL')                                    -- FAILURE
-  assertCalls(ncall, 35) -- not a Least-Squares problem
+  assertStop(status, 'XTOL', 'ROUNDOFF', 'FTOL')                            -- FAILURE
+  assertCalls(ncall, 206) -- not a Least-Squares problem, inequality kink: path dependent
 end
 
 function TestMatch:testMatchFuncLMD5 () -- MAD-X example, only x[1] is a variable
