@@ -865,6 +865,63 @@ function TestTrackBack:testFringeNoMult ()
   end
 end
 
+-- solenoid new_fringe (Gorlov PRAB 23 034001, soft-edge m1, m2, p0, s0 of a current loop):
+-- hard-edge linear limit, exact inverse backward (I.T.I), 4D symplectic, regular at J=0 and r=0
+function TestTrackBack:testSolenoidGorlov ()
+  local damap, matrix in MAD
+  local exp, cos, sin in math
+  local solenoid in element
+  local R  = 0.1
+  local cf = { m1=R*(0.5-3*pi/32), m2=R^2*(0.75-3*pi/16), p0=45*pi/256/R, s0=1575*pi/2048/R^3 }
+  local bm = beam { particle='proton', energy=2 }
+  local function mk (nf, c, edir)
+    local e = solenoid { l=2*R, ks=2.5, new_fringe=nf, at=0.5 }
+    for k,v in pairs(c or {}) do e[k] = v end
+    return sequence { l=1.2, refer='entry', dir=edir or 1, e }
+  end
+  local cols = {'x','px','y','py','t','pt'}
+
+  -- linear part with zero soft-edge coefficients = hard edge
+  local _, a = track { sequence=mk(false), beam=bm, X0=damap{nv=6,mo=1}, save=false }
+  local _, b = track { sequence=mk(true ), beam=bm, X0=damap{nv=6,mo=1}, save=false }
+  assertTrue((a[1]:get1()-b[1]:get1()):maxabs() < 1e-15)
+
+  -- linear soft-edge map = eq (30), p = 1 (pt = 0)
+  local k, L = 2.5, 2*R
+  local E, c, s = exp(-k^2*cf.m2/4), cos(k*L), sin(k*L)
+  local km = k^2*cf.m1/2
+  local Mn = matrix{{E,0,0,0}, {km*E,1/E,k/2*E,0}, {0,0,E,0}, {-k/2*E,0,km*E,1/E}}
+  local Mx = matrix{{1/E,0,0,0}, {km*E,E,-k/2*E,0}, {0,0,1/E,0}, {k/2*E,0,km*E,E}}
+  local Mb = matrix{{1,s/k,0,(1-c)/k}, {0,c,0,s}, {0,-(1-c)/k,1,s/k}, {0,-s,0,c}}
+  local sol = solenoid { l=L, ks=k, new_fringe=true, m1=cf.m1, m2=cf.m2, at=0 }
+  local _, b = track { sequence=sequence { l=L, refer='entry', sol }, beam=bm,
+                       X0=damap{nv=6,mo=1}, save=false }
+  assertTrue((b[1]:get1():getsub({1,2,3,4},{1,2,3,4}) - Mx*Mb*Mn):maxabs() < 1e-15)
+
+  -- backward is the inverse, general, meridional (J=0) and on axis rays, Lua and C
+  for _,edir in ipairs{1,-1} do
+    for _,X0 in ipairs{ {3e-3,-2e-4,-1e-3,4e-4,0,2e-3}, {2e-2,1e-3,0,0,0,0},
+                        {0,1e-3,0,-2e-3,0,0}, damap{nv=6, mo=3} } do
+      for _,cmap in ipairs{true, false} do
+        local _, f = track { sequence=mk(true, cf, edir), beam=bm, X0=X0, cmap=cmap, save=false }
+        local _, r = track { sequence=mk(true, cf, edir), beam=bm, X0=f[1], cmap=cmap, dir=-1, save=false }
+        local Z = is_number(X0[1]) and X0 or damap{nv=6, mo=3}
+        for j,k in ipairs(cols) do
+          local d = r[1][k] - (Z[k] or Z[j])
+          assertTrue((is_number(d) and math.abs(d) or d:norm()) < 1e-13, 'edir '..edir..' '..k)
+        end
+      end
+    end
+  end
+
+  -- transverse map symplectic at an orbit point (nonlinear)
+  local X0 = damap{nv=6, mo=2}
+  X0.x:set0(0.01) ; X0.px:set0(0.002) ; X0.y:set0(-0.006) ; X0.py:set0(0.001)
+  local _, f = track { sequence=mk(true, cf), beam=bm, X0=X0, save=false }
+  local M, J = f[1]:get1():getsub({1,2,3,4},{1,2,3,4}), matrix(4):symp()
+  assertTrue((M:t()*J*M - J):maxabs() < 1e-15)
+end
+
 -- apertures: same losses forward and backward (offsets and tilt were mirrored backward);
 -- polygons lose particles outside (the shortcut accepted all and the test was inverted)
 function TestTrackBack:testAperture ()

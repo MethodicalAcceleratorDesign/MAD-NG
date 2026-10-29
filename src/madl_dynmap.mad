@@ -1780,9 +1780,9 @@ function M.solen_fringe (elm, m, lw_)
   end
 
   if ftst(m.frng, fringe.solen) then
--- lw ==  1: 'forward entry' or 'backward exit'
--- lw == -1: 'forward exit'  or 'backward entry'
-    sol_fringe(elm, m, sdir*lw)
+-- sdir*lw ==  1: 'forward entry' or 'backward exit' (inverse of exit = I.entrance.I)
+-- sdir*lw == -1: 'forward exit'  or 'backward entry'
+    sol_fringe(elm, m, m.sdir*lw, m.sdir == -1)
   end
 
   m.atdebug(elm, m, 'solen_fringe:1')
@@ -2214,53 +2214,94 @@ function mult_fringe (elm, m, lw) -- [MULTIPOLE_FRINGE]                      -- 
   m.atdebug(elm, m, 'mult_fringe:1')
 end
 
-function sol_fringe (elm, m, lw)                                             -- unchecked
-  -- TODO: shortcut
-  m.atdebug(elm, m, 'solent_fringe:0')
+-- Gorlov, Paraxial optics of charged particles in solenoids, PRAB 23 034001 (2020)
+-- eqs (28,29) in cartesian form (regular at J=0 and r=0), series in u=kJ
 
-  local m1, m2, p0, s0 in elm
-  local ksi, beam in m
-  local k , k2 = ksi, ksi^2
-  local    ekm = exp(0.25*k2*m2)
-  local   _ekm = 1/ekm
-  local c1, c2 = sqrt(2/3)*_ekm, sqrt(3/8)*_ekm
+local sol_cg, sol_ch, sol_cf, sol_cs, sol_cc = {}, {}, {}, {}, {}
+do
+  local fn = {[0]=1} ; for n=1,40 do fn[n] = fn[n-1]*n end
+  for i=0,15 do
+    sol_cg[i] = 4^(-1-i)/fn[i+2]                -- (4e^{u/4}-4-u)/u^2
+    sol_ch[i] = 4*(-0.25)^(i+2)*(i+1)/fn[i+2]   -- (4-e^{-u/4}(4+u))/u^2
+    sol_cf[i] = -4^(-2-i)/fn[i+3]               -- (4(1-e^{u/4})+u(1+u/8))/u^3
+    sol_cs[i] = (-1)^i/fn[2*i+1]                -- sin(t)/t, z=t^2
+    sol_cc[i] = (-1)^i/fn[2*i]                  -- cos(t)  , z=t^2
+  end
+end
+
+local function horner (c, u)
+  local r = c[15] ; for i=14,0,-1 do r = r*u + c[i] end ; return r
+end
+
+local function sol_ghf (u)
+  if abs(fval(u)) < 1 then return horner(sol_cg, u), horner(sol_ch, u), horner(sol_cf, u) end
+  local e4, u2 = exp(0.25*u), u^2
+  return (4*e4-4-u)/u2, (4-(4+u)/e4)/u2, (4*(1-e4)+u*(1+0.125*u))/(u2*u)
+end
+
+local function sol_tanc2 (z) -- tan(sqrt(z))/sqrt(z), z >= 0
+  if fval(z) < 1 then return horner(sol_cs, z)/horner(sol_cc, z) end
+  local t = sqrt(z) ; return tan(t)/t
+end
+
+function sol_fringe (elm, m, lw, mir)
+  m.atdebug(elm, m, 'sol_fringe:0')
+
+  local ks, beam, edir in m
+  local m1, m2, p0, s0 = elm.m1 or 0, elm.m2 or 0, elm.p0 or 0, elm.s0 or 0
+  local bsol = 0.5*ks*beam.charge*edir
+  local beta = beam.beta
 
   for i=1,m.npar do
-    local x, px, y, py, beam in m[i]
+    local x, px, y, py, pt, beam in m[i]
+    local beta = beam and beam.beta or beta
+    local p = sqrt(1 + 2/beta*pt + pt^2)
+    local k = 2*bsol/p
+    local k2, E4 = k^2, exp(-0.25*k^2*m2)
+    local E2 = E4^2
+
+    -- slopes (outside: canonical = mechanical), mirror for backtracking
+    local xp, yp
+    if lw == 1 then xp, yp = px/p, py/p else xp, yp = (px+bsol*y)/p, (py-bsol*x)/p end
+    if mir then x, yp = -x, -yp end
 
     local r2 = x^2+y^2
-    local  J = x*py - y*px ; if lw == -1 then J = J + 0.5*k*r2 end
-    local  q = x*px + y*py
-    local J2, kJ, r, phi = J^2, k*J, sqrt(r2), atan2(y,x)
-    local  J_r = J/r
-    local  ekJ = exp(0.25*kJ)
-    local _ekJ = 1/ekJ
+    local  q = x*xp + y*yp
+    local  J = x*yp - y*xp ; if lw == -1 then J = J + 0.5*k*r2 end
+    local g, h, f = sol_ghf(k*J)
 
-    local R, Q, P, R2
-    if lw == 1 then
-      R = sqrt(J2 / (4+kJ + ekJ*((J_r*ekm)^2-4)))
-      Q = (1 - (4-_ekJ*(4+kJ))*r2/J2*_ekm^2)
-          *(c1*r*tan((c2*k2*m1)*r) - (0.125*k2)*r2^2*(p0+(3/32*s0)*r2) + q)
-      P = phi - Q*(0.125*k-J*(R/J2)^2*(4*(1-ekJ)+kJ*(1+0.125*kJ)))
-    else -- lw == -1
-      R = ekm * sqrt(J2 / (4 + _ekJ*(J_r^2-4-kJ))) ; R2 = R^2
-      Q = q/(1 - (4-_ekJ*(4+kJ))*R2/J2*_ekm^2)
-          + c1*R*tan((c2*k2*m1)*R) - (0.125*k2)*R2^2*(p0+(3/32*s0)*R2)
-      P = phi + q*(0.125*k-J*(r/J2)^2*(4*(1-ekJ)+kJ*(1+0.125*kJ)))
+    local rho, a, b, nxp, nyp
+    if lw == 1 then -- entrance (28)
+      rho = invsqrt(exp(0.25*k*J)/E2 - k2*r2*g)
+      local F  = 1 - h*k2*r2*E2
+      local Wr = 0.5*E2*k2*m1*sol_tanc2(0.375*E2*k2^2*m1^2*r2) - 0.125*k2*r2*(p0+3/32*s0*r2)
+      local d  = F*(q+r2*Wr)*k*(0.125-rho^2*r2*k2*f)
+      local c, s = cos(d), sin(d)
+      a, b = x*c+y*s, y*c-x*s
+      nxp = (F*(c*xp+s*yp) - h*k2*E2*J*b + F*a*Wr)/rho + 0.5*k*rho*b
+      nyp = (F*(c*yp-s*xp) + h*k2*E2*J*a + F*b*Wr)/rho - 0.5*k*rho*a
+    else -- exit (29)
+      local rho2 = 1/(E2*(k2*r2*h + exp(-0.25*k*J)))
+      local G  = 1 - h*k2*rho2*r2*E2
+      local Wr = 0.5*E2*k2*m1*rho2*sol_tanc2(0.375*E2*k2^2*m1^2*rho2*r2)
+               - 0.125*k2*rho2^2*r2*(p0+3/32*s0*rho2*r2)
+      local d  = -q*k*(0.125-r2*k2*f)
+      local H  = h*k2*rho2*E2/G
+      local c, s = cos(d), sin(d)
+      rho, a, b = sqrt(rho2), x*c+y*s, y*c-x*s
+      nxp = (c*xp+s*yp - 0.5*k*b + H*q*a + a*Wr)/rho
+      nyp = (c*yp-s*xp + 0.5*k*a + H*q*b + b*Wr)/rho
     end
 
-    local cP, sP = cos(P), sin(P)
-    local Q_R, J_R = Q/R, J/R
+    x, y = rho*a, rho*b
+    if mir then x, nyp = -x, -nyp end
 
-    if lw == 1 then J_R = J_R - (0.5*k)*R end
-
-    m[i].x  =   R*cP
-    m[i].px = Q_R*cP - J_R*sP
-    m[i].y  =   R*sP
-    m[i].px = Q_R*sP + J_R*cP
+    -- canonical momenta (inside: mechanical - vector potential)
+    if lw == 1 then px, py = p*nxp-bsol*y, p*nyp+bsol*x else px, py = p*nxp, p*nyp end
+    m[i].x, m[i].px, m[i].y, m[i].py = x, px, y, py
   end
 
-  m.atdebug(elm, m, 'solent_fringe:1')
+  m.atdebug(elm, m, 'sol_fringe:1')
 end
 
 function cav_fringe (elm, m, lw) -- [FRINGECAV]                              -- checked
