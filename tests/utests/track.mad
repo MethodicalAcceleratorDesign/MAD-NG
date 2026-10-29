@@ -865,7 +865,7 @@ function TestTrackBack:testFringeNoMult ()
   end
 end
 
--- solenoid new_fringe (Gorlov PRAB 23 034001, soft-edge m1, m2, p0, s0 of a current loop):
+-- solenoid sol_fringe (Gorlov PRAB 23 034001, soft-edge m1, m2, p0, s0 of a current loop):
 -- hard-edge linear limit, exact inverse backward (I.T.I), 4D symplectic, regular at J=0 and r=0
 function TestTrackBack:testSolenoidGorlov ()
   local damap, matrix in MAD
@@ -875,7 +875,7 @@ function TestTrackBack:testSolenoidGorlov ()
   local cf = { m1=R*(0.5-3*pi/32), m2=R^2*(0.75-3*pi/16), p0=45*pi/256/R, s0=1575*pi/2048/R^3 }
   local bm = beam { particle='proton', energy=2 }
   local function mk (nf, c, edir)
-    local e = solenoid { l=2*R, ks=2.5, new_fringe=nf, at=0.5 }
+    local e = solenoid { l=2*R, ks=2.5, sol_fringe=nf, at=0.5 }
     for k,v in pairs(c or {}) do e[k] = v end
     return sequence { l=1.2, refer='entry', dir=edir or 1, e }
   end
@@ -893,7 +893,7 @@ function TestTrackBack:testSolenoidGorlov ()
   local Mn = matrix{{E,0,0,0}, {km*E,1/E,k/2*E,0}, {0,0,E,0}, {-k/2*E,0,km*E,1/E}}
   local Mx = matrix{{1/E,0,0,0}, {km*E,E,-k/2*E,0}, {0,0,1/E,0}, {k/2*E,0,km*E,E}}
   local Mb = matrix{{1,s/k,0,(1-c)/k}, {0,c,0,s}, {0,-(1-c)/k,1,s/k}, {0,-s,0,c}}
-  local sol = solenoid { l=L, ks=k, new_fringe=true, m1=cf.m1, m2=cf.m2, at=0 }
+  local sol = solenoid { l=L, ks=k, m1=cf.m1, m2=cf.m2, at=0 }
   local _, b = track { sequence=sequence { l=L, refer='entry', sol }, beam=bm,
                        X0=damap{nv=6,mo=1}, save=false }
   assertTrue((b[1]:get1():getsub({1,2,3,4},{1,2,3,4}) - Mx*Mb*Mn):maxabs() < 1e-15)
@@ -911,6 +911,28 @@ function TestTrackBack:testSolenoidGorlov ()
           assertTrue((is_number(d) and math.abs(d) or d:norm()) < 1e-13, 'edir '..edir..' '..k)
         end
       end
+    end
+  end
+
+  -- parametric (knob k on ks, m1, p0): orbit = scalar, d/dk = finite differences, inverse backward
+  local O = {3e-3, -2e-4, -1e-3, 4e-4, 0, 2e-3}
+  local function mkk (kk)
+    return sequence { l=1.2, refer='entry', solenoid { l=2*R, at=0.5, ks=2.5+kk,
+                      m1=cf.m1+0.01*kk, m2=cf.m2, p0=cf.p0+kk, s0=cf.s0 } }
+  end
+  local function scal (kk)
+    local _, f = track { sequence=mkk(kk), beam=bm, X0=O, save=false } ; return f[1]
+  end
+  local h, p, z, m = 1e-4, scal(1e-4), scal(0), scal(-1e-4)
+  for _,cmap in ipairs{true, false} do
+    local X0 = damap { nv=7, mo=3, vn={'x','px','y','py','t','pt','k'} }
+    for j,c in ipairs(cols) do X0[c]:set0(O[j]) end
+    local _, f = track { sequence=mkk(X0.k), beam=bm, X0=X0, cmap=cmap, save=false }
+    local _, r = track { sequence=mkk(X0.k), beam=bm, X0=f[1], cmap=cmap, dir=-1, save=false }
+    for j,c in ipairs(cols) do
+      assertEquals(f[1][c]:get0(), z[c])
+      assertTrue(math.abs(f[1][c]:get('0000001') - (p[c]-m[c])/(2*h)) < 1e-10, 'd/dk '..c)
+      assertTrue((r[1][c] - X0[c]):norm() < 1e-13, 'knob backward '..c)
     end
   end
 
