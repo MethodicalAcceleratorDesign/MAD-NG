@@ -249,61 +249,63 @@ mad_cvec_infft (const cpx_t x[], const num_t r_node[], cpx_t r[], ssz_t n, ssz_t
   mad_cvec_muln(r, 1.0/n, r, n);
 }
 
-void
-mad_mat_nfft (const num_t x[], const num_t x_node[], cpx_t r[], ssz_t m, ssz_t n, ssz_t nr)
+void // x[nx] at nodes x_node[nx x 2] -> r[m x n]
+mad_mat_nfft (const num_t x[], const num_t x_node[], cpx_t r[], ssz_t m, ssz_t n, ssz_t nx)
 {
   CHKX;
-  mad_alloc_tmp(cpx_t, cx, m*n);
-  mad_vec_copyv(x, cx, m*n);
-  mad_cmat_nfft(cx, x_node, r, m, n, nr);
+  mad_alloc_tmp(cpx_t, cx, nx);
+  mad_vec_copyv(x, cx, nx);
+  mad_cmat_nfft(cx, x_node, r, m, n, nx);
   mad_free_tmp(cx);
 }
 
-void // space to frequency
-mad_cmat_nfft (const cpx_t x[], const num_t x_node[], cpx_t r[], ssz_t m, ssz_t n, ssz_t nr)
+void // space to frequency, x[nx] at nodes x_node[nx x 2] -> r[m x n]
+mad_cmat_nfft (const cpx_t x[], const num_t x_node[], cpx_t r[], ssz_t m, ssz_t n, ssz_t nx)
 {
   assert( x && r );
-  int precomp = 0;
-  if (m != p_n1 || n != p_n2 || nr != p_m) {
+  if (m != p_n1 || n != p_n2 || nx != p_n) {
+    ensure(x_node, "invalid argument #2 (nodes expected for a new plan)");
     nfft_finalize(&p);
-    nfft_init_2d (&p, m, n, nr);
-    p_n1 = m, p_n2 = n, p_m = nr, p_n = 0, precomp = 1;
+    nfft_init_2d (&p, m, n, nx); // m x n frequencies, nx nodes
+    p_n1 = m, p_n2 = n, p_n = nx, p_m = 0;
   }
-  if (x_node || precomp) {
-    for (ssz_t i=0; i < m*n; i++)  // adjoint transform needs -x_node
+  if (x_node) {
+    for (idx_t i=0; i < 2*nx; i++)  // adjoint transform needs -x_node
       p.x[i] = x_node[i] == -0.5 ? 0.4999999999999999 : -x_node[i];
     if(p.flags & PRE_ONE_PSI) nfft_precompute_one_psi(&p);
   }
-  mad_cvec_copy(x, p.f, m*n);
+  mad_cvec_copy(x, p.f, nx);
   const char *error_str = nfft_check(&p);
   if (error_str) error("%s", error_str);
   nfft_adjoint(&p); // nfft_adjoint_direct(&p);
-  mad_cvec_copy(p.f_hat+nr/2, r, nr/2); // for compatibility with FFTW ?? (TBC)
-  mad_cvec_copy(p.f_hat, r+nr/2, nr/2);
+  for (idx_t i=0; i < m; i++)  // for compatibility with FFTW (both dimensions)
+  for (idx_t j=0; j < n; j++)
+    r[i*n+j] = p.f_hat[(i+m/2)%m*n + (j+n/2)%n];
 }
 
-void // frequency to space
-mad_cmat_infft (const cpx_t x[], const num_t r_node[], cpx_t r[], ssz_t m, ssz_t n, ssz_t nx)
+void // frequency to space, x[m x n] -> r[nr] at nodes r_node[nr x 2]
+mad_cmat_infft (const cpx_t x[], const num_t r_node[], cpx_t r[], ssz_t m, ssz_t n, ssz_t nr)
 {
   assert( x && r );
-  int precomp = 0;
-  if (m != p_n1 || n != p_n2 || nx != p_m) {
+  if (m != p_n1 || n != p_n2 || nr != p_n) {
+    ensure(r_node, "invalid argument #2 (nodes expected for a new plan)");
     nfft_finalize(&p);
-    nfft_init_2d (&p, m, n, nx);
-    p_n1 = m, p_n2 = n, p_m = nx, p_n = 0, precomp = 1;
+    nfft_init_2d (&p, m, n, nr); // m x n frequencies, nr nodes
+    p_n1 = m, p_n2 = n, p_n = nr, p_m = 0;
   }
-  if (r_node || precomp) {
-    for (ssz_t i=0; i < m*n; i++) // forward transform needs -r_node
+  if (r_node) {
+    for (idx_t i=0; i < 2*nr; i++) // forward transform needs -r_node
       p.x[i] = r_node[i] == -0.5 ? 0.4999999999999999 : -r_node[i];
     if(p.flags & PRE_ONE_PSI) nfft_precompute_one_psi(&p);
   }
-  mad_cvec_copy(x+nx/2, p.f_hat, nx/2); // for compatibility with FFTW ?? (TBC)
-  mad_cvec_copy(x, p.f_hat+nx/2, nx/2);
+  for (idx_t i=0; i < m; i++)  // for compatibility with FFTW (both dimensions)
+  for (idx_t j=0; j < n; j++)
+    p.f_hat[(i+m/2)%m*n + (j+n/2)%n] = x[i*n+j];
   const char *error_str = nfft_check(&p);
   if (error_str) error("%s", error_str);
   nfft_trafo(&p); // nfft_trafo_direct(&p);
-  mad_cvec_copy(p.f, r, m*n);
-  mad_cvec_muln(r, 1.0/(m*n), r, m*n);
+  mad_cvec_copy(p.f, r, nr);
+  mad_cvec_muln(r, 1.0/nr, r, nr);
 }
 
 #endif // MAD_NO_NFFT
