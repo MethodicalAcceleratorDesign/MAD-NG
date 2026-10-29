@@ -829,6 +829,50 @@ function TestTwiss:testTwissRestartCoupled ()
   seq.qf3.k1s, seq.qd1.k1s = 0, 0
 end
 
+-- restart from rows with exchanged planes (mode flip as MAD-X: kpa, ev1, ev2 of the planes, beta11 = 0
+-- at the exact exchange): bet2map read them in the planes of the modes (wrong A or error)
+function TestTwiss:testTwissRestartFlipped ()
+  local srotation in element
+  local beta0 in MAD
+  local cabs in MAD.gmath
+  local ini = {'x','px','y','py','t','pt','beta11','alfa11','gama11','beta22','alfa22','gama22',
+               'beta12','alfa12','beta21','alfa21','dx','dpx','dy','dpy','kpa','ev1','ev2'}
+  local cmp = {'beta11','alfa11','beta22','alfa22','beta12','alfa12','beta21','alfa21',
+               'betx','alfx','bety','alfy','kpa','r11','r12','r21','r22','f1001','f1010'}
+  local bm  = beam { energy=3 }
+  for _,th in ipairs{86*pi/180, pi/2} do
+    local els = {}
+    for c=0,5 do
+      if c == 2 then els[#els+1] = srotation 'r1' { angle= th, at=10*c-2 } end
+      if c == 4 then els[#els+1] = srotation 'r2' { angle=-th, at=10*c-2 } end
+      els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05, at=10*c   }
+      els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.04, at=10*c+5 }
+    end
+    local seq = sequence 'ring' { l=60, refer='entry', table.unpack(els) }
+    local tf  = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0 }
+    local nf, nflip = tf:getcol'name', 0
+    for _,drop in ipairs{'', 'kpa', 'gama11'} do -- both, gama11 only, kpa only
+      for i1=3,#tf-1 do
+        if tf.kind[i1] ~= 'drift' then
+          if tf.kpa[i1-1] > 0.9 and tf.beta11[i1-1]*tf.gama11[i1-1]-tf.alfa11[i1-1]^2 <= 0.01 then
+            nflip = nflip+1
+          end
+          local X0 = {}
+          for _,k in ipairs(ini) do if k ~= drop then X0[k] = tf[k][i1-1] end end
+          local tr = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0,
+                             range={nf[i1], '#e'}, X0=beta0(X0) }
+          for j=1,#tr-1 do
+            for _,k in ipairs(cmp) do
+              assertTrue(cabs(tr[k][j]-tf[k][i1-1+j]) < 1e-10, k..' row '..i1..' drop '..drop)
+            end
+          end
+        end
+      end
+    end
+    assertTrue(nflip > 0) -- rows with exchanged planes were restarted
+  end
+end
+
 -- alfap, etap, gammatr with cavities: R56 of the 6D map depended on the RF voltage (alfap 0.027 at 1 MV)
 function TestTwiss:testTwissAlfapRF ()
   local sbend, rfcavity in element
