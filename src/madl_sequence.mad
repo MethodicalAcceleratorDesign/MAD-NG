@@ -37,6 +37,7 @@ local ident, second, bind1st, bind2nd, bind2st, ltrue, lfalse,
 local sequence, marker, drift, drift_element, flags,
       changedir, changeref                                       in MAD.element
 local minlen, eps                                                in MAD.constant
+local fval                                                       in MAD.gmath
 local strtrim, strsplit, strbracket, bsearch, openfile,
       printf, assertf, errorf, lst2tbl                           in MAD.utility
 local is_nil, is_boolean, is_logical, is_number, is_integer,
@@ -1666,6 +1667,21 @@ local function niliter (state, i)
   return nil
 end
 
+-- length of the subelements beyond the end of the parent: it extends the parent (as tracksub)
+local function ovfl (state, i)
+  local elm, l = state.data[i], state.ds[i]
+  if #elm == 0 or l == 0 or elm.kill_body then return 0 end
+  local w = 1
+  for j=1,#elm do w = max(w, fval(elm[j].sat + elm[j].l/l)) end
+  if w == 1 then return 0 end
+  local ov = (w-1)*l
+  if state.spos[i+1] - (state.spos[i]+l+ov) < -state.minlen then
+    errorf("invalid subelement of '%s' at s = %.6gm (overlaps the next element by %.6gm)",
+           elm.name, state.spos[i], state.spos[i]+l+ov-state.spos[i+1])
+  end
+  return ov
+end
+
 local function fwditer (state, i)
   local soff in state
 
@@ -1731,7 +1747,8 @@ local function fwdsiter (state, i)
     return i, data[i], spos[i]+soff, ds[i]
   end
 
-  local dl = isdft and 0 or (spos[i+1]-spos[i]) - ds[i]
+  local ov = isdft and 0 or ovfl(state, i)
+  local dl = isdft and 0 or (spos[i+1]-spos[i]) - ds[i] - ov
 
   if dl <= state.minlen then  -- not implicit drift or too small (discard)
     i = i+1
@@ -1741,7 +1758,7 @@ local function fwdsiter (state, i)
     state.isdft = true
     state.dft_l = dl
     state.dft_s = 'drift__'..i
-    return i, state.dft, (spos[i]+ds[i])+soff, dl
+    return i, state.dft, (spos[i]+ds[i]+ov)+soff, dl
   end
 end
 
@@ -1763,7 +1780,7 @@ local function bwdsiter (state, i)
     return i, data[i], spos[i]+ds[i]-soff, -ds[i]
   end
 
-  local dl = isdft and 0 or (spos[i]-spos[i-1]) - ds[i-1]
+  local dl = isdft and 0 or (spos[i]-spos[i-1]) - ds[i-1] - ovfl(state, i-1)
 
   if dl <= state.minlen then  -- not implicit drift or too small (discard)
     i = i-1
