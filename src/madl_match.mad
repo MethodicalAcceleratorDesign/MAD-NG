@@ -593,40 +593,44 @@ local function compute_fgrd (env)
 
   if trc then printf("nlopt: computing derivatives with dh=%-.5e\n", dh) end
 
-  -- Broyden's Jacobian update
-  local bro, Bc = env.objective.broyden and prv.c ~= nil and hn ~= 0
-  if bro then
-    if trc then printf("nlopt: Broyden's update with |hn|=%-.5e\n", hn) end
-    Bc = cjac + (c - prv.c - cjac*h)*h:t()/hn^2
-  end
-
-  -- compute jacobian
-  for iv=1,n do
-    if bro and abs(h[iv]) >= 0.8*hn then        -- Broyden's rank one update
-      cjac:setcol(iv, Bc:getcol(iv))
-      if trc then
-        printf("nlopt: Broyden's update for variable %d (%-.5e)\n", iv, h[iv])
-      end
-    else                                        -- finite difference required
-      local ih = x[iv]*xstp[iv]
-      if ih == 0 then -- last move, not below roundoff unless close to a zero residual
-        local jn = cjac and cjac:getcol(iv):norm() or 0
-        ih = jn > 0 and max(dh, min(sqrt(eps)*abs(x[iv]), 1e-4*cn/jn)) or dh
-        if x[iv] == 0 then ih = max(ih, sqrt(eps)) end -- a zero attribute below the thresholds is ignored
-      end
-      x[iv] = x[iv]+ih ; var.fval = fval
-      if x[iv] < xmin[iv] or x[iv] > xmax[iv] or 0 > xslp[iv]*ih then
-        x[iv], ih = x[iv]-2*ih, -ih   -- take -ih if bbox are violated
-      end
-
-      local dfval = compute_fval(env)
-      if is_nil(dfval) then fval = nil ; break end
-
-      fgrd[iv] = (dfval-fval)/ih
-      cjac:setcol(iv, (c - bak.c)/ih)
-
-      x[iv] = bak.x[iv]
+  -- Broyden's rank one update (no call) if the linear model predicted the last step very well
+  -- (rho >= 0.75, More 1978), only for compatible systems (m <= n), poor for least squares
+  local p, m in var
+  if env.objective.broyden and prv.x and m <= n and not var.optf then
+    local hb = x - prv.x
+    local cp, hn2 = prv.c + cjac*hb, hb:sumsqr()      -- predicted constraints
+    local dp = prv.c:sumsqr() - cp:sumsqr()
+    local rho = hn2 > 0 and dp > 0 and (prv.c:sumsqr() - c:sumsqr())/dp or 0
+    for i=p+1,m do                                    -- same active set of inequalities
+      if (c[i] == 0) ~= (prv.c[i] == 0) then rho = 0 ; break end
     end
+    if rho >= 0.75 then
+      if trc then printf("nlopt: Broyden's update with rho=%-.5e\n", rho) end
+      cjac:add((c - cp)*hb:t()/hn2, cjac)
+      backup(var, prv)
+      return fval
+    end
+  end
+  -- compute jacobian by finite difference
+  for iv=1,n do
+    local ih = x[iv]*xstp[iv]
+    if ih == 0 then -- last move, not below roundoff unless close to a zero residual
+      local jn = cjac and cjac:getcol(iv):norm() or 0
+      ih = jn > 0 and max(dh, min(sqrt(eps)*abs(x[iv]), 1e-4*cn/jn)) or dh
+      if x[iv] == 0 then ih = max(ih, sqrt(eps)) end -- a zero attribute below the thresholds is ignored
+    end
+    x[iv] = x[iv]+ih ; var.fval = fval
+    if x[iv] < xmin[iv] or x[iv] > xmax[iv] or 0 > xslp[iv]*ih then
+      x[iv], ih = x[iv]-2*ih, -ih   -- take -ih if bbox are violated
+    end
+
+    local dfval = compute_fval(env)
+    if is_nil(dfval) then fval = nil ; break end
+
+    fgrd[iv] = (dfval-fval)/ih
+    cjac:setcol(iv, (c - bak.c)/ih)
+
+    x[iv] = bak.x[iv]
   end
 
   -- restore states
