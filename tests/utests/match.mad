@@ -1224,4 +1224,86 @@ function TestMatch:testMatchExtraBounds ()
   end
 end
 
+-- variables attributes: sign (min=0 from x0>0), slope (one direction only), rmov (relative move),
+-- tol (XTOL), finite differences step reversed at the bound and against the slope
+function TestMatch:testMatchVarAttributes ()
+  local q = {}
+  local function run (x0, var, expr, vars)
+    q.x = x0
+    local status, fmin, ncall = match {
+      command := q.x, variables = vars or { var }, equalities = { { expr=expr } },
+      objective = { method=q.m }, maxcall=100, info=0,
+    }
+    return status, ncall
+  end
+  for _,m in ipairs{'LD_LMDIF', 'LD_JACOBIAN'} do
+    q.m = m
+    local status, ncall = run(0.5, { var='q.x', sign=true }, \x -> x+1)    -- solution -1
+    assertEquals(status, 'XTOL', m) ; assertAlmostEquals(q.x, 0, 1e-15, m)
+    status, ncall = run(3, { var='q.x', slope=1 }, \x -> x-2)            -- can't decrease
+    assertEquals(status, 'XTOL', m) ; assertEquals(q.x, 3, m)
+    status, ncall = run(1, { var='q.x', slope=1 }, \x -> x-2)
+    assertEquals(status, 'FMIN', m) ; assertAlmostEquals(q.x, 2, 1e-8, m)
+    status, ncall = run(1, nil, \x -> x-2, { rmov=0.1, { var='q.x' } }) -- 1.1^8 > 2
+    assertEquals(status, 'FMIN', m) ; assertTrue(ncall >= 16, m)
+    status, ncall = run(1, { var='q.x', tol=1e-3 }, \x -> x^2-2)
+    assertEquals(status, 'FMIN', m) ; assertAlmostEquals(q.x, sqrt(2), 1e-8, m)
+    status, ncall = run(1, { var='q.x', min=0, max=1 }, \x -> x^2-0.25) -- FD -h at the bound
+    assertEquals(status, 'FMIN', m) ; assertAlmostEquals(q.x, 0.5, 1e-8, m)
+    status, ncall = run(1, { var='q.x', slope=-1 }, \x -> x^2-0.25)     -- FD -h by the slope
+    assertEquals(status, 'FMIN', m) ; assertAlmostEquals(q.x, 0.5, 1e-8, m)
+    status, ncall = run(0.5, { var='q.x', min=0, max=1 }, \x -> x-1.2)  -- step scaled to the bound
+    assertEquals(status, 'XTOL', m) ; assertEquals(q.x, 1, m)
+  end
+end
+
+-- inequalities: satisfied ones are removed from the system (active set), constraints kinds weights
+-- (alfa=10, beta=1), insensitive constraints rejected (jtol)
+function TestMatch:testMatchConstraintsHandling ()
+  for _,m in ipairs{'LD_LMDIF', 'LD_JACOBIAN'} do
+    local q = { x1=0, x2=0 }
+    local status = match {
+      command := { q.x1, q.x2 }, variables = { { var='q.x1' }, { var='q.x2' } },
+      equalities   = { { expr=\t -> t[1]+2*t[2]-3 } },
+      inequalities = { { expr=\t -> t[1]+t[2]-1  } },                -- active at the solution
+      objective = { method=m }, maxcall=100, info=0,
+    }
+    assertEquals(status, 'FMIN', m) ; assertAllAlmostEquals({q.x1, q.x2}, {-1, 2}, 1e-8)
+    q.x1, q.x2 = 0, 0
+    local status, fmin = match {
+      command := { q.x1, q.x2 }, variables = { { var='q.x1' } },
+      equalities = { { expr=\t -> t[1]-1, kind='alfa' }, { expr=\t -> 2*t[1]-2, kind='beta' } },
+      objective = { method=m }, maxcall=1, info=0,
+    }
+    assertAlmostEquals(fmin, sqrt(104/101), 1e-15)                    -- |w.c|/|w|, w=(10,1)
+    q.x1, q.x2 = 0, 0
+    status, fmin = match {
+      command := { q.x1, q.x2 }, variables = { { var='q.x1' }, { var='q.x2' } },
+      equalities = { { expr=\t -> t[1]+t[2]-2 }, { expr=\t -> t[1]-t[2] },
+                     { expr=\t -> 1e-12*t[1]+1 } },                   -- insensitive
+      objective = { method=m }, maxcall=100, info=0,
+    }
+    assertEquals(status, 'XTOL', m) ; assertAllAlmostEquals({q.x1, q.x2}, {1, 1}, 1e-8)
+  end
+end
+
+-- JACOBIAN under determined with a variable out of bound: rejected (jstra>=1, it does not move),
+-- or clipped at each step (jstra=0, the other variable converges linearly)
+function TestMatch:testMatchJstra ()
+  for js=0,3 do
+    local q = { x1=0.5, x2=0.5 }
+    local status, fmin, ncall = match {
+      command := { q.x1, q.x2 },
+      variables  = { { var='q.x1', min=0, max=1 }, { var='q.x2' } },
+      equalities = { { expr=\t -> t[1]+t[2]-3 } },
+      objective  = { jstra=js }, maxcall=100, info=0,
+    }
+    assertEquals(status, 'FMIN', js)
+    if js == 0
+    then assertEquals(q.x1, 1, js)   ; assertTrue(ncall > 40, js)
+    else assertAlmostEquals(q.x1, 0.5, 1e-7, js) ; assertCalls(ncall, 7) -- 2nd step (FD noise)
+    end
+  end
+end
+
 -- end ------------------------------------------------------------------------o
