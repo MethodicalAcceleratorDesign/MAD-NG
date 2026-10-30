@@ -264,26 +264,32 @@ end
 
 -- Bisection ------------------------------------------------------------------o
 
-local function bisection (env, bisec)
+local function bisection (env, bisec) -- dichotomic line search of the step on ]0,1]
   local var, trc = env.__var, env.info >= 3
-  local x, h, fval, bak, backup in var
-  local nbi, ret = 0
+  local x, h, fval, fstp, bak, backup in var
+  local f0, hf, x0 = fval-fstp, h:copy(), x-h        -- start (t=0) and full step (t=1)
+  local ts, fs, ib, nbi = {0, 1}, {f0, fval}, 2, 0  -- sorted points on the line, best index
 
-  backup(var, bak)
+  backup(var, bak)                                    -- best state (t=1)
 
   for i=1,bisec do
-    if trc then printf("nlopt: trying Bisection %d.\n", i) end
-    h:div(2,h) ; x:sub(h,x) ; var.fval = fval         -- for proper var.fstp
-    ret = eval_fun(env)                               -- call user cmd/fun
-    if ret and var.fval < fval then                   -- better minimum found
-      nbi, fval = i, var.fval ; backup(var, bak)      -- update backup
-    elseif nbi > 0 then break end                     -- getting worst, stop
+    local il, ir = ib-1, ib+1                         -- larger side of the best (left on tie)
+    local j = (ir > #ts or ts[ib]-ts[il] >= ts[ir]-ts[ib]) and il or ir
+    local t = 0.5*(ts[ib]+ts[j])
+    if trc then printf("nlopt: trying Bisection %d (t=%.4g).\n", i, t) end
+    hf:mul(t, h) ; x0:add(h, x) ; var.fval = fval     -- for proper var.fstp
+    local f = eval_fun(env) and var.fval or inf       -- invalid domain: worst
+    local k = j < ib and ib or j                      -- insert between ib and j
+    table.insert(ts, k, t) ; table.insert(fs, k, f)
+    if j < ib then ib = ib+1 end                      -- best shifted by the insertion
+    if f < fs[ib] then ib, nbi = k, i ; backup(var, bak) end
+    fval = var.fval
   end
 
-  backup(bak, var)                                    -- restore best/init case
+  backup(bak, var) ; var.fstp = var.fval-f0           -- best point, step from the start
 
-  if nbi > 0 then                                     -- new minimum found
-    if trc then printf("nlopt: Bisection succeeded [%d].\n", nbi) end
+  if nbi > 0 then                                     -- better than the full step
+    if trc then printf("nlopt: Bisection succeeded [%d] (t=%.4g).\n", nbi, ts[ib]) end
     if var.chkstp(env) then return true end           -- check criteria
   elseif trc then printf("nlopt: Bisection failed [%d].\n", bisec) end
 
