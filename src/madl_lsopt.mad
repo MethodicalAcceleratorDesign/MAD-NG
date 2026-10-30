@@ -473,10 +473,10 @@ local function ld_jacobian (env)
     end
 
     -- solve (and reduce) system
-    local itr, iv, rx, rdx, rk, sv = 1, {n=0}, x:copy()
+    local itr, iv, rx, rdx, rk, sv, dn = 1, {n=0}, x:copy()
     while itr <= jiter do
       -- one Newton-Raphson step using SVD to find min_h ||Jh - b||
-      rdx, rk, sv = J:ssolve(b, rcond, ncond)
+      rdx, rk, sv = J:ssolve(b, rcond, ncond) ; dn = rdx:norm() -- full correction
       adjust_move(env, rdx:unm(rdx))
 
       -- info
@@ -539,8 +539,18 @@ local function ld_jacobian (env)
     -- check stopping criteria
     if var.chkstp(env) then return true end
 
+    -- natural monotonicity test (Deuflhard) of the full Newton step: simplified correction
+    -- J^-1 c with the same J, invariant by scaling of constraints (weights, units), only for
+    -- square regular systems (Newton), unreliable for least squares and minimum norm steps
+    local nmt = false -- accepts the cost increase if the correction contracts
+    if var.fstp > 0 and dn > 0 and rk == J.nrow and rk == J.ncol and h:norm() >= (1-1e-10)*dn then
+      local cb = c:copy() ; if ic.n > 0 then cb:remrow(ic) end -- rows of J
+      nmt = J:ssolve(cb, rcond, ncond):norm() < dn
+      if env.info >= 3 and nmt then printf("nlopt: natural monotonicity test passed.\n") end
+    end
+
     -- try bisection if fval increases
-    if var.fstp > 0 and bisec >= 1 then
+    if var.fstp > 0 and not nmt and bisec >= 1 then
       local nbi = bisection(env, bisec)
       if nbi == true or nbi == nil then return nbi end
     end
