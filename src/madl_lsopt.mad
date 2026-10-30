@@ -236,6 +236,37 @@ local function reject_vars (env, A, rx, rdx, iv)
   return _iv
 end
 
+-- variables without effect (PCA): projection on the principal components P_j = sum s_k |V_jk|,
+-- rows normalized by the constraints tolerances; their columns are reused by the finite
+-- difference of the next Jacobian (see jpca, jrec), only for redundant variables (n > rank)
+local function analyse_vars (env)
+  local var, obj = env.__var, env.objective
+  local cjac, ctol, n in var
+  local jpca, rcond = obj.jpca, obj.rcond or 1e-12
+  if jpca == nil then jpca = 1e-2 elseif not jpca or env.jacobian then return end
+  local A = cjac:copy()
+  for i=1,A.nrow do
+    for j=1,n do A:set(i,j, A:get(i,j)/ctol[i]) end
+  end
+  local s, _, V = A:svd()
+  local P, nk = vector(n), 0
+  for k=1,#s do if s[k] > rcond*s[1] then nk = k end end
+  for j=1,n do
+    local p = 0 ; for k=1,nk do p = p + s[k]*abs(V:get(j,k)) end ; P[j] = p
+  end
+  -- only redundant variables (n > rank), the smallest projections first (as pcacnd)
+  local pmax, jskp, ns, idx = P:max(), var.jskp or {}, 0, {}
+  for j=1,n do jskp[j], idx[j] = false, j end
+  table.sort(idx, \a,b -> P[a] < P[b])
+  for k=1,n-nk do
+    local j = idx[k]
+    if P[j] >= jpca*pmax then break end
+    jskp[j], ns = true, ns+1
+  end
+  var.jskp = jskp
+  if env.info >= 3 and ns > 0 then printf("nlopt: %d variables without effect (PCA)\n", ns) end
+end
+
 -- Active set: variables at a bound or with bad slope pushed outward are fixed --o
 
 local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on free variables
@@ -327,6 +358,7 @@ local function ld_lmdif (env)
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
+    analyse_vars(env) -- variables without effect (PCA)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -461,6 +493,7 @@ local function ld_jacobian (env)
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
+    analyse_vars(env) -- variables without effect (PCA)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
