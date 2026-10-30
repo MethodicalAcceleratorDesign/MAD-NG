@@ -908,10 +908,24 @@ local function exec (self)
   var.optf = var.method.id < _C.NLOPT_NUM_ALGORITHMS or inequalities.exec
 
   -- call optimiser
-  local status, errmsg
-  if var.method.id < _C.NLOPT_NUM_ALGORITHMS
-  then status, errmsg = nloptrun(env)
-  else status, errmsg = lsoptrun(env)
+  local optrun = var.method.id < _C.NLOPT_NUM_ALGORITHMS and nloptrun or lsoptrun
+  local status, errmsg = optrun(env)
+
+  -- final search within the user bounds (rxtr), from the best case projected on them
+  local bst, umin, umax, xmin, xmax in var
+  if status ~= false and bst.x and out_ubnd(var, bst.x) and
+     var.status ~= _C.NLOPT_FORCED_STOP     and
+     var.status ~= _C.NLOPT_MAXEVAL_REACHED and
+     var.status ~= _C.NLOPT_MAXTIME_REACHED then
+    if env.info >= 3 then io.write("nlopt: final search within the user bounds.\n") end
+    backup(bst, var)
+    for i=1,n do -- h is the projection (no XTOL before the first step)
+      local xi = min(max(var.x[i], umin[i]), umax[i])
+      var.x[i], var.h[i] = xi, xi-var.x[i]
+      xmin[i], xmax[i] = umin[i], umax[i]
+    end
+    var.status = _C.NLOPT_RUNNING
+    status, errmsg = optrun(env)
   end
 
   -- backup reset flag and status string
