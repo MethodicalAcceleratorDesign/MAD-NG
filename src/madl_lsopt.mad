@@ -238,7 +238,7 @@ end
 
 -- Active set: variables at a bound or with bad slope pushed outward are fixed --o
 
-local function solve_actset (env, A, g, h, rcond, ncond)
+local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on free variables
   local var = env.__var
   local n, x, xslp, xmin, xmax in var
   local fix, nfx, rk, sv = {}, 0
@@ -247,8 +247,8 @@ local function solve_actset (env, A, g, h, rcond, ncond)
     local jf = {}
     for i=1,n do if not fix[i] then jf[#jf+1] = i end end
     h:zeros() ; if #jf == 0 then return h, 0, vector(1), nfx end
-    local Ar, gr = nfx > 0 and A:getsub(jf,jf) or A, nfx > 0 and g:getsub(jf,1) or g
-    local rdx ; rdx, rk, sv = Ar:ssolve(gr, rcond, ncond)
+    local Ar = nfx > 0 and A:getsub(nil,jf) or A
+    local rdx ; rdx, rk, sv = Ar:ssolve(b, rcond, ncond)
     for k=1,#jf do h[jf[k]] = -rdx[k] end
 
     local nf = nfx
@@ -338,18 +338,18 @@ local function ld_lmdif (env)
       var.status = _C.NLOPT_ROUNDOFF_LIMITED ; return nil
     end
 
-    -- build system (A + mu.diag(A))h - g = 0
-    local nrm  = J:norm() -- conditioning
-    local A, g = J:tmul(J)/nrm, J:tmul(b)/nrm
+    -- build system [J ; sqrt(mu).D] h + [b ; 0] = 0, D^2 = diag(J'J), J'J not formed (cond squared)
+    local nrm    = J:norm()
+    local D2, b0 = J:sumsqr'col', b:concat(vector(J.ncol), 'col')
 
     -- initialise damping terms
     local nu = nu0
-    if mu == 0 then mu = jtau/nrm * A:max('diag') end
+    if mu == 0 then mu = jtau/nrm^2 * D2:max() end
 
     -- debug info
     if env.debug >= 2 then
       printf("|JAC| = % -.16e\n", nrm)
-      A:print"A" ; g:print"g"
+      J:print"J" ; b:print"b"
     end
 
     -- backup current state
@@ -360,18 +360,14 @@ local function ld_lmdif (env)
       printf("nlopt: LMD rolling back, trying with mu=%-.6e, nu=%d\n", mu, nu)
     end
 
-    -- compute A + mu.diag(A)
-    local Amu = A + (mu * A:getdiag()):diag()
---  local Amu = A:copy():setdiag(A:getdiag()*(1+mu))             -- alt method
---  local Amu = A:copy():map(A:getdidx(), \x,ij -> x*(1+mu))     -- alt method
---  local Amu = A:map \x,ij -> eq(A:getij(ij)) and x*(1+mu) or x -- alt method
---  local Amu = A:map \x,i,j -> i == j and x*(1+mu) or x         -- old method
+    -- compute [J ; sqrt(mu).D]
+    local Jmu = J:concat(D2:map(\d -> sqrt(mu*d)):diag(), 'col')
 
-    if env.debug >= 2 then Amu:print"Amu" end
+    if env.debug >= 2 then Jmu:print"Jmu" end
 
     -- solve damped system on free variables (active set)
-    -- one Gauss-Newton step using SVD to find min_h ||Âh - g||
-    local _, rk, sv, nfx = solve_actset(env, Amu, g, h, rcond, ncond)
+    -- one Gauss-Newton step using SVD to find min_h ||Jmu h + b0||
+    local _, rk, sv, nfx = solve_actset(env, Jmu, b0, h, rcond, ncond)
     adjust_move(env, h)
 
     -- info
@@ -413,7 +409,8 @@ local function ld_lmdif (env)
     end
 
     -- check LM-step quality (vs linear model)
-    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), -nrm*(2*h:dot(g)+h:dot(A*h))
+    local Jh     = J*h
+    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), -(2*Jh:dot(b)+Jh:sumsqr())
     local rho = dF/dL
 
     -- debug info
