@@ -384,8 +384,9 @@ end
 
 -- stopping criteria ----------------------------------------------------------o
 
-local function out_ubnd (var) -- out of user bounds (rxtr extends the search only)
-  local x, umin, umax, n in var
+local function out_ubnd (var, x_) -- out of user bounds (rxtr extends the search only)
+  local umin, umax, n in var
+  local x = x_ or var.x
   for iv=1,n do
     if x[iv] < umin[iv] or x[iv] > umax[iv] then return true end
   end
@@ -477,13 +478,21 @@ local function backup (src, dst, xtr_)
   return dst
 end
 
+-- best case according to selected strategy (bstra)
+local function is_better (var, bst, bstra)
+  if bstra == 0 then return var.fval < bst.fval
+  elseif bstra == 1 then return var.ccnt <= bst.ccnt and var.fval < bst.fval
+  else return var.ccnt < bst.ccnt or var.ccnt == bst.ccnt and var.fval < bst.fval
+  end
+end
+
 -- optimizer functions --------------------------------------------------------o
 
 -- compute objective function(s)
 local function compute_fval (env)
   local command, equalities, inequalities in env
   local var, obj = env.__var, env.objective
-  local m, n, p, q, x, c, cn, cjac, ctol, bst in var
+  local m, n, p, q, x, c, cn, cjac, ctol, bst, ubs in var
   local fval = 0
 
   env.ncall = env.ncall + 1
@@ -540,16 +549,14 @@ local function compute_fval (env)
   var.fval, var.fstp, var.ccnt = fval, fval-var.fval, cn:sum() -- prv.fval better?
 
   -- backup best result according to selected strategy (bstra)
-  local bstra, bakbst = obj.bstra
-  if env.ncall == 1 then bakbst = true
-  elseif out_ubnd(var) then bakbst = false -- final stop within user bounds
-  elseif bstra == 0 then bakbst = var.fval < bst.fval
-  elseif bstra == 1 then bakbst = var.ccnt <= bst.ccnt and var.fval < bst.fval
-  else bakbst = var.ccnt < bst.ccnt or var.ccnt == bst.ccnt and var.fval < bst.fval
-  end
-  if bakbst then
+  local bstra = obj.bstra
+  if env.ncall == 1 or is_better(var, bst, bstra) then
     if env.debug >= 2 then io.write("nlopt: best case updated\n") end
     backup(var, bst) ; bst.ncall = env.ncall
+  end
+  -- backup best result within user bounds (final result)
+  if not out_ubnd(var) and (env.ncall == 1 or is_better(var, ubs, bstra)) then
+    backup(var, ubs) ; ubs.ncall = env.ncall
   end
 
   -- var: fval, fstp, ccnt, eval, lval, [fgrd, ejac, ljac]
@@ -812,6 +819,7 @@ local function exec (self)
       lfun  = nil,                        -- inequalities function (see above)
 
       bst = {fval=inf,ccnt=inf,ncall=0},  -- state best
+      ubs = {fval=inf,ccnt=inf,ncall=0},  -- state best within user bounds
       prv = {fval=inf,ccnt=inf},          -- state previous
       bak = {fval=inf,ccnt=inf},          -- state backup (e.g. jacobian, bisec)
 
@@ -916,7 +924,9 @@ local function exec (self)
     warn("error '%s' occured during matching", errmsg or '?')
   else
     -- restore best case
-    if env.ncall > 0 and var.bst.x then backup(var.bst, var) end -- none if invalid from the start
+    local bst, ubs in var -- final result within user bounds
+    if bst.x and out_ubnd(var, bst.x) and ubs.x then backup(ubs, bst) ; bst.ncall = ubs.ncall end
+    if env.ncall > 0 and bst.x then backup(bst, var) end -- none if invalid from the start
     -- display final summary
     if env.info >= 1 then disp_summ(env) end
     -- update variables
