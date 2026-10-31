@@ -1530,3 +1530,131 @@ function TestMatch:testMatchInnerCallBudget ()
 end
 
 -- end ------------------------------------------------------------------------o
+
+-- Explicit constraint callbacks return raw residuals and raw Jacobian rows.
+function TestMatch:testMatchExplicitCallbackWeights ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,inequality in ipairs{false,true} do
+      local q={x=inequality and 2 or 0}
+      local eqs={nequ=1,{kind='testweight'},exec=\x,c,J =>
+        c[1]=x[1]-1 ; J:set(1,1,1)
+      end}
+      local status,fval,ncall=match {
+        variables={{var='q.x'}},weights={testweight=0.1},
+        equalities=not inequality and eqs or {},
+        inequalities=inequality and eqs or {},
+        objective={method=method,fmin=1e-12},maxcall=20,
+      }
+      assertEquals(status,'FMIN',method)
+      assertTrue(fval<=1e-12)
+      assertTrue(ncall<=6,method)
+      assertAlmostEquals(q.x,1,1e-8)
+    end
+  end
+end
+
+-- Mixed callbacks must move the inequality rows before writing equalities.
+-- There are more inequality rows than equality rows, so the move overlaps.
+function TestMatch:testMatchExplicitMixedConstraints ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q={x=0,y=0}
+    local status,fval=match {
+      variables={{var='q.x'},{var='q.y'}},
+      equalities={nequ=1,tol=1e-12,exec=\x,c,J =>
+        c[1]=x[1]-2 ; J:set(1,1,1):set(1,2,0)
+      end},
+      inequalities={nequ=2,tol=1e-12,{weight=0.5},{weight=3},exec=\x,c,J =>
+        c[1],c[2]=x[1]+x[2]-1,-x[2]-2
+        J:set(1,1,1):set(1,2,1):set(2,1,0):set(2,2,-1)
+      end},
+      objective={method=method,fmin=1e-12},maxcall=30,
+    }
+    assertEquals(status,'FMIN',method)
+    assertTrue(fval<=1e-12)
+    assertAlmostEquals(q.x,2,2e-12)
+    assertTrue(q.x+q.y-1<=2e-12,method)
+    assertTrue(-q.y-2<=2e-12,method)
+  end
+end
+
+-- Supplying a residual Jacobian also determines the gradient of the default cost.
+function TestMatch:testMatchDefaultPenaltyGradient ()
+  local q={x=0}
+  local status,fval,ncall=match {
+    command := q.x,
+    variables={{var='q.x'}},
+    equalities={{expr=\t -> t-1,weight=2}},
+    jacobian=\t,g,J => J:set(1,1,1) end,
+    objective={method='LD_LBFGS',fmin=1e-12},maxcall=20,
+  }
+  assertEquals(status,'FMIN')
+  assertAlmostEquals(q.x,1,1e-12)
+  assertTrue(fval<=1e-12)
+  assertTrue(ncall<=3)
+
+  -- Check the chain rule numerically, including both factors of each weight
+  -- and the normalization, for both supported ways of supplying raw rows.
+  for _,explicit in ipairs{false,true} do
+    local q, calls, gradient={x=-1,y=1},0
+    local eqs={{expr=\t -> t[1]+2*t[2]-3,weight=2},
+               {expr=\t -> 3*t[1]-t[2]+1,weight=0.5}}
+    if explicit then eqs.exec=\x,c,J =>
+      c[1],c[2]=x[1]+2*x[2]-3,3*x[1]-x[2]+1
+      J:fill{{1,2},{3,-1}}
+    end end
+    local status=match {
+      command=function (env)
+        calls=calls+1
+        if calls==2 then gradient=env.__var.fgrd:copy() end
+        return {q.x,q.y}
+      end,
+      variables={{var='q.x'},{var='q.y'}},equalities=eqs,
+      jacobian=not explicit and (\t,g,J => J:fill{{1,2},{3,-1}} end) or nil,
+      objective={method='LD_JACOBIAN',fmin=1e-12},maxcall=10,
+    }
+    assertEquals(status,'FMIN')
+    assertNotNil(gradient)
+    assertAlmostEquals(gradient[1],-10.25/sqrt(4.25*18.25),1e-14)
+    assertAlmostEquals(gradient[2],-15.25/sqrt(4.25*18.25),1e-14)
+  end
+end
+
+function TestMatch:testMatchAllConstraintsDisabled ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q={x=0}
+    local status,fval,ncall=match {
+      command := q.x,
+      variables={{var='q.x'}},
+      equalities={{expr=\t -> t-1,weight=0}},
+      objective={method=method},maxcall=20,
+    }
+    assertEquals(status,'FMIN',method)
+    assertEquals(fval,0)
+    assertEquals(ncall,1)
+    assertEquals(q.x,0)
+  end
+end
+
+-- A common weight scale changes neither the weighted minimum nor the normalized cost.
+function TestMatch:testMatchWeightScaleInvariance ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,mode in ipairs{'FD','jacobian','exec'} do
+      for _,scale in ipairs{1e-3,1,1e3} do
+        local q={x=0}
+        local eqs={{expr=\t -> t-1,weight=scale},{expr=\t -> t-3,weight=2*scale}}
+        if mode=='exec' then eqs.exec=\x,c,J =>
+          c[1],c[2]=x[1]-1,x[1]-3 ; J:set(1,1,1):set(2,1,1)
+        end end
+        local status,fval=match {
+          command := q.x,
+          variables={{var='q.x'}},equalities=eqs,
+          jacobian=mode=='jacobian' and (\t,g,J => J:set(1,1,1):set(2,1,1) end) or nil,
+          objective={method=method,bstra=0,fmin=0,tol=1e-14},maxcall=60,
+        }
+        assertStop(status,'FTOL','XTOL','ROUNDOFF')
+        assertAlmostEquals(q.x,2.6,1e-7,method..' '..mode)
+        assertAlmostEquals(fval,0.8,1e-12,method..' '..mode)
+      end
+    end
+  end
+end

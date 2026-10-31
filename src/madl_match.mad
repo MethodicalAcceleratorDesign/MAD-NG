@@ -488,6 +488,20 @@ end
 
 -- optimizer functions --------------------------------------------------------o
 
+-- Gradient of the default penalty from its weighted residual Jacobian.
+-- A scalar objective supplied by the user keeps its own gradient contract.
+local function penalty_gradient (var)
+  local c, cjac, fgrd, m, n, fval, fwgt in var
+  if fval == 0 then fgrd:zeros() ; return end
+  for j=1,n do
+    local g = 0
+    for i=1,m do
+      g = g+c[i]*cjac:get(i,j)
+    end
+    fgrd[j] = g/(fwgt*fwgt*fval)
+  end
+end
+
 -- compute objective function(s)
 local function compute_fval (env)
   local command, equalities, inequalities in env
@@ -517,8 +531,10 @@ local function compute_fval (env)
 
   if inequalities.exec ~= nil then
     inequalities.exec(x, c, cjac)             -- call user function
-    c:copy(c,1+p)                             -- move data to the right place
-    if cjac then cjac:copy(cjac,1+p*n) end
+    if p > 0 and q > 0 then -- move raw inequality rows before equalities overwrite them
+      c:movev(1,q,p+1)
+      if cjac then cjac:movev(1,q*n,p*n+1) end
+    end
   else
     for i=1,q do c[p+i] = inequalities[i].expr(var.cres, env) end
   end
@@ -546,11 +562,24 @@ local function compute_fval (env)
   -- non finite constraints (overflow): invalid domain, as LAPACK would abort on the Jacobian
   if not (cv < inf) then return nil end
 
+  -- Explicit residual callbacks provide raw rows, just like env.jacobian.
+  if cjac then
+    for i=1,m do
+      if i <= p and equalities.exec or i > p and inequalities.exec then
+        local w = i > p and not var.optf and c[i] == 0 and 0 or var.cwgt[i]
+        if w ~= 1 then for j=1,n do cjac:set(i,j,w*cjac:get(i,j)) end end
+      end
+    end
+  end
+
   -- the objective is the penalty function
   if obj.exec == nil then fval = sqrt(cv)/var.fwgt end
 
   -- save current values
   var.fval, var.fstp, var.ccnt = fval, fval-var.fval, cn:sum() -- prv.fval better?
+  if obj.exec == nil and cjac and (equalities.exec or inequalities.exec) then
+    penalty_gradient(var)
+  end
 
   -- backup best result according to selected strategy (bstra)
   local bstra = obj.bstra
@@ -580,6 +609,7 @@ local function compute_fgrd (env)
       local w = i > p and not optf and c[i] == 0 and 0 or cwgt[i]
       if w ~= 1 then for j=1,n do cjac:set(i,j, w*cjac:get(i,j)) end end
     end
+    if env.objective.exec == nil then penalty_gradient(var) end
     if jret ~= 'debug' then return fval end
     var.cjac_f = cjac:copy(var.cjac_f)
   end
@@ -931,6 +961,7 @@ local function exec (self)
 
   -- constraint weights
   var.fwgt = var.cwgt:norm()
+  if var.fwgt == 0 then var.fwgt = 1 end -- all constraints disabled: zero penalty
 
   -- adjust fmin
   if var.fmin == nil then -- penalty tolerance, no target for objective.exec
@@ -941,7 +972,7 @@ local function exec (self)
   var.fun, var.efun, var.lfun = opt_fun(env)
 
   -- set flags about algorithms used
-  var.optf = var.method.id < _C.NLOPT_NUM_ALGORITHMS or inequalities.exec
+  var.optf = var.method.id < _C.NLOPT_NUM_ALGORITHMS or objective.exec and inequalities.exec
 
   -- call optimiser
   local optrun = var.method.id < _C.NLOPT_NUM_ALGORITHMS and nloptrun or lsoptrun
