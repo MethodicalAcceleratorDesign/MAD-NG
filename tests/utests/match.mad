@@ -1374,4 +1374,159 @@ function TestMatch:testMatchPCAVariables ()
   end
 end
 
+-- A weak variable is needed when the stronger variable cannot move towards the solution.
+function TestMatch:testMatchPCAActiveBound ()
+  for _,slope in ipairs{false, true} do
+    local q = {x=0, y=0.5}
+    local status, fmin = match {
+      command := {q.x,q.y},
+      variables = {{var='q.x',max=not slope and 0 or nil,slope=slope and -1 or nil}, {var='q.y'}},
+      equalities = {{expr=\t -> t[1]+0.001*t[2]-1}},
+      objective = {method='LD_LMDIF',fmin=1e-10}, maxcall=100,
+    }
+    assertEquals(status, 'FMIN')
+    assertAlmostEquals(q.x, 0, 0)
+    assertAlmostEquals(q.y, 1000, 1e-6)
+    assertTrue(fmin <= 1e-10)
+  end
+end
+
+-- The kept point and the last trial differ; callbacks may read the knobs directly.
+-- Fresh results need no extra command call; reused mutable results need a refresh.
+function TestMatch:testMatchBisectionKnobs ()
+  for _,m in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,reuse in ipairs{false,true} do
+      local q, result, bad = {x=0.2}, {}, 0
+      local status, fmin, ncall = match {
+        command = function ()
+          if reuse then result.x=q.x ; return result end
+          return {x=q.x}
+        end,
+        variables = {{var='q.x'}},
+        equalities = {{expr=\t -> t.x*t.x-1}},
+        jacobian = function (t,_,J,env)
+          if q.x ~= env.__var.x[1] or t.x ~= env.__var.x[1] then bad=bad+1 end
+          J:set(1,1,2*t.x)
+        end,
+        objective = {method=m,fmin=1e-12}, maxcall=100,
+      }
+      assertEquals(bad, 0, m)
+      assertEquals(status, 'FMIN', m)
+      assertAlmostEquals(q.x, 1, 1e-12, m)
+      assertTrue(fmin <= 1e-12)
+      assertTrue(ncall <= (reuse and 10 or 9), m) -- no blanket command re-evaluation
+    end
+  end
+end
+
+function TestMatch:testMatchBisectionTPSAKnob ()
+  for _,m in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local dm = MAD.damap{nv=6,mo=2,np=1,po=1,pn={'k'}}
+    local knob, bad = {x=dm.k+0.2}, 0
+    local status, fmin, ncall = match {
+      command := knob.x^2-1,
+      variables = {{var='knob.x'}},
+      equalities = {{expr=\t -> t:get0()}},
+      jacobian = function (t,_,J,env)
+        local derivative = t:get('0000001')
+        if abs(derivative-2*knob.x:get0()) > 1e-14 then bad=bad+1 end
+        J:set(1,1,derivative)
+      end,
+      objective = {method=m,fmin=1e-12}, maxcall=100,
+    }
+    assertEquals(status, 'FMIN', m)
+    assertEquals(bad, 0, m)
+    assertTrue(fmin <= 1e-12)
+    assertTrue(ncall <= 9, m)
+    assertAlmostEquals(knob.x:get0(), 1, 1e-12, m)
+    assertEquals(knob.x:get('0000001'), 1, m) -- setters keep the knob's parameter
+  end
+end
+
+-- sqrt(eps) exceeds the whole interval. Both signs must be shortened at either bound.
+function TestMatch:testMatchNarrowProbeBounds ()
+  for _,m in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,x0 in ipairs{0,1e-9} do
+      local q, bad = {x=x0}, 0
+      local status, fmin = match {
+        command = function ()
+          if q.x < 0 or q.x > 1e-9 then bad=bad+1 ; return nil end
+          return q.x
+        end,
+        variables = {{var='q.x',min=0,max=1e-9}},
+        equalities = {{expr=\t -> t-5e-10,tol=1e-14}},
+        objective = {method=m,fmin=1e-14}, maxcall=100,
+      }
+      assertEquals(bad, 0, m)
+      assertEquals(status, 'FMIN', m)
+      assertTrue(fmin <= 1e-14)
+    end
+  end
+end
+
+-- A zero-weight row is disabled; an exact (zero-tolerance) row cannot normalize a PCA.
+function TestMatch:testMatchZeroPCATolerance ()
+  for _,m in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,disabled in ipairs{false,true} do
+      local q = {x=0}
+      local eqs = {{expr=\t -> t-1,tol=disabled and 1e-8 or 0}}
+      if disabled then eqs[2] = {expr=\t -> t-2,weight=0} end
+      local status, fmin = match {
+        command := q.x,
+        variables = {{var='q.x'}},
+        equalities = eqs,
+        objective = {method=m,fmin=1e-12}, maxcall=100,
+      }
+      assertEquals(status, 'FMIN', m)
+      assertTrue(fmin <= 1e-12, m)
+      assertAlmostEquals(q.x,1,1e-10,m)
+    end
+  end
+end
+
+-- A target found while searching the line or probing the FD Jacobian needs no more calls.
+function TestMatch:testMatchEarlyTargetCalls ()
+  for _,m in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q = {x=0.2}
+    local status, fmin, ncall = match {
+      command := q.x,
+      variables = {{var='q.x'}},
+      equalities = {{expr=\t -> t*t-1,tol=0.5}},
+      jacobian = \t,_,J => J:set(1,1,2*t) end,
+      objective = {method=m,fmin=0.5}, maxcall=100,
+    }
+    assertEquals(status, 'FMIN', m)
+    assertTrue(fmin <= 0.5)
+    assertEquals(ncall, 4, m) -- initial, full step, half, quarter; no eighth
+
+    local q = {x=0, y=0}
+    status, fmin, ncall = match {
+      command := q.x,
+      variables = {{var='q.x'}, {var='q.y'}},
+      equalities = {{expr=\t -> t-sqrt(eps),tol=1e-15}},
+      objective = {method=m,fmin=1e-15}, maxcall=100,
+    }
+    assertEquals(status, 'FMIN', m)
+    assertEquals(ncall, 2, m) -- initial and the first FD probe, which is the root
+    assertAlmostEquals(q.x, sqrt(eps), 1e-15)
+  end
+end
+
+function TestMatch:testMatchInnerCallBudget ()
+  for _,m in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,jac in ipairs{false,true} do
+      local q = {x=0.2}
+      local status, _, ncall = match {
+        command := q.x,
+        variables = {{var='q.x'}},
+        equalities = {{expr=\t -> t*t-1}},
+        jacobian = jac and (\t,_,J => J:set(1,1,2*t) end) or nil,
+        objective = {method=m,fmin=1e-12}, maxcall=3,
+      }
+      assertEquals(status, 'MAXCALL', m)
+      assertEquals(ncall, 3, m)
+    end
+  end
+end
+
 -- end ------------------------------------------------------------------------o

@@ -246,6 +246,11 @@ local function analyse_vars (env)
   local cjac, ctol, n in var
   local rcond = obj.rcond or 1e-12
   if env.jacobian then return end
+  -- PCA is optional: a zero tolerance (including a disabled, zero-weight row)
+  -- cannot normalize the rows. Keep all FD columns in that case.
+  for i=1,cjac.nrow do
+    if ctol[i] <= 0 then var.jskp = nil ; return end
+  end
   local A = cjac:copy()
   for i=1,A.nrow do
     for j=1,n do A:set(i,j, A:get(i,j)/ctol[i]) end
@@ -275,6 +280,7 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
   local var = env.__var
   local n, x, xslp, xmin, xmax, jskp in var
   local fix, nfx, rk, sv = {}, 0
+  local active = false -- PCA of the full Jacobian does not describe the free system
 
   while true do
     local jf = {}
@@ -284,15 +290,28 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
     local rdx ; rdx, rk, sv = Ar:ssolve(b, rcond, ncond)
     for k=1,#jf do h[jf[k]] = -rdx[k] end
 
-    local nf = nfx
+    local changed, bounded = false, false
     for i=1,n do
       local hi = h[i]
-      if hi*xslp[i] < 0 or hi < 0 and x[i] <= xmin[i] or hi > 0 and x[i] >= xmax[i]
-      or jskp and jskp[i] and abs(hi) > abs(x[i]) and x[i] ~= 0 then -- without effect, moved >100%
-        fix[i], nfx = true, nfx+1
+      if hi*xslp[i] < 0 or hi < 0 and x[i] <= xmin[i] or hi > 0 and x[i] >= xmax[i] then
+        fix[i], nfx, changed, bounded = true, nfx+1, true, true
       end
     end
-    if nfx == nf then return h, rk, sv, nfx end
+    if bounded then
+      active = true
+      -- A weak variable may be needed once a stronger one hits a bound or slope.
+      for i=1,n do
+        if fix[i] == 'pca' then fix[i], nfx = nil, nfx-1 end
+        if jskp and not fix[i] then jskp[i] = false end -- refresh needed free columns next FD
+      end
+    elseif not active and jskp then
+      for i=1,n do
+        if jskp[i] and abs(h[i]) > abs(x[i]) and x[i] ~= 0 then -- moved >100%
+          fix[i], nfx, changed = 'pca', nfx+1, true
+        end
+      end
+    end
+    if not changed then return h, rk, sv, nfx end
   end
 end
 
@@ -316,11 +335,26 @@ local function bisection (env, bisec) -- dichotomic line search of the step on ]
     local k = j < ib and ib or j                      -- insert between ib and j
     table.insert(ts, k, t) ; table.insert(fs, k, f)
     if j < ib then ib = ib+1 end                      -- best shifted by the insertion
-    if f < fs[ib] then ib, nbi = k, i ; backup(var, bak) end
+    if f < fs[ib] then
+      ib, nbi = k, i ; var.fstp = var.fval-f0
+      backup(var, bak)
+    end
+    -- Stop on a reached target or a hard budget, not on the spacing of trial points.
+    if var.chkstp(env, true) then return true end
     fval = var.fval
   end
 
   backup(bak, var) ; var.fstp = var.fval-f0           -- best point, step from the start
+  if nbi ~= bisec then
+    var.update_vars(env) -- restore the knobs too, without rerunning the command
+    if env.jacobian and var.cres_reused then
+      -- A reused command result was overwritten by later trials; refresh only
+      -- that case. Fresh Twiss/TPSA results retained in bak need no extra call.
+      local fstp = var.fstp
+      if eval_fun(env) == nil then return nil end
+      var.fstp = fstp
+    end
+  end
 
   if nbi > 0 then                                     -- better than the full step
     if trc then printf("nlopt: Bisection succeeded [%d] (t=%.4g).\n", nbi, ts[ib]) end
@@ -361,6 +395,7 @@ local function ld_lmdif (env)
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
+    if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
     analyse_vars(env) -- variables without effect (PCA)
 
     -- prepare copies for reduction
@@ -496,6 +531,7 @@ local function ld_jacobian (env)
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
+    if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
     analyse_vars(env) -- variables without effect (PCA)
 
     -- prepare copies for reduction
