@@ -1658,3 +1658,54 @@ function TestMatch:testMatchWeightScaleInvariance ()
     end
   end
 end
+
+-- Default matching can accept a useful partial step without exhausting the line.
+function TestMatch:testMatchBisectionCallEconomy ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q={x=0.2}
+    local status,fval,ncall=match {
+      command := q.x,
+      variables={{var='q.x'}},
+      equalities={{expr=\t -> t*t-1}},
+      jacobian=\t,g,J => J:set(1,1,2*t) end,
+      objective={method=method,fmin=1e-12},maxcall=30,
+    }
+    assertEquals(status,'FMIN',method)
+    assertTrue(fval<=1e-12)
+    assertAlmostEquals(q.x,1,1e-12)
+    assertEquals(ncall,8,method)
+  end
+end
+
+-- Scalar objectives keep the full configured search. The final trial differs
+-- from the kept point: both live knobs and reused command results must roll back.
+function TestMatch:testMatchBisectionScalarObjective ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    for _,reuse in ipairs{false,true} do
+      local q,result,bad={x=0.2},{},0
+      local status,fval,ncall=match {
+        command=function ()
+          if reuse then result.x=q.x ; return result end
+          return {x=q.x}
+        end,
+        variables={{var='q.x'}},
+        equalities={{expr=\t -> t.x*t.x-1}},
+        jacobian=function (t,g,J,env)
+          if q.x ~= env.__var.x[1] or t.x ~= env.__var.x[1] then bad=bad+1 end
+          J:set(1,1,2*t.x)
+        end,
+        objective={method=method,fmin=1e-12,grad=true,bisec=3,
+          exec=function (x,g)
+            local r=x[1]^2-1
+            g[1]=2*x[1]*(r>=0 and 1 or -1)
+            return abs(r)
+          end},maxcall=30,
+      }
+      assertEquals(status,'FMIN',method)
+      assertEquals(bad,0,method)
+      assertTrue(fval<=1e-12)
+      assertAlmostEquals(q.x,1,1e-12)
+      assertTrue(ncall <= (reuse and 10 or 9),method)
+    end
+  end
+end

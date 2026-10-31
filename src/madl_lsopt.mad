@@ -317,7 +317,7 @@ end
 
 -- Bisection ------------------------------------------------------------------o
 
-local function bisection (env, bisec) -- dichotomic line search of the step on ]0,1]
+local function bisection (env, bisec, ccnt0) -- dichotomic line search of the step on ]0,1]
   local var, trc = env.__var, env.info >= 3
   local x, h, fval, fstp, bak, backup in var
   local f0, hf, x0 = fval-fstp, h:copy(), x-h        -- start (t=0) and full step (t=1)
@@ -341,6 +341,13 @@ local function bisection (env, bisec) -- dichotomic line search of the step on ]
     end
     -- Stop on a reached target or a hard budget, not on the spacing of trial points.
     if var.chkstp(env, true) then return true end
+    -- A useful decrease is enough to rebuild the local model; spending the
+    -- remaining trials on this line can cost more than the next iteration.
+    -- Keep the original search for scalar objectives and worse feasibility.
+    if nbi == i and not env.objective.exec and f <= 0.75*f0 and
+       (env.objective.bstra == 0 or var.ccnt <= ccnt0) then
+      bisec=i ; break
+    end
     fval = var.fval
   end
 
@@ -475,7 +482,7 @@ local function ld_lmdif (env)
     -- try bisection if fval increases
     local nbi = 0
     if var.fstp > 0 and bisec >= 1 then
-      nbi = bisection(env, bisec)
+      nbi = bisection(env, bisec, bak.ccnt)
       if nbi == true or nbi == nil then return nbi end
     end
 
@@ -602,7 +609,7 @@ local function ld_jacobian (env)
     disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
 
     -- compute function (only), invalid domain: halve the step
-    local nh, f0 = 0, var.fval
+    local nh, f0, ccnt0 = 0, var.fval, var.ccnt
     while eval_fun(env) == nil do
       if nh >= 16 then return nil end
       h:div(2,h) ; x:sub(h,x) ; nh, var.fval = nh+1, f0 -- for proper var.fstp
@@ -623,7 +630,7 @@ local function ld_jacobian (env)
 
     -- try bisection if fval increases
     if var.fstp > 0 and not nmt and bisec >= 1 then
-      local nbi = bisection(env, bisec)
+      local nbi = bisection(env, bisec, ccnt0)
       if nbi == true or nbi == nil then return nbi end
     end
   end
