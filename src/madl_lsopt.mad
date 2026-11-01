@@ -145,25 +145,37 @@ local function adjust_vars (env)
   return iv
 end
 
-local function check_vars (env)
+local function check_vars (env, xprev)
   local var, trc = env.__var, env.info >= 3
   local n, x, h, xslp, xmin, xmax in var
-  local scl = 1
+  local scl, hits = 1
 
   -- compute scale factor to adjust h
   for i=1,n do
     if h[i] ~= 0 and h[i]*xslp[i] >= 0 then
-      local s = 1
-          if x[i] < xmin[i] then s = 1 + (xmin[i]-x[i])/h[i]
-      elseif x[i] > xmax[i] then s = 1 + (xmax[i]-x[i])/h[i] end
-      if s < scl then scl = s end
+      local s, bound = 1
+          if x[i] < xmin[i] then bound = xmin[i]
+      elseif x[i] > xmax[i] then bound = xmax[i] end
+      if bound then s = (bound-xprev[i])/h[i] end
+      if s < scl then
+        scl, hits = s, {{i, bound}}
+      elseif s == scl and s < 1 then
+        hits[#hits+1] = {i, bound}
+      end
     end
   end
 
   -- adjust length if scale is within one order of magnitude
   if scl > 0.1 and scl < 1 then
     if trc then printf("nlopt: variables step h scaled by %-.6e.\n", scl) end
-    x:sub(h,x) ; h:mul(scl,h) ; x:add(h,x)
+    h:mul(scl,h) ; xprev:add(h,x)
+    -- The limiting components define the intersection with the box. Preserve
+    -- it exactly: one ulp inside can change the next active set. No activation
+    -- tolerance is needed. Record these moves from the original point.
+    for _,hit in ipairs(hits) do
+      local i, bound = hit[1], hit[2]
+      x[i], h[i] = bound, bound-xprev[i]
+    end
   end
 
   return adjust_vars(env) -- final validation
@@ -556,7 +568,7 @@ local function ld_lmdif (env)
     x:add(h,x)
 
     -- check variables (and adjust if needed)
-    disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
+    disp_adjrej(env, save_adjrej(xadj, check_vars(env,bak.x)), "adjusting variables")
 
     -- compute function (only), invalid domain: cancel step and increase damping
     if eval_fun(env) == nil then
@@ -690,6 +702,9 @@ local function ld_jacobian (env)
 
     disp_adjrej(env, save_adjrej(xrej, iv), "rejecting variables")
 
+    -- Keep the original point for the intersection with the bounds.
+    local xprev = #rx == #x and rx or x:copy()
+
     -- update variables, rejected variables don't move
     h:setvec(range(1,#rdx),rdx):insvec(iv,0) ; x:add(h,x)
 
@@ -702,7 +717,7 @@ local function ld_jacobian (env)
     end
 
     -- check variables (and adjust if needed)
-    disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
+    disp_adjrej(env, save_adjrej(xadj, check_vars(env,xprev)), "adjusting variables")
 
     -- compute function (only), invalid domain: halve the step
     local nh, f0, ccnt0 = 0, var.fval, var.ccnt

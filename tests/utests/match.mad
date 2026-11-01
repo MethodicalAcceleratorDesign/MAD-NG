@@ -1927,3 +1927,79 @@ function TestMatch:testMatchTPSAExactMixedCurvature ()
   assertAlmostEquals(knob.x:get0()*knob.y:get0(),2,1e-9)
   assertAlmostEquals(knob.x:get0()+knob.y:get0(),3,1e-9)
 end
+
+-- A box-limited step must reach the limiting face exactly, not one ulp inside.
+-- Check the actual model point and the move used by the following local model.
+function TestMatch:testMatchBoundIntersection ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,direction in ipairs{-1,1} do
+  for _,limit in ipairs{0,0.023} do
+  for _,initial in ipairs{0.2,0.3} do
+    local bound,start=direction*limit,-direction*initial
+    local q={x=start,y=0}
+    local calls,seen,move=0
+    local status,_,ncall=match {
+      command=function (env)
+        calls=calls+1
+        if calls==2 then seen,move=q.x,env.__var.h[1] end
+        return {q.x+2*q.y-direction,q.y}
+      end,
+      jacobian=\t,g,J => J:fill{{1,2},{0,1}} end,
+      variables={rtol=0,{var='q.x',min=direction<0 and bound or -inf,
+                                 max=direction>0 and bound or inf},{var='q.y'}},
+      equalities={{expr=\t -> t[1]},{expr=\t -> t[2]}},
+      objective={method=method,bstra=0,bisec=0,fmin=0},maxcall=2,
+    }
+    assertEquals(status,'MAXCALL')
+    assertEquals(ncall,2)
+    assertEquals(calls,ncall)
+    assertEquals(seen,bound)
+    assertEquals(move,bound-start)
+  end end end end
+end
+
+function TestMatch:testMatchTiedBoundIntersections ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q={x=-0.2,y=-0.2}
+    local calls,seen,move=0
+    local status,_,ncall=match {
+      command=function (env)
+        calls=calls+1
+        if calls==2 then seen={q.x,q.y};move={env.__var.h[1],env.__var.h[2]} end
+        return {q.x-1,q.y-1}
+      end,
+      jacobian=\t,g,J => J:fill{{1,0},{0,1}} end,
+      variables={rtol=0,{var='q.x',max=0},{var='q.y',max=0}},
+      equalities={{expr=\t -> t[1]},{expr=\t -> t[2]}},
+      objective={method=method,bstra=0,bisec=0,fmin=0},maxcall=2,
+    }
+    assertEquals(status,'MAXCALL')
+    assertEquals(calls,ncall)
+    assertEquals(seen,{0,0})
+    assertEquals(move,{0.2,0.2})
+  end
+end
+
+-- Reconstructing the origin as (x+h)-h can change an unrelated component.
+function TestMatch:testMatchBoundStepOrigin ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,initial in ipairs{0.03,0.1,0.001} do
+    local q={x=-0.2,y=initial}
+    local calls,point,move=0
+    local status,_,ncall=match {
+      command=function (env)
+        calls=calls+1
+        if calls==2 then point,move=q.y,env.__var.h[2] end
+        return {q.x+2*q.y-3,q.y-1}
+      end,
+      jacobian=\t,g,J => J:fill{{1,2},{0,1}} end,
+      variables={rtol=0,{var='q.x',max=0},{var='q.y'}},
+      equalities={{expr=\t -> t[1]},{expr=\t -> t[2]}},
+      objective={method=method,bstra=0,bisec=0,fmin=0},maxcall=2,
+    }
+    assertEquals(status,'MAXCALL')
+    assertEquals(ncall,2)
+    assertEquals(calls,ncall)
+    assertEquals(point,initial+move)
+  end end
+end
