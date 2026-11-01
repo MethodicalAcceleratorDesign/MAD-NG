@@ -285,7 +285,7 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
   while true do
     local jf = {}
     for i=1,n do if not fix[i] then jf[#jf+1] = i end end
-    h:zeros() ; if #jf == 0 then return h, 0, vector(1), nfx end
+    h:zeros() ; if #jf == 0 then return h, 0, vector(1), nfx, jf end
     local Ar = nfx > 0 and A:getsub(nil,jf) or A
     local rdx ; rdx, rk, sv = Ar:ssolve(b, rcond, ncond)
     for k=1,#jf do h[jf[k]] = -rdx[k] end
@@ -311,7 +311,7 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
         end
       end
     end
-    if not changed then return h, rk, sv, nfx end
+    if not changed then return h, rk, sv, nfx, jf end
   end
 end
 
@@ -373,6 +373,91 @@ local function bisection (env, bisec, ccnt0) -- dichotomic line search of the st
   return nbi -- an invalid domain is not a better minimum
 end
 
+-- Limited-memory Powell symmetric Broyden updates of residual Hessians.
+-- Each term is z*u' + u*z' - (u'*z)*u*u', with a shared unit step u.
+-- Only existing supplied Jacobians are used; no command call is added.
+-- Experimental: opt-in only; keep the original path for inequalities and
+-- overdetermined problems, where this estimate has regressed in benchmarks.
+local function secant_curvature (env, hist)
+  local var, obj = env.__var, env.objective
+  if not env.jacobian or obj.exec or obj.geodesic ~= 'secant' or
+     var.q > 0 or var.m > var.n or var.cjac_f then return end
+  if not hist.x then
+    hist.x, hist.J, hist.pairs = var.x:copy(), var.cjac:copy(), {}
+    return
+  end
+  local s, dJ = var.x-hist.x, var.cjac-hist.J
+  local ss = s:sumsqr()
+  var.x:copy(hist.x) ; var.cjac:copy(hist.J)
+  if not (ss > eps^2*max(1,var.x:sumsqr())) then return end
+  local pairs = hist.pairs
+  pairs[#pairs+1] = {u=s/sqrt(ss), Y=dJ/sqrt(ss)}
+  if #pairs > 5 then table.remove(pairs,1) end -- bounded storage O(5*m*n)
+  local terms = {}
+  for _,p in ipairs(pairs) do
+    local Z = p.Y:copy()
+    for _,t in ipairs(terms) do
+      local sp = t.u:dot(p.u)
+      Z:sub(t.Z*sp+(t.Z*p.u)*t.u:t()-sp*t.k*t.u:t(), Z)
+    end
+    terms[#terms+1] = {u=p.u, Z=Z, k=Z*p.u}
+  end
+  return function (v)
+    local dd = vector(var.m)
+    for _,t in ipairs(terms) do
+      local sv = t.u:dot(v)
+      dd:add(2*sv*(t.Z*v)-sv^2*t.k, dd)
+    end
+    return dd
+  end
+end
+
+-- Exact residual Hessians take priority; row weights were applied with J.
+local function residual_curvature (env, hist)
+  local var, obj = env.__var, env.objective
+  if obj.geodesic == true and var.chess then
+    local hs = var.chess
+    return function (v)
+      local dd = vector(var.m)
+      for i=1,var.m do dd[i] = v:dot(hs[i]*v) end
+      return dd
+    end
+  end
+  return secant_curvature(env, hist)
+end
+
+local function geodesic_step (env, A, ic, free, h, D2, curve)
+  if not curve then return false end
+  local var = env.__var
+  local dd = curve(h)
+  local nonzero = false
+  for i=1,#dd do
+    if not (abs(dd[i]) < inf) then return false end
+    if dd[i] ~= 0 then nonzero = true end
+  end
+  if not nonzero then return false end
+  if ic.n > 0 then dd:remvec(ic) end
+  dd = dd:concat(vector(A.nrow-#dd), 'col')
+  local Ar = #free < var.n and A:getsub(nil,free) or A
+  local af = Ar:ssolve(dd, env.objective.rcond, env.objective.ncond)
+  local a = vector(var.n)
+  for k,j in ipairs(free) do a[j] = af[k] end
+  local hn, an = 0, 0
+  for j=1,var.n do hn = hn+D2[j]*h[j]^2 ; an = an+D2[j]*a[j]^2 end
+  -- Relative acceleration bound in scaled coordinates (Transtrum/Sethna 2012).
+  -- An inadmissible correction falls back to the existing LM step.
+  if not (hn > 0 and an <= 0.75^2*hn) then return false end
+  local hg = h-0.5*a
+  for j=1,var.n do
+    local xj = var.x[j]+hg[j]
+    if xj < var.xmin[j] or xj > var.xmax[j] or hg[j]*var.xslp[j] < 0 then return false end
+  end
+  local dg = curve(hg)
+  for i=1,#dg do if not (abs(dg[i]) < inf) then return false end end
+  hg:copy(h)
+  return true
+end
+
 -- Levenberg-Marquardt --------------------------------------------------------o
 
 local function ld_lmdif (env)
@@ -400,12 +485,14 @@ local function ld_lmdif (env)
 
   -- persistent variables
   local bak, nu0, mu, bn0 = {}, 2, 0
+  local hist = {}
 
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
     if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
     analyse_vars(env) -- variables without effect (PCA)
+    local curve = residual_curvature(env,hist)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -447,7 +534,8 @@ local function ld_lmdif (env)
 
     -- solve damped system on free variables (active set)
     -- one Gauss-Newton step using SVD to find min_h ||Jmu h + b0||
-    local _, rk, sv, nfx = solve_actset(env, Jmu, b0, h, rcond, ncond)
+    local _, rk, sv, nfx, free = solve_actset(env, Jmu, b0, h, rcond, ncond)
+    local accelerated = #free > 0 and geodesic_step(env,Jmu,ic,free,h,D2,curve)
     adjust_move(env, h)
 
     -- info
@@ -491,6 +579,12 @@ local function ld_lmdif (env)
     -- check LM-step quality (vs linear model)
     local Jh     = J*h
     local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), -(2*Jh:dot(b)+Jh:sumsqr())
+    if accelerated then
+      local dd = curve(h)
+      if ic.n > 0 then dd:remvec(ic) end
+      local model = Jh+0.5*dd
+      dL = -(2*model:dot(b)+model:sumsqr())
+    end
     local rho = dF/dL
 
     -- debug info

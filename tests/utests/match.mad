@@ -1733,3 +1733,197 @@ function TestMatch:testMatchTPSARecoveryCalls ()
   assertEquals(knob.x:get('00000010'),1)
   assertEquals(knob.y:get('00000001'),1)
 end
+
+-- Exact first parameter derivatives also supply secants of the residual gradients.
+local function tpsa_curvature_case (geodesic, fixed, scale, second)
+  local n=fixed and 3 or 2
+  local names=fixed and {'u','v','w'} or {'u','v'}
+  local dm=MAD.damap{nv=6,mo=2,np=n,po=second and 2 or 1,pn=names}
+  local function parameter (j,x0)
+    local key='000000'..string.rep('0',j-1)..'1'..string.rep('0',n-j)
+    return second and MAD.tpsa(dm[names[j]],2):set0(x0):set(key,1) or dm[names[j]]+x0
+  end
+  local knob={x=parameter(1,-1.2),y=parameter(2,1),z=fixed and parameter(3,0) or 0}
+  local vars={{var='knob.x'},{var='knob.y'}}
+  if fixed then vars[3]={var='knob.z',min=0,max=0,slope=1} end
+  local calls,jacs,bad=0,0,0
+  local status,fval,ncall=match {
+    command=function ()
+      calls=calls+1
+      if fixed and knob.z:get0() ~= 0 then bad=bad+1 ; return nil end
+      return {10*(knob.y-knob.x^2)+knob.z,1-knob.x+knob.z}
+    end,
+    variables=vars,
+    equalities={{expr=\t -> t[1]:get0(),weight=scale or 1},
+                {expr=\t -> t[2]:get0(),weight=scale or 1}},
+    jacobian=function (t,g,J)
+      jacs=jacs+1
+      for i=1,2 do for j=1,n do
+        J:set(i,j,t[i]:get('000000'..string.rep('0',j-1)..'1'..string.rep('0',n-j)))
+      end end
+      if second then
+        local hs={}
+        for i=1,2 do
+          local H=MAD.matrix(n,n);hs[i]=H
+          for j=1,n do for k=j,n do
+            local powers={};for l=1,n do powers[l]=0 end
+            powers[j]=powers[j]+1;powers[k]=powers[k]+1
+            local v=t[i]:get('000000'..table.concat(powers))*(j==k and 2 or 1)
+            H:set(j,k,v):set(k,j,v)
+          end end
+        end
+        assertEquals(hs[1]:get(1,1),-20)
+        return {hessian=hs}
+      end
+    end,
+    objective={method='LD_LMDIF',fmin=1e-10,bstra=0,geodesic=geodesic},maxcall=100,
+  }
+  return {status=status,fval=fval,ncall=ncall,calls=calls,jacs=jacs,bad=bad,
+          x=knob.x:get0(),y=knob.y:get0(),z=fixed and knob.z:get0() or 0,
+          ux=knob.x:get('000000'..'1'..string.rep('0',n-1)),
+          vy=knob.y:get('00000001'..string.rep('0',n-2)),order=knob.x:mord()}
+end
+
+function TestMatch:testMatchTPSACurvatureCalls ()
+  local old,new=tpsa_curvature_case(false),tpsa_curvature_case('secant')
+  for _,r in ipairs{old,new} do
+    assertEquals(r.status,'FMIN')
+    assertTrue(r.fval<=1e-10)
+    assertEquals(r.calls,r.ncall)
+    assertTrue(r.jacs<=r.calls)
+    assertAlmostEquals(r.x,1,1e-8)
+    assertAlmostEquals(r.y,1,1e-8)
+    assertEquals(r.ux,1)
+    assertEquals(r.vy,1)
+    assertEquals(r.order,1) -- no second parameter derivatives are required
+  end
+  assertTrue(new.ncall < 0.75*old.ncall)
+end
+
+function TestMatch:testMatchTPSACurvatureActiveSet ()
+  local old,new=tpsa_curvature_case(false,true),tpsa_curvature_case('secant',true)
+  for _,r in ipairs{old,new} do
+    assertEquals(r.status,'FMIN')
+    assertTrue(r.fval<=1e-10)
+    assertEquals(r.calls,r.ncall)
+    assertEquals(r.bad,0)
+    assertEquals(r.z,0)
+    assertAlmostEquals(r.x,1,1e-8)
+    assertAlmostEquals(r.y,1,1e-8)
+    assertEquals(r.ux,1)
+    assertEquals(r.vy,1)
+  end
+  assertTrue(new.ncall<old.ncall)
+end
+
+-- Nonzero-residual, overdetermined problems retain the unmodified LM path.
+function TestMatch:testMatchTPSACurvatureLeastSquares ()
+  local results={}
+  for k,geodesic in ipairs{false,'secant'} do
+    local dm=MAD.damap{nv=6,mo=2,np=1,po=1,pn={'u'}}
+    local knob={x=dm.u+0.2}
+    local status,fval,ncall=match {
+      command := {knob.x^2-1,knob.x^2-2},
+      variables={{var='knob.x'}},
+      equalities={{expr=\t -> t[1]:get0()},{expr=\t -> t[2]:get0()}},
+      jacobian=\t,g,J => J:set(1,1,t[1]:get('0000001')):set(2,1,t[2]:get('0000001')) end,
+      objective={method='LD_LMDIF',bstra=0,fmin=0,tol=1e-14,geodesic=geodesic},maxcall=100,
+    }
+    assertStop(status,'FTOL','XTOL')
+    assertAlmostEquals(fval,0.5,1e-12)
+    assertAlmostEquals(knob.x:get0(),sqrt(1.5),1e-6)
+    results[k]={status,fval,ncall}
+  end
+  assertEquals(results[1][1],results[2][1])
+  assertEquals(results[1][3],results[2][3])
+  assertAlmostEquals(results[1][2],results[2][2],1e-15)
+end
+
+function TestMatch:testMatchTPSACurvatureWeightScale ()
+  for _,scale in ipairs{1e-3,1e3} do
+    local r=tpsa_curvature_case('secant',false,scale)
+    assertEquals(r.status,'FMIN')
+    assertTrue(r.fval<=1e-10)
+    assertEquals(r.calls,r.ncall)
+    assertAlmostEquals(r.x,1,1e-8)
+    assertAlmostEquals(r.y,1,1e-8)
+  end
+end
+
+-- Exact second-order TPSA coefficients, including the diagonal factorial.
+function TestMatch:testMatchTPSAExactCurvature ()
+  for _,fixed in ipairs{false,true} do
+    for _,scale in ipairs{1,1e-3,1e3} do
+      local r=tpsa_curvature_case(true,fixed,scale,true)
+      assertEquals(r.status,'FMIN')
+      assertTrue(r.fval<=1e-10)
+      assertEquals(r.calls,r.ncall)
+      assertEquals(r.bad,0)
+      assertAlmostEquals(r.x,1,1e-8)
+      assertAlmostEquals(r.y,1,1e-8)
+      assertEquals(r.ux,1)
+      assertEquals(r.vy,1)
+      assertEquals(r.order,2)
+    end
+  end
+end
+
+-- Overdetermined, nonzero-residual systems are valid for exact curvature.
+-- Reused callback matrices must stay unweighted and unchanged.
+function TestMatch:testMatchExactCurvatureLeastSquares ()
+  local H1=MAD.matrix(1,1):fill(2)
+  local H2=MAD.matrix(1,1):fill(2)
+  for _,geodesic in ipairs{false,true} do
+    local knob={x=0.2}
+    local status,fval=match {
+      command := knob.x,
+      variables={{var='knob.x'}},
+      equalities={{expr=\x -> x^2-1,weight=2},{expr=\x -> x^2-2,weight=3}},
+      jacobian=\x,g,J => J:set(1,1,2*x):set(2,1,2*x);return {hessian={H1,H2}} end,
+      objective={method='LD_LMDIF',bstra=0,fmin=0,tol=1e-14,geodesic=geodesic},maxcall=100,
+    }
+    assertStop(status,'FTOL','XTOL')
+    assertAlmostEquals(knob.x,sqrt(22/13),1e-6)
+    assertAlmostEquals(fval,sqrt((4*(22/13-1)^2+9*(22/13-2)^2)/13),1e-12)
+    assertEquals(H1:get(1,1),2)
+    assertEquals(H2:get(1,1),2)
+  end
+end
+
+function TestMatch:testMatchExactCurvatureOptional ()
+  local a,b=tpsa_curvature_case(false),tpsa_curvature_case(true)
+  assertEquals(a.status,b.status)
+  assertEquals(a.ncall,b.ncall) -- no Hessians supplied, same first-order path
+  assertEquals(a.fval,b.fval)
+end
+
+-- Mixed second derivatives are coefficients without the diagonal factor 2.
+function TestMatch:testMatchTPSAExactMixedCurvature ()
+  local dm=MAD.damap{nv=6,mo=2,np=2,po=2,pn={'u','v'}}
+  local knob={x=MAD.tpsa(dm.u,2):set0(0.5):set('00000010',1),
+              y=MAD.tpsa(dm.v,2):set0(0.8):set('00000001',1)}
+  local calls=0
+  local status,fval,ncall=match {
+    command=function () calls=calls+1 ; return {knob.x*knob.y-2,knob.x+knob.y-3} end,
+    variables={{var='knob.x',min=0,max=4},{var='knob.y',min=0,max=4}},
+    equalities={{expr=\t -> t[1]:get0(),weight=2},{expr=\t -> t[2]:get0()}},
+    jacobian=function (t,g,J)
+      local hs={}
+      for i=1,2 do
+        J:set(i,1,t[i]:get('00000010')):set(i,2,t[i]:get('00000001'))
+        local H=MAD.matrix(2,2);hs[i]=H
+        local xy=t[i]:get('00000011')
+        H:set(1,1,2*t[i]:get('00000020')):set(2,2,2*t[i]:get('00000002'))
+        H:set(1,2,xy):set(2,1,xy)
+        assertEquals(xy,i==1 and 1 or 0)
+      end
+      return {hessian=hs}
+    end,
+    objective={method='LD_LMDIF',geodesic=true,fmin=1e-10},maxcall=100,
+  }
+  assertEquals(status,'FMIN')
+  assertTrue(fval<=1e-10)
+  assertEquals(calls,ncall)
+  assertAlmostEquals(knob.x:get0()*knob.y:get0(),2,1e-9)
+  assertAlmostEquals(knob.x:get0()+knob.y:get0(),3,1e-9)
+end
