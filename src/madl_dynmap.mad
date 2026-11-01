@@ -1171,44 +1171,28 @@ function M.esept_thick (elm, m, lw, istp) -- [SEP]                            --
   m.atdebug(elm, m, 'elsep_thick:0')
 
   local el, ca, sa, volt, beam in m
-  local beta = beam.beta
-  local  bg2 = beam.betgam2
-  local wchg = beam.charge/beam.pc
-  local   k1 = volt*wchg -- electric force: no edir
-  local    l = el*lw
+  local ex, ey = m.eex or -sa*volt, m.eey or ca*volt
+  local l = el*lw
 
   for i=1,m.npar do
-    local x, px, y, py, t, pt, beam in m[i]
-    local beta = beam and beam.beta or beta
-    local  bg2 = beam and beam.betgam2 or bg2
-    local   k1 = beam and k1*beam.charge/(wchg*beam.pc) or k1
-    local   e1 = 1/beta+pt
+    local x, px, y, py, t, pt, pb in m[i]
+    local bm = pb or beam
+    local kx, ky = ex*bm.charge/bm.pc, ey*bm.charge/bm.pc
+    local e1 = 1/bm.beta+pt
+    local dp = e1+kx*x+ky*y
+    local lp = l*invsqrt(dp^2-1/bm.betgam2-px^2-py^2)
+    local z = (kx^2+ky^2)*lp^2
+    local shc = sincoshq(z)
+    local sm, cm = sincoshmq(z)
+    local S, C, D = lp*shc, lp^2*cm, lp^3*sm
+    local kp = kx*px+ky*py
+    local dq, dpw = C*dp+D*kp, C*kp+S*dp
 
-    -- srotation
-    local   nx  = ca*x  + sa*y
-    local   npx = ca*px + sa*py
-    local   ny  = ca*y  - sa*x
-    local   npy = ca*py - sa*px
-
-    local    dp = e1 + k1*ny
-    local  l_pz = l*invsqrt(dp^2 - 1/bg2 - npx^2 - npy^2)
-    local   arg = k1*l_pz
-    local   shx = sinhc(arg)*l_pz
-    local ch,sh = cosh(arg), sinh(arg)
-    local   chm = sinh(0.5*arg)^2*(2/k1) -- was sinhc(0.5*arg)*sinh(0.5*arg)/l_pz
-    local    dt = chm*npy + sh *ny  + e1*shx
-    local    yt = ch *ny  + shx*npy + e1*chm
-    local   pyt = ch *npy + sh*dp
-
-    nx = nx + npx*l_pz
-    ny, npy = yt, pyt
-
-    -- srotation^-1
-    m[i].x  = ca*nx  - sa*ny
-    m[i].px = ca*npx - sa*npy
-    m[i].y  = ca*ny  + sa*nx
-    m[i].py = ca*npy + sa*npx
-    m[i].t  = t - dt + (1-m.T)/beta*l
+    m[i].x  = x  + lp*px+kx*dq
+    m[i].y  = y  + lp*py+ky*dq
+    m[i].px = px + kx*dpw
+    m[i].py = py + ky*dpw
+    m[i].t  = t  - dpw+(1-m.T)/bm.beta*l
   end
 
   m.atdebug(elm, m, 'elsep_thick:1')
@@ -1220,15 +1204,15 @@ function M.esept_kick (elm, m, lw, istp) -- thin limit of esept_thick at first o
   local ca, sa, volt, beam in m
   local beta = beam.beta
   local  bg2 = beam.betgam2
-  local   vl = lw*volt
-  local wchg = vl*beam.charge/beam.pc -- electric force: no edir
+  local ex, ey = m.eex or -sa*volt, m.eey or ca*volt
+  local wchg = lw*beam.charge/beam.pc -- electric force: no edir
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
     local  bg2 = beam and beam.betgam2 or bg2
-    local wchg = beam and vl*beam.charge/beam.pc or wchg
-    local kx, ky = -sa*wchg, ca*wchg
+    local wchg = beam and lw*beam.charge/beam.pc or wchg
+    local kx, ky = ex*wchg, ey*wchg
     local e1 = 1/beta+pt
     local pp = sqrt(e1^2 - 1/bg2) -- 1+delta
 
@@ -1447,7 +1431,9 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
 
     local x, px, y, py, pt, beam in m[i]
 
-    if beam then pc, beta, chg = beam.pc, beam.beta, beam.charge end
+    local pc   = beam and beam.pc     or pc
+    local beta = beam and beam.beta   or beta
+    local chg  = beam and beam.charge or chg
 
     local bet = pt2beta(pt, beta)
     local kck = bbkck*chg * (1 + bet*bbeta)/(pc * (bet+bbeta)) -- force q*(E+v*B)
@@ -2217,7 +2203,7 @@ end
 -- Gorlov, Paraxial optics of charged particles in solenoids, PRAB 23 034001 (2020)
 -- eqs (28,29) in cartesian form (regular at J=0 and r=0), series in u=kJ
 
-local sol_cg, sol_ch, sol_cf, sol_cs, sol_cc = {}, {}, {}, {}, {}
+local sol_cg, sol_ch, sol_cf, sol_cs, sol_cc, sol_cdg, sol_cl = {}, {}, {}, {}, {}, {}, {}
 do
   local fn = {[0]=1} ; for n=1,40 do fn[n] = fn[n-1]*n end
   for i=0,15 do
@@ -2226,6 +2212,13 @@ do
     sol_cf[i] = -4^(-2-i)/fn[i+3]               -- (4(1-e^{u/4})+u(1+u/8))/u^3
     sol_cs[i] = (-1)^i/fn[2*i+1]                -- sin(t)/t, z=t^2
     sol_cc[i] = (-1)^i/fn[2*i]                  -- cos(t)  , z=t^2
+    sol_cdg[i] = (i+1)*sol_cg[i] -- g(u)+u*g'(u)
+  end
+  local ct = {}
+  for n=0,15 do
+    local v = sol_cs[n]
+    for j=1,n do v = v-sol_cc[j]*ct[n-j] end
+    ct[n], sol_cl[n] = v, -0.5*v/(n+1) -- log(cos(sqrt(z)))/z
   end
 end
 
@@ -2234,14 +2227,32 @@ local function horner (c, u)
 end
 
 local function sol_ghf (u)
-  if abs(fval(u)) < 1 then return horner(sol_cg, u), horner(sol_ch, u), horner(sol_cf, u) end
+  if abs(fval(u)) < 1 then
+    return horner(sol_cg,u), horner(sol_ch,u), horner(sol_cf,u), horner(sol_cdg,u)
+  end
   local e4, u2 = exp(0.25*u), u^2
-  return (4*e4-4-u)/u2, (4-(4+u)/e4)/u2, (4*(1-e4)+u*(1+0.125*u))/(u2*u)
+  local g = (4*e4-4-u)/u2
+  return g, (4-(4+u)/e4)/u2, (4*(1-e4)+u*(1+0.125*u))/(u2*u), (e4-1)/u-g
 end
 
 local function sol_tanc2 (z) -- tan(sqrt(z))/sqrt(z), z >= 0
   if fval(z) < 1 then return horner(sol_cs, z)/horner(sol_cc, z) end
   local t = sqrt(z) ; return tan(t)/t
+end
+
+-- Canonical 6D completion of the transverse Gorlov map. In polar canonical
+-- variables its entrance generator is R(r,L,p)*P_R + phi*L + V(r,p).
+-- The time increment is (dR/dp*P_R+dV/dp)*dp/dpt, with zero on-axis gauge.
+local function sol_dt (r2, Q, k, J, E2, dpdpt, m1, m2, p0, s0, g, dg)
+  local k2, u, v = k^2, k*J, k^2*m2
+  local A = exp(0.25*u)/E2
+  local rho2 = 1/(A-k2*r2*g)
+  local z = 0.375*E2*k2^2*m1^2*r2
+  local lc = abs(fval(z)) < 0.1 and horner(sol_cl,z) or log(abs(cos(sqrt(z))))/z
+  local Rdp = 0.5*Q*rho2*(A*(0.5*u+v)-2*k2*r2*dg)
+  local Vdp = k2*(0.5*E2*m1*r2*(3*lc+(2-0.5*v)*sol_tanc2(z))
+                  -p0*r2^2/32-s0*r2^3/512)
+  return dpdpt*(Rdp+Vdp)
 end
 
 function sol_fringe (elm, m, lw, mir)
@@ -2253,7 +2264,7 @@ function sol_fringe (elm, m, lw, mir)
   local beta = beam.beta
 
   for i=1,m.npar do
-    local x, px, y, py, pt, beam in m[i]
+    local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
     local p = sqrt(1 + 2/beta*pt + pt^2)
     local k = 2*bsol/p
@@ -2268,7 +2279,7 @@ function sol_fringe (elm, m, lw, mir)
     local r2 = x^2+y^2
     local  q = x*xp + y*yp
     local  J = x*yp - y*xp ; if lw == -1 then J = J + 0.5*k*r2 end
-    local g, h, f = sol_ghf(k*J)
+    local g, h, f, dg = sol_ghf(k*J)
 
     local rho, a, b, nxp, nyp
     if lw == 1 then -- entrance (28)
@@ -2294,6 +2305,12 @@ function sol_fringe (elm, m, lw, mir)
     end
 
     x, y = rho*a, rho*b
+    -- Exit is I.entrance^-1.I; its entrance point is the reflected output.
+    -- I is anti-symplectic and changes the sign of the time increment.
+    local r2e = lw == 1 and r2 or x^2+y^2
+    local Qe  = lw == 1 and x*nxp+y*nyp or -q
+    local dt = sol_dt(r2e,Qe,k,J,E2,(1/beta+pt)/p,m1,m2,p0,s0,g,dg)
+    m[i].t = t+(mir and -dt or dt)
     if mir then x, nyp = -x, -nyp end
 
     -- canonical momenta (inside: mechanical - vector potential)

@@ -1774,3 +1774,129 @@ function TestTrackEdir:testGenmapBacktrack ()
 end
 
 -- end ------------------------------------------------------------------------o
+
+-- Contracts shared by the Lua, C and parametric tracking paths.
+TestTrackReview = {}
+do
+local track, sequence, beam, damap, element in MAD
+local assertTrue, assertEquals, assertAlmostEquals in MAD.utest
+local co={'x','px','y','py','t','pt'}
+local bm=beam{particle='proton',energy=10}
+local function same(a,b,tol)
+  for _,k in ipairs(co) do
+    local d=a[k]-b[k]
+    assertTrue((MAD.typeid.is_number(d) and math.abs(d) or d:norm())<=tol,k)
+  end
+end
+local function D() return damap{nv=6,mo=2}:set0{1e-3,2e-4,-2e-3,1e-4,1e-3,2e-3} end
+
+function TestTrackReview:testWigglerSubelementProfile ()
+ for _,np in ipairs{2,3,4,22,23,49} do for _,cm in ipairs{false,true} do
+  local function mk(sub)
+    local s=sequence{l=1,refer='entry',element.wiggler 'w' {at=0,l=1,npole=np,hkick=0.01,wpole={}}}
+    if sub then s:install{element.marker 'm' {at=1/np},subelem=true} end
+    return s
+  end
+  local _,a=track{sequence=mk(false),beam=bm,X0=D(),cmap=cm,save=false}
+  local _,b=track{sequence=mk(true),beam=bm,X0=D(),cmap=cm,save=false}
+  same(a[1],b[1],2e-14)
+  local _,r=track{sequence=mk(true),beam=bm,X0=b[1],cmap=cm,dir=-1,save=false}
+  same(r[1],D(),2e-14)
+ end end
+ -- Replacing part of a field-free pole by a drift cannot move the other poles.
+ for _,cm in ipairs{false,true} do
+  local function mk(sub)
+    local s=sequence{l=1,refer='entry',element.wiggler 'w' {at=0,l=1,npole=4,hkick=0.01,wpole={0}}}
+    if sub then s:install{element.drift 'd' {at=0.1,l=0.1},subelem=true} end
+    return s
+  end
+  local _,a=track{sequence=mk(false),beam=bm,X0=D(),cmap=cm,save=false}
+  local _,b=track{sequence=mk(true),beam=bm,X0=D(),cmap=cm,save=false}
+  same(a[1],b[1],2e-14)
+ end
+end
+
+function TestTrackReview:testBeamBeamParticleOrder ()
+ local anti=beam{particle='antiproton',energy=10}
+ local s=sequence{l=0,element.beambeam{at=0,sigx=1e-3,sigy=2e-3,npart=1e11,enabled=true,kckorbit=true}}
+ local function p(b) return {x=1e-3,y=2e-4,pt=1e-2,beam=b} end
+ local _,a=track{sequence=s,beam=bm,X0={p()},save=false}
+ local _,b=track{sequence=s,beam=bm,X0={p(anti),p()},save=false}
+ local _,c=track{sequence=s,beam=bm,X0={p(),p(anti)},save=false}
+ same(a[1],b[2],0) same(a[1],c[1],0)
+ same(b[1],c[2],0)
+ assertTrue(a[1].px*b[1].px<0)
+end
+
+function TestTrackReview:testSeparatorFieldKnobs ()
+ for _,l in ipairs{0,0.5,1} do
+ for _,base in ipairs{{0,0},{0,1e-3},{2e-3,-1e-3}} do
+  local function mk(k)
+    return sequence{l=l+0.2,refer='entry',element.elseparator{at=0,l=l,exl=base[1]+k,eyl=base[2]-0.5*k},
+                    element.quadrupole{at=l,l=0.2,k1=0.3}}
+  end
+  local O={1e-3,2e-4,-2e-3,1e-4,1e-3,2e-3}
+  local h=1e-6
+  local _,plus=track{sequence=mk(h),beam=bm,X0=O,cmap=false,save=false}
+  local _,minus=track{sequence=mk(-h),beam=bm,X0=O,cmap=false,save=false}
+  for _,cm in ipairs{false,true} do
+    local X=damap{nv=6,mo=2,np=1,po=1,pn={'k'}}:set0(O)
+    local _,f=track{sequence=mk(X.k),beam=bm,X0=X,cmap=cm,save=false}
+    local _,r=track{sequence=mk(X.k),beam=bm,X0=f[1],cmap=cm,dir=-1,save=false}
+    same(r[1],X,3e-12)
+    assertTrue(f[1]:get1():symperr()<2e-13)
+    for _,k in ipairs(co) do
+      local fd=(plus[1][k]-minus[1][k])/(2*h)
+      assertAlmostEquals(f[1][k]:get('0000001'),fd,5e-10,k)
+    end
+  end
+ end end
+end
+
+function TestTrackReview:testSolenoidSixDimensional ()
+ for _,cfg in ipairs{
+   {ks=0.5,m1=0.02,m2=0.03},
+   {ks=2.5,m1=0.02,m2=0.003,p0=5,s0=200},
+   {ks=0.5,m1=0,m2=0},
+ } do
+ for _,edir in ipairs{1,-1} do for _,cm in ipairs{false,true} do
+  local function mk()
+    local e=element.solenoid{at=0,l=0.2,sol_fringe=true}
+    for k,v in pairs(cfg) do e[k]=v end
+    return sequence{l=0.2,refer='entry',dir=edir,e}
+  end
+  for _,O in ipairs{{0,0,0,0,0,0},{0.01,0.002,-0.02,0.003,0,0.01},{0,0.001,0,-0.002,0,-0.01}} do
+    local X=damap{nv=6,mo=3}:set0(O)
+    local _,f=track{sequence=mk(),beam=bm,X0=X,cmap=cm,save=false}
+    assertTrue(f[1]:get1():symperr()<2e-13,'6D forward')
+    local _,r=track{sequence=mk(),beam=bm,X0=f[1],cmap=cm,dir=-1,save=false}
+    assertTrue(r[1]:get1():symperr()<2e-13,'6D backward')
+    same(r[1],X,3e-12)
+  end
+ end end end
+ -- Exercise the direct g(u) and log-cos branches beyond their regular series.
+ for _,c in ipairs{{ks=10,m1=0.01,O={0.2,0,0,0.55,0,0}},
+                   {ks=3,m1=0.5,O={0.3,0.001,0,0.002,0,0}}} do
+  local e=element.solenoid{at=0,l=1,ks=c.ks,m1=c.m1,m2=0,sol_fringe=true,
+                           kill_body=true,kill_exi_fringe=true}
+  local X=damap{nv=6,mo=2}:set0(c.O)
+  local _,f=track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=X,cmap=false,save=false}
+  assertTrue(f[1]:get1():symperr()<1e-11,'entrance direct branch')
+ end
+end
+
+function TestTrackReview:testTPSARemainderBindings ()
+ for _,complex in ipairs{false,true} do
+  local ctor=complex and MAD.ctpsa or MAD.tpsa
+  local X=ctor(MAD.gtpsad{nv=1,mo=3},3):setvar(0,1)
+  for _,hyper in ipairs{false,true} do
+    local s,c=(hyper and MAD.gmath.sincoshmq or MAD.gmath.sincosmq)(X)
+    local sign=hyper and 1 or -1
+    assertTrue(MAD.gmath.cabs(s:get0()-sign/6)<1e-15)
+    assertTrue(MAD.gmath.cabs(c:get0()-sign/2)<1e-15)
+    assertTrue(MAD.gmath.cabs(s:get('1')-1/120)<1e-15)
+    assertTrue(MAD.gmath.cabs(c:get('1')-1/24)<1e-15)
+  end
+ end
+end
+end

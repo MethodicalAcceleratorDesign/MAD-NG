@@ -32,7 +32,7 @@ Notes about directions and quantities:
 -- locals ---------------------------------------------------------------------o
 
 local type, ffi in _G
-local max in math
+local max, min, floor, ceil in math
 
 local element, damap, symint, option, warn, _C                  in MAD
 local is_nil, is_number, is_function                            in MAD.typeid
@@ -1664,22 +1664,38 @@ local function track_wiggler (elm, m)
 
   -- poles of a single body of length l: alternating field with ramps, pole j counted from the
   -- entry, each pole of length l/np with the kicks hkick, vkick and multipoles knl, ksl (x np
-  -- for the length weight lw/np); slices are numbered over the body, pole boundaries saved once
+  -- for their fractional lengths); slices are numbered over the body, pole boundaries saved once
   for i=2,m.nmul do knl[i], ksl[i] = knl[i]*np, ksl[i]*np end
   local function inter (elm, m, lw, thick, kick)
-    local fsl, j, first = m.atslice
-    m.atslice = \e, mf, lw, i =>
+    local fsl, j, first, initial = m.atslice, nil, nil, true
+    local pos = m.sdir > 0 and m.clw or 1+m.clw
+    local fin = pos+lw
+    local dir = fval(lw) > 0 and 1 or -1
+    m.atslice = \e, mf, wl, i =>
       local nsl = mf.nsl
-      if first then first = false if j ~= (m.sdir > 0 and 1 or np) then return end end
-      mf.nsl = np*nsl ; fsl(e, mf, lw, (j-1)*nsl+i) ; mf.nsl = nsl
+      if first then
+        first = false
+        if not initial then return end
+        initial = false
+      end
+      mf.nsl = np*nsl ; fsl(e,mf,wl,(j-1)*nsl+i) ; mf.nsl = nsl
     end
-    for k=1,np do
-      j, first = m.sdir > 0 and k or np-k+1, true
+    while dir*fval(fin-pos) > 0 do
+      j = dir > 0 and floor(fval(pos)*np)+1 or ceil(fval(pos)*np)
+      j = max(1,min(np,j))
+      -- Multiplication by np can round an exact boundary to its previous pole.
+      if dir > 0 and j < np and fval(pos) >= j/np then j = j+1
+      elseif dir < 0 and j > 1 and fval(pos) <= (j-1)/np then j = j-1 end
+      local stop = dir > 0 and (j == np and fin or min(fval(fin),j/np))
+                          or (j == 1 and fin or max(fval(fin),(j-1)/np))
+      -- Preserve a parametric end point when it lies before the next pole.
+      if fval(stop) == fval(fin) then stop = fin end
       local w = j <= nw and wpole[j] or j > np-nw and wpole[np-j+1] or 1
       if j%2 == 0 then w = -w end
-      knl[1], ksl[1] = w*k0l*np, w*k0sl*np
+      knl[1], ksl[1], first = w*k0l*np, w*k0sl*np, true
       m:xflw(false)
-      inter0(elm, m, lw/np, thick, kick)
+      inter0(elm,m,stop-pos,thick,kick)
+      pos = stop
     end
     m.nsl, m.atslice = np*m.nsl, fsl
   end
@@ -1765,6 +1781,7 @@ local function xflw_esep (m, clr)
 end
 
 local function track_eseptum (elm, m)
+  m.eex, m.eey = false, false -- shadow a parametric parent in a subelement flow
   get_mult(elm, m) ; adj_mult(elm, m)
 
   local l, ex, ey, exl, eyl in elm
@@ -1778,15 +1795,22 @@ local function track_eseptum (elm, m)
   local thin = l < minlen
   local exl = exl + ex*l
   local eyl = eyl + ey*l
-  local volt = sqrt(exl^2 + eyl^2)/(thin and 1 or l) -- [MV/m] or [MV] if thin
-  local thick
-
-  if not fchk(volt, minvolt) then
-    thick = thin and strex_kick or strex_drift
-  else
-    local a = atan2(-fval(exl), fval(eyl)) -- field along (ex,ey) = (-sin a, cos a)
-    m.volt, m.ca, m.sa = volt*1e-3, cos(a), sin(a)
+  local volt, thick
+  if not (is_number(exl) and is_number(eyl)) then
+    -- Keep Cartesian fields for knobs, including a zero nominal field. The
+    -- C flows store ca/sa as scalars; use the regular component map in Lua.
+    m.eex, m.eey = exl*1e-3/(thin and 1 or l), eyl*1e-3/(thin and 1 or l)
     thick = thin and esept_kick or esept_thick
+    if m.cmap then m.cmap, m.xflw, m.lcmap = false, fnil, true end
+  else
+    volt = sqrt(exl^2 + eyl^2)/(thin and 1 or l)
+    if not fchk(volt,minvolt) then
+      thick = thin and strex_kick or strex_drift
+    else
+      local a = atan2(-exl,eyl)
+      m.volt, m.ca, m.sa = volt*1e-3, cos(a), sin(a)
+      thick = thin and esept_kick or esept_thick
+    end
   end
 
   if m.cmap then
@@ -1802,7 +1826,7 @@ local function track_eseptum (elm, m)
   then track(elm, m, inter, thick, fnil, fnil)
   else track(elm, m, inter, thick, strex_kick, strex_fringe)
   end
-  m.volt = 0
+  m.volt, m.eex, m.eey = 0, false, false
 end
 
 -- rf cavities
