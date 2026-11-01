@@ -1137,17 +1137,17 @@ function TestTrackBack:testQuadAngleFastmap ()
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue(math.abs(f[k]-e[k]) < 1e-5, k) end
 end
 
--- bend fringe with fint, hgap and large pole face angles: fi0 used 1/pz instead of pz (PTC
--- FRINGE_DIPOLE), i.e. (1+sin^2 e)/cos^3 e instead of (1+sin^2 e)/cos e; references from PTC
--- (ptc_track, exact, fringe=true) and MAD-X (rmatrix)
+-- Finite-gap fringe: match the physical second-order kick and its rigidity
+-- dependence; on-momentum linear optics remains consistent with MAD-X/PTC.
 function TestTrackBack:testBendFringe ()
   local damap in MAD
   local bm  = beam { particle='positron', energy=3 }
   local seq = sequence { l=2, refer='entry', sbend 'mb' { l=2, angle=2*pi/8, e1=0.1, e2=-0.15,
                          hgap=0.03, fint=0.7, fintx=0.4, at=0 } }
   local X0  = { {3e-3,-2e-3,-4e-3,3e-3,1e-4,2e-3}, {-5e-3,1e-3,6e-3,-2e-3,0,-3e-3} }
-  local ref = { { 0.0002248449415, -0.0007682628487, 0.002246774   ,  0.003269360426, -0.001030847981,  0.002},
-                {-0.004323338948 ,  8.772536215e-05, 0.001596035374, -0.002098132362,  0.00352442206 , -0.003} }
+  -- Independent scalar generating-function reference (complex-step derivatives).
+  local ref = { { 0.00022484466845977107, -0.00076826308391045317, 0.0022469842107639419, 0.0032694439812599599, -0.0010307233290347407, 0.002 },
+                { -0.0043233392446499781, 8.7725761240775579e-05, 0.0015965146092973891, -0.0020978253316685232, 0.0035246725854089366, -0.0030000000000000001 } }
   local _, f = track { sequence=seq, beam=bm, X0=X0, save=false }
   for i=1,2 do
     local p = f[i]
@@ -1946,4 +1946,34 @@ function TestTrackCanonical:testCurvedPoleFace ()
   for _,k in ipairs(co) do assertAlmostEquals(f[1][k]:get('0000001'),(p[1][k]-n[1][k])/(2*h),1e-10,k) end
  end
 end
+end
+
+-- Reference: b(z)=B*(3*u^2-2*u^3), u=z/L, B=0.1, L=0.005 m.
+-- RK4 (4000 steps): px'=-b, y'=py/pz, py'=-px*y*b'/pz, linear in y,py.
+-- Rows: incidence [deg], 1+delta, integrated py/y, hard-edge py/y.
+function TestTrackCanonical:testFiniteGapRigidity ()
+ local bm=MAD.beam{particle='proton',energy=1.2}
+ local refs={
+  {0,0.94999999999999996,6.76691738062198e-06,-0},
+  {0,1,6.4285715034965098e-06,-0},
+  {0,1.05,6.1224490443149299e-06,-0},
+  {42,0.94999999999999996,-0.090016541399151453,-0.090040404429784004},
+  {42,1,-0.090017734200505226,-0.090040404429784018},
+  {42,1.05,-0.09001881343348074,-0.090040404429784004},
+  {-42,0.94999999999999996,0.090064282216249333,0.090040404429784004},
+  {-42,1,0.09006308797620112,0.090040404429784018},
+  {-42,1.05,0.090062007505123817,0.090040404429784004},
+ }
+ for _,c in ipairs(refs) do for _,cm in ipairs{false,true} do
+  local O={0,c[2]*math.sin(c[1]*math.pi/180),0,0,0,MAD.gphys.dp2pt(c[2]-1,bm.beta)}
+  local X=MAD.damap{nv=6,mo=3}:set0(O)
+  local seq=MAD.sequence{l=1,refer='entry',MAD.element.sbend{at=0,l=1,lrad=1,
+    angle=0.1,k0=0.1,kill_body=true,kill_exi_fringe=true,hgap=1,fint=.005*9/140}}
+  local _,f=MAD.track{sequence=seq,beam=bm,X0=X,cmap=cm,save=false}
+  local k=f[1]:get1():get(4,3)
+  MAD.utest.assertAlmostEquals((k-c[4])/(c[3]-c[4]),1,2e-4,'independent Lorentz integration')
+  MAD.utest.assertTrue(f[1]:get1():symperr()<2e-12)
+  local _,b=MAD.track{sequence=seq,beam=bm,X0=f[1],cmap=cm,dir=-1,save=false}
+  for i=1,6 do MAD.utest.assertTrue((b[1][i]-X[i]):norm()<2e-10,'inverse '..i) end
+ end end
 end

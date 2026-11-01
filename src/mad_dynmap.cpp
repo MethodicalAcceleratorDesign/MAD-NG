@@ -1605,17 +1605,21 @@ inline void bend_fringe_coefficients (const T &dpp, const X &px, const Y &py,
   T yp2 = 1+sqr(yp);
   T xp2 = sqr(xp), _yp2 = 1/yp2;
 
-  fi0 = atan(xp*_yp2) - c2*(1 + xp2*(1+yp2))*pz; // PTC: *pz (not /pz)
+  // The outer tan supplies (1+u^2); normalize it out to reproduce
+  // Forest et al. Eq. (34), including inverse-rigidity scaling off momentum.
+  T u = xp*_yp2, duy = -2*xp*yp*sqr(_yp2);
+  T den = 1/(1+sqr(u));
+  T v = (1+xp2*(1+yp2))*den;
+  fi0 = atan(u)-c2*v*_pz;
   if (kx == nullptr) return;
 
   T xyp = xp*yp, _pz2 = sqr(_pz);
   T co2 = b0/sqr(cos(fi0));
-  T co1 = co2/(1 + sqr(xp*_yp2))*_yp2;
-  T co3 = co2*c2;
-
-  T fi1 =    co1          - co3*2*xp*(1+yp2)*pz;
-  T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *pz;
-  T fi3 =                 - co3*(1 + xp2*(1+yp2)); // d/dpz
+  T dvx = (2*xp*(1+yp2)-2*u*_yp2*v)*den;
+  T dvy = (2*xp*xyp-2*u*duy*v)*den;
+  T fi1 = co2*(_yp2*den-c2*dvx*_pz);
+  T fi2 = co2*(duy*den-c2*dvy*_pz);
+  T fi3 = co2*c2*v*_pz2; // derivative at fixed xp, yp
 
   *kx = fi1*(1+xp2)*_pz  + fi2*xyp*_pz      - fi3*xp;
   *ky = fi1*xyp*_pz      + fi2*yp2*_pz      - fi3*yp;
