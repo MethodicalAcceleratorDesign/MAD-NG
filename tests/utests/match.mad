@@ -540,6 +540,8 @@ end
 -- Function matching ----------------------------------------------------------o
 
 -- Example from NLOpt tutorial
+-- Keep the historical NLopt FD reference path explicit; separate tests below
+-- exercise the supplied analytic gradients and constraint Jacobians.
 
 local function testFuncFn (x, fgrd)
   if fgrd then fgrd:fill{0; 0.5/sqrt(x[2])} end
@@ -554,25 +556,27 @@ local function testFuncLe (x, c, cjac)
 end
 
 local function testMatchFunc1 (x, mth) --, fref)
+  local grad = mth ~= 'LD_JACOBIAN' and mth ~= 'LD_LMDIF'
   return match {
     variables = { rtol=1e-4,
       { var = 'x[1]', min = -inf },
       { var = 'x[2]', min =  0   },
     },
     inequalities = { exec=testFuncLe, nequ=2 },
-    objective    = { exec=testFuncFn, method=mth },
+    objective    = { exec=testFuncFn, method=mth, grad=grad },
     maxcall=100, !info=4, debug=2
   }
 end
 
 local function testMatchFunc2 (x, mth, fmin)
+  local grad = mth ~= 'LD_JACOBIAN' and mth ~= 'LD_LMDIF'
   return match {
     variables = {
       { var = 'x[1]', min = -inf },
       { var = 'x[2]', min =  0   },
     },
     inequalities = { exec=testFuncLe, nequ=2 },
-    objective    = { exec=testFuncFn, method=mth, fmin=sqrt(8/27), tol=1e-3 },
+    objective    = { exec=testFuncFn, method=mth, grad=grad, fmin=sqrt(8/27), tol=1e-3 },
     maxcall=100, !info=4, debug=2
   }
 end
@@ -1185,7 +1189,7 @@ function TestMatch:testMatchMaxcallNLopt ()
     command   := (function() nc = nc+1 ; return true end)(),
     variables = vars,
     objective = { method='LD_LBFGS',
-                  exec = \x -> ((function() local f=0 for i=1,n do f=f+(x[i]-i)^2 end return f end)()) },
+                  grad=true, exec = \x -> ((function() local f=0 for i=1,n do f=f+(x[i]-i)^2 end return f end)()) },
     maxcall=12, info=0,
   }
   assertEquals(status, 'MAXCALL')
@@ -2001,5 +2005,243 @@ function TestMatch:testMatchBoundStepOrigin ()
     assertEquals(ncall,2)
     assertEquals(calls,ncall)
     assertEquals(point,initial+move)
+  end end
+end
+
+
+-- Rejected domain trials still obey hard limits and explicit stops.
+function TestMatch:testMatchInvalidTrialLimits ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,jac in ipairs{false,true} do
+  for _,reason in ipairs{'MAXCALL','STOPPED','MAXTIME'} do
+    local q,calls={x=0},0
+    local status,_,ncall=match {
+      command=function(env)
+        calls=calls+1
+        if calls==1 then return q.x end
+        if reason=='STOPPED' then env.stop=true end
+        if reason=='MAXTIME' then env.__var.time0=os.clock()-1 end
+        return nil
+      end,
+      variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
+      jacobian=jac and (\t,g,J => J:set(1,1,1) end) or nil,
+      objective={method=method,fmin=0},maxcall=reason=='MAXCALL' and 2 or 100,
+      maxtime=reason=='MAXTIME' and 0.5 or 0,
+    }
+    assertEquals(status,reason,method)
+    assertEquals(ncall,2)
+    assertEquals(calls,ncall)
+    assertEquals(q.x,0)
+  end end end
+end
+
+-- grad=false means the callbacks supply the derivatives: no FD model calls.
+function TestMatch:testMatchNLoptAnalyticGradient ()
+  for _,method in ipairs{'LD_LBFGS','LD_SLSQP'} do
+    local q,calls={x=2},0
+    local status,fval,ncall=match {
+      command=function(env) calls=calls+1 return true end,
+      variables={{var='q.x'}},
+      objective={method=method,grad=false,fmin=1e-12,
+        exec=\x,g => g[1]=2*(x[1]-1) return (x[1]-1)^2 end},maxcall=20,
+    }
+    assertEquals(status,'FMIN')
+    assertEquals(ncall,3)
+    assertEquals(calls,ncall)
+    assertAlmostEquals(q.x,1,1e-14)
+    assertTrue(fval<=1e-12)
+  end
+end
+
+function TestMatch:testMatchNLoptStopped ()
+  for _,method in ipairs{'LN_COBYLA','LD_LBFGS','LD_SLSQP','AUGLAG'} do
+  for _,grad in ipairs{false,true} do
+  for _,limit in ipairs{1,20} do
+    local q,calls={x=2},0
+    local status,_,ncall=match {
+      command=function(env) calls=calls+1 env.stop=true return q.x end,
+      variables={{var='q.x'}},
+      objective={method=method,submethod='LD_LBFGS',grad=grad,
+        exec=\x,g => if g then g[1]=2*(x[1]-1) end return (x[1]-1)^2 end},
+      maxcall=limit,
+    }
+    assertEquals(status,'STOPPED',method)
+    assertEquals(ncall,1)
+    assertEquals(calls,ncall)
+    assertEquals(q.x,2)
+  end end end
+end
+
+function TestMatch:testMatchStopDuringDerivatives ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF','LD_LBFGS'} do
+    local q,calls={x=0,y=0},0
+    local status,_,ncall=match {
+      command=function(env)
+        calls=calls+1 if calls==2 then env.stop=true end return q.x
+      end,
+      variables={{var='q.x'},{var='q.y'}},
+      equalities={{expr=\t -> t-1}},
+      objective={method=method,fmin=0},maxcall=20,
+    }
+    assertEquals(status,'STOPPED',method)
+    assertEquals(ncall,2)
+    assertEquals(calls,ncall)
+  end
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q,calls={x=0},0
+    local status,_,ncall=match {
+      command=function(env) calls=calls+1 return q.x end,
+      jacobian=\t,g,J,env => env.stop=true J:set(1,1,1) end,
+      variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
+      objective={method=method,fmin=0},maxcall=20,
+    }
+    assertEquals(status,'STOPPED',method)
+    assertEquals(ncall,1)
+    assertEquals(q.x,0)
+  end
+end
+
+-- A nested stopped solve must not stop or corrupt its caller.
+function TestMatch:testMatchNestedStopped ()
+  for _,outer in ipairs{'LD_JACOBIAN','LD_LMDIF','LD_LBFGS'} do
+  for _,inner in ipairs{'LD_JACOBIAN','LD_LBFGS'} do
+    local q,calls={x=0},0
+    local status,fval,ncall=match {
+      command=function(env)
+        calls=calls+1
+        local z={x=2}
+        local s,_,n=match {
+          command=function(e) e.stop=true return z.x end,
+          variables={{var='z.x'}},equalities={{expr=\t -> t-1}},
+          objective={method=inner},maxcall=20,
+        }
+        assertEquals(s,'STOPPED') assertEquals(n,1) assertEquals(z.x,2)
+        assertEquals(env.stop,false)
+        return q.x
+      end,
+      jacobian=\t,g,J => J:set(1,1,1) end,
+      variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
+      objective={method=outer,fmin=1e-12},maxcall=20,
+    }
+    assertEquals(status,'FMIN',outer)
+    assertEquals(calls,ncall)
+    assertAlmostEquals(q.x,1,1e-12)
+    assertTrue(fval<=1e-12)
+  end end
+end
+
+
+-- Analytic objective and constraint derivatives must reach NLopt unmodified
+-- apart from the documented constraint row weights.
+function TestMatch:testMatchNLoptAnalyticConstraints ()
+  local q,gradient,rows={x=0,y=0}
+  local status,fval,ncall=match {
+    command=function(env)
+      if env.ncall==2 then
+        gradient=env.__var.fgrd:copy() rows=env.__var.cjac:copy()
+      end
+      return true
+    end,
+    variables={{var='q.x'},{var='q.y'}},
+    equalities={nequ=1,{weight=0.25},exec=\x,c,J =>
+      c[1]=x[1]+x[2]-3 J:set(1,1,1):set(1,2,1)
+    end},
+    inequalities={nequ=1,{weight=2},exec=\x,c,J =>
+      c[1]=x[1]-2 J:set(1,1,1):set(1,2,0)
+    end},
+    objective={method='LD_SLSQP',grad=false,fmin=1e-20,
+      exec=\x,g =>
+        g[1],g[2]=2*(x[1]-1),2*(x[2]-2)
+        return (x[1]-1)^2+(x[2]-2)^2
+      end},maxcall=20,
+  }
+  assertEquals(status,'FMIN')
+  assertTrue(ncall<=10)
+  assertTrue(fval<=1e-20)
+  assertAlmostEquals(q.x,1,1e-10)
+  assertAlmostEquals(q.y,2,1e-10)
+  assertEquals(gradient[1],-2) assertEquals(gradient[2],-4)
+  assertEquals(rows:get(1,1),0.25) assertEquals(rows:get(1,2),0.25)
+  assertEquals(rows:get(2,1),2) assertEquals(rows:get(2,2),0)
+end
+
+-- Callback errors use match's existing failure path and restore initial knobs.
+function TestMatch:testMatchCallbackErrorReset ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF','LN_COBYLA'} do
+  for _,reset in ipairs{false,true} do
+    local q,calls={x=0},0
+    local status,_,ncall=match {
+      command=function(env)
+        calls=calls+1
+        if calls==2 then error('intentional callback failure for reset regression') end
+        return q.x
+      end,
+      variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
+      jacobian=\t,g,J => J:set(1,1,1) end,
+      objective={method=method,reset=reset,fmin=1e-12},maxcall=20,
+    }
+    assertEquals(status,'FAILURE')
+    assertEquals(ncall,2) assertEquals(calls,2)
+    assertEquals(q.x,0)
+  end end
+end
+
+function TestMatch:testMatchStoppedReset ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF','LN_COBYLA'} do
+  for _,reset in ipairs{false,true} do
+    local q={x=0}
+    local status,_,ncall=match {
+      command=function(env)
+        if env.ncall==2 then env.stop=true end
+        return q.x
+      end,
+      variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
+      jacobian=\t,g,J => J:set(1,1,1) end,
+      objective={method=method,reset=reset,fmin=1e-12},maxcall=20,
+    }
+    assertEquals(status,'STOPPED')
+    assertEquals(ncall,2)
+    if reset then assertEquals(q.x,0)
+    else assertTrue(q.x>0) end
+  end end
+end
+
+-- ncond counts discarded singular values, including zeros, for both SVD paths.
+function TestMatch:testMatchNcondSolver ()
+  for _,complex in ipairs{false,true} do
+  for _,last in ipairs{0,1} do
+  for _,nc in ipairs{0,1,2,3,-1,-2,-3} do
+    local A=MAD.matrix{{9,0,0},{0,4,0},{0,0,last}}
+    local b=MAD.vector{9,4,last}
+    if complex then
+      A=MAD.cmatrix{{9i,0,0},{0,4i,0},{0,0,last*1i}}
+      b=MAD.cvector{9i,4i,last*1i}
+    end
+    local x,rank,s=A:ssolve(b,1e-12,nc)
+    local expectedRank=0
+    for j,d in ipairs{9,4,last} do
+      local keep=d>0 and (nc>=0 and j<=3-nc or nc<0 and j>-nc)
+      assertAlmostEquals(MAD.gmath.cabs(x[j]-(keep and 1 or 0)),0,1e-14)
+      if keep then expectedRank=expectedRank+1 end
+      assertAlmostEquals(s[j],d,1e-14)
+    end
+    assertEquals(rank,expectedRank)
+  end end end
+end
+
+function TestMatch:testMatchZeroRankInfo ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,info in ipairs{0,3} do
+    local q={x=0,y=0}
+    local status,_,ncall=match {
+      command=\ -> q,
+      variables={{var='q.x'},{var='q.y'}},
+      equalities={{expr=\t -> t.x-1},{expr=\t -> t.y-1}},
+      jacobian=\t,g,J => J:fill{{1,0},{0,1}} end,
+      objective={method=method,ncond=2},maxcall=5,info=info,
+    }
+    assertEquals(status,'XTOL')
+    assertEquals(ncall,2)
+    assertEquals(q.x,0) assertEquals(q.y,0)
   end end
 end

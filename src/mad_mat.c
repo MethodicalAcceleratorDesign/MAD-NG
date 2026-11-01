@@ -1205,8 +1205,8 @@ mad_cmat_invc_r (const cpx_t y[], num_t x_re, num_t x_im, cpx_t r[], ssz_t m, ss
 // SVD decomposition A = U * S * V.t()
 // A:[m x n], U:[m x m], S:[min(m,n)], V:[n x n]
 
-int
-mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+static int
+mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond, num_t s_[])
 {
   CHKYR; ensure(m>0 && n>0, "invalid matrix sizes %dx%d", m, n); // compute x/Y[m x n]
   ssz_t mn = MIN(m,n);
@@ -1219,6 +1219,8 @@ mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcon
   int info = mad_mat_svd(y, U, s, V, m, n);
   if (info != 0) goto finalize;
 
+  if (s_) mad_vec_copy(s, s_, mn);
+
   // Remove ncond (largest) singular values
   idx_t k = 0;
   FOR(i,MIN(mn,-ncond)) s[k++] = 0;
@@ -1228,7 +1230,7 @@ mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcon
 
   // Keep relevant singular values and reject ncond (smallest) singular values
   FOR(i,k,mn)
-    if (mn-i >= ncond && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
+    if (mn-i > ncond && s[i] > 0 && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
     else break;
 
   mad_mat_muld(V, S, r, n, m, n);
@@ -1244,6 +1246,10 @@ finalize:
 
   return rank;
 }
+
+int
+mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+{ return mat_pinvn(y, x, r, m, n, rcond, ncond, NULL); }
 
 int // without complex-by-value version
 mad_mat_pinvc_r (const num_t y[], num_t x_re, num_t x_im, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
@@ -1268,8 +1274,8 @@ int
 mad_cmat_pinvn (const cpx_t y[], num_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
 { return mad_cmat_pinvc(y, CPX2(x,0), r, m, n, rcond, ncond); }
 
-int
-mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+static int
+cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond, num_t s_[])
 {
   CHKYR; ensure(m>0 && n>0, "invalid matrix sizes %dx%d", m, n); // compute x/Y[m x n]
   ssz_t mn = MIN(m,n);
@@ -1282,6 +1288,8 @@ mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rco
   int info = mad_cmat_svd(y, U, s, V, m, n);
   if (info != 0) goto finalize;
 
+  if (s_) mad_vec_copy(s, s_, mn);
+
   // Remove ncond (largest) singular values
   idx_t k = 0;
   FOR(i,MIN(mn,-ncond)) s[k++] = 0;
@@ -1291,7 +1299,7 @@ mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rco
 
   // Keep relevant singular values and reject ncond (smallest) singular values
   FOR(i,k,mn)
-    if (mn-i >= ncond && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
+    if (mn-i > ncond && s[i] > 0 && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
     else break;
 
   mad_cmat_muldm(V, S, r, n, m, n);
@@ -1307,6 +1315,10 @@ finalize:
 
   return rank;
 }
+
+int
+mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+{ return cmat_pinvc(y, x, r, m, n, rcond, ncond, NULL); }
 
 // -- divide ------------------------------------------------------------------o
 
@@ -1627,7 +1639,7 @@ mad_mat_ssolve (const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n, s
 
   if (ncond) {
     mad_alloc_tmp(num_t, ai, m*n);
-    int rank = mad_mat_pinvn(a, 1, ai, m, n, rcond, ncond);
+    int rank = mat_pinvn(a, 1, ai, m, n, rcond, ncond, s_);
     mad_mat_mul(ai, b, x, n, p, m);
     mad_free_tmp(ai);
     return rank;
@@ -1672,7 +1684,7 @@ mad_cmat_ssolve (const cpx_t a[], const cpx_t b[], cpx_t x[], ssz_t m, ssz_t n, 
 
   if (ncond) {
     mad_alloc_tmp(cpx_t, ai, m*n);
-    int rank = mad_cmat_pinvc(a, 1, ai, m, n, rcond, ncond);
+    int rank = cmat_pinvc(a, 1, ai, m, n, rcond, ncond, s_);
     mad_cmat_mul(ai, b, x, n, p, m);
     mad_free_tmp(ai);
     return rank;

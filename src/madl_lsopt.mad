@@ -572,6 +572,7 @@ local function ld_lmdif (env)
 
     -- compute function (only), invalid domain: cancel step and increase damping
     if eval_fun(env) == nil then
+      if var.status ~= _C.NLOPT_RUNNING then return true end
       if nu >= 2^16 then return nil end
       backup(bak, var)
       mu, nu = mu*nu, 2*nu
@@ -670,7 +671,7 @@ local function ld_jacobian (env)
       if env.info >= 3 then
         printf("nlopt: Newton-Raphson step using SVD, \z
                rank=%d, rcond=%-.3e, scond=%-.3e\n",
-               rk, rcond, sv[rk]/sv[1])
+               rk, rcond, rk > 0 and sv[rk]/sv[1] or 0)
       end
 
       -- debug
@@ -722,6 +723,7 @@ local function ld_jacobian (env)
     -- compute function (only), invalid domain: halve the step
     local nh, f0, ccnt0 = 0, var.fval, var.ccnt
     while eval_fun(env) == nil do
+      if var.status ~= _C.NLOPT_RUNNING then return true end
       if nh >= 16 then return nil end
       h:div(2,h) ; x:sub(h,x) ; nh, var.fval = nh+1, f0 -- for proper var.fstp
     end
@@ -755,18 +757,13 @@ local dispatch = {
 }
 
 local function lsoptrun (env)
-  local ret = dispatch[env.__var.method.id](env)
+  local ok, ret = xpcall(dispatch[env.__var.method.id], debug.traceback, env)
+  if not ok then return false, ret end
   if ret == nil and env.__var.status == _C.NLOPT_RUNNING then -- invalid domain, no way out
     env.__var.status = _C.NLOPT_FAILURE
   end
   return ret
 end
-
---  local var = env.__var
---  local fun = dispatch[var.method.id]()
---
---  -- optimizer (protected call)
---  return xpcall(fun, debug.traceback, env)
 
 -- end ------------------------------------------------------------------------o
 return lsoptrun
