@@ -1427,31 +1427,40 @@ inline void bend_face (cflw<M> &m, num_t lw, const V &h)
     M p(m,i);
     if (m.sdir == 1) p.px += k0hq*sqr(p.x);
 
-    T dpp    =  1 + 2/m.beta*p.pt + sqr(p.pt);
-    T y2     = sqr(p.y);
-    T _pt2   =  1/(dpp - sqr(p.px));
-    T xi     =  2*k0hq * sqrt(dpp)*_pt2;
-    T dxi_px =  2*p.px*xi         *_pt2;
+    // Same mixed-variable generator as the Lua map. Solve the implicit
+    // incoming momentum for the inverse before undoing the horizontal kick.
+    T dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
+    T y2 = sqr(p.y), mom = sqrt(dpp);
+    T _pt2 = 1/(dpp-sqr(p.px));
+    T xi = 2*k0hq*mom*_pt2;
+    T dxi_px = 2*p.px*xi*_pt2;
 
     if (m.sdir == -1) {
-      T npx  = p.px - xi*y2;
-      _pt2   = 1/(dpp - sqr(npx));
-      xi     = 2*k0hq * sqrt(dpp)*_pt2;
-      dxi_px = 2*npx*xi          *_pt2;
+      T pxout(p.px), npx(p.px); pxout = p.px, npx = p.px;
+      for (int it=0; it<3; it++) {
+        _pt2 = 1/(dpp-sqr(npx));
+        xi = 2*k0hq*mom*_pt2;
+        dxi_px = 2*npx*xi*_pt2;
+        npx -= (npx+xi*y2-pxout)/(1+dxi_px*y2);
+      }
+      p.px = npx;
+      _pt2 = 1/(dpp-sqr(p.px));
+      xi = 2*k0hq*mom*_pt2;
+      dxi_px = 2*p.px*xi*_pt2;
     }
 
-    T dxi_ddel = -2*xi*(1+p.pt)*_pt2;
+    T dxi_pt = xi*(1/m.beta+p.pt)*(1/dpp-2*_pt2);
 
     if (m.sdir == 1) {
       p.x  /= 1-dxi_px*y2;
       p.px -= xi*y2;
       p.py -= 2*xi*p.x*p.y;
-      p.t  += dxi_ddel*p.x*y2;
+      p.t  += dxi_pt*p.x*y2;
     } else {
-      p.t  += dxi_ddel*p.x*y2;
+      p.t  += dxi_pt*p.x*y2;
       p.py -= 2*xi*p.x*p.y;
       p.x  *= 1+dxi_px*y2;
-      p.px -= xi*y2 - k0hq*sqr(p.x);
+      p.px += k0hq*sqr(p.x);
     }
   }
   mdump(1);

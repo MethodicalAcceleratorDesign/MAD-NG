@@ -1900,3 +1900,50 @@ function TestTrackReview:testTPSARemainderBindings ()
  end
 end
 end
+
+-- Nonlinear canonical contracts: derivatives of the map, not only its orbit.
+TestTrackCanonical = {}
+do
+local track, sequence, beam, damap, element in MAD
+local assertTrue, assertAlmostEquals in MAD.utest
+local co={'x','px','y','py','t','pt'}
+local function symp(M,tol)
+ assertTrue(M:get1():symperr()<tol,'6D Jacobian')
+ for i=1,6 do for j=i+1,6 do
+  local r=M[i]:poisbra(M[j],6)-(i%2==1 and j==i+1 and 1 or 0)
+  for o=1,M:mord()-1 do assertTrue(r:getord(o):norm()<tol,'Poisson bracket '..i..','..j..' order '..o) end
+ end end
+end
+function TestTrackCanonical:testCurvedPoleFace ()
+ local O={0.01,0.002,-0.02,0.003,0.001,0.01}
+ for _,bm in ipairs{beam{particle='proton',energy=1},beam{particle='proton',energy=10},
+                    beam{particle='electron',energy=3}} do
+ for _,edir in ipairs{1,-1} do for _,mdl in ipairs{'DKD','TKT'} do
+ for _,cm in ipairs{false,true} do for _,dir in ipairs{1,-1} do
+  local seq=sequence{l=1,refer='entry',dir=edir,element.sbend{at=0,l=1,angle=0.2,
+                     e1=0.15,e2=-0.05,h1=0.2,h2=-0.1,hgap=0.03,fint=0.7,fintx=0.4}}
+  local X=damap{nv=6,mo=3}:set0(O)
+  local _,f=track{sequence=seq,beam=bm,X0=X,model=mdl,cmap=cm,dir=dir,save=false}
+  symp(f[1],2e-12)
+  local _,b=track{sequence=seq,beam=bm,X0=f[1],model=mdl,cmap=cm,dir=-dir,save=false}
+  for i=1,6 do assertTrue((b[1][i]-X[i]):norm()<2e-12,'inverse '..i) end
+ end end end end end
+ -- Higher-order inverse and mixed terms in a parametric pole curvature.
+ local bm=beam{particle='proton',energy=10}
+ local function seq(k)
+  return sequence{l=1,refer='entry',element.sbend{at=0,l=1,angle=0.2,e1=0.15,e2=-0.05,
+                   h1=0.2+k,h2=-0.1,hgap=0.03,fint=0.7,fintx=0.4}}
+ end
+ for _,cm in ipairs{false,true} do
+  local X=damap{nv=6,mo=5,np=1,po=1,pn={'k'}}:set0(O)
+  local _,f=track{sequence=seq(X.k),beam=bm,X0=X,cmap=cm,save=false}
+  symp(f[1],2e-11)
+  local _,b=track{sequence=seq(X.k),beam=bm,X0=f[1],cmap=cm,dir=-1,save=false}
+  for i=1,6 do assertTrue((b[1][i]-X[i]):norm()<2e-11,'parametric inverse '..i) end
+  local h=1e-5
+  local _,p=track{sequence=seq(h),beam=bm,X0=O,cmap=cm,save=false}
+  local _,n=track{sequence=seq(-h),beam=bm,X0=O,cmap=cm,save=false}
+  for _,k in ipairs(co) do assertAlmostEquals(f[1][k]:get('0000001'),(p[1][k]-n[1][k])/(2*h),1e-10,k) end
+ end
+end
+end
