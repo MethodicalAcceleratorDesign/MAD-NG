@@ -128,3 +128,43 @@ FD+Broyden for the linear error model, and two calls for the sextupole model.
 These are case-specific results, not a general optimizer performance claim.
 CPU times include analysis and may contain JIT compilation. They are diagnostics;
 a performance claim needs warmed, alternating measurements under controlled load.
+
+## Figures and evidence for the Practical Guide
+
+The optional report generator writes raw values, vector figures and a consolidated
+PDF. It requires Python 3 with `reportlab` and `pypdf`, plus `gnuplot` with
+`pdfcairo` support. It does not require matplotlib.
+
+```sh
+python3 report.py --mad /path/to/mad-franchi-2023 --output /path/to/results
+python3 report.py --mad /path/to/mad-franchi-2023 --output /path/to/results --lhc
+python3 report.py --output /path/to/results --reuse-data
+```
+
+`export.mad` adds diagnostic markers at 0.25 m spacing in the thin synthetic
+lattice. The 192 sample positions avoid field boundaries. All displayed values
+are written to `data/*.tsv` with 17-digit precision. Sorted plotting views retain
+every value; they only group each observable so gnuplot can connect its points.
+The residual display floor is documented and does not change the raw values.
+
+The report contains overlays and residuals for the ORM, its field Jacobian,
+dispersion and its second derivative, chromatic beta/phase, and geometric coupling.
+It also shows perturbation-order scans, thick versus midpoint formulas, the joint
+integral audit, and every Twiss evaluation used by the synthetic correction fits.
+The observer hook used to record fit evaluations is inactive during normal tests.
+
+`--lhc` additionally runs `export-lhc.mad` against the existing sibling LHC B1
+model. One baseline Twiss supplies beta/phase; one batched parametric Twiss supplies
+the four field-response vectors at 609 BPMs. The source is `MQY.B5L2.B1` and the
+selected correctors are zero-length elements. The analytic correction integrates
+joint Green products through the source quadrupole, retaining the midpoint result
+as a separate approximation. The figure zooms 0-2.5 km; the data covers the full
+ring. Residuals are normalized by each vector's global peak, not by individual
+entries near zero. No measured ESRF data or ESRF model is implied.
+
+`manifest.json` records file/binary hashes, numerical maxima and fitted asymptotic
+orders. `data-provenance.json` records the executable and exporter hashes at
+numerical export; `--reuse-data` verifies those data hashes before plotting.
+`figures/*.pdf` are individual vector figures suitable for the guide;
+`figures/*.gp` records the rendering commands. The chapter material and its scope
+are outlined in [guide-notes.md](guide-notes.md).

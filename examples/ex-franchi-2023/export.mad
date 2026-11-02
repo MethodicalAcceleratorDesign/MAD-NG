@@ -1,0 +1,147 @@
+local here=arg[0]:match('^(.*[/\\])') or './'
+package.path=here..'?.mad;'..package.path
+local C,R=require 'common',require 'reference'
+local optfun,conj,real,imag,norm=MAD.gphys.optfun,MAD.gmath.conj,MAD.gmath.real,MAD.gmath.imag,MAD.gmath.norm
+local out=assert(arg[1],'usage: mad export.mad existing-output-directory')
+local function probes(t)
+  local rows={};for name,row in pairs(t.rows) do if name:match('^p%d+$') then rows[#rows+1]=row end end
+  table.sort(rows,function(a,b)return a.s<b.s end);return rows
+end
+local function writer(name)
+  local f=assert(io.open(out..'/'..name..'.tsv','w'))
+  f:write('# observable\tx\treference\tnative\talternative\n')
+  return f
+end
+local function record(f,id,x,ref,value,alternative)
+  f:write(string.format('%d\t%.17g\t%.17g\t%.17g\t%s\n',id,x,ref,value,
+    alternative and string.format('%.17g',alternative) or 'NaN'))
+end
+local function coupling(a,name)
+  return optfun(a,name,nil,nil,{beta=C.beam.beta})
+end
+local report=assert(io.open(out..'/commands.tsv','w'))
+report:write('# engine\tcase\ttwiss_calls\ttrack_calls\tcpu_seconds\n')
+for _,cmap in ipairs{false,true} do
+ C.cmap=cmap;local engine=cmap and 'cpp' or 'lua'
+ local function run(name,fun)
+  collectgarbage('collect');local calls,tracks=C.calls.twiss,C.calls.track;local start=os.clock()
+  local f=writer(name..'-'..engine);fun(f);f:close()
+  report:write(string.format('%s\t%s\t%d\t%d\t%.9f\n',engine,name,C.calls.twiss-calls,C.calls.track-tracks,os.clock()-start));report:flush()
+  print('EXPORTED',name,engine);io.flush()
+ end
+ run('orbit',function(f)
+  local X=C.knobs({'h','v'});local spec={skew=.002,probe_step=.25}
+  local opt=C.copy(spec);opt.h=X.h;opt.v=X.v
+  local t=C.twiss(opt,{X0=X});local model=R.model(spec);local h=1e-6;local fd={}
+  for source=1,2 do
+   local a,b=C.copy(spec),C.copy(spec);local key=source==1 and 'h' or 'v';a[key]=h;b[key]=-h
+   fd[source]={C.twiss(a),C.twiss(b)}
+  end
+  for _,row in ipairs(probes(t)) do for source,w in ipairs{3,7} do
+   local ref=R.response(model,row.s,w,source)
+   for plane,coord in ipairs{'x','y'} do
+    local id=(plane-1)*2+source
+    local name=string.format('p%03d',math.floor(row.s/.25))
+    local p,n=fd[source][1].rows[name],fd[source][2].rows[name]
+    record(f,id,row.s,ref[plane==1 and 1 or 3],row.a[coord]:get(C.mono(2,source)),(p[coord]-n[coord])/(2*h))
+   end
+  end end
+ end)
+ run('jacobian',function(f)
+  local X=C.knobs({'h','v','k','j'},2);local spec={probe_step=.25}
+  local opt={probe_step=.25,h=X.h,v=X.v,qerr=X.k,skew=X.j};local t=C.twiss(opt,{X0=X})
+  local o=R.optics(spec);local Y=C.knobs({'h','v'});local fd={};local h=1e-5
+  for _,key in ipairs{'qerr','skew'} do
+   local a,b=C.copy(spec),C.copy(spec);a.h=Y.h;a.v=Y.v;b.h=Y.h;b.v=Y.v;a[key]=h;b[key]=-h
+   fd[key]={C.twiss(a,{X0=Y}),C.twiss(b,{X0=Y})}
+  end
+  local obs={{1,'x',1,'qerr',3},{2,'y',2,'qerr',3},{3,'x',2,'skew',4},{4,'y',1,'skew',4}}
+  for _,row in ipairs(probes(t)) do for _,v in ipairs(obs) do
+   local plane=v[2]=='x' and 1 or 2;local w=v[3]==1 and 3 or 7
+   local ref=v[4]=='qerr' and R.orm14(o,row.s,w,.5,plane) or R.green(o,row.s,.5,plane)*R.green(o,.5,w,v[3])
+   local name=string.format('p%03d',math.floor(row.s/.25));local p,n=fd[v[4]][1].rows[name],fd[v[4]][2].rows[name]
+   local finite=(p.a[v[2]]:get(C.mono(2,v[3]))-n.a[v[2]]:get(C.mono(2,v[3])))/(2*h)
+   record(f,v[1],row.s,ref,row.a[v[2]]:get(C.mono(4,v[3],v[5])),finite)
+  end end
+ end)
+ run('chromatic',function(f)
+  local spec={bend=.02,vbend=.003,sext=.8,sskew=.4,probe_step=.25}
+  local o=R.optics(spec);local t=C.twiss(spec);local h=1e-4
+  local p,n=C.twiss(spec,{deltap=h}),C.twiss(spec,{deltap=-h})
+  local beta,gamma=C.beam.beta,C.beam.gamma
+  for _,row in ipairs(probes(t)) do
+   local name=string.format('p%03d',math.floor(row.s/.25));local plus,minus=p.rows[name],n.rows[name]
+   local dx,dy=R.dispersion(o,row.s);local _,beating=R.chromatic(o,row.s)
+   for plane,coord in ipairs{'x','y'} do
+    local d=beta*row.a[coord]:get('000001')
+    local d2=2*beta^2*row.a[coord]:get('000002')+beta/gamma^2*row.a[coord]:get('000001')
+    record(f,plane,row.s,plane==1 and dx or dy,d,(plus[coord]-minus[coord])/(2*h))
+    record(f,2+plane,row.s,R.dispersion2(o,row.s,plane),d2,(plus[coord]-2*row[coord]+minus[coord])/(h*h))
+    local key=plane==1 and 'bx' or 'by';local ph=plane==1 and 'mux' or 'muy'
+    local b=beta*optfun(row.a,plane==1 and 'beta11-000001' or 'beta22-000001')/o.at(row.s)[plane].beta
+    local mu=beta*2*C.pi*optfun(row.a,plane==1 and 'mu1-000001' or 'mu2-000001',t.start)
+    record(f,4+plane,row.s,beating[plane],b,(plus[key]-minus[key])/(2*h*o.at(row.s)[plane].beta))
+    record(f,6+plane,row.s,R.dphase(o,row.s,0,plane),mu,2*C.pi*(plus[ph]-minus[ph])/(2*h))
+   end
+  end
+ end)
+ run('coupling',function(f)
+  local spec={skew=.002,probe_step=.25};local o=R.optics{probe_step=.25}
+  local t=C.twiss(spec,{coupling=true})
+  for _,row in ipairs(probes(t)) do
+   local a,b=R.rdt(o,row.s,spec.skew);local refs={-conj(a),-conj(b)}
+   for i,name in ipairs{'f1001','f1010'} do
+    local v=coupling(row.a,name..'-')
+    record(f,2*i-1,row.s,real(refs[i]),real(v));record(f,2*i,row.s,imag(refs[i]),imag(v))
+   end
+  end
+ end)
+ run('convergence',function(f)
+  local o=R.optics{};local Y=C.knobs({'h','v'})
+  for _,eps in ipairs{.002,.001,.0005,.00025,.000125,.0000625} do
+   local t=C.twiss({qerr=eps,h=Y.h,v=Y.v},{X0=Y});local normal=0
+   for _,b in ipairs(C.bpm(t)) do for source,w in ipairs{3,7} do
+    local plane=source;local coord=plane==1 and 'x' or 'y'
+    local ref=R.green(o,b[2].s,w,plane)+eps*R.orm14(o,b[2].s,w,.5,plane)
+    normal=math.max(normal,math.abs(b[2].a[coord]:get(C.mono(2,source))-ref))
+   end end
+   t=C.twiss({skew=eps},{coupling=true});local skew=0
+   for _,b in ipairs(C.bpm(t)) do
+    local a,b0=R.rdt(o,b[2].s,eps)
+    skew=math.max(skew,norm(coupling(b[2].a,'f1001-')+conj(a)),norm(coupling(b[2].a,'f1010-')+conj(b0)))
+   end
+   record(f,1,eps,0,normal);record(f,2,eps,0,skew)
+  end
+ end)
+ run('thick',function(f)
+  for _,length in ipairs{.05,.1,.2,.4,.8,1.2} do
+   local o=R.optics{ql=length};local X=C.knobs({'k'});local t=C.twiss({ql=length,qerr=X.k},{X0=X})
+   for plane=1,2 do
+    local entry=o.at(.5)[plane];local k=(plane==1 and .18 or -.18)/length
+    local exact=(plane==1 and 1 or -1)*R.beta_integral(entry.beta,entry.alfa,k,length)/(4*C.pi*length)
+    local center=(plane==1 and 1 or -1)*o.at(.5+length/2)[plane].beta/(4*C.pi)
+    local native=optfun(t.m[1],plane==1 and 'mu1_1' or 'mu2_1',t.start)
+    record(f,plane,length,exact,native,center)
+   end
+   local joint,x,y=0i,0i,0i;local n=128
+   for i=0,n do
+    local s=.5+length*i/n;local a,b=o.at(s)[1],o.at(s)[2]
+    local u=math.sqrt(a.beta)*MAD.gmath.exp(1i*R.phase(o,2,s,1))
+    local v=math.sqrt(b.beta)*MAD.gmath.exp(1i*R.phase(o,2,s,2))
+    local w=(i==0 or i==n) and 1 or i%2==0 and 2 or 4
+    joint=joint+w*u*v;x=x+w*u;y=y+w*v
+   end
+   record(f,3,length,norm(joint/(3*n)),norm(x*y/(3*n)^2),norm(joint/(3*n)-x*y/(3*n)^2))
+  end
+ end)
+ run('fits',function(f)
+  local counts={};local ids={TPSA=1,['FD+Broyden']=2,sextupoles=3}
+  C.fit_observer=function(name,residuals)
+   counts[name]=(counts[name] or 0)+1;local value=0
+   for _,v in ipairs(residuals) do value=value+v:get0()^2 end
+   record(f,ids[name],counts[name],0,math.sqrt(value/#residuals))
+  end
+  require('correction')();require('sextupoles')();C.fit_observer=nil
+ end)
+end
+report:close()

@@ -1,0 +1,80 @@
+local here=arg[0]:match('^(.*[/\\])') or './'
+package.path=here..'?.mad;'..package.path
+local R=require 'reference'
+local out=assert(arg[1],'usage: mad export-lhc.mad existing-output-directory')
+MADX.option.warn=false
+MADX:load(here..'../ex-lhc/lhcb1.mad');MADX:load(here..'../ex-lhc/lhc_var0.mad')
+local seq=MADX.lhcb1;local bm=MAD.beam{particle='proton',energy=6800}
+local source,horizontal,vertical;local monitors={}
+seq:foreach(function(e)
+ if not source and e.kind=='quadrupole' and e.l>0 and e.k1~=0 and e.k1s==0 and e.angle==0 and e.tilt==0 then source=e end
+ if not horizontal and e.kind=='hkicker' and e.l==0 and e.kick==0 then horizontal=e end
+ if not vertical and e.kind=='vkicker' and e.l==0 and e.kick==0 then vertical=e end
+ if e.kind=='monitor' then monitors[e.name]=true end
+end)
+assert(source and horizontal and vertical,'normal quadrupole and thin correctors required')
+local start=os.clock()
+local t,flow,err=MAD.twiss{sequence=seq,beam=bm,method=2,mapdef=2,cmap=true,observe=0,info=0}
+assert(t and flow.npar>0 and not err,'LHC baseline Twiss failed')
+local names=t:getcol('name');local index,at={},{}
+for i=1,#t do
+ index[names[i]]=i
+ at[t.s[i]]={{beta=t.beta11[i],alfa=t.alfa11[i],phi=2*math.pi*t.mu1[i]},
+             {beta=t.beta22[i],alfa=t.alfa22[i],phi=2*math.pi*t.mu2[i]}}
+end
+local qi=index[source.name];local exit=t.s[qi];local length=source.l
+local gradient=source.k1;local finish=at[exit]
+local endpoint={}
+for plane=1,2 do
+ endpoint[plane]={beta=finish[plane].beta,alfa=finish[plane].alfa,
+                  gamma=t[plane==1 and 'gama11' or 'gama22'][qi],phi=finish[plane].phi}
+end
+local optics={q={t.q1,t.q2}}
+function optics.at(s)
+ if at[s] then return at[s] end
+ assert(s>=exit-length-1e-9 and s<=exit+1e-9,'only source-quadrupole interpolation is defined')
+ local l=math.max(0,exit-s);local mat=R.quad({l=l,kn=gradient*l,ks=0},1);local v={}
+ for plane=1,2 do
+  local k=2*plane-1;local a,b,c,d=mat[k][k],mat[k][k+1],mat[k+1][k],mat[k+1][k+1]
+  local e=endpoint[plane]
+  local beta=d*d*e.beta+2*b*d*e.alfa+b*b*e.gamma
+  local alfa=d*c*e.beta+(a*d+b*c)*e.alfa+a*b*e.gamma
+  local phase=MAD.gmath.atan2(b,a*beta-b*alfa)
+  v[plane]={beta=beta,alfa=alfa,phi=e.phi-phase}
+ end
+ at[s]=v;return v
+end
+local positions={t.s[index[horizontal.name]],t.s[index[vertical.name]]}
+local X=MAD.damap{nv=6,mo=3,np=4,po=2,pn={'h','v','k','j'}}
+horizontal.kick=horizontal.kick+X.h;vertical.kick=vertical.kick+X.v
+source.k1=source.k1+X.k/length;source.k1s=source.k1s+X.j/length
+local p,m,perr=MAD.twiss{sequence=seq,beam=bm,X0=X,method=2,cmap=true,observe=0,savemap=true,info=0,
+ savesel=function(e,f,lw,islc)
+  return MAD.symint.slcsel.atstd(e,f,lw,islc) and (not e or monitors[e.name])
+ end}
+assert(p and m.npar>0 and not perr,'parametric LHC Twiss failed')
+local file=assert(io.open(out..'/jacobian-lhc-cpp.tsv','w'))
+file:write('# observable\ts\tjoint_integral\tTPSA\tcenter_approximation\n')
+local obs={{1,'x',1,3,1,-1},{2,'y',2,3,2,1},{3,'x',2,4,1,1},{4,'y',1,4,2,1}}
+local pn=p:getcol('name');local nodes=128
+for i=1,#p do if monitors[pn[i]] then
+ local s=p.s[i];local A=p.__map[i]
+ for _,v in ipairs(obs) do
+  local w=positions[v[3]];local sum=0
+  for j=0,nodes do
+   local u=exit-length+length*j/nodes
+   local weight=(j==0 or j==nodes) and 1 or j%2==0 and 2 or 4
+   sum=sum+weight*R.green(optics,s,u,v[5])*R.green(optics,u,w,v[3])
+  end
+  local exact=v[6]*sum/(3*nodes)
+  local center=v[6]*R.green(optics,s,exit-length/2,v[5])*R.green(optics,exit-length/2,w,v[3])
+  local mono={0,0,0,0,0,0,0,0,0,0};mono[6+v[3]]=1;mono[6+v[4]]=1
+  local value=A[v[2]]:get(table.concat(mono))
+  file:write(string.format('%d\t%.17g\t%.17g\t%.17g\t%.17g\n',v[1],s,exact,value,center))
+ end
+end end
+file:close()
+local meta=assert(io.open(out..'/lhc-metadata.tsv','w'))
+meta:write(string.format('source\t%s\nlength\t%.17g\ngradient\t%.17g\nhorizontal\t%s\nvertical\t%s\nq1\t%.17g\nq2\t%.17g\n',
+ source.name,length,gradient,horizontal.name,vertical.name,t.q1,t.q2));meta:close()
+print(string.format('EXPORTED LHC B1: source=%s h=%s v=%s rows=%d Twiss=2 CPU=%.6f',source.name,horizontal.name,vertical.name,#p,os.clock()-start))

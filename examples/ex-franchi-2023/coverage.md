@@ -40,3 +40,12 @@ an executable subset; it does not mean the entire derivation has been ported.
    noise and sensitivity/conditioning checks for both correction approaches.
 5. Reproduce the ESRF/EBS figures when the exact input versions and error models
    are available. Preserve the paper's thin/thick and edge-focusing configurations.
+
+## Numerical evidence
+
+`report.py` exports raw data and plots the implemented reference-lattice ORM,
+field responses, chromatic functions, geometric coupling, perturbation orders,
+thick corrections and correction fits. Its optional LHC B1 case compares joint
+thick-source integrals with mixed parametric derivatives at all 609 BPMs.
+These figures document the implemented rows above; they do not extend coverage
+to equations marked pending. See `guide-notes.md` for the chapter outline.
