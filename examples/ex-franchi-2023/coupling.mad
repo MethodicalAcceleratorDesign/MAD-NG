@@ -1,0 +1,38 @@
+local C,R=require 'common',require 'reference'
+local optfun,conj=MAD.gphys.optfun,MAD.gmath.conj
+local function value(a,name) return optfun(a,name,nil,nil,{beta=C.beam.beta}) end
+return function ()
+  local o=R.optics{}
+  for _,sign in ipairs{-1,1} do
+    local last
+    for _,amp in ipairs{2e-4,1e-4} do
+      local j=sign*amp;local tw=C.twiss({skew=j},{coupling=true});local err=0
+      for _,b in ipairs(C.bpm(tw)) do
+        local f,g=R.rdt(o,b[2].s,j)
+        -- Published and MAD-NG coupling RDTs use opposite real parts.
+        local a,b0=value(b[2].a,'f1001-'),value(b[2].a,'f1010-')
+        err=math.max(err,C.near(a,-conj(f),1e-8,'Eq. 10 f1001'),
+                         C.near(b0,-conj(g),1e-8,'Eq. 10 f1010'))
+      end
+      if last then assert(err<last*.35+1e-12,'coupling perturbation remainder') end
+      last=err
+    end
+  end
+  local X=C.knobs({'j'});local base=2e-3;local h=1e-6
+  local tw=C.twiss({skew=base+X.j},{X0=X,coupling=true})
+  local p=C.twiss({skew=base+h},{coupling=true})
+  local n=C.twiss({skew=base-h},{coupling=true})
+  for _,b in ipairs(C.bpm(tw)) do for _,f in ipairs{'f1001','f1010'} do
+    local jac=value(b[2].a,f..'_1')
+    local fd=(value(p.rows[b[1]].a,f..'-')-value(n.rows[b[1]].a,f..'-'))/(2*h)
+    C.near(jac,fd,2e-6,'coupling knob derivative '..f)
+  end end
+  local opt={bend=.02,vbend=.003,sext=.8,sskew=.4,skew=base}
+  tw=C.twiss(opt,{coupling=true});h=1e-5
+  p=C.twiss(opt,{deltap=h,coupling=true});n=C.twiss(opt,{deltap=-h,coupling=true})
+  for _,b in ipairs(C.bpm(tw)) do for _,f in ipairs{'f1001','f1010'} do
+    local jac=C.beam.beta*value(b[2].a,f..'-000001')
+    local fd=(value(p.rows[b[1]].a,f..'-')-value(n.rows[b[1]].a,f..'-'))/(2*h)
+    C.near(jac,fd,3e-7,'chromatic coupling derivative '..f)
+  end end
+end

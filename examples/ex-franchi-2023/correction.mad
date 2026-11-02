@@ -1,0 +1,39 @@
+local C,R=require 'common',require 'reference'
+return function ()
+  local truth={qerr=.003,skew=.001}
+  local model=R.model(truth);local targets={}
+  for cell=0,5 do for source,w in ipairs{3,7} do
+    local v=R.response(model,8*cell+2,w,source)
+    for plane,coord in ipairs{'x','y'} do
+      targets[#targets+1]={bpm='b'..cell,source=source,coord=coord,value=v[plane==1 and 1 or 3]}
+    end
+  end end
+  for _,exact in ipairs{true,false} do
+    local X=exact and C.knobs({'h','v','k','j'},2) or C.knobs({'h','v'})
+    local knobs={k=exact and X.k+.008 or .008,j=exact and X.j+.004 or .004}
+    local equalities={}
+    for i=1,#targets do
+      local row=i;equalities[i]={expr=function(t)return t[row]:get0() end,weight=1}
+    end
+    local function command ()
+      local tw=C.twiss({h=X.h,v=X.v,qerr=knobs.k,skew=knobs.j},{X0=X})
+      local residuals={}
+      for i,t in ipairs(targets) do residuals[i]=tw.rows[t.bpm].a[t.coord]:deriv(6+t.source)-t.value end
+      return residuals
+    end
+    local jacobian=exact and function(t,g,J)
+      for i=1,#targets do for j=1,2 do J:set(i,j,t[i]:get(C.mono(4,2+j))) end end
+    end or nil
+    local start=os.clock();local calls=C.calls.twiss
+    local status,value,ncall=MAD.match{command=command,jacobian=jacobian,
+      variables={{var='knobs.k',min=-.02,max=.02},{var='knobs.j',min=-.02,max=.02}},
+      equalities=equalities,objective={fmin=1e-10,broyden=not exact},maxcall=40,info=0}
+    local function nominal(x)return type(x)=='number' and x or x:get0() end
+    C.near(nominal(knobs.k),truth.qerr,2e-9,'LOCO focusing error')
+    C.near(nominal(knobs.j),truth.skew,2e-9,'LOCO skew error')
+    assert(value<1e-10,'LOCO residual '..tostring(status))
+    assert(C.calls.twiss-calls==ncall,'match command count')
+    print(string.format('FIT %-10s cmap=%-5s calls=%d CPU=%.6fs residual=%.3g',
+      exact and 'TPSA' or 'FD+Broyden',tostring(C.cmap),ncall,os.clock()-start,value))
+  end
+end

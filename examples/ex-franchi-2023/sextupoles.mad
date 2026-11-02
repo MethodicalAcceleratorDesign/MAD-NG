@@ -1,0 +1,29 @@
+local C,R=require 'common',require 'reference'
+return function ()
+  local truth={bend=.02,vbend=.003,sext=.8,sskew=.4}
+  local o=R.optics(truth);local q=R.chromatic(o,0)
+  local target={q[1],q[2],R.dispersion2(o,2,1),R.dispersion2(o,2,2)}
+  local X=C.knobs({'s','j'});local knobs={s=X.s+.1,j=X.j-.2}
+  local beta,gamma=C.beam.beta,C.beam.gamma
+  local function command ()
+    local tw=C.twiss({bend=.02,vbend=.003,sext=knobs.s,sskew=knobs.j},{X0=X})
+    local a=tw.rows.b0.a
+    return {beta*MAD.gphys.optfun(tw.m[1],'dmu1!',tw.start)-target[1],
+            beta*MAD.gphys.optfun(tw.m[1],'dmu2!',tw.start)-target[2],
+            beta^2*a.x:deriv(6):deriv(6)+beta/gamma^2*a.x:deriv(6)-target[3],
+            beta^2*a.y:deriv(6):deriv(6)+beta/gamma^2*a.y:deriv(6)-target[4]}
+  end
+  local eq={}
+  for i=1,4 do local row=i;eq[i]={expr=function(t)return t[row]:get0() end,weight=1} end
+  local calls=C.calls.twiss;local start=os.clock()
+  local status,value,ncall=MAD.match{command=command,
+    variables={{var='knobs.s',min=-3,max=3},{var='knobs.j',min=-3,max=3}},
+    equalities=eq,jacobian=function(t,g,J)
+      for i=1,4 do for j=1,2 do J:set(i,j,t[i]:get(C.mono(2,j))) end end
+    end,objective={fmin=1e-10},maxcall=12,info=0}
+  C.near(knobs.s:get0(),truth.sext,2e-8,'sextupole error reconstruction')
+  C.near(knobs.j:get0(),truth.sskew,2e-8,'skew sextupole reconstruction')
+  assert(value<1e-10,'sextupole residual '..tostring(status))
+  assert(C.calls.twiss-calls==ncall,'sextupole command count')
+  print(string.format('FIT sextupoles cmap=%-5s calls=%d CPU=%.6fs residual=%.3g',tostring(C.cmap),ncall,os.clock()-start,value))
+end

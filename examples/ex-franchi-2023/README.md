@@ -1,0 +1,130 @@
+# Franchi–Liuzzo–Martí (2023): optics validation examples
+
+Executable starting point for a physics benchmark based on
+[arXiv:1711.06589v4](https://arxiv.org/abs/1711.06589v4),
+*Analytic formulas for the rapid evaluation of the orbit response matrix and
+chromatic functions from lattice parameters in circular accelerators*.
+The equation inventory and remaining work are in [coverage.md](coverage.md).
+This directory is self-contained for its synthetic cases and does not modify MAD-NG sources.
+It is a foundation for the full paper benchmark, not a claim of complete coverage.
+
+## Run
+
+From this directory, with a MAD-NG executable:
+
+```sh
+/path/to/mad-franchi-2023 -q run.mad
+/path/to/mad-franchi-2023 -q run.mad chromatic,coupling cpp
+/path/to/mad-franchi-2023 -q run.mad response lua
+/path/to/mad-franchi-2023 -q run.mad machines cpp
+```
+
+Argument 1 selects `all` (default), one block or comma-separated blocks.
+Argument 2 selects `both` (default), `lua` or `cpp`.
+`all` runs the nine synthetic blocks; `machines` is a separate, optional study.
+A failed numerical comparison or an unconverged fit exits with an error.
+The runner writes diagnostics to stdout and creates no output files.
+
+The development executable is built in an isolated workspace from the source
+snapshot at commit `61d9960934fd0e63689fd16829b17e54dad02ec1`. Its source manifest,
+build log and binary remain outside the repository. Re-running with a different
+executable tests that executable: no project source modules are reloaded by the runner.
+
+## Blocks
+
+| Block | Independent reference and checks |
+|---|---|
+| `linear` | Explicit hard-edge 4D transfer matrices; tunes, betas and phases for four ring configurations, including thick quadrupoles. |
+| `orbit` | Green functions and a separate 4D closed-orbit solve; four ORM blocks, coupled and uncoupled, plus finite corrector probes. |
+| `response` | Literal Eq. (14), an equivalent resolvent derivative, TPSA corrector × quadrupole derivatives; skew response, beta beating and phase response. |
+| `chromatic` | Eqs. (24), (31), (35), (37) and the uncoupled specialization of (43)/(45); normal/skew sextupoles and horizontal/vertical dispersion. Coupled dispersion is also checked against a full 4D resolvent. |
+| `coupling` | Eq. (10), signs of the skew field, perturbation remainder under halving, TPSA/FD derivatives of both geometric and chromatic coupling RDTs. |
+| `thick` | Closed-form beta integrals, independent Simpson integration, Eq. (C59) and joint thick-skew ORM integrals against mixed TPSA derivatives. |
+| `correction` | Recover an injected normal and skew quadrupole error from 24 ORM observations using `match`. Compare exact TPSA Jacobians with FD+Broyden. Targets come from the independent 4D model. |
+| `sextupoles` | Recover normal/skew sextupole strengths from chromaticities and second-order dispersion using a parametric TPSA Jacobian. Targets are analytic. |
+| `paper-audit` | Expose the Eq. (9)/(C61) normalization inconsistency and distinguish the joint integral in (C63) from the factorization in (C71). |
+
+`common.mad` constructs the rings and counts native commands. `reference.mad`
+implements scalar analytic references without calling MAD-NG optics, eigensolvers
+or matrix inversion. The Gaussian solve, transport matrices and optics propagation
+are separate implementations.
+
+## Physical model and conventions
+
+The small test lattice is a periodic FODO channel, six 8 m cells by default, with
+integrated strengths `Kf=0.18 m^-1`, `Kd=-0.16 m^-1`. It is an optical periodic
+model; it does not represent a surveyed geometric ring. Analytic fractional tunes
+are approximately `(0.7733591044, 0.5305301700)`. Other configurations change the gradients, use finite-length quadrupoles, or
+double the cell count so the phase advances by more than one turn. Markers are both upstream and
+downstream of the correctors to exercise the phase wrap at the ring origin.
+
+All runs use method 2. Thin-element references are exact at the specified
+linear/Taylor order. Thick quadrupole references use the exact quadratic flow.
+Fringes are disabled for the synthetic thick elements, consistently with the
+hard-edge assumptions of Appendix C. No element-specific integrator optimization
+is introduced.
+
+Thin bends use the reference-compensated MAD-NG multipole map with `lrad=0`.
+They generate off-momentum orbit while keeping the nominal reference orbit zero.
+Their integrated angles need not sum to `2*pi`; curved-body focusing, survey
+closure and dipole fringe physics are outside these synthetic comparisons.
+
+- `K`, `J` are integrated strengths. Element `knl`/`ksl` use the usual factorial
+  convention; the native field evaluator performs the division by `n!`.
+- A positive horizontal/vertical corrector adds positive canonical `px`/`py`.
+- The references use physical `delta = (p-p0)/p0`. Native TPSA variable 6 is `pt`.
+  At zero offset, `d/d(delta) = beta0*d/d(pt)` and
+  `d2/d(delta)2 = beta0^2*d2/d(pt)2 + beta0/gamma0^2*d/d(pt)`.
+  The proton energy is 1.2 GeV to make these conversions observable.
+- Native `dq1`/`dq2` are converted from `pt` derivatives before comparison.
+- `mu` is reported by MAD-NG in turns; the paper's phases are in radians.
+- Parameters retain MAD-NG's native order-1 representation. `po=2` allows
+  mixed parameter monomials in the map variables.
+- A coefficient with exponent 2 is multiplied by `2!` to obtain a derivative.
+  The mixed corrector × field coefficients have no extra factorial.
+- The coupling comparison explicitly uses `f_MAD = -conj(f_paper)`. It checks
+  both RDTs, positive/negative skew fields and all six BPMs. This convention
+  conversion is not a fitted complex scale.
+- First-order formulas are checked by their perturbation remainder as well as
+  by a numerical tolerance. The paper's reported percent errors are not used
+  as blanket tolerances for native MAD-NG derivatives.
+
+## Paper audit
+
+Equation (9) and Eq. (C61) differ by a factor eight for the focusing RDTs.
+The benchmark uses the normalization of (C61), cross-checked through the linear
+beta-beating identity, and keeps the discrepancy visible in `paper-audit`.
+
+The factorization in Eq. (C71) is not an identity for the joint integral in
+Eq. (C63): in general `mean(X*Y) != mean(X)*mean(Y)`. On the finite quadrupole
+used here the discrepancy is about `9.50e-3 m`. Joint integration is independently
+converged; the thick ORM comparison also uses the joint product. Any intended
+additional factorization approximation should be distinguished from the original
+integral before assigning a physical accuracy tolerance.
+
+## Optional real-machine study
+
+`machines` reads the existing sibling datasets `../ex-lhc/` and
+`../ex-fcc_ee-chroma/`. It does not convert sequences, write lattice files or modify
+those datasets. Missing files cause an explicit error. It follows the FCC-ee setup
+from `match_2ndchroma.mad`, including its thirteen existing `nslice=3` overrides,
+`nocharge=true` and disabled RF. Those overrides are part of the input study.
+
+For LHC B1/B2 and FCC-ee it compares a quadrupole tune derivative from TPSA with a
+finite difference, and reports the difference from the thick beta-integral formula.
+Both transverse projections of each normal mode are retained. Only the initial
+map and selected quadrupole rows are saved. The real-machine comparison reports
+model discrepancies; it does not impose the ideal synthetic accuracy on a lattice
+with closed orbit, feed-down or other physical contributions.
+
+## Calls and timings
+
+The counters record top-level `twiss` and `track` commands, including FD probes
+and rejected optimizer trials. Internal passes inside a Twiss are not counted as
+additional Twiss calls. The fit counters are cross-checked with `match.ncall`.
+
+The initial synthetic fits use four Twiss calls with TPSA versus ten with
+FD+Broyden for the linear error model, and two calls for the sextupole model.
+These are case-specific results, not a general optimizer performance claim.
+CPU times include analysis and may contain JIT compilation. They are diagnostics;
+a performance claim needs warmed, alternating measurements under controlled load.
