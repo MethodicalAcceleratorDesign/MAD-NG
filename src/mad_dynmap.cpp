@@ -473,10 +473,9 @@ inline void rotateg (cflw<M> &m, const mat3<P> &W, bool inv)
   const P &w3 = W.a[inv ? 6 : 2], &w4 = W.a[inv ? 1 : 3], &w5 = W.a[4],
           &w6 = W.a[inv ? 7 : 5], &w9 = W.a[8];
 
-  P ax(W.a[0]), ay(W.a[0]), az(W.a[0]);
-  ax = -atan2( w6, sqrt(sqr(w4)+sqr(w5)));
-  ay = -atan2(-w3, w9);
-  az = -atan2(-w4, w5);
+  P ax = -atan2( w6, sqrt(sqr(w4)+sqr(w5)));
+  P ay = -atan2(-w3, w9);
+  P az = -atan2(-w4, w5);
 
   rot_z<M>(m, az);
   rot_x<M>(m, ax);
@@ -902,8 +901,8 @@ inline void rbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
 // --- quadrupole ---
 
-template <typename M, typename T=M::T>
-inline T quad_pt (M &p)
+template <typename M>
+inline auto quad_pt (M &p)
 {
   auto r = &p.pt;
   for (auto q : {&p.x, &p.px, &p.y, &p.py, &p.t})
@@ -917,9 +916,9 @@ inline void quad_coefficients (const T &rho, const T &a, int mo,
 {
   if (std::abs(fval(rho)) >= 1e-6) {
     T z = sqrt(rho);
-    T sf(z), cf(z), sd(z), cd(z);
-    std::tie(sf,cf) = sincosq (z);
-    std::tie(sd,cd) = sincoshq(z);
+    auto [sf_,cf_] = sincosq (z);
+    auto [sd_,cd_] = sincoshq(z);
+    T sf=sf_, cf=cf_, sd=sd_, cd=cd_;
     c0 = (cf+cd)*.5; c1 = a*(cf-cd)/(2*z);
     s0 = (sf+sd)*.5; s1 = a*(sf-sd)/(2*z);
     return;
@@ -973,9 +972,9 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
     T pt = quad_pt(p);
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T z = ip*l*l*w;
-    T sx(z), cx(z), sy(z), cy(z);
-    std::tie(sx,cx) = sincosq (z);
-    std::tie(sy,cy) = sincoshq(z);
+    auto [sx_,cx_] = sincosq (z);
+    auto [sy_,cy_] = sincoshq(z);
+    T sx=sx_, cx=cx_, sy=sy_, cy=cy_;
     T mx1 = ip*sx*l, mx2 = -sx*l*w;
     T my1 = ip*sy*l, my2 =  sy*l*w;
     if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
@@ -1619,7 +1618,7 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
   }
   mdump(1);
 }
-#else  // version from J.Gray, slightly improves backtracking (review needed)
+#else
 // Physics model: E. Forest, S. C. Leemann and F. Schmidt,
 // "Fringe Effects in MAD, Part I: Second-Order Fringe in MAD-X for the
 // Module PTC", KEK Preprint 2005-109 (March 2006).
