@@ -23,7 +23,6 @@
 
 // --- includes ---------------------------------------------------------------o
 
-#include <tuple>
 #include <type_traits>
 #include "mad_tpsa.hpp"
 #include "mad_tmat.hpp"
@@ -1101,15 +1100,9 @@ inline void quad_thickh (cflw<M> &m, num_t lw, int is)
     P w = abs(kx*m.charge);
     P wl2 = w*l2;
     num_t xs = wxs*m.charge < 0 ? 1 : -1; // sign of -kx*charge
-    P sx(R(m.k1)), cx(R(m.k1)), smx(R(m.k1)), cmx(R(m.k1));
-
-    if (xs < 0) {
-      std::tie(sx , cx ) = sincosq  (wl2);
-      std::tie(smx, cmx) = sincosmq (wl2);
-    } else {
-      std::tie(sx , cx ) = sincoshq (wl2);
-      std::tie(smx, cmx) = sincoshmq(wl2);
-    }
+    auto [sx_ ,cx_ ] = xs < 0 ? sincosq (wl2) : sincoshq (wl2);
+    auto [smx_,cmx_] = xs < 0 ? sincosmq(wl2) : sincoshmq(wl2);
+    P sx=sx_, cx=cx_, smx=smx_, cmx=cmx_;
 
     mx11 = cx       , mx12 = l*sx, mx13 =     eh *xs*l2*cmx;
     mx21 = xs*w*l*sx, mx22 = cx  , mx23 =     eh *mx12;
@@ -1124,10 +1117,8 @@ inline void quad_thickh (cflw<M> &m, num_t lw, int is)
     P w = abs(ky*m.charge);
     P wl2 = w*l2;
     num_t ys = wys*m.charge < 0 ? 1 : -1; // sign of -ky*charge
-    P sy(R(m.k1)), cy(R(m.k1));
-
-    if (ys < 0) std::tie(sy, cy) = sincosq (wl2);
-    else        std::tie(sy, cy) = sincoshq(wl2);
+    auto [sy_,cy_] = ys < 0 ? sincosq(wl2) : sincoshq(wl2);
+    P sy=sy_, cy=cy_;
 
     my11 = cy       , my12 = l*sy;
     my21 = ys*w*l*sy, my22 = cy;
