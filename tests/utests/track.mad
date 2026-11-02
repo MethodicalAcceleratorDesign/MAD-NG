@@ -1992,7 +1992,7 @@ end
 function TestTrackPhysicalKnobs:testIndependentNormalAndSkew ()
  local bm=beam{particle='proton',energy=1.2}
  local O={.01,.02,-.01,-.02,.001,.04}
- for _,cm in ipairs{false} do
+ for _,cm in ipairs{false,true} do
  for _,k0 in ipairs{0,.3} do for _,ks0 in ipairs{0,.1} do
   local X=damap{nv=6,mo=3,np=2,po=1,pn={'kn','ks'}}:set0(O)
   assertTrue(MAD.gmath.fchk(X.ks,1e-12)) -- present despite zero nominal value
@@ -2014,7 +2014,7 @@ function TestTrackPhysicalKnobs:testIndependentNormalAndSkew ()
 end
 function TestTrackPhysicalKnobs:testLorentzDerivatives ()
  local cases=toolbox.data('quad_physics.dat')
- for _,c in ipairs(cases) do for _,cm in ipairs{false} do
+ for _,c in ipairs(cases) do for _,cm in ipairs{false,true} do
   local bm=beam{particle='quad_audit_'..tostring(c.mass),mass=c.mass,energy=c.energy,charge=c.charge}
   local X=damap{nv=6,mo=3,np=2,po=1,pn={'kn','ks'}}:set0(c.x0)
   local seq=sequence{l=c.l,refer='entry',dir=c.edir,E.quadrupole{at=0,l=c.l,k1=c.k1+X.kn,k1s=c.k1s+X.ks,k2=c.k2,k2s=c.k2s,fringe=0}}
@@ -2027,7 +2027,7 @@ function TestTrackPhysicalKnobs:testLorentzDerivatives ()
  end end
 end
 function TestTrackPhysicalKnobs:testRegularCoupledHamiltonian ()
- for _,cm in ipairs{false} do for _,kn0 in ipairs{0,.3} do
+ for _,cm in ipairs{false,true} do for _,kn0 in ipairs{0,.3} do
   local bm=beam{particle='proton',energy=1.2}
   local X=damap{nv=6,mo=4,np=2,po=2,pn={'kn','ks'}}:set0{.01,.02,-.01,-.02,.001,.04}
   local seq=mk(kn0+X.kn,X.ks)
@@ -2048,7 +2048,7 @@ function TestTrackPhysicalKnobs:testSecondOrderIndependentKnobs ()
  local co = {'x', 'px', 'y', 'py', 't', 'pt'}
  local bm=beam{particle='proton',energy=1.2}
  local O={.01,.02,-.01,-.02,.001,.04}
- for _,cm in ipairs{false} do for _,k0 in ipairs{0,.3} do for _,hetero in ipairs{false} do
+ for _,cm in ipairs{false,true} do for _,k0 in ipairs{0,.3} do for _,hetero in ipairs{false,true} do
   local function seq (k, ks)
    return sequence{l=1,refer='entry',E.quadrupole{at=0,l=1,k1=k,k1s=ks}}
   end
@@ -2080,4 +2080,43 @@ function TestTrackPhysicalKnobs:testSecondOrderIndependentKnobs ()
   end end
   for i=1,hetero and 4 or 6 do assertAlmostEquals(a[1][i]:get('00000011'),sum[i]/(144*h*h),5e-8,'mixed field knobs '..i) end
  end end end
+end
+
+function TestTrackPhysicalKnobs:testLuaCBitParity ()
+ local track, sequence, beam, damap in MAD
+ local quadrupole in MAD.element
+ local assertTrue in MAD.utest
+ local ffi = require 'ffi'
+ local co = {'x','px','y','py','t','pt'}
+ local bits = ffi.new('double[2]')
+ local words = ffi.cast('uint64_t*',bits)
+ local bm = beam{particle='proton',energy=1.2}
+ for _,kind in ipairs{'scalar','map','knobs','hetero'} do
+ for _,strength in ipairs{{.3,0},{.3,.1},{0,0},{1e-5,-2e-5}} do
+ for _,dir in ipairs{1,-1} do for _,method in ipairs{2,4} do
+  local O = {.01,.02,-.01,-.02,.001,.04}
+  local X = O
+  if kind == 'map' then X = damap{nv=6,mo=4}:set0(O)
+  elseif kind ~= 'scalar' then
+   X = damap{nv=6,mo=4,no=kind=='hetero' and {4,4,4,4,1,1} or nil,
+             np=2,po=2,pn={'kn','ks'}}:set0(O)
+  end
+  local kn, ks = strength[1], strength[2]
+  if kind == 'knobs' or kind == 'hetero' then kn, ks = kn+X.kn, ks+X.ks end
+  local seq = sequence{l=1,refer='entry',quadrupole{at=0,l=1,k1=kn,k1s=ks,fringe=0}}
+  local out = {}
+  for _,cmap in ipairs{false,true} do
+   local _,m = track{sequence=seq,beam=bm,X0=X,cmap=cmap,method=method,
+                     dir=dir,fringe=false,save=false}
+   out[#out+1] = m[1]
+  end
+  for i,c in ipairs(co) do
+   local n = kind == 'scalar' and 1 or out[1][i]:maxlen()
+   for j=1,n do
+    bits[0] = kind == 'scalar' and out[1][c] or out[1][i]:get(j)
+    bits[1] = kind == 'scalar' and out[2][c] or out[2][i]:get(j)
+    assertTrue(words[0]==words[1], kind..' '..c..' coefficient '..j)
+   end
+  end
+ end end end end
 end

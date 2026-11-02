@@ -902,47 +902,92 @@ inline void rbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
 // --- quadrupole ---
 
+template <typename M, typename T=M::T>
+inline T quad_pt (M &p)
+{
+  auto r = &p.pt;
+  for (auto q : {&p.x, &p.px, &p.y, &p.py, &p.t})
+    if (ord(*q) > ord(*r)) r = q;
+  return p.pt+0*(*r);
+}
+
+template <typename T>
+inline void quad_coefficients (const T &rho, const T &a, int mo,
+                              T &c0, T &c1, T &s0, T &s1)
+{
+  if (std::abs(fval(rho)) >= 1e-6) {
+    T z = sqrt(rho);
+    T sf(z), cf(z), sd(z), cd(z);
+    std::tie(sf,cf) = sincosq (z);
+    std::tie(sd,cd) = sincoshq(z);
+    c0 = (cf+cd)*.5; c1 = a*(cf-cd)/(2*z);
+    s0 = (sf+sd)*.5; s1 = a*(sf-sd)/(2*z);
+    return;
+  }
+
+  // F_j(rho) = sum rho^n/(4n+j)! is regular at zero field.
+  c0 = 1.; s0 = 1.; c1 = .5; s1 = 1./6;
+  num_t v0=1., v1=1., v2=.5, v3=1./6;
+  T power(rho); power = rho;
+  for (int n=1; n<=mo+8; ++n) {
+    if (!fchk(power,0.)) break;
+    num_t z = 4*n;
+    v0 /= ((z-3)*(z-2)*(z-1)* z   );
+    v1 /= ((z-2)*(z-1)* z   *(z+1));
+    v2 /= ((z-1)* z   *(z+1)*(z+2));
+    v3 /= ( z   *(z+1)*(z+2)*(z+3));
+    c0 += v0*power; s0 += v1*power; c1 += v2*power; s1 += v3*power;
+    power = power*rho;
+  }
+  c1 = -a*c1; s1 = -a*s1;
+}
+
+template <typename M, typename T=M::T, typename P=M::P>
+inline void drift_quad_adj (cflw<M> &m, const P &l)
+{
+  if (!fchk(l,minlen)) return;
+  FOR(i,m.npar) {
+    M p(m,i);
+    T pt = quad_pt(p);
+    T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+    T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
+    T u = sqrt(1-q);
+    T den = u*(1+u);
+    T dl = l*ip*q/den;
+    p.x += p.px*dl;
+    p.y += p.py*dl;
+    p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
+  }
+}
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_thick (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
-
   mdump(0);
-  int ws = fval(m.k1)*m.charge*m.edir < 0 ? -1 : 1; // k1*charge, x focusing if > 0
   P l = R(m.el)*lw;
-  P cx(R(m.k1)), sx(R(m.k1)), mx1(R(m.k1)), mx2(R(m.k1));
-  P cy(R(m.k1)), sy(R(m.k1)), my1(R(m.k1)), my2(R(m.k1));
-
-  if (fchk(m.k1, minstr) || fchk(l, minlen)) {
-//  P w = sqrt(abs(R(m.k1)))*(ws*m.sdir*m.edir);
-//  cx = cos (w*l), sx  = sin (w*l);
-//  cy = cosh(w*l), sy  = sinh(w*l);
-//  mx1 = sx/w    , mx2 = -sx*w;
-//  my1 = sy/w    , my2 =  sy*w;
-    P w = R(m.k1)*(m.charge*m.edir*ws);
-    P wl2 = w*sqr(l);
-    std::tie(sx, cx) = sincosq (wl2);
-    std::tie(sy, cy) = sincoshq(wl2);
-    mx1 = l*sx, mx2 = -l*w*sx;
-    my1 = l*sy, my2 =  l*w*sy;
-  } else {
-    sx = 0., cx = 1., mx1 = l, mx2 = 0.;
-    sy = 0., cy = 1., my1 = l, my2 = 0.;
-  }
-
-  if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
-
+  P k = R(m.k1)*(m.charge*m.edir);
+  int ws = fval(k) < 0 ? -1 : 1;
+  P w = k*ws;
   FOR(i,m.npar) {
     M p(m,i);
-    T nx  = p.x*cx  + p.px*mx1;
-    T npx = p.x*mx2 + p.px*cx;
-    T ny  = p.y*cy  + p.py*my1;
-    T npy = p.y*my2 + p.py*cy;
+    T pt = quad_pt(p);
+    T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+    T z = ip*l*l*w;
+    T sx(z), cx(z), sy(z), cy(z);
+    std::tie(sx,cx) = sincosq (z);
+    std::tie(sy,cy) = sincoshq(z);
+    T mx1 = ip*sx*l, mx2 = -sx*l*w;
+    T my1 = ip*sy*l, my2 =  sy*l*w;
+    if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
 
-    p.x  = nx;
-    p.px = npx;
-    p.y  = ny;
-    p.py = npy;
+    T nx = p.x*cx+p.px*mx1, npx = p.x*mx2+p.px*cx;
+    T ny = p.y*cy+p.py*my1, npy = p.y*my2+p.py*cy;
+    // J = integral (px^2+py^2)/P ds along the quadratic flow.
+    T J = (l*((sqr(p.px)+sqr(p.py))*ip+k*(sqr(p.x)-sqr(p.y)))
+           +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+    T pp = (1/m.beta+pt)*ip;
+    p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+    p.x=nx; p.px=npx; p.y=ny; p.py=npy;
   }
   mdump(1);
 }
@@ -950,7 +995,6 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 {                                          (void)is;
-  if (!m.charge) return;
 
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
   P l   = R(m.el)*lw;
@@ -958,7 +1002,7 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
   P dby(R(m.knl[0]));
   if (no_k0l) dby = R(m.knl[0]); else dby = 0.;
 
-  if (is >= 0) drift_adj<M>(m, ldw);
+  if (is >= 0) drift_quad_adj<M>(m, ldw);
 
   mdump(0);
   if (m.nmul > 0) {
@@ -975,50 +1019,38 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
   }
   mdump(1);
 
-  if (is <= 0) drift_adj<M>(m, ldw);
+  if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_thicks (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
-
   mdump(0);
-  int ws = fval(m.k1)*m.charge*m.edir < 0 ? -1 : 1; // k1*charge, x focusing if > 0
-  P l   = R(m.el)*lw;
-//P w   = sqrt(abs(R(m.k1)))*m.sdir*m.edir*ws;
-//P cx  = cos (w*l), sx  = sin (w*l);
-//P cy  = cosh(w*l), sy  = sinh(w*l);
-//P mx1 = sx/w     , mx2 = -sx*w;
-//P my1 = sy/w     , my2 =  sy*w;
-  P w   = abs(R(m.k1)*m.charge);
-  P wl2 = w*sqr(l);
-  auto [sx, cx] = sincosq (wl2);
-  auto [sy, cy] = sincoshq(wl2);
-  P mx1 = l*sx, mx2 = -l*w*sx;
-  P my1 = l*sy, my2 =  l*w*sy;
-  num_t ca = m.ca, sa = m.sa;
-
-  if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
-
+  P l = R(m.el)*lw;
+  P kn = R(m.knl[1])/R(m.el)*(m.charge*m.edir);
+  P ks = R(m.ksl[1])/R(m.el)*(m.charge*m.edir);
   FOR(i,m.npar) {
     M p(m,i);
-    // srotation
-    T rx  = ca*p.x  + sa*p.y;
-    T rpx = ca*p.px + sa*p.py;
-    T ry  = ca*p.y  - sa*p.x;
-    T rpy = ca*p.py - sa*p.px;
-
-    T nx  = rx*cx  + rpx*mx1;
-    T npx = rx*mx2 + rpx*cx;
-    T ny  = ry*cy  + rpy*my1;
-    T npy = ry*my2 + rpy*cy;
-
-    // srotation^-1
-    p.x   = ca*nx  - sa*ny;
-    p.px  = ca*npx - sa*npy;
-    p.y   = ca*ny  + sa*nx;
-    p.py  = ca*npy + sa*npx;
+    T pt = quad_pt(p);
+    T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+    T a = ip*l*l;
+    T an = a*kn, as = a*ks;
+    T rho = sqr(an)+sqr(as);
+    T c0(rho), c1(rho), s0(rho), s1(rho);
+    int mo = 0;
+    if constexpr (!std::is_same_v<T,num_t>) mo = pt.mo();
+    quad_coefficients(rho,a,mo,c0,c1,s0,s1);
+    T kx  = kn*p.x -ks*p.y , ky  = -ks*p.x -kn*p.y;
+    T kpx = kn*p.px-ks*p.py, kpy = -ks*p.px-kn*p.py;
+    T nx  = c0*p.x +c1*kx +l*ip*(s0*p.px+s1*kpx);
+    T ny  = c0*p.y +c1*ky +l*ip*(s0*p.py+s1*kpy);
+    T npx = c0*p.px+c1*kpx-l*(s0*kx+s1*(kn*kx-ks*ky));
+    T npy = c0*p.py+c1*kpy-l*(s0*ky-s1*(ks*kx+kn*ky));
+    T J = (l*((sqr(p.px)+sqr(p.py))*ip+kn*(sqr(p.x)-sqr(p.y))-2*ks*p.x*p.y)
+           +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+    T pp = (1/m.beta+pt)*ip;
+    p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+    p.x=nx; p.px=npx; p.y=ny; p.py=npy;
   }
   mdump(1);
 }
@@ -1026,13 +1058,12 @@ inline void quad_thicks (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_kicks (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
-  if (!m.charge) return;
 
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
   P l   = R(m.el)*lw;
   P ldw = l*dw;
 
-  if (is >= 0) drift_adj<M>(m, ldw);
+  if (is >= 0) drift_quad_adj<M>(m, ldw);
 
   mdump(0);
   if (m.nmul > 0) {
@@ -1049,7 +1080,7 @@ inline void quad_kicks (cflw<M> &m, num_t lw, int is)
   }
   mdump(1);
 
-  if (is <= 0) drift_adj<M>(m, ldw);
+  if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
