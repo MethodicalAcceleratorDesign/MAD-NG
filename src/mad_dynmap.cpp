@@ -928,16 +928,16 @@ inline void quad_coefficients (const T &rho, const T &a, int mo,
   // F_j(rho) = sum rho^n/(4n+j)! is regular at zero field.
   c0 = 1.; s0 = 1.; c1 = .5; s1 = 1./6;
   num_t v0=1., v1=1., v2=.5, v3=1./6;
-  T power(rho); power = rho;
+  T pw(rho); pw = rho;
   for (int n=1; n<=mo+8; ++n) {
-    if (!fchk(power,0.)) break;
+    if (!fchk(pw,0.)) break;
     num_t z = 4*n;
     v0 /= ((z-3)*(z-2)*(z-1)* z   );
     v1 /= ((z-2)*(z-1)* z   *(z+1));
     v2 /= ((z-1)* z   *(z+1)*(z+2));
     v3 /= ( z   *(z+1)*(z+2)*(z+3));
-    c0 += v0*power; s0 += v1*power; c1 += v2*power; s1 += v3*power;
-    power = power*rho;
+    c0 += v0*pw; s0 += v1*pw; c1 += v2*pw; s1 += v3*pw;
+    pw = pw*rho;
   }
   c1 = -a*c1; s1 = -a*s1;
 }
@@ -1728,8 +1728,8 @@ inline void qsad_fringe (cflw<M> &m, num_t lw)
   P bf1 = (abs(R(m.f1))*R(m.f1)/-24)*b2;
   P bf2 =               R(m.f2)     *b2*m.sdir;
 
-  num_t a  = -0.5*atan2(fval(m.ksl[1]), fval(m.knl[1]));
-  num_t ca = cos(a), sa = sin(a);
+  P a  = -0.5*atan2(R(m.ksl[1]), R(m.knl[1]));
+  P ca = cos(a), sa = sin(a);
 
   // Lee-Whiting formula, E. Forest ch 13.2.3, eq 13.33
   FOR (i,m.npar) {
