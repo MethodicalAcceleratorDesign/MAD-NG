@@ -1977,3 +1977,107 @@ function TestTrackCanonical:testFiniteGapRigidity ()
   for i=1,6 do MAD.utest.assertTrue((b[1][i]-X[i]):norm()<2e-10,'inverse '..i) end
  end end
 end
+
+-- A canonical map can still have wrong knob derivatives: check the physical family.
+TestTrackPhysicalKnobs = {}
+toolbox.fixture(TestTrackPhysicalKnobs, {option={nocharge=false}})
+do
+local track, sequence, beam, damap in MAD
+local E = MAD.element
+local assertTrue, assertAlmostEquals in MAD.utest
+local co = {'x', 'px', 'y', 'py', 't', 'pt'}
+local function mk (k, ks)
+ return sequence{l=1,refer='entry',E.quadrupole{at=0,l=1,k1=k,k1s=ks}}
+end
+function TestTrackPhysicalKnobs:testIndependentNormalAndSkew ()
+ local bm=beam{particle='proton',energy=1.2}
+ local O={.01,.02,-.01,-.02,.001,.04}
+ for _,cm in ipairs{false} do
+ for _,k0 in ipairs{0,.3} do for _,ks0 in ipairs{0,.1} do
+  local X=damap{nv=6,mo=3,np=2,po=1,pn={'kn','ks'}}:set0(O)
+  assertTrue(MAD.gmath.fchk(X.ks,1e-12)) -- present despite zero nominal value
+  local _,a=track{sequence=mk(k0+X.kn,ks0+X.ks),beam=bm,X0=X,method=2,cmap=cm,save=false}
+  for j=1,2 do
+   local h=1e-5
+   local _,p=track{sequence=mk(k0+(j==1 and h or 0),ks0+(j==2 and h or 0)),beam=bm,X0=O,method=2,cmap=cm,save=false}
+   local _,n=track{sequence=mk(k0-(j==1 and h or 0),ks0-(j==2 and h or 0)),beam=bm,X0=O,method=2,cmap=cm,save=false}
+   local size=0
+   for i,c in ipairs(co) do
+    local da=a[1][i]:get(j==1 and '00000010' or '00000001')
+    local fd=(p[1][c]-n[1][c])/(2*h)
+    assertAlmostEquals(da,fd,2e-10,c..' independent knob '..j)
+    size=math.max(size,math.abs(da))
+   end
+   assertTrue(size>1e-3,'physical response must not vanish')
+  end
+ end end end
+end
+function TestTrackPhysicalKnobs:testLorentzDerivatives ()
+ local cases=toolbox.data('quad_physics.dat')
+ for _,c in ipairs(cases) do for _,cm in ipairs{false} do
+  local bm=beam{particle='quad_audit_'..tostring(c.mass),mass=c.mass,energy=c.energy,charge=c.charge}
+  local X=damap{nv=6,mo=3,np=2,po=1,pn={'kn','ks'}}:set0(c.x0)
+  local seq=sequence{l=c.l,refer='entry',dir=c.edir,E.quadrupole{at=0,l=c.l,k1=c.k1+X.kn,k1s=c.k1s+X.ks,k2=c.k2,k2s=c.k2s,fringe=0}}
+  local _,m=track{sequence=seq,beam=bm,X0=X,method=6,nslice=16,dir=c.sdir,cmap=cm,fringe=false,totalpath=false,save=false}
+  local J=m[1]:get1()
+  for i=1,6 do for j=1,8 do
+   local v=j<=6 and J:get(i,j) or m[1][i]:get(j==7 and '00000010' or '00000001')
+   assertAlmostEquals(v,c.J[i][j],5e-10,'Lorentz derivative '..i..','..j)
+  end end
+ end end
+end
+function TestTrackPhysicalKnobs:testRegularCoupledHamiltonian ()
+ for _,cm in ipairs{false} do for _,kn0 in ipairs{0,.3} do
+  local bm=beam{particle='proton',energy=1.2}
+  local X=damap{nv=6,mo=4,np=2,po=2,pn={'kn','ks'}}:set0{.01,.02,-.01,-.02,.001,.04}
+  local seq=mk(kn0+X.kn,X.ks)
+  local _,f=track{sequence=seq,beam=bm,X0=X,method=2,cmap=cm,save=false}
+  for i=1,6 do for j=i+1,6 do
+   local pb=f[1][i]:poisbra(f[1][j],6)-(i%2==1 and j==i+1 and 1 or 0)
+   for o=0,3 do assertTrue(pb:getord(o):norm()<1e-10,'canonical independent knobs') end
+  end end
+  local _,b=track{sequence=seq,beam=bm,X0=f[1],method=2,cmap=cm,dir=-1,save=false}
+  for i=1,6 do assertTrue((b[1][i]-X[i]):norm()<1e-10,'inverse independent knobs') end
+ end end
+end
+end
+function TestTrackPhysicalKnobs:testSecondOrderIndependentKnobs ()
+ local track, sequence, beam, damap in MAD
+ local E = MAD.element
+ local assertAlmostEquals in MAD.utest
+ local co = {'x', 'px', 'y', 'py', 't', 'pt'}
+ local bm=beam{particle='proton',energy=1.2}
+ local O={.01,.02,-.01,-.02,.001,.04}
+ for _,cm in ipairs{false} do for _,k0 in ipairs{0,.3} do for _,hetero in ipairs{false} do
+  local function seq (k, ks)
+   return sequence{l=1,refer='entry',E.quadrupole{at=0,l=1,k1=k,k1s=ks}}
+  end
+  local X=damap{nv=6,mo=4,no=hetero and {4,4,4,4,1,1} or nil,np=2,po=2,pn={'kn','ks'}}:set0(O)
+  local _,a=track{sequence=seq(k0+X.kn,X.ks),beam=bm,X0=X,method=2,cmap=cm,save=false}
+  local function val (k, ks)
+   local _,f=track{sequence=seq(k,ks),beam=bm,X0=O,method=2,cmap=cm,save=false}
+   local out = {}
+   for i,c in ipairs(co) do out[i] = f[1][c] end
+   return out
+  end
+  local h=1e-3
+  local zero=val(k0,0)
+  for j=1,2 do
+   local function at (dh)
+    return val(k0+(j==1 and dh or 0), j==2 and dh or 0)
+   end
+   local p1, p2, n1, n2 = at(h), at(2*h), at(-h), at(-2*h)
+   for i=1,hetero and 4 or 6 do
+    local fd=(-p2[i]+16*p1[i]-30*zero[i]+16*n1[i]-n2[i])/(24*h*h)
+    local da=a[1][i]:get(j==1 and '00000020' or '00000002')
+    assertAlmostEquals(da,fd,5e-8,'second-order field knob '..i)
+   end
+  end
+  local w={1,-8,8,-1};local q={-2,-1,1,2};local sum={0,0,0,0,0,0}
+  for i=1,4 do for j=1,4 do
+   local v=val(k0+q[i]*h,q[j]*h)
+   for c=1,6 do sum[c]=sum[c]+w[i]*w[j]*v[c] end
+  end end
+  for i=1,hetero and 4 or 6 do assertAlmostEquals(a[1][i]:get('00000011'),sum[i]/(144*h*h),5e-8,'mixed field knobs '..i) end
+ end end end
+end
