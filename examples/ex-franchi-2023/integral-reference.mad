@@ -1,0 +1,80 @@
+local exp,conj,norm=MAD.gmath.exp,MAD.gmath.conj,MAD.gmath.norm
+local I={}
+function I.sum(a,b,scale)
+  local out={};for _,v in ipairs(a) do out[#out+1]={v[1],v[2],v[3]} end
+  for _,v in ipairs(b) do out[#out+1]={v[1]*(scale or 1),v[2],v[3]} end
+  return out
+end
+function I.product(a,b)
+  local out={}
+  for _,u in ipairs(a) do for _,v in ipairs(b) do out[#out+1]={u[1]*v[1],u[2]+v[2],u[3]+v[3]} end end
+  return out
+end
+function I.conjugate(a)
+  local out={};for _,v in ipairs(a) do out[#out+1]={conj(v[1]),v[2],conj(v[3])} end;return out
+end
+function I.scale(a,c)
+  local out={};for _,v in ipairs(a) do out[#out+1]={v[1]*c,v[2],v[3]} end;return out
+end
+function I.integrate(a,l)
+  local sum=0i
+  for _,v in ipairs(a) do
+    local n,z=v[2],v[3]*l;local value
+    if norm(z)<=4 then
+      local term=1;value=term/(n+1)
+      for j=1,120 do
+        term=term*z/j;local delta=term/(n+j+1);value=value+delta
+        if norm(delta)<2e-16*math.max(1,norm(value)) then break end
+      end
+      value=value*l^(n+1)
+    else
+      value=(exp(z)-1)/v[3]
+      for j=1,n do value=(l^j*exp(z)-j*value)/v[3] end
+    end
+    sum=sum+v[1]*value
+  end
+  return sum
+end
+function I.functions(k,l)
+  if k==0 then return {{1,0,0}},{{1,1,0}},{{.5,2,0}} end
+  -- Stable C, S and forced-dispersion series near zero gradient.
+  if l and math.abs(k)*l*l<=.25 then
+    local c,s,f={},{},{};local coefficient=1
+    for n=0,8 do
+      if n>0 then coefficient=coefficient*(-k)/((2*n-1)*(2*n)) end
+      c[#c+1]={coefficient,2*n,0}
+      s[#s+1]={coefficient/(2*n+1),2*n+1,0}
+      f[#f+1]={coefficient/((2*n+1)*(2*n+2)),2*n+2,0}
+    end
+    return c,s,f
+  end
+  local w=k>0 and 1i*math.sqrt(k) or math.sqrt(-k)
+  local c={{.5,0,w},{.5,0,-w}}
+  local s={{1/(2*w),0,w},{-1/(2*w),0,-w}}
+  return c,s,I.scale(I.sum({{1,0,0}},c,-1),1/k)
+end
+function I.model(beta,alfa,k,d,dp,h,l)
+  local c,s,f=I.functions(k,l)
+  local u=I.sum(I.scale(c,math.sqrt(beta)),I.scale(s,(-alfa+1i)/math.sqrt(beta)))
+  local dispersion=I.sum(I.sum(I.scale(c,d),I.scale(s,dp)),I.scale(f,h or 0))
+  return {u=u,d=dispersion}
+end
+function I.values(beta,alfa,k,d,dp,h,s)
+  local c,sp,f
+  if k==0 then c,sp,f=1,s,s*s/2
+  elseif k>0 then local w=math.sqrt(k);c=math.cos(w*s);sp=math.sin(w*s)/w;f=2*math.sin(w*s/2)^2/k
+  else local w=math.sqrt(-k);c=math.cosh(w*s);sp=math.sinh(w*s)/w;f=-2*math.sinh(w*s/2)^2/k end
+  local a,b=math.sqrt(beta)*c-alfa*sp/math.sqrt(beta),sp/math.sqrt(beta)
+  return a+1i*b,d*c+dp*sp+(h or 0)*f
+end
+local nodes={.1834346424956498,.5255324099163290,.7966664774136267,.9602898564975363}
+local weights={.3626837833783620,.3137066458778873,.2223810344533745,.1012285362903763}
+function I.quadrature(fun,l)
+  local sum=0i
+  for segment=0,7 do
+    local center=(segment+.5)*l/8;local half=l/16
+    for i=1,4 do sum=sum+half*weights[i]*(fun(center+half*nodes[i])+fun(center-half*nodes[i])) end
+  end
+  return sum
+end
+return I

@@ -1,0 +1,36 @@
+local C,R,N=require 'common',require 'reference',require 'normalform-reference'
+local conj,norm=MAD.gmath.conj,MAD.gmath.norm
+return function ()
+  local o=R.optics{};local s=2
+  for _,opt in ipairs{{qerr=.001},{qerr=-.001},{skew=.0002},{skew=-.0002}} do
+    local tw=C.twiss(opt,{coupling=true});local q={tw.t.q1,tw.t.q2}
+    local t=C.track(opt,{X0={1e-7,2e-8,3e-8,-4e-8,0,0},nturn=256,save=true,observe=0,
+      savesel=function(e,f,lw,islc)
+        return (not e or e.name=='b0') and MAD.symint.slcsel.atstd(e,f,lw,islc)
+      end})
+    assert(#t==256,'one BPM sample per turn expected')
+    local coeff={}
+    for p,coord in ipairs{'x','y'} do
+      local samples={};local be=o.at(s)[p];local root=math.sqrt(be.beta)
+      for i=1,#t do
+        local x,px=t[coord][i],t[p==1 and 'px' or 'py'][i]
+        samples[i]=x/root-1i*(be.alfa*x/root+root*px)
+      end
+      coeff[p]=N.spectrum(samples,q)
+    end
+    if opt.qerr then
+      local a=N.from_map(tw.rows.b0.a)
+      local m=C.mul(a,C.mul(N.rotation(q[1],q[2]),N.inverse(a)))
+      local focus=N.focusing(o,s,m,q)
+      for p=1,2 do
+        local r=coeff[p][2*p]/conj(coeff[p][2*p-1]);local amplitude=norm(r)
+        local f=.125*math.log((1+amplitude)/(1-amplitude))*1i*r/amplitude
+        C.near(f,focus[p],3e-12,'C88/C91 focusing RDT from tracking harmonics')
+      end
+    else
+      local f,g=R.rdt(o,s,opt.skew)
+      C.near(.5i*coeff[1][3]/coeff[2][3],f,2e-8,'A13 coupling difference harmonic')
+      C.near(.5i*coeff[1][4]/conj(coeff[2][3]),g,2e-8,'A13 coupling sum harmonic')
+    end
+  end
+end

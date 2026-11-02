@@ -123,7 +123,7 @@ end
 function R.chromatic (o, s)
   local dq,db={0,0},{-1,-1}
   for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
-    local dx,dy=R.dispersion(o,e.s)
+    local dx,dy=(o.dispersion or R.dispersion)(o,e.s)
     local f=e.kind=='q' and e.kn or -e.kn*dx+e.ks*dy
     for plane=1,2 do
       local sign=plane==1 and 1 or -1;local beta=o.at(e.s)[plane].beta
@@ -137,10 +137,10 @@ end
 function R.dphase (o, s, w, plane)
   local v=0;local function before(a,b)return a<b and 1 or 0 end
   for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
-    local dx,dy=R.dispersion(o,e.s)
+    local dx,dy=(o.dispersion or R.dispersion)(o,e.s)
     local f=e.kind=='q' and e.kn or -e.kn*dx+e.ks*dy
-    local a=R.phase(o,s,e.s,plane)-pi*o.q[plane]
-    local b=R.phase(o,w,e.s,plane)-pi*o.q[plane]
+    local a=(s==e.s and 2*pi*o.q[plane] or R.phase(o,s,e.s,plane))-pi*o.q[plane]
+    local b=(w==e.s and 2*pi*o.q[plane] or R.phase(o,w,e.s,plane))-pi*o.q[plane]
     v=v+f*o.at(e.s)[plane].beta*(2*(before(e.s,s)-before(e.s,w)+before(s,w))+(sin(2*a)-sin(2*b))/sin(2*pi*o.q[plane]))
   end end
   return (plane==1 and -1 or 1)*v/4
@@ -160,8 +160,8 @@ end
 
 function R.phase_response (o,j,w,m,plane)
   local function before(a,b)return a<b and 1 or 0 end
-  local a=R.phase(o,j,m,plane)-C.pi*o.q[plane]
-  local b=R.phase(o,w,m,plane)-C.pi*o.q[plane]
+  local a=(j==m and 2*pi*o.q[plane] or R.phase(o,j,m,plane))-pi*o.q[plane]
+  local b=(w==m and 2*pi*o.q[plane] or R.phase(o,w,m,plane))-pi*o.q[plane]
   local v=2*(before(m,j)-before(m,w)+before(j,w))
           +(math.sin(2*a)-math.sin(2*b))/math.sin(2*C.pi*o.q[plane])
   return (plane==1 and 1 or -1)*o.at(m)[plane].beta*v/4
@@ -186,6 +186,33 @@ function R.rdt (o, s, strength)
   local exp=MAD.gmath.exp
   return factor*exp(1i*(px-py))/(1-exp(2i*C.pi*(o.q[1]-o.q[2]))),
          factor*exp(1i*(px+py))/(1-exp(2i*C.pi*(o.q[1]+o.q[2])))
+end
+
+function R.chromatic_rdt (o, s)
+  local exp=MAD.gmath.exp
+  local dq=R.chromatic(o,0)
+  local geometric,direct,extra={0i,0i},{0i,0i},{0i,0i}
+  for _,e in ipairs(o.model.events) do
+    if e.kind=='q' or e.kind=='sext' then
+      local beta=o.at(e.s);local scale=sqrt(beta[1].beta*beta[2].beta)/4
+      local dx,dy=(o.dispersion or R.dispersion)(o,e.s)
+      local skew=e.kind=='q' and e.ks or 0
+      local feed=e.kind=='sext' and (e.kn*dy+e.ks*dx) or 0
+      local _,db=R.chromatic(o,e.s)
+      -- Paper betas use geometric slopes; native betas use canonical momenta.
+      local amplitude=(db[1]+db[2]+2)/2
+      for mode,sign in ipairs{-1,1} do
+        local phase=R.phase(o,s,e.s,1)+sign*R.phase(o,s,e.s,2)
+        local q=o.q[1]+sign*o.q[2];local qp=dq[1]+sign*dq[2]
+        local kernel=scale*exp(1i*phase)/(1-exp(2i*pi*q))
+        local dp=R.dphase(o,s,e.s,1)+sign*R.dphase(o,s,e.s,2)
+        geometric[mode]=geometric[mode]+skew*kernel
+        direct[mode]=direct[mode]+(feed-skew)*kernel
+        extra[mode]=extra[mode]+skew*kernel*(amplitude+1i*dp+2i*pi*qp/(exp(-2i*pi*q)-1))
+      end
+    end
+  end
+  return geometric,{direct[1]+extra[1],direct[2]+extra[2]},direct,extra
 end
 
 function R.beta_integral (be,al,k,l,ga_)

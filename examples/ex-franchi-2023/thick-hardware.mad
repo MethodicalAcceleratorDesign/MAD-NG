@@ -1,0 +1,35 @@
+local C,R,T=require 'common',require 'reference',require 'thick-chromatic-reference'
+local optfun,conj,real=MAD.gphys.optfun,MAD.gmath.conj,MAD.gmath.real
+return function ()
+  local opt={ql=.8,bend=.02,vbend=.003,sext=.8,sskew=.4,sextl=.4}
+  local o=R.optics(opt)
+  for _,method in ipairs{2,4} do
+    local tw=C.twiss(opt,{method=method,coupling=true})
+    local pred=T.chromatic(o,0,method==2)
+    C.near(C.beam.beta*tw.t.dq1,real(pred.dq[1]),3e-10,'C42 thick sextupole chromaticity x')
+    C.near(C.beam.beta*tw.t.dq2,real(pred.dq[2]),3e-10,'C42 thick sextupole chromaticity y')
+    for _,b in ipairs(C.bpm(tw)) do
+      local v=T.chromatic(o,b[2].s,method==2)
+      for p,coord in ipairs{'x','y'} do
+        local beta=C.beam.beta*optfun(b[2].a,p==1 and 'beta11-000001' or 'beta22-000001')/o.at(b[2].s)[p].beta
+        local phase=C.beam.beta*2*C.pi*optfun(b[2].a,p==1 and 'mu1-000001' or 'mu2-000001',tw.start)
+        local d2=2*C.beam.beta^2*b[2].a[coord]:get('000002')+C.beam.beta/C.beam.gamma^2*b[2].a[coord]:get('000001')
+        local rd=C.beam.beta*optfun(b[2].a,p==1 and 'f1001-000001' or 'f1010-000001',nil,nil,{beta=C.beam.beta})
+        C.near(beta,real(v.db[p]),3e-9,'C43 thick chromatic beta')
+        C.near(phase,real(v.phase[p]),3e-9,'C44 thick chromatic phase')
+        C.near(d2,real(v.d2[p]),3e-9,'thick second-order dispersion')
+        C.near(rd,-conj(v.rdt[p]),3e-9,'joint thick chromatic coupling')
+      end
+    end
+  end
+  local X=C.knobs({'h','v','k'},2);local o=R.optics{ql=.8,hl=.6,vl=.6}
+  local tw=C.twiss({ql=.8,hl=.6,vl=.6,h=X.h,v=X.v,qerr=X.k},{X0=X})
+  local source=o.model.events[1]
+  assert(source.name=='qf0','first quadrupole expected')
+  for _,b in ipairs(C.bpm(tw)) do for p,w in ipairs{3.3,7.3} do
+    local coord=p==1 and 'x' or 'y'
+    C.near(b[2].a[coord]:get(C.mono(3,p)),R.green(o,b[2].s,w,p),3e-10,'C47/C48 finite steerer response')
+    local value=T.average(source,function(u) return (p==1 and -1 or 1)*R.green(o,b[2].s,u,p)*R.green(o,u,w,p) end)
+    C.near(b[2].a[coord]:get(C.mono(3,p,3)),real(value),3e-9,'C40/C41 finite steerer and thick quadrupole response')
+  end end
+end

@@ -1,0 +1,57 @@
+local C,R,N,I=require 'common',require 'reference',require 'normalform-reference',require 'integral-reference'
+local exp,imag,norm=MAD.gmath.exp,MAD.gmath.imag,MAD.gmath.norm
+return function ()
+  local beta,alfa,l,h=3,.4,1.2,.2
+  local a=I.model(beta,alfa,h*h,0,0,0,l)
+  local joint=I.integrate(a.u,l)/l
+  local printed=math.sqrt(beta)*math.cos(h*l)+(-alfa+1i)*l*math.sin(h*l)/(2*h*l*math.sqrt(beta))
+  local check=I.quadrature(function(s) return I.values(beta,alfa,h*h,0,0,0,s) end,l)/l
+  C.near(joint,check,2e-13,'C25 sector integral by quadrature')
+  assert(norm(joint-printed)>1e-3,'C26 is not the integral of C25 at fixed curvature')
+  print(string.format('AUDIT C26 mean-sector discrepancy=%.6g',norm(joint-printed)))
+
+  beta,alfa=11,.7;local d,dp=.3,.04
+  a=I.model(beta,alfa,0,d,dp,0)
+  local value=imag(I.integrate(I.product(I.product(a.u,a.u),a.d),l))/l
+  local correct=d*l+2*l*l/3*(dp-alfa*d/beta)-alfa*dp*l^3/(2*beta)
+  local printed=d*l+2*l*l/3*(dp-alfa*d/beta)+alfa*dp*l^3/(2*beta)
+  C.near(value,correct,2e-14,'C54/C55 drift sine-D integral')
+  assert(math.abs(value-printed)>1e-3,'C56 sine-D cubic sign')
+  print(string.format('AUDIT C56 cubic-sign discrepancy=%.6g',math.abs(value-printed)))
+
+  local amplitude,phase,mu=.02,.4,.7
+  local ch,sh=math.cosh(4*amplitude),math.sinh(4*amplitude)
+  local b,bi,rot=C.eye(),C.eye(),C.eye()
+  b[1][1]=ch;b[2][2]=ch;b[1][2]=1i*sh*exp(1i*phase);b[2][1]=-1i*sh*exp(-1i*phase)
+  bi[1][1]=ch;bi[2][2]=ch;bi[1][2]=-b[1][2];bi[2][1]=-b[2][1]
+  rot[1][1]=exp(1i*mu);rot[2][2]=exp(-1i*mu)
+  C.near(b[1][1]*b[2][2]-b[1][2]*b[2][1],1,2e-15,'C84 conjugate-phase determinant')
+  local printed_det=ch*ch-sh*sh*exp(2i*phase)
+  assert(norm(printed_det-1)>1e-3,'C84 lower-left phase requires conjugation')
+  local m=C.mul(N.Ti,C.mul(bi,C.mul(rot,C.mul(b,N.T))))
+  local r=N.rotation(mu/(2*C.pi),0)
+  C.near(m[1][1]-r[1][1],-math.sin(mu)*math.sinh(8*amplitude)*math.cos(phase),2e-15,'C83/C86 diagonal')
+  local dc=2*sh*sh+math.sinh(8*amplitude)*math.sin(phase)
+  C.near(m[1][2]-r[1][2],math.sin(mu)*dc,2e-15,'C83 sine of RDT phase')
+  local printed_dc=2*sh*sh+math.sinh(8*amplitude)*math.sinh(phase)
+  assert(norm(m[1][2]-r[1][2]-math.sin(mu)*printed_dc)>1e-3,'C86 sinh phase instead of sin')
+
+  local cs=C.eye();local delta=C.eye()
+  cs[1][1]=1/math.sqrt(beta);cs[2][1]=alfa/math.sqrt(beta);cs[2][2]=math.sqrt(beta)
+  delta[1][1]=.1;delta[1][2]=.2;delta[2][1]=-.3;delta[2][2]=.4
+  local transformed=C.mul(cs,C.mul(delta,N.inverse(cs)))
+  C.near(transformed[1][2],delta[1][2]/beta,2e-15,'C75/C83 upper-right CS transform')
+  local correct21=alfa*delta[1][1]-alfa*alfa/beta*delta[1][2]+beta*delta[2][1]-alfa*delta[2][2]
+  C.near(transformed[2][1],correct21,2e-15,'C75/C83 lower-left CS transform')
+  assert(math.abs(transformed[1][2]-correct21)>1,'C90/C93 off-diagonal index errors')
+  print('AUDIT C84 phase conjugation; C86 sin instead of sinh; C90/C93 CS off-diagonal entries')
+
+  local o=R.optics{};local printed=0
+  for _,e in ipairs(o.model.events) do if e.kind=='q' then
+    local tau=R.phase(o,2,e.s,2)-C.pi*o.q[2]
+    local zero=R.phase(o,0,e.s,2)-C.pi*o.q[2]
+    printed=printed+e.kn*o.at(e.s)[2].beta*(2*(e.s<2 and 1 or 0)+(math.sin(2*tau)-math.sin(2*zero))/math.sin(2*C.pi*o.q[1]))/4
+  end end
+  assert(math.abs(printed-R.dphase(o,2,0,2))>1e-3,'Eq. 38 requires the vertical tune in its denominator')
+  print(string.format('AUDIT Eq38 horizontal-denominator discrepancy=%.6g',math.abs(printed-R.dphase(o,2,0,2))))
+end

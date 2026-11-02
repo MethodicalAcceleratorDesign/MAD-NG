@@ -21,12 +21,14 @@ From this directory, with a MAD-NG executable:
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.
 Argument 2 selects `both` (default), `lua` or `cpp`.
-`all` runs the nine synthetic blocks; `machines` is a separate, optional study.
+`all` runs the nineteen synthetic blocks; `machines` is a separate, optional study.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
 The development executable is built in an isolated workspace from the source
-snapshot at commit `61d9960934fd0e63689fd16829b17e54dad02ec1`. Its source manifest,
+snapshot at commit `6ae92be97fafa683d58737ab550173f9ce27719f`.
+The original snapshot binary is preserved separately. The extended coupling
+cases require the fixes described in [findings.md](findings.md). Its source manifest,
 build log and binary remain outside the repository. Re-running with a different
 executable tests that executable: no project source modules are reloaded by the runner.
 
@@ -44,6 +46,21 @@ executable tests that executable: no project source modules are reloaded by the 
 | `sextupoles` | Recover normal/skew sextupole strengths from chromaticities and second-order dispersion using a parametric TPSA Jacobian. Targets are analytic. |
 | `paper-audit` | Expose the Eq. (9)/(C61) normalization inconsistency and distinguish the joint integral in (C63) from the factorization in (C71). |
 
+Additional blocks extend the physical and algebraic checks:
+
+| Block | Added route |
+|---|---|
+| `conventions` | Tilt versus normal/skew field rotation, full third-order maps. |
+| `normalform` | Native one-turn reconstruction, truncated B-matrix ORM, focusing RDTs and exact beta identity. |
+| `chromatic-coupling` | B77 direct/F terms, zero-geometric limit, exact TPSA and off-energy controls, perturbation orders. |
+| `coupled-dispersion` | General coupled second-order dispersion and the truncated B-matrix route. |
+| `hamiltonian` | General field coefficients, rigidity/feed-down expansions and chromatic second-order Poisson brackets. |
+| `integrals` | Joint hard-edge polynomial/exponential integrals versus independent Gauss quadrature. |
+| `thick-hardware` | Thick sextupole chromatic functions and finite-corrector ORM derivatives. |
+| `bends` | Sector and combined-function body transport and integration-order checks. |
+| `harmonics` | Actual scalar tracking and simultaneous harmonic fits, independently of the coupling extractor. |
+| `paper-audit-extra` | Reproducible counterexamples for other inconsistent printed formulas. |
+
 `common.mad` constructs the rings and counts native commands. `reference.mad`
 implements scalar analytic references without calling MAD-NG optics, eigensolvers
 or matrix inversion. The Gaussian solve, transport matrices and optics propagation
@@ -58,7 +75,8 @@ are approximately `(0.7733591044, 0.5305301700)`. Other configurations change th
 double the cell count so the phase advances by more than one turn. Markers are both upstream and
 downstream of the correctors to exercise the phase wrap at the ring origin.
 
-All runs use method 2. Thin-element references are exact at the specified
+Method 2 is the default. `thick-hardware` also uses method 4 to compare a
+distributed sextupole with its exact integral; `bends` checks both integration orders. Thin-element references are exact at the specified
 linear/Taylor order. Thick quadrupole references use the exact quadratic flow.
 Fringes are disabled for the synthetic thick elements, consistently with the
 hard-edge assumptions of Appendix C. No element-specific integrator optimization

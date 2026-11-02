@@ -1,0 +1,43 @@
+local C,R,I=require 'common',require 'reference',require 'integral-reference'
+local exp=MAD.gmath.exp
+local T={}
+function T.average(e,fun,midpoint)
+  if e.l==0 then return fun(e.s) end
+  if midpoint and e.kind=='sext' then return fun(e.s+e.l/2) end
+  return I.quadrature(\s -> fun(e.s+s),e.l)/e.l
+end
+function T.chromatic(o,s,midpoint)
+  local dq,db,phase,d2,rdt={0,0},{-1,-1},{0,0},{0,0},{0i,0i}
+  local dx,dy=R.dispersion(o,s);d2={-2*dx,-2*dy}
+  local function before(a,b) return a<b and 1 or 0 end
+  for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
+    for p=1,2 do
+      local sign=p==1 and 1 or -1;local tune=o.q[p]
+      local function focus(u)
+        local dx,dy=R.dispersion(o,u)
+        return e.kind=='q' and e.kn or -e.kn*dx+e.ks*dy
+      end
+      dq[p]=dq[p]+T.average(e,\u -> -sign*focus(u)*o.at(u)[p].beta/(4*C.pi),midpoint)
+      db[p]=db[p]+T.average(e,\u -> sign*focus(u)*o.at(u)[p].beta*math.cos(2*R.phase(o,s,u,p)-2*C.pi*tune)/(2*math.sin(2*C.pi*tune)),midpoint)
+      phase[p]=phase[p]+T.average(e,function(u)
+        local a=R.phase(o,s,u,p)-C.pi*tune;local b=R.phase(o,0,u,p)-C.pi*tune
+        return -sign*focus(u)*o.at(u)[p].beta*(2*(before(u,s)-before(u,0))+(math.sin(2*a)-math.sin(2*b))/math.sin(2*C.pi*tune))/4
+      end,midpoint)
+      d2[p]=d2[p]+T.average(e,function(u)
+        local x,y=R.dispersion(o,u);local kick
+        if e.kind=='q' then kick=p==1 and 2*e.kn*x or -2*e.kn*y
+        else kick=p==1 and -e.kn*(x*x-y*y)+2*e.ks*x*y or 2*e.kn*x*y+e.ks*(x*x-y*y) end
+        return kick*R.green(o,s,u,p)
+      end,midpoint)
+    end
+    if e.kind=='sext' then for mode,sign in ipairs{-1,1} do
+      rdt[mode]=rdt[mode]+T.average(e,function(u)
+        local x,y=R.dispersion(o,u);local be=o.at(u)
+        local h=(e.kn*y+e.ks*x)*math.sqrt(be[1].beta*be[2].beta)/4
+        return h*exp(1i*(R.phase(o,s,u,1)+sign*R.phase(o,s,u,2)))/(1-exp(2i*C.pi*(o.q[1]+sign*o.q[2])))
+      end,midpoint)
+    end end
+  end end
+  return {dq=dq,db=db,phase=phase,d2=d2,rdt=rdt}
+end
+return T

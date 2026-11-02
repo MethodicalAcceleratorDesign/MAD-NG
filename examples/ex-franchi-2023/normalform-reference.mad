@@ -1,0 +1,116 @@
+local C,R=require 'common',require 'reference'
+local sqrt,exp,conj=MAD.gmath.sqrt,MAD.gmath.exp,MAD.gmath.conj
+local N={}
+N.T={{1,-1i,0,0},{1,1i,0,0},{0,0,1,-1i},{0,0,1,1i}}
+N.Ti={{.5,.5,0,0},{.5i,-.5i,0,0},{0,0,.5,.5},{0,0,.5i,-.5i}}
+
+function N.inverse (a)
+  local out={{},{},{},{}}
+  for j=1,4 do
+    local v={0,0,0,0};v[j]=1;local x=C.solve(a,v)
+    for i=1,4 do out[i][j]=x[i] end
+  end
+  return out
+end
+
+function N.cs (o,s)
+  local c=C.eye()
+  for p=1,2 do
+    local k=2*p-1;local v=o.at(s)[p];local b=sqrt(v.beta)
+    c[k][k]=1/b;c[k+1][k]=v.alfa/b;c[k+1][k+1]=b
+  end
+  return c
+end
+
+function N.rotation (qx,qy)
+  local a=C.eye()
+  for p,q in ipairs{qx,qy} do
+    local k=2*p-1;local u=2*C.pi*q
+    a[k][k]=math.cos(u);a[k][k+1]=math.sin(u)
+    a[k+1][k]=-math.sin(u);a[k+1][k+1]=math.cos(u)
+  end
+  return a
+end
+
+function N.turn (m,s)
+  local a=m.transport(0,s)
+  return C.mul(a,C.mul(m.turn,N.inverse(a)))
+end
+
+function N.complex (o,s,a)
+  return C.mul(N.T,C.mul(N.cs(o,s),C.mul(a,N.Ti)))
+end
+
+function N.from_map (a, delta)
+  local m={{},{},{},{}}
+  for i=1,4 do for j=1,4 do
+    local v={0,0,0,0,0,delta and 1 or 0};v[j]=1
+    m[i][j]=a[i]:get(table.concat(v))*(delta and C.beam.beta or 1)
+  end end
+  return m
+end
+
+function N.bmatrix (f,g,fx,fy)
+  fx,fy=fx or 0i,fy or 0i
+  return {{1,4i*fx,2i*f,2i*g},{-4i*conj(fx),1,-2i*conj(g),-2i*conj(f)},
+          {2i*conj(f),2i*g,1,4i*fy},{-2i*conj(g),-2i*f,-4i*conj(fy),1}}
+end
+
+function N.orm (o,s,w,strength)
+  local f,g=R.rdt(o,s,strength);local bj=N.bmatrix(f,g)
+  f,g=R.rdt(o,w,strength);local bw=N.bmatrix(f,g)
+  local bi=C.eye();local d=C.eye()
+  for i=1,4 do for j=1,4 do bi[i][j]=2*(i==j and 1 or 0)-bj[i][j] end end
+  for i=1,4 do
+    local p=math.floor((i+1)/2);local sign=i%2==1 and 1 or -1
+    d[i][i]=exp(1i*sign*R.phase(o,s,w,p))/(1-exp(2i*sign*C.pi*o.q[p]))
+  end
+  local m=C.mul(bi,C.mul(d,bw));local out={{},{}}
+  for p=1,2 do for q=1,2 do
+    local i,j=2*p-1,2*q-1
+    out[p][q]=sqrt(o.at(s)[p].beta*o.at(w)[q].beta)*MAD.gmath.real(1i*(m[i][j+1]-m[i][j]))
+  end end
+  return out
+end
+
+function N.focusing(o,s,m,q)
+  local cs=N.cs(o,s);local a=C.mul(cs,C.mul(m,N.inverse(cs)))
+  local out={}
+  for plane=1,2 do
+    local k=2*plane-1;local sn=math.sin(2*C.pi*q[plane])
+    local x=(a[k][k]-a[k+1][k+1])/2
+    local y=(a[k][k+1]+a[k+1][k])/2
+    local r=math.sqrt(x*x+y*y);local z=(-x+1i*y)*(sn>0 and 1 or -1)
+    out[plane]=r>1e-16 and MAD.gmath.asinh(r/math.abs(sn))*z/(8*r) or 0i
+  end
+  return out
+end
+
+function N.spectrum(samples,q)
+  local frequencies={q[1],-q[1],q[2],-q[2]};local a={}
+  for i=1,4 do
+    a[i]={0i,0i,0i,0i,0i}
+    for n,value in ipairs(samples) do
+      local f=exp(-2i*C.pi*frequencies[i]*(n-1))
+      a[i][5]=a[i][5]+value*f
+      for j=1,4 do a[i][j]=a[i][j]+f*exp(2i*C.pi*frequencies[j]*(n-1)) end
+    end
+  end
+  for k=1,4 do
+    local pivot=k;for i=k+1,4 do if MAD.gmath.norm(a[i][k])>MAD.gmath.norm(a[pivot][k]) then pivot=i end end
+    a[k],a[pivot]=a[pivot],a[k]
+    assert(MAD.gmath.norm(a[k][k])>1e-8,'unresolved tracking harmonics')
+    for i=k+1,4 do
+      local ratio=a[i][k]/a[k][k]
+      for j=k,5 do a[i][j]=a[i][j]-ratio*a[k][j] end
+    end
+  end
+  local out={}
+  for i=4,1,-1 do
+    local v=a[i][5];for j=i+1,4 do v=v-a[i][j]*out[j] end
+    out[i]=v/a[i][i]
+  end
+  return out
+end
+
+return N
