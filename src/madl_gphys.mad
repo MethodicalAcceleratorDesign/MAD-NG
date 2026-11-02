@@ -70,6 +70,7 @@ local gphys = {
     cplg_tol = 1e-14,
     ofun_tol = 1e-14,
     stab_tol = 1e-16, -- below eps!
+    degn_tol = 1e-12, -- degenerate eigenvalues
   },
 
   -- optical functions names (index -> name)
@@ -418,6 +419,73 @@ end
 gphys.make_symp = \M -> make_symp(chksysiz(M))
 
 -- closed form, eigen systems -------------------------------------------------o
+
+-- choose in place the eigenvectors of degenerate eigenvalues (any combination is an eigenvector):
+-- the pair is replaced by the modes of minimal/maximal content in the last of the two planes of
+-- largest content, orthogonal for h(a,b) = -i [a, conj(b)] (generalized 2x2 hermitian eigenproblem)
+
+local degn_tol in phystol
+
+local function degen_eigen (V, W)
+  local n = min(6,V:sizes())
+
+  local function bkt (a, b) -- -i [a, conj(b)]
+    local s = 0
+    for i=1,n-1,2 do s = s + a[i]*conj(b[i+1]) - a[i+1]*conj(b[i]) end
+    return -1i*s
+  end
+
+  for p=1,n-3,2 do
+    for q=p+2,n-1,2 do
+      local cq = cabs(W[p]-W[q]) >= degn_tol
+      if not (cq and cabs(W[p]-conj(W[q])) >= degn_tol) then
+        local v = {{}, {}}
+        for i=1,n do
+          v[1][i] = cplx(V:get(i,p), V:get(i,p+1))
+          v[2][i] = cplx(V:get(i,q), V:get(i,q+1))
+          if cq then v[2][i] = conj(v[2][i]) end
+        end
+
+        local k1, k2, c1, c2 = 0, 0, -1, -1 -- planes of largest contents
+        for k=1,n-1,2 do
+          local c = 0
+          for j=1,2 do c = c + cabs(v[j][k])^2 + cabs(v[j][k+1])^2 end
+          if c > c1 then k2, c2, k1, c1 = k1, c1, k, c
+          elseif c > c2 then k2, c2 = k, c end
+        end
+        k2 = max(k1, k2) -- deterministic: the last of the two planes (e.g. y for x-y)
+
+        local H, G = {{}, {}}, {{}, {}}
+        for i=1,2 do for j=1,2 do
+          H[i][j] = bkt(v[j], v[i])
+          G[i][j] = v[j][k2]*conj(v[i][k2]) + v[j][k2+1]*conj(v[i][k2+1])
+        end end
+
+        local a = H[1][1]*H[2][2] - H[1][2]*H[2][1] -- det(G - mu H) = a mu^2 + b mu + c
+        local b = H[1][2]*G[2][1] + H[2][1]*G[1][2] - H[1][1]*G[2][2] - H[2][2]*G[1][1]
+        local c = G[1][1]*G[2][2] - G[1][2]*G[2][1]
+        if cabs(a) > 0 then
+          local d = sqrt(b^2 - 4*a*c)
+          local m1, m2 = (-b-d)/(2*a), (-b+d)/(2*a)
+          if abs(real(m1)) > abs(real(m2)) then m1, m2 = m2, m1 end
+          for j,mu in ipairs{m1, m2} do -- minimal content first (|mu| = content/h)
+            local x, y = mu*H[1][2] - G[1][2], G[1][1] - mu*H[1][1] -- null vector of the row
+            local z, t = G[2][2] - mu*H[2][2], mu*H[2][1] - G[2][1] -- of largest norm
+            if cabs(z)+cabs(t) > cabs(x)+cabs(y) then x, y = z, t end
+            local col = j == 1 and p or q
+            for i=1,n do
+              local u = x*v[1][i] + y*v[2][i]
+              V:set(i,col, real(u)) ; V:set(i,col+1, imag(u))
+            end
+          end
+          if cq then W[q], W[q+1] = W[q+1], W[q] end
+        end
+      end
+    end
+  end
+end
+
+gphys.degen_eigen = \V,W -> degen_eigen(chksysiz(V,W))
 
 -- order in place eigenvectors/values by planes (x,px), (y,py) and (t,pt): each
 -- plane takes, among the pairs not yet taken, the pair with the largest content
@@ -1504,6 +1572,7 @@ local function normal_a1 (nf)
     end
   end
 
+  degen_eigen(A, W)               -- choose eigvec of degenerate eigval
   norml_eigen(A, W)               -- normalize eigen system
   order_eigen(A, W)               -- order eigval and eigvec by planes
   phase_eigen(A)                  -- rephase eigen vectors to CS form

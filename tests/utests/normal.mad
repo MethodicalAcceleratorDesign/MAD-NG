@@ -1046,6 +1046,46 @@ function TestNormal:testRotatorsContinuity ()
   end
 end
 
+-- degenerate tunes (kf = kd): the eigenvectors were chosen by the rounding, the optics depended on
+-- the slicing (kpa 0.41..0.79 at r1), and +th, -th rotators side by side gave a coupling (beta12 0.43)
+function TestNormal:testDegenerateEigen ()
+  local beam, sequence, element, twiss in MAD
+  local quadrupole, srotation in element
+  local function ring (th, nsl, adj)
+    local els = {}
+    for c=0,5 do
+      if c == 2 then els[#els+1] = srotation 'r1' { angle= th, at=10*c-2 } end
+      if c == (adj and 2 or 4) then els[#els+1] = srotation 'r2' { angle=-th, at=10*c-2 } end
+      els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05, at=10*c   }
+      els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.05, at=10*c+5 }
+    end
+    local bm  = beam { particle='electron', energy=20 }
+    local seq = sequence 'ring' { l=60, refer='entry', beam=bm, table.unpack(els) }
+    return twiss { sequence=seq, beam=bm, method=4, nslice=nsl, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=2, coupling=true, info=0, save='atall' }
+  end
+  for _,th in ipairs{25, 55} do
+    local kpa
+    for _,nsl in ipairs{1, 3, 6, 12} do
+      local mt, lbl = ring(th*pi/180, nsl), ' th '..th..' nslice '..nsl
+      for i=1,#mt do
+        if mt[i].name == 'r1' and mt.slc[i] == -2 then
+          kpa = kpa or mt.kpa[i]
+          assertAlmostEquals(mt.kpa[i], kpa, 1e-10, 'kpa r1'..lbl)
+        end
+      end
+      assertTrue(kpa ~= nil)
+      local mu = ring(th*pi/180, nsl, true)
+      for i=1,#mu do
+        if mu[i].name ~= 'r1' and mu[i].name ~= 'r2' then -- rotated frame between r1 and r2
+          assertAlmostEquals(mu.kpa[i], 1, 1e-12, 'kpa uncoupled'..lbl)
+          assertAlmostEquals(mu.beta12[i], 0, 1e-12, 'beta12 uncoupled'..lbl)
+        end
+      end
+    end
+  end
+end
+
 -- tilted ring with degenerate tunes: the phases at the end of the ring do not depend on the slicing
 function TestNormal:testCoupledSlicing ()
   local beam, sequence, element, twiss in MAD
