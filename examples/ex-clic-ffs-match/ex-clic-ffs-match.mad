@@ -1,13 +1,17 @@
 -- time ../mad ex-clic-ffs-match.mad > ex-clic-ffs-match.out 2>&1
 -- CLIC FFS matching of IPAC23 MOPL112 (fig. 6): beta* 8.5mm/0.17mm -> 9mm/0.16mm
 -- with 17 quadrupoles, finite differences vs exact Jacobian from TPSA knobs
+-- paper: penalty 1e-8 after ~550 calls; MAD-NG 1.1.15 (calls to 1e-8 / total):
+--   JACOBIAN FD 389/429, LMDIF FD 408/435, JACOBIAN TPSA 53/61, LMDIF TPSA 454/463
+-- MAD-NG takes about 50s, the results are checked (assertf)
 
 !#############################################################################
 !############################# Setting Up Lattice ############################
 !#############################################################################
 
 local beam, beta0, twiss, match, damap, option in MAD
-local printf in MAD.utility
+local printf, assertf in MAD.utility
+local abs, sqrt in math
 
 option.nocharge = true -- MADX ignores particle charges.
 
@@ -31,12 +35,6 @@ local function reset ()
   for i,k in ipairs(knobs) do MADX[k] = k0[i] end
 end
 
-local function show (s, status, fmin, ncall)
-  local t = twiss { sequence=sequencetouse, beam=clbeam, X0=X0, method=6 }
-  printf("%-8s status=%-8s fmin=%.2e ncall=%4d betx*=%.10f bety*=%.10e\n",
-         s, status, fmin, ncall, t.IP.beta11, t.IP.beta22)
-end
-
 local equalities = {
   { expr = \t -> t.IP.beta11 - 9e-3  , name='betx*' },
   { expr = \t -> t.IP.beta22 - 1.6e-4, name='bety*' },
@@ -44,6 +42,31 @@ local equalities = {
   { expr = \t -> t.IP.alfa22         , name='alfy*' },
   { expr = \t -> t.IP.dx             , name='dx*'   },
 }
+
+-- penalty of fig. 6 (rms of the constraints) and calls to reach 1e-8
+local ncmd, n8
+local function trace (t)
+  local p = 0
+  for _,e in ipairs(equalities) do p = p + e.expr(t)^2 end
+  ncmd = ncmd+1
+  if not n8 and sqrt(p/#equalities) < 1e-8 then n8 = ncmd end
+  return t
+end
+
+local function show (s, status, fmin, ncall, maxcall)
+  local t = twiss { sequence=sequencetouse, beam=clbeam, X0=X0, method=6 }
+  printf("%-8s status=%-8s fmin=%.2e ncall=%4d (1e-8 at %4s) betx*=%.10f bety*=%.10e\n",
+         s, status, fmin, ncall, n8 or '-', t.IP.beta11, t.IP.beta22)
+  if not maxcall then -- start: Table 1 of the paper
+    assertf(abs(t.IP.beta11-8.49e-3) < 5e-6 and abs(t.IP.beta22-1.70e-4) < 5e-7,
+            "unexpected start beta* %.6e %.6e", t.IP.beta11, t.IP.beta22)
+    return
+  end
+  assertf(fmin < 1e-10 and ncall <= maxcall, "%s: fmin=%.2e ncall=%d", s, fmin, ncall)
+  assertf(abs(t.IP.beta11-9e-3) < 1e-10 and abs(t.IP.beta22-1.6e-4) < 1e-10 and
+          abs(t.IP.alfa11) < 1e-9 and abs(t.IP.alfa22) < 1e-9 and abs(t.IP.dx) < 1e-9,
+          "%s: IP constraints not reached", s)
+end
 
 show("start", '-', 0, 0)
 
@@ -54,16 +77,17 @@ show("start", '-', 0, 0)
 local variables = {}
 for i,k in ipairs(knobs) do variables[i] = { var='MADX.'..k, name=k } end
 
-for _,mth in ipairs{'LD_JACOBIAN', 'LD_LMDIF'} do
-  reset()
+for _,c in ipairs{ {'LD_JACOBIAN', 600}, {'LD_LMDIF', 600} } do
+  local mth, maxcall = c[1], c[2]
+  reset() ; ncmd, n8 = 0, nil
   local status, fmin, ncall = match {
-    command := twiss { sequence=sequencetouse, beam=clbeam, X0=X0, method=6 },
+    command := trace(twiss { sequence=sequencetouse, beam=clbeam, X0=X0, method=6 }),
     variables  = variables,
     equalities = equalities,
     objective  = { method=mth, fmin=1e-12 },
     maxcall=3000, info=1,
   }
-  show(mth:sub(4,6)..'-FD', status, fmin, ncall)
+  show(mth:sub(4,6)..'-FD', status, fmin, ncall, maxcall)
 end
 
 !#############################################################################
@@ -86,14 +110,15 @@ for i,k in ipairs(knobs) do
   variables[i] = { name=k, get := MADX[k]:get0(), set = \x -> MADX[k]:set0(x) }
 end
 
-for _,mth in ipairs{'LD_JACOBIAN', 'LD_LMDIF'} do
-  reset()
+for _,c in ipairs{ {'LD_JACOBIAN', 100}, {'LD_LMDIF', 700} } do
+  local mth, maxcall = c[1], c[2]
+  reset() ; ncmd, n8 = 0, nil
   -- set knobs: scalar to tpsa
   for j,k in ipairs(knobs) do MADX[k] = MADX[k] + D[pn[j]] end
 
   local status, fmin, ncall = match {
-    command := twiss { sequence=sequencetouse, beam=clbeam, X0=X0, method=6,
-                       mapdef=mdef, trkopt=trkopt },
+    command := trace(twiss { sequence=sequencetouse, beam=clbeam, X0=X0, method=6,
+                             mapdef=mdef, trkopt=trkopt }),
     jacobian = \t,grd,jac => -- gradient not used, fill only jacobian
       for i,c in ipairs(cols) do for j=1,np do
         jac:set(i, j, t.IP[c..'_'..mons[j]])
@@ -107,5 +132,5 @@ for _,mth in ipairs{'LD_JACOBIAN', 'LD_LMDIF'} do
 
   -- clear knobs: tpsa to scalar
   for _,k in ipairs(knobs) do MADX[k] = MADX[k]:get0() end
-  show(mth:sub(4,6)..'-TPSA', status, fmin, ncall)
+  show(mth:sub(4,6)..'-TPSA', status, fmin, ncall, maxcall)
 end
