@@ -522,4 +522,57 @@ function TestGphys:testCouplingMomentumProjection ()
   end
 end
 
+-- Known canonical normalizer A = exp(:h:), M = A R A^-1: no lattice approximation.
+local function generator_nf (power, synch, knobs)
+  local d = MAD.damap {nv=6, mo=6, np=knobs and 1 or 0, po=2}
+  local h = 0.02*d.x*d.y*d.pt^power
+  if knobs then h = h+h*d[7]+h*d[7]*d[7] end
+  local a, r = d:exppb(h), d:copy()
+  for j,q in ipairs{0.273, 0.137, 0.043} do
+    if j < 3 or synch then
+      local i, c, s = 2*j-1, math.cos(2*pi*q), math.sin(2*pi*q)
+      r[i], r[i+1] = c*d[i]+s*d[i+1], -s*d[i]+c*d[i+1]
+    end
+  end
+  if not synch then r.t = d.t+0.01*d.pt end
+  local m = a*r*a^-1 ; m.status = 'Mset'
+  return MAD.gphys.normal(m):analyse('all'), a
+end
+
+function TestGphys:testGeneratingFunctionCoasting ()
+  for power=1,3 do
+    local nf, a = generator_nf(power)
+    assertEquals(nf.rk, 4)
+    for i=1,6 do assertAlmostEquals(MAD.gmath.norm(nf.a[i]-a[i]), 0, 1e-12) end
+    for _,xy in ipairs{'1001', '1010', '0110', '0101'} do
+      local ms = xy..'0'..power
+      local q = (xy:sub(1,1)-xy:sub(2,2))*0.273+(xy:sub(3,3)-xy:sub(4,4))*0.137
+      local h = -0.005*(1-MAD.gmath.exp(2i*pi*q))
+      assertAlmostEquals(MAD.gmath.norm(nf:gnfu(ms)+0.005), 0, 1e-13, ms)
+      assertAlmostEquals(MAD.gmath.norm(nf:haml(ms)-h), 0, 1e-13, ms)
+    end
+  end
+end
+
+function TestGphys:testGeneratingFunctionKnobs ()
+  local nf = generator_nf(1, false, true)
+  for _,ms in ipairs{'100101', '101001', '011001', '010101'} do
+    for order=0,2 do
+      assertAlmostEquals(MAD.gmath.norm(nf:gnfu(ms, 1, order)+0.005), 0, 1e-13, ms..' knob '..order)
+    end
+  end
+end
+
+function TestGphys:testGeneratingFunction6D ()
+  local nf = generator_nf(1, true)
+  assertEquals(nf.rk, 6)
+  for _,xy in ipairs{'1001', '1010', '0110', '0101'} do
+    for _,tp in ipairs{'10', '01'} do
+      local ms = xy..tp
+      local v = tp == '10' and 0.0025i or -0.0025i
+      assertAlmostEquals(MAD.gmath.norm(nf:gnfu(ms)-v), 0, 1e-13, ms)
+    end
+  end
+end
+
 -- end ------------------------------------------------------------------------o
