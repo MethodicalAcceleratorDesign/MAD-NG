@@ -217,3 +217,32 @@ and the distributed noisy fit. In `gnf-api-*.tsv`, column 5 records the full
 complex residual even though columns 3/4 show magnitudes. Other extended tables
 use column 5 for the named alternative. Separate data manifests record the
 executable used for each export.
+
+## Verification certificate
+
+Run the suite in four fresh processes (Lua/C++, JIT on/off), validate its
+negative controls and compare the native numeric exports bit for bit:
+
+```sh
+python3 verify.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification
+```
+
+The output directory must be empty, preventing stale data from becoming
+evidence for a new executable. `verification.json` records the binary and suite
+hashes, available source-build manifest, per-observable maximum errors and
+tolerance fractions, command counts, negative controls and data hashes. A
+source/binary change during verification invalidates the run. `--no-exports`
+omits the additional exports; this reduced scope is recorded explicitly.
+
+The catalog distinguishes lattice tracking/optics, canonical-map controls and
+algebraic checks. Comparison counts include the reference consistency checks
+inside each block; they are not a count of independent physical observables.
+Canonical and algebraic checks use the shared TPSA machinery; changing `cmap`
+does not provide a second implementation of that machinery.
+
+Twiss/track wrappers require one surviving particle and valid map data. BPM
+coverage is checked before entering comparison loops. Sensitivity controls
+remove BPM data, reverse phases/skew signs, corrupt energy conversion, add a
+wrong linear kick, and remove sextupoles. Each must fail its intended numerical
+or coverage check in both engines. A crash or unrelated exception does not
+count as detecting the fault.

@@ -1,4 +1,4 @@
-local M = {calls={twiss=0,track=0}, checks=0}
+local M = {calls={twiss=0,track=0}, checks=0, metrics={}}
 local E = MAD.element
 local norm in MAD.gmath
 local abs=math.abs
@@ -6,9 +6,13 @@ M.pi = math.pi
 M.beam = MAD.beam{particle='proton',energy=1.2}
 
 function M.near (a, b, tol, label)
+  assert(type(tol)=='number' and tol>=0 and tol<math.huge, 'finite nonnegative tolerance expected')
   local err = norm(a-b)
   assert(err <= tol, string.format('%s: error %.6g > %.6g',label or 'comparison',err,tol))
   M.checks = M.checks+1
+  local key=label or 'comparison';local metric=M.metrics[key] or {count=0,error=0,ratio=0}
+  metric.count=metric.count+1;metric.error=math.max(metric.error,err)
+  metric.ratio=math.max(metric.ratio,tol>0 and err/tol or 0);M.metrics[key]=metric
   return err
 end
 
@@ -109,12 +113,16 @@ function M.twiss (opt, cfg)
   cfg.cmap=M.cmap;cfg.method=cfg.method or 2;cfg.mapdef=cfg.mapdef or 3
   cfg.observe=0;cfg.savemap=true;cfg.info=0
   M.calls.twiss=M.calls.twiss+1
-  local t,m,err=MAD.twiss(cfg);assert(not err,tostring(err))
+  local t,m,err=MAD.twiss(cfg)
+  assert(not err and t and #t>0 and m and m.npar==1, 'Twiss did not return one surviving particle: '..tostring(err))
   local rows={};local names=t:getcol('name')
-  for i=1,#t do rows[names[i]]={i=i,s=t.s[i],x=t.x[i],y=t.y[i],
+  for i=1,#t do
+    assert(type(names[i])=='string' and not rows[names[i]], 'missing or duplicate Twiss row name')
+    assert(t.__map[i], 'missing Twiss normalization map')
+    rows[names[i]]={i=i,s=t.s[i],x=t.x[i],y=t.y[i],
                   bx=t.beta11[i],by=t.beta22[i],ax=t.alfa11[i],ay=t.alfa22[i],
                   mux=t.mu1[i],muy=t.mu2[i],a=t.__map[i]} end
-  return {t=t,m=m,rows=rows,start=t.__map[1]}
+  return {t=t,m=m,rows=rows,start=t.__map[1],cells=opt and opt.cells or 6}
 end
 
 function M.track (opt, cfg)
@@ -122,7 +130,9 @@ function M.track (opt, cfg)
   cfg.cmap=M.cmap;cfg.method=cfg.method or 2
   if cfg.save==nil then cfg.save=false end
   M.calls.track=M.calls.track+1
-  return MAD.track(cfg)
+  local t,m,err=MAD.track(cfg)
+  assert(not err and m and m.npar==1, 'Track did not return one surviving particle: '..tostring(err))
+  return t,m,err
 end
 
 function M.knobs (names, po, mo)
@@ -137,7 +147,11 @@ end
 
 function M.bpm (data)
   local r={};for name,row in pairs(data.rows) do if name:match('^b%d+$') then r[#r+1]={name,row} end end
-  table.sort(r,function(a,b)return a[2].s<b[2].s end);return r
+  local expected=data.cells or 6
+  assert(#r==expected, string.format('BPM coverage: expected %d, got %d',expected,#r))
+  table.sort(r,function(a,b)return a[2].s<b[2].s end)
+  for i=1,expected do assert(r[i][1]=='b'..(i-1), 'BPM coverage: missing or reordered BPM') end
+  return r
 end
 
 return M
