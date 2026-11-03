@@ -1779,6 +1779,35 @@ function TestTrackRad:testTaper ()
   assertTrue(nq == 0 and nb > 0, 'cleared quads '..nq..' kept others '..nb)
 end
 
+-- taper=true reaches the fix point: a second taper does not change ktap (was 3 passes, the
+-- losses depend on ktap, so a command calling taper depended on its previous call)
+function TestTrackRad:testTaperFixPoint ()
+  local taper in MAD
+  local rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for c=0,9 do
+    els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.2 , at=10*c }
+    els[#els+1] = sbend     ('b1'..c) { l=2, angle=ang, at=10*c+2 }
+    els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.21, at=10*c+5 }
+    els[#els+1] = sbend     ('b2'..c) { l=2, angle=ang, at=10*c+7 }
+  end
+  els[#els+1] = rfcavity 'rf' { l=0, volt=150, harmon=100, lag=0.4, at=99.5 }
+  local bm  = beam { particle='positron', energy=10 }
+  local seq = sequence 'ring' { l=100, refer='entry', beam=bm, table.unpack(els) }
+  local function ktaps ()
+    local k = {} for i,e in seq:iter() do k[i] = e.ktap or 0 end return k
+  end
+  taper { sequence=seq, taper=true }
+  local k1 = ktaps()
+  taper { sequence=seq, taper=true }
+  local k2, dk, kmax = ktaps(), 0, 0
+  for i=1,#k1 do
+    dk, kmax = math.max(dk, math.abs(k2[i]-k1[i])), math.max(kmax, math.abs(k1[i]))
+  end
+  assertTrue(kmax > 1e-3, 'ktap '..kmax)
+  assertTrue(dk <= 1e-14, 'ktap change '..dk)
+end
+
 -- quantum radiation: mean loss = average loss (kcrit was 4/3 instead of 3/2 hbar c: -11%),
 -- spread independent of the slicing (photons count was not proportional to the length)
 function TestTrackRad:testQuantum ()
