@@ -565,7 +565,7 @@ end
 
 local cnt_mt = set_concept({
   __len      = \s   -> s.__idx.n,
-  __index    = \s,i => local ri = s.__idx[ ireflect(i, s.__idx.n) ]
+  __index    = \s,i => local ri = is_integer(i) and s.__idx[ ireflect(i, s.__idx.n) ]
                        if ri then s.__dat.__idx = ri return s.__dat end
                        end,
   __ipairs   = \s   -> (cnt_iter, s, 0),
@@ -845,6 +845,20 @@ local function set_col (tbl, key, val)
   return tbl
 end
 
+-- renumber nvec from the columns names (nvec is cidx if no column is specialized)
+local function upd_nvec (data, onam_, nnam_)
+  local nvec, nams = data.nvec, {}
+  if nvec == data.cidx then return end
+  for k in pairs(nvec) do
+    if is_string(k) then nams[#nams+1] = k == onam_ and nnam_ or k end
+  end
+  table.clear(nvec)
+  for _,k in ipairs(nams) do
+    local ci = data.cidx[k]
+    if ci then nvec[k], nvec[ci] = ci, k end
+  end
+end
+
 local function ins_col (tbl, key_, kval, val, nvec_)
   if is_nil(val) then
     kval, val, key_ = key_, kval -- right shift
@@ -874,16 +888,14 @@ local function ins_col (tbl, key_, kval, val, nvec_)
       table.insert(data, ci, table.new(nn,0))
       for ri=1,nn do data[ci][ri] = val[ri] end
     end
-    if nvec_ and data.nvec ~= data.cidx then
-      data.nvec[kval] = ci
-      table.insert(data.nvec, ci, kval)
-    end
+    if nvec_ and data.nvec ~= data.cidx then data.nvec[kval] = ci end
     if data.cref and ci <= data.cref then data.cref = data.cref+1 end
   else error("invalid argument #4 (callable or iterable expected)")
   end
   data.nc, data.cidx[kval] = data.nc+1, ci
   table.insert(data.cidx, ci, kval)
   for i=ci+1,data.nc do data.cidx[data.cidx[i]] = i end
+  upd_nvec(data)
   return tbl
 end
 
@@ -905,6 +917,7 @@ local function rem_col (tbl, key)
         if ci <  data.cref then data.cref = data.cref-1
     elseif ci == data.cref then data.cref, data.ridx = nil, {}
   end end
+  upd_nvec(data)
   return tbl
 end
 
@@ -916,7 +929,9 @@ local function ren_col (tbl, key, nkey)
   local ci = is_integer(key) and ireflect(key, data.nc) or data.cidx[key]
   assert(ci and ci >= 1 and ci <= data.nc, "invalid argument #2 (valid column expected)")
   assertf(is_nil(data.cidx[nkey]), "invalid argument #3 (column name '%s' already in use)", nkey)
-  data.cidx[ci], data.cidx[nkey], data.cidx[data.cidx[ci]] = nkey, ci, nil
+  local onam = data.cidx[ci]
+  data.cidx[ci], data.cidx[nkey], data.cidx[onam] = nkey, ci, nil
+  upd_nvec(data, onam, nkey)
   if data.cref == ci then tbl.refcol = nkey end
   return tbl
 end
