@@ -1,0 +1,124 @@
+local C=require 'common'
+local real,imag,norm in MAD.gmath
+local optfun=MAD.gphys.optfun
+local names={'h','v','s1','s2','j1','j2'}
+local function native(x,knobs,deltas)
+  local opt={bend=.02,vbend=.003,qerr=.001,skew=.0003,sext=.8,sskew=.4,h=x.h,v=x.v}
+  local seq=C.sequence(opt)
+  seq.sf0.knl={0,0,.8+knobs.s1};seq.sd3.knl={0,0,-.8+knobs.s2}
+  seq.sf0.ksl={0,0,.4+knobs.j1};seq.sd3.ksl={0,0,knobs.j2}
+  C.calls.twiss=C.calls.twiss+1
+  local t,m,err=MAD.twiss{sequence=seq,beam=C.beam,X0=x,deltap=deltas,cmap=C.cmap,
+    method=2,observe=0,savemap=true,coupling=true,info=0}
+  assert(not err and m.npar==#deltas,'off-energy batched Twiss failed')
+  local rows,starts={},{};local labels,ids=t:getcol('name'),t:getcol('id')
+  for id=1,#deltas do rows[id]={} end
+  for i=1,#t do
+    local id=ids[i];local a=assert(t.__map[i],'missing off-energy map')
+    if t.s[i]==0 then assert(not starts[id],'duplicate origin map');starts[id]=a end
+    if labels[i]:match('^b%d$') then
+      assert(not rows[id][labels[i]],'duplicate off-energy BPM');rows[id][labels[i]]=a
+    end
+  end
+  local orm,functions={},{beta={},phase={}}
+  for id,delta in ipairs(deltas) do
+    assert(starts[id],'missing off-energy origin')
+    for cell=0,5 do
+      local a=assert(rows[id]['b'..cell],'missing off-energy BPM')
+      local beta=(1+delta)/(1/C.beam.beta+a.pt:get0())
+      for source=1,2 do for _,coord in ipairs{'x','y'} do orm[#orm+1]=a[coord]:deriv(6+source) end end
+      for _,coord in ipairs{'x','y'} do orm[#orm+1]=beta*a[coord]:deriv(6) end
+      if delta==0 then
+        local common={};local context={beta=C.beam.beta}
+        for _,field in ipairs{'f1001!','f1010!'} do
+          local f=C.beam.beta*optfun(a,field,context):deriv(6)
+          common[#common+1]=real(f);common[#common+1]=imag(f)
+        end
+        for _,coord in ipairs{'x','y'} do
+          common[#common+1]=C.beam.beta^2*a[coord]:deriv(6):deriv(6)+C.beam.beta/C.beam.gamma^2*a[coord]:deriv(6)
+        end
+        for p=1,2 do
+          local b=optfun(a,p==1 and 'beta11!' or 'beta22!',context)
+          functions.beta[#functions.beta+1]=1+C.beam.beta*b:deriv(6)/b
+          functions.phase[#functions.phase+1]=2*C.pi*C.beam.beta*optfun(a,'dmu'..p..'!',starts[id],nil,context)
+        end
+        for _,v in ipairs(common) do
+          functions.beta[#functions.beta+1]=v;functions.phase[#functions.phase+1]=v
+        end
+      end
+    end
+  end
+  return orm,functions,rows,starts
+end
+return function ()
+  local truth={s1=.12,s2=-.08,j1=.07,j2=-.05}
+  local x=C.knobs(names,2,4);local _,onenergy,onrows=native(x,truth,{0})
+  local alltarget,_,offrows,offstarts=native(x,truth,{-.001,.001,-.0005,.0005})
+  local target={};for i=1,#alltarget/2 do target[i]=alltarget[i] end
+  local previous={}
+  for pair,step in ipairs{.001,.0005} do
+    local minus,plus=2*pair-1,2*pair
+    for _,mode in ipairs{'beta','phase'} do
+      local peak=0
+      for cell=0,5 do
+        local name='b'..cell;local am,ap=offrows[minus][name],offrows[plus][name]
+        local contextm,contextp={beta=C.beam.beta},{beta=C.beam.beta}
+        local values={}
+        for plane=1,2 do
+          if mode=='beta' then
+            local field=plane==1 and 'beta11_' or 'beta22_'
+            values[#values+1]=((1+step)*optfun(ap,field,contextp)-(1-step)*optfun(am,field,contextm))/(2*step*optfun(onrows[1][name],field,{beta=C.beam.beta}))
+          else
+            values[#values+1]=2*C.pi*(optfun(ap,'mu'..plane..'_',offstarts[plus])-optfun(am,'mu'..plane..'_',offstarts[minus]))/(2*step)
+          end
+        end
+        for _,field in ipairs{'f1001_','f1010_'} do
+          local v=(optfun(ap,field,contextp)-optfun(am,field,contextm))/(2*step)
+          values[#values+1]=real(v);values[#values+1]=imag(v)
+        end
+        for _,coord in ipairs{'x','y'} do
+          local bm=(1-step)/(1/C.beam.beta+am.pt:get0());local bp=(1+step)/(1/C.beam.beta+ap.pt:get0())
+          values[#values+1]=(bp*ap[coord]:deriv(6):get0()-bm*am[coord]:deriv(6):get0())/(2*step)
+        end
+        for j,value in ipairs(values) do
+          local expected=onenergy[mode][8*cell+j]:get0()
+          peak=math.max(peak,math.abs(value-expected)/math.max(1,norm(expected)))
+        end
+      end
+      if previous[mode] then C.near(math.log(previous[mode]/peak)/math.log(2),2,.15,'Eq51 symmetric off-energy derivative order') end
+      previous[mode]=peak
+      print(string.format('OFFENERGY DERIVATIVE mode=%s step=%g normalized_remainder=%.6g',mode,step,peak))
+    end
+  end
+  for _,mode in ipairs{'orm','beta','phase'} do
+    local values=mode=='orm' and target or onenergy[mode]
+    local scale=0;for _,v in ipairs(values) do scale=math.max(scale,norm(v:get0())) end
+    local knobs,variables,eq={},{},{}
+    for j=3,6 do
+      local name=names[j];knobs[name]=x[name]:copy();variables[#variables+1]={var='knobs.'..name,min=-.5,max=.5}
+    end
+    local function command ()
+      local orm,functions=native(x,knobs,mode=='orm' and {-.001,.001} or {0})
+      local current=mode=='orm' and orm or functions[mode];local residuals={}
+      assert(#current==#values,'off-energy observable coverage')
+      for i,v in ipairs(current) do residuals[i]=(v-values[i]:get0())/scale end
+      return residuals
+    end
+    for i=1,#values do local row=i;eq[i]={expr=function(t)return t[row]:get0() end,weight=1} end
+    local Jfinal;local calls=C.calls.twiss
+    local status,value,ncall=MAD.match{command=command,variables=variables,equalities=eq,
+      jacobian=function(t,g,J)
+        for i=1,#t do for j=1,4 do J:set(i,j,t[i]:get(C.mono(6,j+2))) end end
+        Jfinal=J:copy()
+      end,objective={fmin=1e-12,bstra=0,tol=1e-16,rtol=1e-12},maxcall=12,info=0}
+    assert(C.calls.twiss-calls==ncall,'batched off-energy fit command count')
+    assert(value<1e-12 and ncall<12,'off-energy reconstruction failed: '..tostring(status))
+    local singular=Jfinal:svd();assert(singular[4]>1e-7*singular[1],'off-energy fit is not identifiable')
+    for j=3,6 do
+      local name=names[j];C.near(knobs[name]:get0(),truth[name],2e-8,'sextupole reconstruction from '..mode)
+      if C.offenergy_observer then C.offenergy_observer(mode,j-2,truth[name],knobs[name]:get0(),ncall,value,singular[1]/singular[4]) end
+    end
+    print(string.format('OFFENERGY mode=%s calls=%d rays_per_call=%d residual=%.6g condition=%.6g',
+      mode,ncall,mode=='orm' and 2 or 1,value,singular[1]/singular[4]))
+  end
+end

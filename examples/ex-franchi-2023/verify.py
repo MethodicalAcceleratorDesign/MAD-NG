@@ -30,7 +30,7 @@ def main():
     if any(out.iterdir()):parser.error('--output must be an empty directory')
     if not binary.is_file():parser.error('MAD-NG executable not found')
     def sources():
-        paths=[p for p in root.iterdir() if p.suffix in {'.mad','.py','.md'}]
+        paths=[p for p in root.iterdir() if p.suffix in {'.mad','.py','.md','.json'}]
         paths.extend(p for p in (root/'lattice').iterdir() if p.is_file())
         return {str(p.relative_to(root)):digest(p) for p in sorted(paths)}
     before=sources();binary_hash=digest(binary);environment=os.environ.copy()
@@ -58,6 +58,15 @@ def main():
         if listing.returncode:raise RuntimeError('catalog failed')
         catalog=dict(line.split('\t')[1:] for line in listing.stdout.splitlines() if line.startswith('BLOCK\t'))
         if not catalog:raise RuntimeError('empty catalog')
+        inventory=json.loads((root/'equations.json').read_text())
+        expected={p+str(i) for p,n in [('',53),('A',52),('B',101),('C',93)] for i in range(1,n+1)}
+        equations=inventory['equations']
+        if len(equations)!=len(expected) or {e['id'] for e in equations}!=expected:
+            raise RuntimeError('incomplete or duplicate paper equation inventory')
+        optional={'machines','lhc-chromatic-basis'}
+        if any(not e['blocks'] or set(e['blocks'])-set(catalog)-optional for e in equations):
+            raise RuntimeError('equation inventory references a missing executable block')
+        result['equation_inventory']={'count':len(equations),'sha256':digest(root/'equations.json')}
         if args.lhc:catalog['lhc-chromatic-basis']='tracking'
         selection=','.join(catalog)
         result['catalog']=catalog

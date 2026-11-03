@@ -87,10 +87,27 @@ nonlinear chromatic brackets, full B77 frame/orbit conversion, noisy distributed
 reconstruction, gain calibration and the frozen LHC reference. In the LHC,
 show the full physical model and magnetic reference control side by side;
 do not present a control-model agreement as validation of omitted curvature terms.
-Joint magnetic/gain/BPM-roll reconstruction is demonstrated with explicit plane-gain anchors and SVD noise projection. Corrector rolls and arbitrary overlapping thick sources remain open.
+Joint magnetic/gain/BPM-roll reconstruction is demonstrated with explicit plane-gain anchors and SVD noise projection. Corrector rolls, heterogeneous weights, noise scaling and overlapping thick sources are now included. The numbered inventory covers all 299 equations through explicit predictions, defining identities or audits.
 Exact ESRF/EBS reproduction requires the original inputs.
 
 Use the two-command verification/rendering workflow in the README. The PDF and
 raw data are linked by hashes. Present negative controls and the 6D symplectic/
 reversibility checks alongside the equation residuals. The displayed 1e-16 floor
 is a plot convention; raw data and tolerance fractions remain unmodified.
+
+## Complete-paper closing examples
+
+Use the off-energy inversion figure to connect Eqs49-53: one batched command
+contains both energy offsets. Distinguish inverse closure targets from independent
+physical predictions. Present the correct `bstra=0` statistical objective and
+heterogeneous weights alongside the joint instrument fit.
+
+Show integration-order convergence of distributed thick generators and
+coincident/partially overlapping source responses at a fixed physical model.
+Explain why nslice is varied for this convergence check only. Use the finite
+corrector scan to demonstrate A48-A52 bias cancellation.
+
+Close with the equation inventory and explicit printed-formula audits. The curved
+sector Hamiltonian example separates the actual native physical model from the
+magnetic-only assumptions of the paper; full-LHC B77 disagreement is not silently
+removed or assigned to a production bug.

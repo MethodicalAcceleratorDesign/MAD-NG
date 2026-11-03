@@ -70,7 +70,7 @@ def main():
     gnuplot=shutil.which('gnuplot')
     if not gnuplot:parser.error('gnuplot is required')
     cases={}
-    names=['joint-calibration','chromatic-basis','canonical-tracking','chromatic-coupling','focusing','sextupole-thick','bends','otm-mean','otm-scan','gnf-api','second-order','distributed-fit','chromatic-brackets','calibration','calibration-svd']
+    names=['distributed-generators','overlapping-sources','orm-probes','offenergy-fit','offenergy-counts','curvature-domain','joint-calibration','chromatic-basis','canonical-tracking','chromatic-coupling','focusing','sextupole-thick','bends','otm-mean','otm-scan','gnf-api','second-order','distributed-fit','chromatic-brackets','calibration','calibration-svd']
     if args.lhc:names+=['lhc-basis-api','lhc-basis-paper','lhc-basis-generator']
     for name in names:
         cases[name]={}
@@ -228,14 +228,14 @@ def main():
                    axis='4D coasting control; bends transversely linearized',span='1.7:4.3',ticks=ticks)
 
     joint=figures/'joint-calibration-cpp.tsv';joint_lua=figures/'joint-calibration-lua.tsv'
-    commands=['set multiplot layout 2,2 rowsfirst title "Joint magnetic/instrument fit: 48 observations, 32 anchored parameters" font ",12" margins 0.13,0.97,0.10,0.91 spacing 0.13,0.12',
-              'unset logscale','set xrange [0.5:32.5]','set yrange [*:*]','set xtics 5','set format y "%g"',
+    commands=['set multiplot layout 2,2 rowsfirst title "Joint magnetic/instrument fit: 48 observations, 36 anchored parameters" font ",12" margins 0.13,0.97,0.10,0.91 spacing 0.13,0.12',
+              'unset logscale','set xrange [0.5:36.5]','set yrange [*:*]','set xtics 5','set format y "%g"',
               'set xlabel "Parameter index (units defined in findings)"','set ylabel "Parameter value"',
               'set title "Noise-free: four native parametric Twiss calls"',
               f'plot {quoted(joint)} using ($1==1?$2:1/0):3 with lines ls 1 title "Injected", {quoted(joint)} using ($1==1?$2:1/0):4 with points ls 2 title "Native match"',
               'set logscale y','set yrange [1e-16:1e-9]','set format y "10^{%L}"','set ylabel "Absolute parameter error"','set title "Noise-free recovery"',
               f'plot {quoted(joint)} using ($1==1?$2:1/0):(err($4-$3)) with linespoints ls 2 title "C++", {quoted(joint_lua)} using ($1==1?$2:1/0):(err($4-$3)) with lines ls 3 title "Lua"',
-              'unset logscale','set yrange [*:*]','set format y "%g"','set ylabel "Parameter shift"','set title "Normalized noise 10^{-6}: twelve Twiss calls"',
+              'unset logscale','set yrange [*:*]','set format y "%g"','set ylabel "Parameter shift"','set title "Weighted noise 10^{-6}: five Twiss calls"',
               f'plot {quoted(joint)} using ($1==2?$2:1/0):($5-$3) with lines ls 1 title "SVD projection", {quoted(joint)} using ($1==2?$2:1/0):($4-$3) with points ls 2 title "Native match"',
               'set logscale y','set yrange [1e-16:1e-8]','set format y "10^{%L}"','set ylabel "Absolute difference from linear prediction"','set title "Noise response beyond first order"',
               f'plot {quoted(joint)} using ($1==2?$2:1/0):(err($4-$5)) with linespoints ls 2 title "C++", {quoted(joint_lua)} using ($1==2?$2:1/0):(err($4-$5)) with lines ls 3 title "Lua"']
@@ -244,11 +244,46 @@ def main():
         rows=selected(cases['joint-calibration']['cpp'],obs)
         summary.append(dict(case='joint-calibration',observable=obs,max_prediction_error=max(abs(r[3]-r[4]) for r in rows)))
 
+    for case,title in [('distributed-generators','Distributed thick generators'),('overlapping-sources','Coincident / partially overlapping source integrals')]:
+        source=figures/(case+'-cpp.tsv');lua=figures/(case+'-lua.tsv')
+        commands=['set multiplot layout 2,1 title '+quoted(title)+' font ",12" margins 0.14,0.97,0.10,0.91 spacing 0.10,0.12',
+                  'set logscale xy','set xrange [0.8:5]','set yrange [1e-7:*]','set xtics ("1" 1,"2" 2,"4" 4)',
+                  'set format y "10^{%L}"','set xlabel "nslice (convergence check at fixed physical model)"',
+                  'set ylabel "Maximum absolute coefficient remainder"']
+        for lattice in [1,2]:
+            obs=2*lattice-1
+            commands+=['set title '+quoted('Reference configuration '+str(lattice)),
+                f'plot {quoted(source)} using ($1=={obs}?$2:1/0):4 with linespoints ls 2 title "method 2", {quoted(source)} using ($1=={obs+1}?$2:1/0):4 with linespoints ls 4 title "method 4", {quoted(lua)} using ($1=={obs+1}?$2:1/0):4 with lines ls 3 title "method 4 Lua"']
+        render('25-'+case,commands)
+    probes=figures/'orm-probes-cpp.tsv'
+    commands=['set multiplot layout 2,2 title "Finite corrector probes: sextupole feed-down cancellation (A48-A52)" font ",12" margins 0.13,0.97,0.10,0.91 spacing 0.13,0.12',
+              'set logscale xy','set xrange [4e-5:2.5e-4]','set yrange [1e-7:1]','set format y "10^{%L}"',
+              'set xlabel "Corrector step [rad]"','set ylabel "Maximum absolute ORM remainder"']
+    for i in range(4):
+        commands+=['set title '+quoted('Lattice '+str(i//2+1)+', '+('horizontal' if i%2==0 else 'vertical')+' corrector'),
+            f'plot {quoted(probes)} using ($1=={2*i+1}?$2:1/0):4 with linespoints ls 2 title "One-sided: order 1", {quoted(probes)} using ($1=={2*i+2}?$2:1/0):4 with linespoints ls 4 title "Symmetric: order 2"']
+    render('26-orm-probes',commands)
+    inverse=figures/'offenergy-fit-cpp.tsv';counts=figures/'offenergy-counts-cpp.tsv';curved=figures/'curvature-domain-cpp.tsv'
+    commands=['set multiplot layout 2,2 title "Complete-paper applications: off-energy inversion and curved-model boundary" font ",12" margins 0.13,0.97,0.10,0.91 spacing 0.13,0.12',
+              'unset logscale','set xrange [0.7:4.3]','set yrange [*:*]','set xtics ("K2 sf0" 1,"K2 sd3" 2,"J2 sf0" 3,"J2 sd3" 4)',
+              'set xlabel "Sextupole error parameter"','set ylabel "Integrated strength [1/m^2]"','set title "Four errors; three observable systems"',
+              f'plot {quoted(inverse)} using ($1==1?$2:1/0):3 with lines ls 1 title "Injected", '+', '.join(f'{quoted(inverse)} using ($1=={i}?$2:1/0):4 with points pt {i+4} ps 0.7 title {quoted(label)}' for i,label in enumerate(['Off-energy ORM + D','Chromatic beta + RDT + D2','Chromatic phase + RDT + D2'],1)),
+              'set logscale y','set yrange [1e-16:1e-8]','set format y "10^{%L}"','set ylabel "Absolute reconstruction error"','set title "Native inverse closure; rank checked separately"',
+              'plot '+', '.join(f'{quoted(inverse)} using ($1=={i}?$2:1/0):(err($4-$3)) with linespoints pt {i+4} title {quoted(label)}' for i,label in enumerate(['Off-energy','Beta system','Phase system'],1)),
+              'unset logscale','set xrange [0.7:3.3]','set yrange [0:4]','set format y "%g"','set xtics ("Off-energy" 1,"Beta" 2,"Phase" 3)',
+              'set xlabel "One command batches both energies for ORM"','set ylabel "Twiss commands in the fit"','set title "Targets require two additional batched commands"',
+              f'plot {quoted(counts)} using ($1==1?$2:1/0):4 with points pt 7 ps 1.2 lc rgb "#1261a0" title "Native match"',
+              'set logscale y','set xrange [0.7:16.3]','set yrange [1e-16:1e-10]','set xtics 4','set format y "10^{%L}"',
+              'set xlabel "Sector case: energy, curvature sign, length, method"','set ylabel "Maximum coefficient difference"',
+              'set title "Full canonical Hamiltonian vs native sector body"',
+              f'plot {quoted(curved)} using 2:(err($4)) with linespoints ls 2 title "Six coordinates, through degree 4"']
+    render('27-offenergy-and-domain',commands)
+
     from reportlab.lib import colors,pagesizes
     from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
     from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,LongTable,TableStyle
     from pypdf import PdfReader,PdfWriter
-    styles=getSampleStyleSheet();styles.add(ParagraphStyle(name='EvidenceBody',fontSize=9,leading=12,spaceAfter=6))
+    styles=getSampleStyleSheet();styles['Heading1'].keepWithNext=True;styles['Heading2'].keepWithNext=True;styles.add(ParagraphStyle(name='EvidenceBody',fontSize=9,leading=12,spaceAfter=6))
     def inline(s):
         return re.sub(r'`([^`]+)`',lambda m:'<font face="Courier">'+m[1]+'</font>',html.escape(s))
     flow=[]
@@ -278,10 +313,18 @@ def main():
             flow.append(Paragraph(inline(label+': '+value),styles['EvidenceBody']))
         flow.append(Paragraph('Negative controls: '+str(len(record['sensitivity']))+
             ' intended failures accepted. Native export bit parity: '+str(record['export_bit_parity_checked'])+
-            '. LHC parity (JIT on and off separately): '+str(record.get('lhc_native_bit_parity',False))+'.',styles['EvidenceBody']))
+            ('. LHC parity (JIT on and off separately): '+str(record.get('lhc_native_bit_parity',False)) if args.lhc else '')+'.',styles['EvidenceBody']))
         from reportlab.platypus import PageBreak
         flow.append(PageBreak())
-    lines=(root/'findings.md').read_text().splitlines();i=0
+    findings_text=(root/'findings.md').read_text()
+    if not args.lhc:
+        findings_text=re.sub(r'## Frozen LHC reference and model boundary\n.*?(?=## Verification strength)', '',findings_text,flags=re.S)
+        findings_text=re.sub(r'The full LHC magnetic-B77 remainder.*?beyond the paper\'s magnetic model\.',
+            'This report validates the simple reference machine and isolated canonical controls. Real-machine applications are deferred.',findings_text,flags=re.S)
+        findings_text=findings_text.replace('the optional\nLHC case adds 168. ', '')
+        findings_text=findings_text.replace(';\nthe audited LHC native values do so with JIT on and off separately', '')
+        findings_text=findings_text.replace('synthetic and frozen LHC references provide the accepted figure substitutes', 'synthetic reference lattices provide the figure substitutes used here')
+    lines=findings_text.splitlines();i=0
     while i<len(lines):
         line=lines[i]
         if line.startswith('|'):
@@ -305,7 +348,7 @@ def main():
             paragraph.append(lines[i]);i+=1
         flow.append(Paragraph(inline(' '.join(paragraph)),styles['EvidenceBody']))
     flow.append(Paragraph('Reading the new figures',styles['Heading2']))
-    flow.append(Paragraph('9: exact zero-geometric chromatic coupling; the previously erased derivatives are nonzero. '
+    figure_notes=('9: exact zero-geometric chromatic coupling; the previously erased derivatives are nonzero. '
         '10: full B77 versus direct B71 only; the residual of the full formula is a finite-skew truncation remainder. '
         '11: the tracking harmonics agree with exact OTM extraction, while C61 is first order. '
         '12: method 2 uses midpoint sextupole quadrature; method 4 integrates the cubic response exactly in this hard-edge model. '
@@ -322,8 +365,30 @@ def main():
         '21: LHC API consistency after a common-frame conversion, using native lower-order inputs. '
         '22: the magnetic B77 prediction agrees in its reference-model control; the full physical model retains a visible remainder. '
         '23: independent magnetic source sums predict the full generator in that control. The transversely linearized bends are a 4D coasting reference, not a 6D canonical model. '
-        '24: joint magnetic and instrument reconstruction; indices 1-6 are normal and 7-12 skew integrated quadrupole errors [1/m], 13-24 BPM gains, 25-30 BPM rolls [rad], and 31-32 corrector gains. One corrector gain per plane is fixed. '
-        'Data remain unfiltered; a 10^-16 display floor is used only for logarithmic plots.',styles['EvidenceBody']))
+        '24: joint magnetic and instrument reconstruction; indices 1-6 are normal and 7-12 skew integrated quadrupole errors [1/m], 13-24 BPM gains, 25-30 BPM rolls [rad], 31-32 corrector gains, and 33-36 corrector rolls [rad]. One corrector gain per plane is fixed; heterogeneous weights and inverse-weight noise are used. '
+        '25: distributed generators and overlapping source integrals converge at the stated integration orders; nslice is used solely to verify convergence. '
+        '26: symmetric corrector probes cancel the first-order sextupole bias. '
+        '27: off-energy ORM/dispersion and chromatic beta/phase systems reconstruct four sextupole errors; the curved-sector control uses the full canonical Hamiltonian. '
+        'Data remain unfiltered; a 10^-16 display floor is used only for logarithmic plots.')
+    if not args.lhc:figure_notes=re.sub(r'21: LHC.*?(?=24: joint)', '',figure_notes)
+    flow.append(Paragraph(figure_notes,styles['EvidenceBody']))
+    inventory=json.loads((root/'equations.json').read_text())
+    from reportlab.platypus import PageBreak
+    flow.append(PageBreak());flow.append(Paragraph('Numbered-equation inventory',styles['Heading1']))
+    flow.append(Paragraph(inline(inventory['scope']),styles['EvidenceBody']))
+    flow.append(Paragraph('299 numbered equations: text 1-53, A1-A52, B1-B101, C1-C93. '
+        'The machine-readable equations.json assigns each ID; the verifier rejects missing IDs or unknown blocks. '
+        'The table groups intermediate derivation lines with their defining or final observable.',styles['EvidenceBody']))
+    rows=[[Paragraph(v,styles['EvidenceBody']) for v in ['Equations','Executable blocks','Validation route']]]
+    for group in inventory['groups']:
+        prefix=group['prefix'];label=prefix+str(group['first'])+'-'+prefix+str(group['last'])
+        blocks=[name for name in group['blocks'] if args.lhc or name!='lhc-chromatic-basis']
+        reference=group['reference']
+        if not args.lhc:reference=reference.split('; LHC')[0]+'.' if '; LHC' in reference else reference
+        rows.append([Paragraph(inline(v),styles['EvidenceBody']) for v in [label,', '.join(blocks),reference]])
+    table=LongTable(rows,colWidths=[60,175,290],repeatRows=1)
+    table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#dce7f0')),('VALIGN',(0,0),(-1,-1),'TOP'),('BOTTOMPADDING',(0,0),(-1,-1),7)]))
+    flow.append(table)
     findings=out/'equation-findings.pdf'
     SimpleDocTemplate(str(findings),pagesize=pagesizes.A4,leftMargin=35,rightMargin=35,topMargin=35,bottomMargin=35).build(flow)
     reader=PdfReader(base);writer=PdfWriter();writer.add_page(reader.pages[0]);writer.append(findings)

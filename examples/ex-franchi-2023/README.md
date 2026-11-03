@@ -1,12 +1,12 @@
 # Franchi–Liuzzo–Martí (2023): optics validation examples
 
-Executable starting point for a physics benchmark based on
+Executable physics benchmark based on
 [arXiv:1711.06589v4](https://arxiv.org/abs/1711.06589v4),
 *Analytic formulas for the rapid evaluation of the orbit response matrix and
 chromatic functions from lattice parameters in circular accelerators*.
-The equation inventory and remaining work are in [coverage.md](coverage.md).
+The equation inventory and precise scope are in [coverage.md](coverage.md).
 This directory is self-contained for its synthetic cases and does not modify MAD-NG sources.
-It is a foundation for the full paper benchmark, not a claim of complete coverage.
+All numbered equation families have executable coverage within the stated assumptions; `equations.json` assigns each of the 299 equation IDs to its control. Definitions, intermediate derivations, inverse closure and independent physical predictions are distinguished.
 
 ## Run
 
@@ -21,12 +21,12 @@ From this directory, with a MAD-NG executable:
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.
 Argument 2 selects `both` (default), `lua` or `cpp`.
-`all` runs the thirty default blocks; `machines` is a separate, optional study.
+`all` runs the thirty-six default blocks; `machines` is a separate, optional study.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
 The current evidence uses an isolated executable built from committed source
-snapshot `f23848fb`. It includes the four corrections in [findings.md](findings.md).
+snapshot `53669336`. It includes the four corrections in [findings.md](findings.md).
 Its source manifest and binary remain outside the repository. Re-running with a
 different executable tests that executable: no project source modules are
 reloaded by the runner. The verifier records the supplied binary and build manifest.
@@ -57,7 +57,13 @@ Additional blocks extend the physical and algebraic checks:
 | `generators` | Public `normal():analyse()`, `gnfu`, `haml`: chromatic coupling and geometric sextupole lattice sums, using native Twiss optics. |
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
-| `joint-calibration` | Joint recovery of twelve magnetic errors, twelve BPM gains, six BPM rolls and two corrector gains from 48 ORM values; two uncoupled gain gauges, anchored full rank and noise projection. |
+| `joint-calibration` | Joint recovery of twelve magnetic errors, twelve BPM gains, six BPM rolls, two corrector gains and four corrector rolls from 48 ORM values; plane-gain gauges, weighted full rank and noise projection. |
+| `distributed-generators` | Distributed thick normal/skew quadratic and cubic generators, combined quadrupole/sextupole fields, exact source integrals and integration-order limits. |
+| `overlapping-sources` | Coincident/partially overlapping finite corrector and quadrupole fields; normal/skew mixed derivatives and convergence at fixed physics. |
+| `paper-integrals` | Literal focusing/defocusing/drift and orthogonal-dispersion expressions from Appendix C versus their defining integrals. |
+| `orm-probes` | A48-A52 sextupole feed-down: first-order one-sided bias and second-order symmetric-probe cancellation. |
+| `offenergy-fit` | Equations 49-53: batched off-energy ORM/dispersion and chromatic beta/phase/RDT/D2 reconstruction of four sextupole errors. |
+| `curvature-domain` | Native curved-sector body versus the full canonical Hamiltonian through degree four; explicit kinetic-curvature contribution absent from the magnetic-only reference. |
 | `calibration` | BPM/corrector gain gauge, native SVD and anchored thirteen-gain fit from one Twiss. |
 | `distributed-fit` | Twelve distributed normal/skew errors, noise-free and noisy ORM reconstruction; native SVD conditioning and linearized noise prediction. |
 | `coupled-dispersion` | General coupled second-order dispersion and the truncated B-matrix route. |
@@ -157,7 +163,7 @@ additional Twiss calls. The fit counters are cross-checked with `match.ncall`.
 The initial synthetic fits use four Twiss calls with TPSA versus ten with
 FD+Broyden for the linear error model, and two calls for the sextupole model.
 These are case-specific results, not a general optimizer performance claim.
-The twelve-error distributed fit takes four calls without noise and nine with
+The twelve-error distributed fit takes four calls without noise and five with
 the chosen deterministic normalized noise of `1e-6`. Its Jacobian condition
 number is about 19.8; the noise-induced parameter shift agrees with the native
 SVD linearization. The separate `calibration` block fits twelve BPM coordinate gains and one
@@ -225,8 +231,8 @@ Run the suite in four fresh processes (Lua/C++, JIT on/off), validate its
 negative controls and compare the native numeric exports bit for bit:
 
 ```sh
-python3 verify.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification --lhc
-python3 report-extra.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification --reuse-data --lhc
+python3 verify.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification
+python3 report-extra.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification --reuse-data
 ```
 
 The verifier output directory must be empty, preventing stale data from becoming
@@ -249,8 +255,11 @@ wrong linear kick, remove sextupoles, and omit the frame/orbit conversion terms.
 or coverage check in both engines. A crash or unrelated exception does not
 count as detecting the fault.
 
+The default reference workflow excludes real machines. Add `--lhc` explicitly
+only when proceeding to that separate application.
+
 The recommended two-command workflow above runs the numerics once and renders
-all figures from the certified exports. The 30 default blocks make 5,400
+all figures from the certified exports. The 36 default blocks make 6,279
 comparisons per engine; the optional `lhc-chromatic-basis` adds 84. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
@@ -268,13 +277,31 @@ Figures keep the full-model B77 remainder visible. See `lattice/README.md` and
 `generating-functions.md` for the precise model boundary.
 
 `joint-calibration` uses four correctors and six two-plane BPMs. One horizontal
-and one vertical corrector gain are fixed to define the scales. At the uncoupled
-starting point the unanchored Jacobian has two exact plane-gain null directions;
-the anchored 48-by-32 Jacobian has full rank (condition about 443 at the solution
-in these native parameter units). Targets use the independent scalar coupled
-resolvent, followed by explicit BPM rotations and gains. Every fit evaluation
-uses one native parametric Twiss; calibration derivatives use the exact chain
-rule. The Jacobian is stored with its own residual result so optimizer restores
-cannot mix it with another trial. Four Twiss calls recover the noise-free
-injections; twelve fit the stated deterministic 1e-6 normalized noise. Both the
-parameter shifts and the residual noise floor are checked against native SVD.
+and one vertical corrector gain are fixed to define the scales. The unanchored
+Jacobian has two exact plane-gain null directions at the uncoupled start.
+The anchored weighted 48-by-36 Jacobian has full rank (condition about 451 in
+the stated native units). Targets use the independent coupled scalar resolvent,
+followed by explicit corrector/BPM rotations and gains. Each fit evaluation uses
+one native parametric Twiss; instrument derivatives use the exact chain rule.
+Each residual result retains its own Jacobian so restored trials remain consistent.
+Four calls recover the noise-free injections, and five fit either noise level.
+Heterogeneous row weights are paired with inverse-weight measurement noise;
+native SVD predicts both parameter shifts and the weighted residual floor.
+Halving the noise divides the nonlinear prediction remainder by about four.
+
+For noisy least squares these examples explicitly use `objective.bstra=0` to
+select the minimum quadratic cost. The default strategy also considers the
+number of satisfied constraints and describes a different selection objective.
+The supported cost stopping options are `tol` and `rtol`.
+
+`offenergy-fit` batches the two energy offsets into one Twiss command. Its ORM
+system also includes physical-momentum dispersion. Alternative systems use
+chromatic beta or phase, both complex coupling RDTs and second-order dispersion.
+Three fit calls recover the off-energy system; two suffice for each chromatic
+system. Two additional batched commands generate the native closure targets and
+check the symmetric derivative relation in Eq51. These are inverse-closure
+applications; the independent physical references are in the other blocks.
+
+The full numbered inventory and its physical boundary are documented in
+[coverage.md](coverage.md). The exact original ESRF/EBS figure inputs are not
+supplied; the named reference lattices are the accepted substitutes.

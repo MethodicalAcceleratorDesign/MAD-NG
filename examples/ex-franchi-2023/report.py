@@ -233,13 +233,14 @@ def main():
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak
     from pypdf import PdfReader,PdfWriter
     styles=getSampleStyleSheet()
+    styles['Heading1'].keepWithNext=True;styles['Heading2'].keepWithNext=True
     styles.add(ParagraphStyle(name='SmallEvidence',fontSize=8.5,leading=11,spaceAfter=7))
     cover=out/'reading-notes.pdf'
     flow=[]
     def para(text, style='SmallEvidence'):
         flow.append(Paragraph(text,styles[style]))
     para('MAD-NG / Franchi 2023','Title')
-    para('Numerical evidence: reference lattice and LHC','Heading1')
+    para('Numerical evidence: reference lattice'+(' and LHC' if args.lhc else ''),'Heading1')
     snapshot_label=(provenance.get('runtime_snapshot') or 'not supplied')[:12]
     para(f'Source runtime snapshot: <b>{snapshot_label}</b>. 6 x 8 m periodic FODO channel; proton total energy 1.2 GeV; method=2. '
          'These figures are computed from exported values, not assertions or illustrative curves. '
@@ -269,7 +270,7 @@ def main():
         para('609 BPMs, one normal/skew quadrupole source and two thin correctors. All four responses are obtained with two Twiss commands. Figure 8 zooms the first 2.5 km; the raw table covers the full ring.')
     para('<b>Limits:</b> this is an optical periodic channel, not a surveyed ring or a reproduction of the ESRF lattice. '
          'Thin bends generate dispersion without curved-body focusing. Synthetic fringes are disabled. '
-         'The extended report adds Hamiltonian and chromatic-coupling checks. Detailed remaining work, including ESRF figures, is recorded in coverage.md.')
+         'The extended report adds Hamiltonian and chromatic-coupling checks. The numbered-equation inventory and model assumptions are recorded in coverage.md.')
     flow.append(PageBreak())
     para('Reading the figures and reproducing them','Heading1')
     for title,text in [
@@ -295,7 +296,7 @@ def main():
          'figures/*.pdf can be reused as vector figures in the Practical Guide. manifest.json records hashes of the binary, scripts and data. '
          'Run: python3 report.py --mad /path/to/mad-franchi-2023 --output /path/to/results. Dependencies: gnuplot, reportlab, pypdf.')
     para('Paper: Franchi, Liuzzo, Marti, arXiv:1711.06589v4 (4 April 2023). The implementation uses the focusing normalization of C61; '
-         'Eq. (9) differs by a factor eight. The separate coverage inventory records which equations are partial or not yet implemented.')
+         'Eq. (9) differs by a factor eight. The separate coverage inventory records each numbered equation and its validation route.')
     SimpleDocTemplate(str(cover),pagesize=pagesizes.A4,rightMargin=35,leftMargin=35,topMargin=35,bottomMargin=35).build(flow)
     writer=PdfWriter()
     writer.append(cover,pages=(0,1))

@@ -32,6 +32,7 @@ These are paper discrepancies, not MAD-NG failures. `paper-audit` and
 | (C86) | The RDT phase enters through `sin(q)`, not `sinh(q)`. Direct matrix multiplication in (C83) supplies the control. |
 | (B78) | In the first-order convention fixed by A10 and the native lattice sums, the two correction brackets require minus signs. `second-order` compares native `gnfu`/`haml` with both alternatives for both source orders, coincident sources and both skew signs. The public `exppb` control also covers an energy-linear skew Hamiltonian. This is not yet a general nonlinear chromatic reconstruction. |
 | (B85) | The literal grouped detuning sum loses the plane-selection dependence. A `1001` target contracts the two detuning coefficients with their difference, not a common sum times `1-1`. |
+| (B88), first line | A plus sign is missing between the bar and hat terms. The second line of the same equation explicitly supplies the sum; a product would also have the wrong perturbation order. |
 | (B87) | The source phases are interchanged relative to their Hamiltonian coefficients. A two-source monomial counterexample disagrees with the Poisson-bracket operator; B78 supplies the corrected route. |
 | (C87) | Spatial-mean subtraction is a heuristic, not an extraction identity. On the single-error FODO example it introduces a first-order bias, while direct eigentune-based extraction has a second-order remainder. |
 | (C90)/(C93) | The off-diagonal CS similarity-transform entries are inconsistent with (C75)/(C83). The upper-right term is `deltaM12/beta`; the lower-left is `alpha*deltaM11-alpha^2*deltaM12/beta+beta*deltaM21-alpha*deltaM22`. |
@@ -85,7 +86,7 @@ contributions remain to be included in an independent analytic prediction.
 
 ## Verification strength
 
-The default 30 blocks make 10,800 comparisons across both engines; the optional
+The default 36 blocks make 12,558 comparisons across both engines; the optional
 LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
@@ -111,25 +112,99 @@ The hard-edge thick-integral implementation keeps products joint. It covers
 quadrupole focusing and defocusing, drift correctors/sextupoles, forced dispersion,
 and combined-function transport. Literal printed expansions are distinguished
 from their corrected integral definitions. Exact ESRF/EBS figure reproduction,
-corrector-roll extensions and arbitrary distributed nonlinear error
-models remain separate work; see `coverage.md`.
+full-curvilinear extensions exceed the paper model; see `coverage.md` for the complete numbered inventory.
 
 ## Joint magnetic and instrument reconstruction
 
 `joint-calibration` fits 48 ORM entries from four correctors and six two-plane
 BPMs. The independent scalar coupled model generates targets with six normal
-and six skew quadrupole errors, twelve BPM gains, six BPM rolls and two free
-corrector gains. Rotations act before the BPM coordinate gains. Corrector
-orientations and one gain per plane are treated as known.
+and six skew quadrupole errors, twelve BPM gains, six BPM rolls, two free
+corrector gains and four corrector rolls. Corrector rotations act on the kick;
+BPM rotations act before the coordinate gains. One corrector gain per plane is known.
 
-At the uncoupled start, freeing all four corrector gains produces two plane-gain
-null vectors. Both are checked explicitly; the anchored 48-by-32 Jacobian has
-full rank. The final condition number is about 443 in the stated native units.
-A small residual alone is not accepted as proof of parameter reconstruction.
+The unanchored start has two plane-gain null vectors, both checked explicitly.
+The anchored weighted 48-by-36 Jacobian has full rank, with condition about 451
+in the chosen native parameter units. Weights vary between rows; the injected
+noise standard deviation varies inversely with the weight. The independent
+native SVD projection predicts parameter shifts and the weighted residual floor.
 
-Noise-free recovery takes four native parametric Twiss calls and agrees with
-all 32 injected parameters to about 2e-15. With deterministic normalized noise
-1e-6, twelve calls give RMS residual 3.536e-7. Parameter shifts and the residual
-noise floor agree with the independent projection computed by native SVD;
-the largest discrepancy from the first-order parameter-shift prediction is
-about 7e-11. These call counts describe this example, not general LOCO performance.
+Noise-free recovery takes four native parametric Twiss calls and agrees to
+about 6e-15. Each noisy fit takes five calls. For noise amplitudes 5e-7 and 1e-6,
+the difference from the linear parameter prediction is about 1.16e-11 and
+4.69e-11: the nonlinear remainder is quadratic in noise amplitude. The weighted
+residual RMS at amplitude 1e-6 is about 2.932e-7.
+
+This extension exposed benchmark setup errors, not a production bug. The native
+supported options are `objective.tol` and `rtol`, not `ftol` and `frtol`.
+Noisy least squares must use `bstra=0` when the selected solution should minimize
+the quadratic cost. The default selection also counts satisfied constraints;
+that is a different objective. With the explicit cost strategy, the separate
+distributed magnetic fit also needs five calls for its stated noisy case.
+
+## Distributed and overlapping thick sources
+
+`distributed-generators` compares native normal-form generators with exact
+closed source integrals for distributed normal/skew quadratic and cubic fields.
+Cubic source integrals are independently checked by Gauss quadrature. The sextupole
+fields occupy the same hardware as finite quadrupoles. Two lattices include both
+gradient signs, distributed errors and more-than-one-turn phases. Quadratic
+first derivatives agree at roundoff; cubic remainders converge with orders 2/4.
+Richardson extrapolation removes the leading integration term.
+
+`overlapping-sources` checks the finite-corrector/quadrupole double Green integral
+for coincident and partially overlapping supports. The mixed normal and skew
+responses use native parametric Twiss. The quadrature is split at the overlap
+boundaries and at the Green-function diagonal. It confirms both integration
+orders and the extrapolated limit. nslice is used solely to test convergence
+at a fixed physical model, not as a change to the default integration strategy.
+
+`paper-integrals` additionally transcribes the main focusing/defocusing/drift
+expressions and the four orthogonal-dispersion terms of C33/C34, checking their
+literal values against the integral definitions. A48-A52 are tested by actual
+finite corrector probes through sextupoles: one-sided bias is first order in the
+step and symmetric-probe bias is second order.
+
+## Off-energy sextupole reconstruction
+
+`offenergy-fit` supplies executable applications of Eqs49-53. Four independent
+normal/skew sextupole errors are recovered from batched off-energy ORM/dispersion,
+chromatic beta/RDT/D2, or chromatic phase/RDT/D2. Every fitted Jacobian has full
+column rank. The two off-energy rays are handled by one native Twiss command.
+The systems need three, two and two fit calls respectively. Symmetric differences
+at two energy steps also check Eq51 with its second-order remainder.
+
+The targets for this inverse closure are produced by the native physical model.
+It checks the API, derivative extraction, batching and reconstruction; independent
+physical predictions remain supplied by the other equation blocks. No claim of
+independent measured-data validation follows from inverse closure.
+
+## Curved-model boundary
+
+The full sector Hamiltonian, with reference curvature h and beta0, is
+`H=-(1+h*x)*sqrt(1+2*pt/beta0+pt^2-px^2-py^2)+h*x+h^2*x^2/2+pt/beta0`.
+`curvature-domain` propagates it with the public native `exppb` API and compares
+all six outputs with the native sector body through degree four, for two energies,
+both curvature signs, two lengths and both methods. Residuals are about 1e-13.
+The body has no fringes in this exact Hamiltonian control.
+
+Its cubic geometric term is `h*x*(px^2+py^2)/2`. A mixed dispersive momentum
+translation `py -> py+e*delta*dpy` produces the quadratic chromatic term
+`h*dpy*x*py*e*delta`, checked explicitly. This term is absent from the paper's
+position-only magnetic error Hamiltonian, even if its linear optics includes
+curvature focusing. The native model should retain it.
+
+The full LHC magnetic-B77 remainder is therefore kept as a model-domain diagnostic.
+The sector control establishes an additional physical mechanism; it does not
+claim that this single term numerically explains the entire LHC/fringe remainder.
+Completing that numerical decomposition is beyond the paper's magnetic model.
+
+## Numbered coverage closed
+
+`equations.json` lists every numbered equation: 53 in the text, 52 in A, 101 in B
+and 93 in C, 299 in total. Each has an executable prediction, operator identity,
+application or printed-formula audit. Intermediate derivations may be covered
+through the equivalent defining/final identity; they are not represented as 299
+independent literal transcriptions. The verifier enforces completeness.
+All equation families are covered within their stated assumptions and orders.
+The original ESRF/EBS measurement/lattice inputs are unavailable; the named
+synthetic and frozen LHC references provide the accepted figure substitutes.

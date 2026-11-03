@@ -1,0 +1,65 @@
+local C,R,I=require 'common',require 'reference',require 'integral-reference'
+local real in MAD.gmath
+local function integral(fun,a,b,breaks)
+  local points={a,b}
+  for _,s in ipairs(breaks or {}) do if s>a and s<b then points[#points+1]=s end end
+  table.sort(points);local sum=0i
+  for i=1,#points-1 do
+    local start=points[i];sum=sum+I.quadrature(\u -> fun(start+u),points[i+1]-start)
+  end
+  return sum
+end
+return function ()
+  local opt={ql=.8};local o=R.optics(opt)
+  for case,span in ipairs{{.5,1.3},{.8,1.7}} do
+    local a,b=unpack(span);local cache={}
+    local function response(u,p)
+      local key=string.format('%.17g:%d',u,p)
+      if not cache[key] then cache[key]=real(integral(\w -> R.green(o,u,w,p),a,b,{u,1.3}))/(b-a) end
+      return cache[key]
+    end
+    local targets={}
+    for cell=0,5 do for source=1,2 do
+      local s=8*cell+2;local sign=source==1 and -1 or 1
+      targets[#targets+1]={bpm='b'..cell,source=source,plane=source,parameter=source,
+        value=response(s,source)}
+      targets[#targets+1]={bpm='b'..cell,source=source,plane=source,parameter=3,
+        value=sign*real(integral(\u -> R.green(o,s,u,source)*response(u,source),.5,1.3,{a}))/.8}
+      targets[#targets+1]={bpm='b'..cell,source=source,plane=3-source,parameter=4,
+        value=real(integral(\u -> R.green(o,s,u,3-source)*response(u,source),.5,1.3,{a}))/.8}
+    end end
+    for _,method in ipairs{2,4} do
+      local previous,previous_values
+      for _,nslice in ipairs{1,2,4} do
+        local x=C.knobs({'h','v','k','j'},2,4);local seq=C.sequence(opt)
+        seq:remove(nil,\e -> e.name=='qf0')
+        local parts={};local edges=case==1 and {.5,1.3} or {.5,.8,1.3,1.7}
+        for i=1,#edges-1 do
+          local start,finish=edges[i],edges[i+1];local length=finish-start
+          local w=start>=a and finish<=b and length/(b-a) or 0
+          if start<1.3 then
+            parts[i]=MAD.element.quadrupole('overlap'..i){at=start,l=length,k1=(.18+x.k)/.8,
+              k1s=x.j/.8,knl={-w*x.h},ksl={w*x.v},fringe=0,nslice=nslice}
+          else
+            parts[i]=MAD.element.kicker('overlap'..i){at=start,l=length,hkick=w*x.h,vkick=w*x.v,nslice=nslice}
+          end
+        end
+        seq:install(parts)
+        local tw=C.twiss(opt,{sequence=seq,X0=x,method=method});local peak,values=0,{}
+        for i,row in ipairs(targets) do
+          local map=assert(tw.rows[row.bpm],'missing overlap BPM').a
+          local mono=row.parameter<=2 and C.mono(4,row.source) or C.mono(4,row.source,row.parameter)
+          local native=map[row.plane==1 and 'x' or 'y']:get(mono)
+          values[i]=native;peak=math.max(peak,math.abs(native-row.value))
+        end
+        if previous then C.near(math.log(previous/peak)/math.log(2),method,.2,'overlapping-source integration order') end
+        if nslice==4 then for i,value in ipairs(values) do
+          C.near((2^method*value-previous_values[i])/(2^method-1),targets[i].value,peak*.03,'overlapping-source Richardson limit')
+        end end
+        previous,previous_values=peak,values
+        if C.overlap_observer then C.overlap_observer(case,method,nslice,peak) end
+        print(string.format('OVERLAP case=%d method=%d nslice=%d remainder=%.6g',case,method,nslice,peak))
+      end
+    end
+  end
+end
