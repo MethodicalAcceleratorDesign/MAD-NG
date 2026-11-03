@@ -43,7 +43,7 @@ local strtrim, strsplit, strbracket, bsearch, openfile,
 local is_nil, is_boolean, is_logical, is_number, is_integer,
       is_nznatural, is_index, is_string, is_table, is_rawtable,
       is_iterable, is_mappable, is_callable, is_range, is_element,
-      is_object, set_concept, concept                            in MAD.typeid
+      is_object, is_functor, set_concept, concept                in MAD.typeid
 local not_mappable, not_extendable, not_mutable                  in concept
 local implicit, observed                                         in flags
 
@@ -920,9 +920,35 @@ local function cnt_iter (s, i)
   if ei then return i, s.__dat[ei] end
 end
 
+-- count proxy: index -> element, key -> common value (read) or all elements (write)
+local function cnt_get (s, k)
+  local idx, data = s.__idx, s.__dat
+  if is_integer(k) then return data[idx[ireflect(k, idx.n)]] end
+  local e = data[idx[1]]
+  local v = e[k]
+  if type(v) == 'function' or is_functor(v) then
+    errorf("invalid method '%s.%s' on %d elements (use %s[i])", e.name, k, idx.n, e.name)
+  end
+  for i=2,idx.n do
+    if data[idx[i]][k] ~= v then
+      errorf("'%s.%s' differs between the %d elements (use %s[i])", e.name, k, idx.n, e.name)
+    end
+  end
+  return v
+end
+
+local function cnt_set (s, k, v)
+  local idx, data = s.__idx, s.__dat
+  if is_integer(k) then
+    error("invalid sequence write access (use replace method)", 2)
+  end
+  for i=1,idx.n do data[idx[i]][k] = v end
+end
+
 local cnt_mt = set_concept({
   __len       =\s   -> s.__idx.n,
-  __index     =\s,i -> is_integer(i) and s.__dat[s.__idx[ireflect(i, s.__idx.n)]] or nil,
+  __index     = cnt_get,
+  __newindex  = cnt_set,
   __ipairs    =\s   -> (cnt_iter, s, 0),
   __tostring  =\s   -> string.format("sequence count: %p", s),
 }, not_mappable + not_extendable + not_mutable)

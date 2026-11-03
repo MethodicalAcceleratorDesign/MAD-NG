@@ -563,11 +563,42 @@ local function cnt_iter (s, i)
   if ri then s.__dat.__idx = ri return i, s.__dat end
 end
 
+-- count proxy: index -> row, key -> common value (read) or all rows (write)
+local function cnt_get (s, k)
+  local idx, row = s.__idx, s.__dat
+  if is_integer(k) then
+    local ri = idx[ireflect(k, idx.n)]
+    if ri then row.__idx = ri return row end
+    return nil
+  end
+  row.__idx = idx[1]
+  local v = row[k]
+  for i=2,idx.n do
+    row.__idx = idx[i]
+    if row[k] ~= v then
+      local data = row.__dat
+      local nam = data[data.cref][idx[1]]
+      errorf("'%s.%s' differs between the %d rows (use %s[i])", nam, k, idx.n, nam)
+    end
+  end
+  return v
+end
+
+local function cnt_set (s, k, v)
+  local idx, row = s.__idx, s.__dat
+  if is_integer(k) then
+    local data = row.__dat
+    errorf("invalid write access to '%s[%d]' (use row keys)", data[data.cref][idx[1]], k)
+  end
+  local ri = table.new(idx.n, 0) -- copy: writing the reference column updates idx
+  for i=1,idx.n do ri[i] = idx[i] end
+  for i=1,#ri do row.__idx = ri[i] ; row[k] = v end
+end
+
 local cnt_mt = set_concept({
   __len      = \s   -> s.__idx.n,
-  __index    = \s,i => local ri = is_integer(i) and s.__idx[ ireflect(i, s.__idx.n) ]
-                       if ri then s.__dat.__idx = ri return s.__dat end
-                       end,
+  __index    = cnt_get,
+  __newindex = cnt_set,
   __ipairs   = \s   -> (cnt_iter, s, 0),
   __tostring = \s   -> string.format("mtable count: %p", s),
 }, not_mappable + not_extendable + not_mutable)
