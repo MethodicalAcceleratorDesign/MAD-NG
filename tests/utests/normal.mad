@@ -1200,6 +1200,30 @@ function TestNormal:testStabilityWarning ()
   assertTrue(unstable:find('unstable motion', 1, true) ~= nil, unstable)
 end
 
+-- tune of an unstable plane is 0 (not computed), also with negative eigenvalues
+function TestNormal:testUnstableTune ()
+  local R = matrix(6):eye()
+  R:set(1,1,-2) ; R:set(2,2,-0.5) ; rot(R, 3, 0.31, 1, 20, -0.7) ; rot(R, 5, 0.07, 1, 100, 0.2)
+  local nf = normal(onturn(R))
+  assertEquals(nf.q1_, 0)
+  assertAlmostEquals(nf.q2_,  0.31, 1e-12)
+  assertAlmostEquals(nf.q3_, -0.07, 1e-12)
+
+  local beam, sequence, element, twiss in MAD
+  local mb = element.sbend { l=2, k0=\s s.angle/s.l, kill_ent_fringe=true, kill_exi_fringe=true }
+  local function cell (a) return sequence { l=10, refer='entry',
+      element.quadrupole 'mq1' { l=1, k1= 0.296004765416, at=0 }, mb 'mb1' { at=2, angle=a },
+      element.quadrupole 'mq2' { l=1, k1=-0.302420662794, at=5 }, mb 'mb2' { at=7, angle=a } } end
+  local bm = beam { particle='proton', energy=1.2 }
+  local frev = MAD.constant.clight / 250 * 1e-6 * bm.beta -- MHz
+  local rf = element.rfcavity 'rf' { volt=0.5, freq=100*frev, lag=0.5, l=0 } -- unstable phase
+  local seq = sequence 'ring' { l=250, refer='entry', rf { at=0 }, 25*cell(2*pi/50), beam=bm }
+  local mt = twiss { sequence=seq, beam=bm, method=4, nslice=5, implicit=true, cofind=true,
+                     X0={0,0,0,0,0,0}, mapdef=3, saveanf=true, info=0 }
+  assertEquals(mt.__nf[1].q3_, 0) ; assertEquals(mt.q3, 0) ; assertEquals(mt.dq3, 0)
+  assertAlmostEquals(mt.q1, 6.2501170049479, 1e-8)
+end
+
 -- pairs of eigenvectors assigned to the planes (c: content, W: pair index)
 local function ordered (c, n)
   local V, W = matrix(n,n):zeros(), cvector(n)
