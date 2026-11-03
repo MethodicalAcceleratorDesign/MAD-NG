@@ -502,7 +502,13 @@ local function twiss_nform (self, mflw0)
     -- convert in place one-turn-map M into normal form A
     local nf
     if m.status ~= 'Aset' then -- compute normal form
-      nf = normal(m) ; nf.a:copy(m):set0(nf.x0).status = 'Aset'
+      nf = normal(m)
+      if nf.q1_ == 0 or nf.q2_ == 0 then -- unstable transverse plane: stop
+        mflw0.__twdat, mflw0.__twerr = nil, "unstable transverse plane" ; return
+      elseif nf.rk == 6 and nf.ipt == 0 and nf.q3_ == 0 then -- unstable longitudinal plane
+        mflw0.__twdat, mflw0.__twd4 = nil, true ; return
+      end
+      nf.a:copy(m):set0(nf.x0).status = 'Aset'
 
     elseif m.__nf then -- extract normal form nf from normalizing map m aka a
       nf = m.__nf
@@ -634,6 +640,8 @@ end
 
 -- twiss mflow ----------------------------------------------------------------o
 
+local twiss_flow -- forward declaration
+
 local function make_mflow (self)
   local save, chrom, radiate, mapdef in self
 
@@ -659,6 +667,21 @@ local function make_mflow (self)
   -- ensure damaps (default order is 1)
   assert(mapdef ~= false, "invalid mapdef, true, order or definition required")
 
+  local O0, deltap = self.O0, self.deltap
+  local mflw, init = twiss_flow(self)
+  if mflw.__twd4 and not self.nocavity then -- unstable longitudinal plane: restart in 4D
+    warn("unstable longitudinal plane, twiss restarted in 4D (nocavity=true)")
+    self.O0, self.deltap, self.nocavity = O0, deltap, true
+    mflw, init = twiss_flow(self)
+  end
+  if mflw.__twd4 then mflw.__twerr = "unstable longitudinal plane" end
+
+  -- return extended mflw and mtbl (if any)
+  return init and twiss_init(self, mflw) or mflw
+end
+
+-- closed orbit, one-turn-map and normal form, returns true if complete
+function twiss_flow (self)
   -- prepare template for final tracking of normal form
   local _, mflw = track { exec=false } :copy_variables(self)
                         { nstep=0, taper=false }
@@ -688,12 +711,12 @@ local function make_mflow (self)
   if cofind then
     -- search for closed orbits (update mflw, set order to 1)
     twiss_cofind(self, mflw)
-    if mflw.npar == 0 then return mflw end -- no more particles...
+    if mflw.npar == 0 then return mflw, false end -- no more particles...
     if mflw.debug >= 3 then twdump(mflw,'co.') end
 
     -- track one-turn-map (update mflw, keep order)
     twiss_track(self, mflw)
-    if mflw.npar == 0 then return mflw end -- no more particles...
+    if mflw.npar == 0 then return mflw, false end -- no more particles...
     if mflw.debug >= 3 then twdump(mflw,'tk.') end
   end
 
@@ -701,8 +724,7 @@ local function make_mflow (self)
   twiss_nform(self, mflw)
   if mflw.debug >= 3 then twdump(mflw,'nf.') end
 
-  -- return extended mflw and mtbl (if any)
-  return twiss_init(self, mflw)
+  return mflw, mflw.__twdat ~= nil
 end
 
 -- twiss command --------------------------------------------------------------o
@@ -724,7 +746,7 @@ local function exec (self)
     mflw = make_mflow(self) -- the real work is done here!
     mflw.__twss = _id
     if not mflw.__twdat then
-      warn("twiss not completed (all damaps were unstable/singular/lost)")
+      warn("twiss not completed (%s)", mflw.__twerr or "all damaps were unstable/singular/lost")
       return nil, mflw
     end
   end
