@@ -1491,8 +1491,11 @@ function TestTrackMADX:testAperFrame ()
                                    aper_tilt=0.5, aper_offset={1e-3, 0.2e-3} })
   local b = lost(MADX.collimator { at=1, aperture={kind='rectangle', 3e-3, 0.5e-3, tilt=0.5,
                                    xoff=1e-3, yoff=0.2e-3} })
-  for i=1,#pts do assertEquals(a[i], b[i], 'point '..i) end
-  assertEquals({a[1],a[2],a[3],a[4],a[5],a[6]}, {true,true,true,false,false,true}) -- MAD-X
+  local c = lost(MADX.collimator { at=1, aperture={kind='polygon', tilt=0.5, xoff=1e-3, yoff=0.2e-3,
+                                   vx={3e-3,-3e-3,-3e-3,3e-3}, vy={0.5e-3,0.5e-3,-0.5e-3,-0.5e-3}} })
+  for i=1,#pts do assertEquals(a[i], b[i], 'point '..i) assertEquals(c[i], b[i], 'point '..i) end
+  -- SixTrack roffpos (offsets first, then rotation by -tilt), MAD-X track ignores aper_tilt
+  assertEquals({a[1],a[2],a[3],a[4],a[5],a[6]}, {false,true,false,false,true,false})
 end
 
 -- particles lost with the default aperture check (status per id)
@@ -1580,6 +1583,33 @@ function TestTrackMADX:testN1 ()
   assertEquals(#t, 98)
   assertAlmostEquals(t.n1min, 6.932741715, 1e-8)
   assertEquals(t.n1name, 'MQ2')
+end
+
+-- n1 with aperoff: tilted and shifted rectangle = polygon of its corners in the element frame
+function TestTrackMADX:testN1AperFrame ()
+  local n1 in MAD
+  local cos, sin in math
+  local sbend, quadrupole in MAD.element
+  local a, b, tlt, xo, yo = 0.022, 0.018, pi/6, 4e-3, -2e-3
+  local function cell (ap)
+    local seq = sequence 'n1frame' { l=20, refer='entry',
+      quadrupole 'qf' { l=1, k1= 0.05, at=0 },
+      sbend      'mb' { l=3, angle=0.05, at=2, aperture=ap },
+      quadrupole 'qd' { l=1, k1=-0.05, at=10 },
+    }
+    seq.beam = beam { particle='proton', energy=450, exn=3.75e-6, eyn=3.75e-6 }
+    return n1 { sequence=seq, aperoff=true }
+  end
+  local ca, sa, vx, vy = cos(tlt), sin(tlt), {}, {}
+  for i,c in ipairs{{a,b},{-a,b},{-a,-b},{a,-b}} do
+    vx[i], vy[i] = ca*c[1]-sa*c[2]+xo, sa*c[1]+ca*c[2]+yo
+  end
+  local t1 = cell {kind='rectangle', a, b, tilt=tlt, xoff=xo, yoff=yo}
+  local t2 = cell {kind='polygon', vx=vx, vy=vy}
+  local n1a, n1b = t1:getcol'n1', t2:getcol'n1'
+  assertEquals(#t1, #t2)
+  for i=1,#t1 do assertAlmostEquals(n1a[i], n1b[i], 1e-10) end
+
 end
 
 TestTrackRad = {}
