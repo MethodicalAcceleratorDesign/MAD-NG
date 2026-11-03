@@ -56,7 +56,7 @@ dbg_args (nlopt_args_t *a)
 #pragma GCC diagnostic ignored "-Wpedantic"
   printf("** algorithm **\n");
   printf("algo        = %d\n"   , a->algo);
-  printf("subalgo     = %d\n"   , a->algo);
+  printf("subalgo     = %d\n"   , a->subalgo);
 
   printf("** objective function **\n");
   printf("fun         = %p\n"   , (void*)a->fun);
@@ -122,8 +122,8 @@ void mad_nlopt (nlopt_args_t *a)
   // set variables relative tolerance (same for all)
   if (a->xrtol > 0  ) CHKN(xrtol, nlopt_set_xtol_rel(opt, a->xrtol));
 
-  // set variables tolerances
-  if (a->xtol && max(a->n,a->xtol) > 0) CHK(xtol, nlopt_set_xtol_abs(opt, a->xtol));
+  // set variables tolerances (always, copied unchecked to default local optimizers)
+  if (a->xtol) CHK(xtol, nlopt_set_xtol_abs(opt, a->xtol));
 
   // set variables initial step size
   if (a->xstp && max(a->n,a->xstp) > 0) CHK(xstp, nlopt_set_initial_step(opt, a->xstp));
@@ -166,7 +166,7 @@ void mad_nlopt (nlopt_args_t *a)
     if (a->xrtol > 0  ) CHKN(xrtol, nlopt_set_xtol_rel(sopt, a->xrtol));
 
     // set variables tolerances
-    if (a->xtol && max(a->n,a->xtol) > 0) CHK(xtol, nlopt_set_xtol_abs(sopt, a->xtol));
+    if (a->xtol) CHK(xtol, nlopt_set_xtol_abs(sopt, a->xtol));
 
     // set variables initial step size
     if (a->xstp && max(a->n,a->xstp) > 0) CHK(xstp, nlopt_set_initial_step(sopt, a->xstp));
