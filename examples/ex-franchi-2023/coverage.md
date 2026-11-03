@@ -7,7 +7,7 @@ are audited rather than used as truth; details are in `findings.md`.
 
 | Paper | Executable coverage | Limits |
 |---|---|---|
-| II, (1)-(5), VII, (49)-(53) | `orbit`, `correction`, `sextupoles`: independent affine orbit targets; normal/skew quadrupole and sextupole reconstruction using native parametric match. | `distributed-fit` reconstructs six normal and six skew errors, including noise and native SVD conditioning. `calibration` checks the global gain gauge and an anchored thirteen-gain fit. |
+| II, (1)-(5), VII, (49)-(53) | `orbit`, `correction`, `sextupoles`: independent affine orbit targets; normal/skew quadrupole and sextupole reconstruction using native parametric match. | `distributed-fit` reconstructs six normal and six skew errors, including noise and native SVD conditioning. `calibration` checks the global gain gauge and an anchored thirteen-gain fit. `joint-calibration` reconstructs twelve magnetic errors, twelve BPM gains, six BPM rolls and two corrector gains from 48 ORM values, with explicit plane-gain anchors and noise projection. |
 | (6)-(8), (15)-(16) | `conventions`, `linear`, `response`: explicit tilt/field equivalence in full third-order maps, phase wrapping on both sides of sources, more than one-turn phases. | Scalar tilt equivalence uses thin fields. |
 | (9), (C61), (B44)-(B45) | `normalform`, `harmonics`, `paper-audit`: focusing lattice sum, exact beta identity, one-turn-matrix RDTs, independent turn-by-turn harmonic extraction. | The lattice sum is first order; signed-error halving checks its second-order remainder. |
 | (10), (A8), (A13) | `coupling`, `normalform`, `harmonics`: geometric coupling lattice sums, normalizer ratios, tracking harmonics, both skew signs. | First-order RDT convention is explicit; finite-strength remainder retained. |
@@ -36,9 +36,10 @@ are audited rather than used as truth; details are in `findings.md`.
    native lower-order inputs and is not an independent prediction of every field term.
 2. Extend the distributed-error and source-overlap studies, including arbitrary
    multi-source thick RDTs and overlapping magnet/corrector intervals.
-3. Extend the separate twelve-error noisy inverse and thirteen-gain calibration
-   examples to a joint LOCO fit with gains, rolls and magnetic errors. The gain
-   gauge, conditioning and linearized noise propagation are already checked.
+3. Extend the joint magnetic/BPM-gain/BPM-roll/corrector-gain example to
+   corrector rolls, realistic weighting and more complex measurement models.
+   The current 32-parameter fit has explicit anchors, full rank and checked
+   linearized noise propagation; it is not a claim that arbitrary LOCO fits are identifiable.
 4. Reproduce ESRF/EBS figures only with their exact lattice/error inputs.
 
 `generators` also checks native `gnfu`/`haml` against thin-source chromatic and

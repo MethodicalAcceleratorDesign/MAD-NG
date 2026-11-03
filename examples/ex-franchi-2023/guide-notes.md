@@ -87,7 +87,7 @@ nonlinear chromatic brackets, full B77 frame/orbit conversion, noisy distributed
 reconstruction, gain calibration and the frozen LHC reference. In the LHC,
 show the full physical model and magnetic reference control side by side;
 do not present a control-model agreement as validation of omitted curvature terms.
-Joint magnetic/gain/roll LOCO and arbitrary overlapping thick sources remain open.
+Joint magnetic/gain/BPM-roll reconstruction is demonstrated with explicit plane-gain anchors and SVD noise projection. Corrector rolls and arbitrary overlapping thick sources remain open.
 Exact ESRF/EBS reproduction requires the original inputs.
 
 Use the two-command verification/rendering workflow in the README. The PDF and

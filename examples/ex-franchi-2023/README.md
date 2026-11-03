@@ -21,7 +21,7 @@ From this directory, with a MAD-NG executable:
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.
 Argument 2 selects `both` (default), `lua` or `cpp`.
-`all` runs the twenty-nine default blocks; `machines` is a separate, optional study.
+`all` runs the thirty default blocks; `machines` is a separate, optional study.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
@@ -57,6 +57,7 @@ Additional blocks extend the physical and algebraic checks:
 | `generators` | Public `normal():analyse()`, `gnfu`, `haml`: chromatic coupling and geometric sextupole lattice sums, using native Twiss optics. |
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
+| `joint-calibration` | Joint recovery of twelve magnetic errors, twelve BPM gains, six BPM rolls and two corrector gains from 48 ORM values; two uncoupled gain gauges, anchored full rank and noise projection. |
 | `calibration` | BPM/corrector gain gauge, native SVD and anchored thirteen-gain fit from one Twiss. |
 | `distributed-fit` | Twelve distributed normal/skew errors, noise-free and noisy ORM reconstruction; native SVD conditioning and linearized noise prediction. |
 | `coupled-dispersion` | General coupled second-order dispersion and the truncated B-matrix route. |
@@ -249,7 +250,7 @@ or coverage check in both engines. A crash or unrelated exception does not
 count as detecting the fault.
 
 The recommended two-command workflow above runs the numerics once and renders
-all figures from the certified exports. The 29 default blocks make 5,330
+all figures from the certified exports. The 30 default blocks make 5,400
 comparisons per engine; the optional `lhc-chromatic-basis` adds 84. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
@@ -265,3 +266,15 @@ The common-frame API bridge uses native lower-order inputs. In the paper control
 a separate prediction uses magnetic source sums and independent Green responses.
 Figures keep the full-model B77 remainder visible. See `lattice/README.md` and
 `generating-functions.md` for the precise model boundary.
+
+`joint-calibration` uses four correctors and six two-plane BPMs. One horizontal
+and one vertical corrector gain are fixed to define the scales. At the uncoupled
+starting point the unanchored Jacobian has two exact plane-gain null directions;
+the anchored 48-by-32 Jacobian has full rank (condition about 443 at the solution
+in these native parameter units). Targets use the independent scalar coupled
+resolvent, followed by explicit BPM rotations and gains. Every fit evaluation
+uses one native parametric Twiss; calibration derivatives use the exact chain
+rule. The Jacobian is stored with its own residual result so optimizer restores
+cannot mix it with another trial. Four Twiss calls recover the noise-free
+injections; twelve fit the stated deterministic 1e-6 normalized noise. Both the
+parameter shifts and the residual noise floor are checked against native SVD.

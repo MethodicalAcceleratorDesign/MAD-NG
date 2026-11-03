@@ -85,7 +85,7 @@ contributions remain to be included in an independent analytic prediction.
 
 ## Verification strength
 
-The default 29 blocks make 10,660 comparisons across both engines; the optional
+The default 30 blocks make 10,800 comparisons across both engines; the optional
 LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
@@ -111,5 +111,25 @@ The hard-edge thick-integral implementation keeps products joint. It covers
 quadrupole focusing and defocusing, drift correctors/sextupoles, forced dispersion,
 and combined-function transport. Literal printed expansions are distinguished
 from their corrected integral definitions. Exact ESRF/EBS figure reproduction,
-joint magnetic-error/gain/roll LOCO fits and arbitrary distributed nonlinear error
+corrector-roll extensions and arbitrary distributed nonlinear error
 models remain separate work; see `coverage.md`.
+
+## Joint magnetic and instrument reconstruction
+
+`joint-calibration` fits 48 ORM entries from four correctors and six two-plane
+BPMs. The independent scalar coupled model generates targets with six normal
+and six skew quadrupole errors, twelve BPM gains, six BPM rolls and two free
+corrector gains. Rotations act before the BPM coordinate gains. Corrector
+orientations and one gain per plane are treated as known.
+
+At the uncoupled start, freeing all four corrector gains produces two plane-gain
+null vectors. Both are checked explicitly; the anchored 48-by-32 Jacobian has
+full rank. The final condition number is about 443 in the stated native units.
+A small residual alone is not accepted as proof of parameter reconstruction.
+
+Noise-free recovery takes four native parametric Twiss calls and agrees with
+all 32 injected parameters to about 2e-15. With deterministic normalized noise
+1e-6, twelve calls give RMS residual 3.536e-7. Parameter shifts and the residual
+noise floor agree with the independent projection computed by native SVD;
+the largest discrepancy from the first-order parameter-shift prediction is
+about 7e-11. These call counts describe this example, not general LOCO performance.

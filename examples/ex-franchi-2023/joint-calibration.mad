@@ -1,0 +1,111 @@
+local C,R=require 'common',require 'reference'
+local norm in MAD.gmath
+return function ()
+  local names={'h1','v1','h2','v2'}
+  for _,kind in ipairs{'k','j'} do for i=1,6 do names[#names+1]=kind..i end end
+  local fitnames={}
+  for j=1,12 do fitnames[j]=names[j+4] end
+  for j=1,12 do fitnames[12+j]='gain'..j end
+  for j=1,6 do fitnames[24+j]='roll'..j end
+  fitnames[31],fitnames[32]='gainh','gainv'
+  local truth={qerr={},skew={}};local wanted={}
+  for i=1,6 do
+    truth.qerr[i]=.001*math.cos(1.3*i);truth.skew[i]=.0003*math.sin(.7*i)
+    wanted[i],wanted[i+6]=truth.qerr[i],truth.skew[i]
+  end
+  for i=1,12 do wanted[i+12]=.001*math.cos(.8*i) end
+  for i=1,6 do wanted[i+24]=.001*math.sin(.9*i) end
+  wanted[31],wanted[32]=.002,-.0015
+  local model=R.model(truth);local targets={};local scale=0
+  for cell=1,6 do for source,s in ipairs{3,7,19,31} do
+    local orbit=R.response(model,8*(cell-1)+2,s,source%2==1 and 1 or 2)
+    local angle=wanted[24+cell];local c,sn=math.cos(angle),math.sin(angle)
+    local rotated={c*orbit[1]+sn*orbit[3],-sn*orbit[1]+c*orbit[3]}
+    for p=1,2 do
+      local v=rotated[p]*(1+wanted[12+2*cell-2+p])*(1+(source>2 and wanted[28+source] or 0))
+      targets[#targets+1]={bpm='b'..(cell-1),cell=cell,source=source,p=p,value=v}
+      scale=math.max(scale,math.abs(v))
+    end
+  end end
+  local prediction,noise_floor
+  for _,noise in ipairs{0,1e-6} do
+    local x=C.knobs(names,2,3);local knobs,variables,eq={},{},{}
+    for j=1,32 do
+      local name=fitnames[j]
+      knobs[name]=j<=12 and x[name]:copy() or 0
+      variables[j]={var='knobs.'..name,min=-.02,max=.02}
+    end
+    local Jfinal,gauges
+    local function command ()
+      local opt={h=x.h1,v=x.v1,qerr={},skew={}}
+      for i=1,6 do opt.qerr[i]=knobs['k'..i];opt.skew[i]=knobs['j'..i] end
+      local seq=C.sequence(opt)
+      seq:install({MAD.element.hkicker 'h2' {at=19,kick=x.h2},MAD.element.vkicker 'v2' {at=31,kick=x.v2}})
+      C.calls.twiss=C.calls.twiss+1
+      local t,m,err=MAD.twiss{sequence=seq,beam=C.beam,X0=x,cmap=C.cmap,method=2,observe=0,savemap=true,info=0}
+      assert(not err and m.npar==1 and #t>0,'joint LOCO Twiss failed')
+      local maps={};local labels=t:getcol('name')
+      for i=1,#t do
+        assert(not maps[labels[i]] and t.__map[i],'duplicate or missing joint LOCO map')
+        maps[labels[i]]=t.__map[i]
+      end
+      local residuals={};local J=MAD.matrix(#targets,32)
+      for i,row in ipairs(targets) do
+        local a=assert(maps[row.bpm],'missing joint LOCO BPM')
+        local rx,ry=a.x:deriv(6+row.source),a.y:deriv(6+row.source)
+        local angle=knobs['roll'..row.cell];local c,sn=math.cos(angle),math.sin(angle)
+        local r=row.p==1 and c*rx+sn*ry or -sn*rx+c*ry
+        local dr=row.p==1 and -sn*rx+c*ry or -c*rx-sn*ry
+        local gain=12+2*row.cell-2+row.p
+        local b=1+knobs[fitnames[gain]];local k=1+(row.source>2 and knobs[fitnames[28+row.source]] or 0)
+        residuals[i]=b*k*r/scale-row.value/scale-noise*math.sin(1.7*i)
+        for j=1,12 do J:set(i,j,b*k*r:get(C.mono(16,j+4))/scale) end
+        J:set(i,gain,k*r:get0()/scale);J:set(i,24+row.cell,b*k*dr:get0()/scale)
+        if row.source>2 then J:set(i,28+row.source,b*r:get0()/scale) end
+      end
+      if not gauges and noise==0 then
+        local free=MAD.matrix(#targets,34)
+        for i,row in ipairs(targets) do
+          for j=1,30 do free:set(i,j,J:get(i,j)) end
+          free:set(i,30+row.source,J:get(i,12+2*row.cell-2+row.p))
+        end
+        local singular=free:svd();gauges=singular
+        for p=1,2 do
+          local gauge=MAD.matrix(34,1)
+          for cell=1,6 do gauge[12+2*cell-2+p]=1 end
+          gauge[30+p],gauge[32+p]=-1,-1
+          C.near(norm(free*gauge),0,1e-12,'uncoupled plane gain gauge')
+        end
+        C.near(singular[33]/singular[1],0,1e-13,'two unanchored gain singular values')
+        C.near(singular[34]/singular[1],0,1e-13,'two unanchored gain singular values')
+        assert(singular[32]>1e-5*singular[1],'unexpected joint LOCO degeneracy')
+      end
+      return {residuals=residuals,jacobian=J}
+    end
+    for i=1,#targets do local row=i;eq[i]={expr=function(t)return t.residuals[row]:get0() end,weight=1} end
+    local start=C.calls.twiss
+    local status,value,ncall=MAD.match{command=command,variables=variables,equalities=eq,
+      jacobian=function(t,g,J) t.jacobian:copy(J);Jfinal=t.jacobian end,
+      objective={fmin=1e-14,ftol=1e-14,frtol=1e-10},maxcall=20,info=0}
+    assert(C.calls.twiss-start==ncall,'joint LOCO command count')
+    assert(ncall<20 and value<math.max(1e-11,noise),'joint LOCO convergence: '..tostring(status))
+    local singular=Jfinal:svd();assert(singular[32]>1e-5*singular[1],'joint LOCO is not identifiable')
+    if noise==0 then
+      local rhs=MAD.matrix(#targets,1)
+      for i=1,#targets do rhs[i]=math.sin(1.7*i) end
+      prediction=Jfinal:ssolve(rhs)
+      noise_floor=norm(rhs-Jfinal*prediction)/math.sqrt(#targets)
+    end
+    C.near(value,noise*noise_floor,1e-10,'joint LOCO noise residual prediction')
+    local maxerr=0
+    for j=1,32 do
+      local name=fitnames[j]
+      local fitted=j<=12 and knobs[name]:get0() or knobs[name]
+      local err=C.near(fitted-wanted[j],noise*prediction[j],noise==0 and 2e-10 or 2e-9,'joint LOCO parameter/noise prediction')
+      if C.joint_observer then C.joint_observer(noise,j,wanted[j],fitted,wanted[j]+noise*prediction[j]) end
+      maxerr=math.max(maxerr,err)
+    end
+    print(string.format('JOINT cmap=%s noise=%g calls=%d residual=%.6g condition=%.6g max_error=%.6g',
+      tostring(C.cmap),noise,ncall,value,singular[1]/singular[32],maxerr))
+  end
+end

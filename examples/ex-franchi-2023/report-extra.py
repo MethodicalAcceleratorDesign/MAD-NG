@@ -70,7 +70,7 @@ def main():
     gnuplot=shutil.which('gnuplot')
     if not gnuplot:parser.error('gnuplot is required')
     cases={}
-    names=['chromatic-basis','canonical-tracking','chromatic-coupling','focusing','sextupole-thick','bends','otm-mean','otm-scan','gnf-api','second-order','distributed-fit','chromatic-brackets','calibration','calibration-svd']
+    names=['joint-calibration','chromatic-basis','canonical-tracking','chromatic-coupling','focusing','sextupole-thick','bends','otm-mean','otm-scan','gnf-api','second-order','distributed-fit','chromatic-brackets','calibration','calibration-svd']
     if args.lhc:names+=['lhc-basis-api','lhc-basis-paper','lhc-basis-generator']
     for name in names:
         cases[name]={}
@@ -227,6 +227,23 @@ def main():
                    'lhc-basis-generator',list(enumerate(labels,1)),'Unconverted B77',
                    axis='4D coasting control; bends transversely linearized',span='1.7:4.3',ticks=ticks)
 
+    joint=figures/'joint-calibration-cpp.tsv';joint_lua=figures/'joint-calibration-lua.tsv'
+    commands=['set multiplot layout 2,2 rowsfirst title "Joint magnetic/instrument fit: 48 observations, 32 anchored parameters" font ",12" margins 0.13,0.97,0.10,0.91 spacing 0.13,0.12',
+              'unset logscale','set xrange [0.5:32.5]','set yrange [*:*]','set xtics 5','set format y "%g"',
+              'set xlabel "Parameter index (units defined in findings)"','set ylabel "Parameter value"',
+              'set title "Noise-free: four native parametric Twiss calls"',
+              f'plot {quoted(joint)} using ($1==1?$2:1/0):3 with lines ls 1 title "Injected", {quoted(joint)} using ($1==1?$2:1/0):4 with points ls 2 title "Native match"',
+              'set logscale y','set yrange [1e-16:1e-9]','set format y "10^{%L}"','set ylabel "Absolute parameter error"','set title "Noise-free recovery"',
+              f'plot {quoted(joint)} using ($1==1?$2:1/0):(err($4-$3)) with linespoints ls 2 title "C++", {quoted(joint_lua)} using ($1==1?$2:1/0):(err($4-$3)) with lines ls 3 title "Lua"',
+              'unset logscale','set yrange [*:*]','set format y "%g"','set ylabel "Parameter shift"','set title "Normalized noise 10^{-6}: twelve Twiss calls"',
+              f'plot {quoted(joint)} using ($1==2?$2:1/0):($5-$3) with lines ls 1 title "SVD projection", {quoted(joint)} using ($1==2?$2:1/0):($4-$3) with points ls 2 title "Native match"',
+              'set logscale y','set yrange [1e-16:1e-8]','set format y "10^{%L}"','set ylabel "Absolute difference from linear prediction"','set title "Noise response beyond first order"',
+              f'plot {quoted(joint)} using ($1==2?$2:1/0):(err($4-$5)) with linespoints ls 2 title "C++", {quoted(joint_lua)} using ($1==2?$2:1/0):(err($4-$5)) with lines ls 3 title "Lua"']
+    render('24-joint-calibration',commands)
+    for obs in [1,2]:
+        rows=selected(cases['joint-calibration']['cpp'],obs)
+        summary.append(dict(case='joint-calibration',observable=obs,max_prediction_error=max(abs(r[3]-r[4]) for r in rows)))
+
     from reportlab.lib import colors,pagesizes
     from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
     from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,LongTable,TableStyle
@@ -305,6 +322,7 @@ def main():
         '21: LHC API consistency after a common-frame conversion, using native lower-order inputs. '
         '22: the magnetic B77 prediction agrees in its reference-model control; the full physical model retains a visible remainder. '
         '23: independent magnetic source sums predict the full generator in that control. The transversely linearized bends are a 4D coasting reference, not a 6D canonical model. '
+        '24: joint magnetic and instrument reconstruction; indices 1-6 are normal and 7-12 skew integrated quadrupole errors [1/m], 13-24 BPM gains, 25-30 BPM rolls [rad], and 31-32 corrector gains. One corrector gain per plane is fixed. '
         'Data remain unfiltered; a 10^-16 display floor is used only for logarithmic plots.',styles['EvidenceBody']))
     findings=out/'equation-findings.pdf'
     SimpleDocTemplate(str(findings),pagesize=pagesizes.A4,leftMargin=35,rightMargin=35,topMargin=35,bottomMargin=35).build(flow)
