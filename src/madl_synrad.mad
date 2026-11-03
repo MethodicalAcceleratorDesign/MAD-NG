@@ -66,170 +66,199 @@ end
 
 -- synchrotron radiation ------------------------------------------------------o
 
--- damping synchrotron radiation (multiple passes)
+-- radiation kick of particle i over the half slice aelw with pole face e (tan)
+-- returns the momenta before and after for the tapering
+
+local function srad_kick (elm, m, i, islc, aelw, e, es, rad)
+  local edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, info in m
+  local bsol = (ks or 0)*edir;
+
+  local beam in m[i]
+  local x, px, y, py, t, pt in m[i]
+  local beam = beam or m.beam
+  local bet0 = beam.beta
+  local  dp1 = sqrt(1 + (2/bet0)*pt + pt^2)
+  local ndp1 = dp1
+
+--printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
+--           i,       bsol,       x,       px,       y,       py,       t,       pt)
+
+  -- Retrieve forces
+  local bx, by, bz = 0, 0, bsol
+  if snm > 0
+  then bx, by = bxbyh(snm, bfx, bfy, x, y)
+  elseif nmul > 0 then bx, by = bxby(nmul, knl, ksl, x, y)
+  end
+
+  if abs(bx)+abs(by)+abs(bz) == 0 then return dp1, ndp1 end
+
+  local el = m.ehd and abs(m.el) or elm.lrad -- straight bend: knl over the chord body
+  bx, by = bx/el, by/el
+
+  -- PTC-like method to calculate curvature
+  local _dp1  = 1/dp1
+  local  npx  = px
+  local  npy  = py
+
+  if bsol ~= 0 then
+    npx = npx + y*(0.5*bsol*beam.charge)
+    npy = npy - x*(0.5*bsol*beam.charge)
+  end
+
+  local  npz  = sqrt(dp1^2 - npx^2 - npy^2)
+  local  ex   = npx*_dp1
+  local  ey   = npy*_dp1
+  local  ez   = npz*_dp1
+  local  be   = bx*ex + by*ey + bz*ez
+  local  bex  = bx - be*ex
+  local  bey  = by - be*ey
+  local  bez  = bz - be*ez
+  local  h2   = (bex^2 + bey^2 + bez^2)*beam.charge^2 -- strengths per unit charge
+
+--printf("i=%d, npx=%.16e, npy=%.16e, npz=%.16e, hx=%.16e, hy=%.16e, hz=%.16e, eh=%.4e, h2=%.16e\n",
+--           i,       npx,       npy,       npz,      bex,      bey,      bez,    m.eh,       h2)
+
+  if h2 > 0 then
+    local   hlw = aelw*(1+m.eh*x)/npz - e*x/(npz-es*edir*npx*e) -- wedge path along the direction of motion
+    local  rfac = 0
+    local nphot = 0
+--  printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
+
+    if rad == "damping" then
+      rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
+
+    else -- rad == "quantum" or "photon"
+      local  hkck = sqrt(h2)
+      local gamma = (1 + bet0*pt)*beam.gamma
+      local ucrit = kcrit * gamma^2/beam.mass * hkck
+      local aphot = beam.aphot * dp1 * hkck*hlw -- photons per radian x angle
+
+      nphot = randp(aphot)
+
+      for i=1,nphot do
+        local ph_val = _C.mad_rad_InvSynFracInt(rand())
+        local ph_fac = ph_val*ucrit
+        rfac = rfac + ph_fac
+
+        if rad == "photon" and abs(ph_fac) >= 1e-12 then
+          track_photon(elm, m, i, ph_fac, beam)
+        end
+      end
+    end
+
+    if sdir < 0 then rfac = -rfac end
+
+    -- energy loss
+    pt = pt - rfac
+
+    -- momenta update
+    ndp1 = sqrt(1 + (2/bet0)*pt + pt^2)
+    local pfac = ndp1*_dp1
+
+    px = px*pfac
+    py = py*pfac
+
+    if bsol ~= 0 then
+      px = px + y*(0.5*bsol*beam.charge)*(pfac-1)
+      py = py - x*(0.5*bsol*beam.charge)*(pfac-1)
+    end
+
+    m[i].px = px
+    m[i].py = py
+    m[i].pt = pt
+
+    if info >= 3 and rfac ~= 0 then
+      if is_damap(m[i]) then
+        rfac, h2, x, y = rfac:get0(), h2:get0(), x:get0(), y:get0()
+      end
+      printf("synrad: particle #%d lost %.7e GeV in slice %d of %s (rfac=%.10e, h=%.10e, ktap=%.10e)\n",
+             m[i].id, rfac*beam.energy, islc, elm.name, rfac, sqrt(h2), elm.ktap)
+      if nphot > 5 then
+        warn(">5 photons emitted, synch. radiat. too high at x=%.5e, y=%.5e", x, y)
+      elseif nphot > 2 then
+        warn(">2 photons emitted, thinner slicing strongly recommended")
+      end
+    end
+  end
+
+--printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
+--           i,       bsol,       x,  m[i].px,       y,  m[i].py,       t,       pt)
+
+  return dp1, ndp1
+end
+
+-- pole face at slice boundary ib (tan of the wedge to the chord frame if straight)
+
+local function srad_face (elm, m, ib)
+  local e, es = 0, 0
+  if ib == 0         then e, es = m.e1 or elm.e1 or 0,  1
+  elseif ib == m.nsl then e, es = m.e2 or elm.e2 or 0, -1 end
+  if m.eh == 0 and e ~= 0 then e = m.pdir and 0 or e - (m.mang or 0)/2 end -- straight: wedge to the chord frame
+  if e ~= 0 then e = tan(e) end -- field boundary path x tan(e)
+  return e, es
+end
+
+-- tapering, should be applied only on ref particle/damap, not #1
+
+local function srad_taper (elm, m, dp1, ndp1)
+  if is_damap(m[1]) then
+    dp1, ndp1 = dp1:get0(), ndp1:get0()
+  end
+  elm.ktap = (dp1+ndp1)/2 - 1
+end
+
+local function srad_field (elm, m)
+  if elm.lrad == 0 then return false end
+  local edir, ks, nmul, snm in m
+  return nmul ~= 0 or snm ~= 0 or (ks or 0)*edir ~= 0
+end
+
+-- damping synchrotron radiation (double pass): radiate at slice entry then
+-- redo the slice from the radiated entry, finally radiate at slice exit.
 
 local function srad_save (elm, m, lw, islc)
 --print("srad_save:", elm.name, islc, lw, m.redo, m[1].x, m[1].y, m[1].x0, m[1].y0)
-  if m.redo or elm.lrad == 0 then return end
+  if m.redo or not srad_field(elm, m) then return end
 
   for i=1,m.npar do
-    local beam in m[i]
-    if beam and beam.charge == 0 then goto continue end
     local x, px, y, py, t, pt in m[i]
+    if is_damap(m[i]) and m[i].x0 == nil then -- own copies, else x0 is the variable x
+      x, px, y, py, t, pt = x:copy(), px:copy(), y:copy(), py:copy(), t:copy(), pt:copy()
+    end
     m[i].x0, m[i].px0 = x, px
     m[i].y0, m[i].py0 = y, py
     m[i].t0, m[i].pt0 = t, pt
-    ::continue::
   end
 end
 
 M.srad_save = srad_save
 
--- damping synchrotron radiation (double pass)
-
 function M.srad_dampp (elm, m, lw, islc)
 --print("srad_dampp:", elm.name, islc, lw, m.redo, m.redo and "exit" or "entry", m[1].x, m[1].y, m[1].x0, m[1].y0)
-  if elm.lrad == 0 then return end
-  local eh, edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, info in m
-  local bsol = (ks or 0)*edir;
-
-  if nmul == 0 and snm == 0 and bsol == 0 then return end
+  if not srad_field(elm, m) then return end
 
   m.redo = not m.redo
 
-  local facr = 0.5 --  atborder(nil,m,nil,islc) and 0.5 or 1 -- (see track)
   local el   = m.ehd and abs(m.el) or elm.lrad -- straight bend: knl over the chord body
-  local aelw = abs(el*lw)*facr
-  local e, es = 0, 0
+  local aelw = abs(el*lw)*0.5
+  local e, es = srad_face(elm, m, m.redo and islc-m.sdir or islc) -- boundary: entry if redo
+  local rad = m.radiate:sub(1,-2) -- remove '+'
+  local ntap, taper in m
 
-  -- process pole face
-  if islc == 1     and     m.redo then e, es = m.e1 or elm.e1 or 0,  1
-  elseif islc == m.nsl and not m.redo then e, es = m.e2 or elm.e2 or 0, -1 end
-  if eh == 0 and e ~= 0 then e = m.pdir and 0 or e - (m.mang or 0)/2 end -- straight: wedge to the chord frame
-  if e ~= 0 then e = tan(e) end -- field boundary path x tan(e)
-
---  printf("srad_damp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
---               elm.name,  elm.lrad,      lw,    islc, e)
+--  printf("srad_dampp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
+--                elm.name,  elm.lrad,      lw,    islc, e)
 
   for i=1,m.npar do
+    if m.redo then -- go back to entry (all particles are redone)
+      local x0, px0, y0, py0, t0, pt0 in m[i]
+      m[i].x, m[i].px, m[i].y, m[i].py, m[i].t, m[i].pt = x0, px0, y0, py0, t0, pt0
+    end
+
     local beam in m[i]
-    if beam and beam.charge == 0 then goto continue end
-    local x , px , y , py , t , pt  in m[i]
-    local x0, px0, y0, py0, t0, pt0 in m[i]               -- coord @ slice entry
-    local x1, px1, y1, py1, t1, pt1 = x, px, y, py, t, pt -- coord @ slice exit
-
-    if m.redo then -- go back to entry
-      x, px, y, py, t, pt = x0, px0, y0, py0, t0, pt0
+    if not (beam and beam.charge == 0) then
+      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, rad)
+      if ntap <= taper and i == 1 and not m.redo then srad_taper(elm, m, dp1, ndp1) end
     end
-
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,       px,       y,       py,       t,       pt)
-
-    -- Retrieve forces (should use X0 and X1 to compute curvature)
-    local bx, by, bz = 0, 0, bsol
-    if snm > 0
-    then bx, by = bxbyh(snm, bfx, bfy, x, y)
-    elseif nmul > 0 then bx, by = bxby(nmul, knl, ksl, x, y)
-    end
-
-    if abs(bx)+abs(by)+abs(bz) == 0 then goto continue end
-
-    bx, by = bx/el, by/el
-
-    -- PTC-like method to calculate curvature
-    local  beam = beam or m.beam
-    local  bet0 = beam.beta
-    local  dp1  = sqrt(1 + (2/bet0)*pt + pt^2)
-    local _dp1  = 1/dp1
-    local  npx  = px
-    local  npy  = py
-
-    if bsol ~= 0 then
-      npx = npx + y*(0.5*bsol*beam.charge)
-      npy = npy - x*(0.5*bsol*beam.charge)
-    end
-
-    local  npz  = sqrt(dp1^2 - npx^2 - npy^2)
-    local  ex   = npx*_dp1
-    local  ey   = npy*_dp1
-    local  ez   = npz*_dp1
-    local  be   = bx*ex + by*ey + bz*ez
-    local  bex  = bx - be*ex
-    local  bey  = by - be*ey
-    local  bez  = bz - be*ez
-    local  h2   = (bex^2 + bey^2 + bez^2)*beam.charge^2 -- strengths per unit charge
-
---  printf("i=%d, npx=%.16e, npy=%.16e, npz=%.16e, hx=%.16e, hy=%.16e, hz=%.16e, eh=%.4e, h2=%.16e, facr=%.1f\n",
---             i,       npx,       npy,       npz,      bex,      bey,      bez,      eh,       h2,      facr)
-
-    if h2 > 0 then
-      local   hlw = aelw*(1+eh*x)/npz - e*x/(npz-es*edir*npx*e) -- wedge path along the direction of motion
-      local  rfac = 0
-      local nphot = 0
---    printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
-
-      if m.radiate == "damping+" then
-        rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
-
-      else -- radiate == "quantum+" or "photon+"
-        local  hkck = sqrt(h2)
-        local gamma = (1 + bet0*pt)*beam.gamma
-        local ucrit = kcrit * gamma^2/beam.mass * hkck
-        local aphot = beam.aphot * dp1 * hkck*hlw -- photons per radian x angle
-
-        nphot = randp(aphot)
-
-        for i=1,nphot do
-          local ph_val = _C.mad_rad_InvSynFracInt(rand())
-          local ph_fac = ph_val*ucrit
-          rfac = rfac + ph_fac
-
-          if m.radiate == "photon+" and abs(ph_fac) >= 1e-12 then
-            track_photon(elm, m, i, ph_fac, beam)
-          end
-        end
-      end
-
-      if sdir < 0 then rfac = -rfac end
-
-      -- energy loss
-      pt = pt - rfac
-
-      -- momenta update
-      local pfac = sqrt(1 + (2/bet0)*pt + pt^2)*_dp1
-      px = px*pfac
-      py = py*pfac
-
-      if bsol ~= 0 then
-        px = px + y*(0.5*bsol*beam.charge)*(pfac-1)
-        py = py - x*(0.5*bsol*beam.charge)*(pfac-1)
-      end
-
-      m[i].x  = x
-      m[i].px = px
-      m[i].y  = y
-      m[i].py = py
-      m[i].t  = t
-      m[i].pt = pt
-
-      if info >= 2 and rfac ~= 0 then
-        if is_damap(m[i]) then
-          rfac, h2, x, y = rfac:get0(), h2:get0(), x:get0(), y:get0()
-        end
-        printf("synrad: particle #%d lost %.7e GeV in slice %d of %s (rfac=%.10e, h=%.10e)\n",
-               m[i].id, rfac*beam.energy, islc, elm.name, rfac, sqrt(h2))
-        if nphot > 5 then
-          warn(">5 photons emitted, synch. radiat. too high at x=%.5e, y=%.5e", x, y)
-        elseif nphot > 2 then
-          warn(">2 photons emitted, thinner slicing strongly recommended")
-        end
-      end
-    end
-
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,  m[i].px,       y,  m[i].py,       t,       pt)
-
-  ::continue::
   end
 end
 
@@ -237,147 +266,22 @@ end
 
 function M.srad_damp (elm, m, lw, islc)
 --print("srad_damp:", elm.name, islc, lw, m[1].x, m[1].y)
-  if elm.lrad == 0 then return end
+  if not srad_field(elm, m) then return end
 
-  local eh, edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, ntap, taper, info in m
-  local bsol = (ks or 0)*edir;
-
-  if nmul == 0 and snm == 0 and bsol == 0 then return end
-
-  local facr = 0.5 --  atborder(nil,m,nil,islc) and 0.5 or 1 -- (see track)
   local el   = m.ehd and abs(m.el) or elm.lrad -- straight bend: knl over the chord body
-  local aelw = abs(el*lw)*facr
-  local e, es = 0, 0
-
-  -- process pole face
-  if islc == 0     then e, es = m.e1 or elm.e1 or 0,  1
-  elseif islc == m.nsl then e, es = m.e2 or elm.e2 or 0, -1 end
-  if eh == 0 and e ~= 0 then e = m.pdir and 0 or e - (m.mang or 0)/2 end -- straight: wedge to the chord frame
-  if e ~= 0 then e = tan(e) end -- field boundary path x tan(e)
+  local aelw = abs(el*lw)*0.5
+  local e, es = srad_face(elm, m, islc)
+  local ntap, taper in m
 
 --printf("srad_damp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
 --             elm.name,  elm.lrad,      lw,    islc, e)
 
   for i=1,m.npar do
     local beam in m[i]
-    if beam and beam.charge == 0 then goto continue end
-    local x, px, y, py, t, pt in m[i]
-    local beam = beam or m.beam
-    local bet0 = beam.beta
-    local  dp1 = sqrt(1 + (2/bet0)*pt + pt^2)
-    local ndp1 = dp1
-
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,       px,       y,       py,       t,       pt)
-
-    -- Retrieve forces
-    local bx, by, bz = 0, 0, bsol
-    if snm > 0
-    then bx, by = bxbyh(snm, bfx, bfy, x, y)
-    elseif nmul > 0 then bx, by = bxby(nmul, knl, ksl, x, y)
+    if not (beam and beam.charge == 0) then
+      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, m.radiate)
+      if ntap <= taper and i == 1 then srad_taper(elm, m, dp1, ndp1) end
     end
-
-    if abs(bx)+abs(by)+abs(bz) ~= 0 then
-      bx, by = bx/el, by/el
-
-      -- PTC-like method to calculate curvature
-      local _dp1  = 1/dp1
-      local  npx  = px
-      local  npy  = py
-
-      if bsol ~= 0 then
-        npx = npx + y*(0.5*bsol*beam.charge)
-        npy = npy - x*(0.5*bsol*beam.charge)
-      end
-
-      local  npz  = sqrt(dp1^2 - npx^2 - npy^2)
-      local  ex   = npx*_dp1
-      local  ey   = npy*_dp1
-      local  ez   = npz*_dp1
-      local  be   = bx*ex + by*ey + bz*ez
-      local  bex  = bx - be*ex
-      local  bey  = by - be*ey
-      local  bez  = bz - be*ez
-      local  h2   = (bex^2 + bey^2 + bez^2)*beam.charge^2 -- strengths per unit charge
-
---    printf("i=%d, npx=%.16e, npy=%.16e, npy=%.16e, hx=%.16e, hy=%.16e, hz=%.16e, eh=%.4e, h2=%.16e, facr=%.1f\n",
---               i,       npx,       npy,       npz,      bex,      bey,      bez,      eh,       h2,      facr)
-
-      if h2 > 0 then
-        local   hlw = aelw*(1+eh*x)/npz - e*x/(npz-es*edir*npx*e) -- wedge path along the direction of motion
-        local  rfac = 0
-        local nphot = 0
---      printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
-
-        if m.radiate == "damping" then
-          rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
-
-        else -- radiate == "quantum" or "photon"
-          local  hkck = sqrt(h2)
-          local gamma = (1 + bet0*pt)*beam.gamma
-          local ucrit = kcrit * gamma^2/beam.mass * hkck
-          local aphot = beam.aphot * dp1 * hkck*hlw -- photons per radian x angle
-
-          nphot = randp(aphot)
-
-          for i=1,nphot do
-            local ph_val = _C.mad_rad_InvSynFracInt(rand())
-            local ph_fac = ph_val*ucrit
-            rfac = rfac + ph_fac
-
-            if m.radiate == "photon" and abs(ph_fac) >= 1e-12 then
-              track_photon(elm, m, i, ph_fac, beam)
-            end
-          end
-        end
-
-        if sdir < 0 then rfac = -rfac end
-
-        -- energy loss
-        pt = pt - rfac
-
-        -- momenta update
-        ndp1 = sqrt(1 + (2/bet0)*pt + pt^2)
-        local pfac = ndp1*_dp1
-
-        px = px*pfac
-        py = py*pfac
-
-        if bsol ~= 0 then
-          px = px + y*(0.5*bsol*beam.charge)*(pfac-1)
-          py = py - x*(0.5*bsol*beam.charge)*(pfac-1)
-        end
-
-        m[i].px = px
-        m[i].py = py
-        m[i].pt = pt
-
-        if info >= 3 and rfac ~= 0 then
-          if is_damap(m[i]) then
-            rfac, h2, x, y = rfac:get0(), h2:get0(), x:get0(), y:get0()
-          end
-          printf("synrad: particle #%d lost %.7e GeV in slice %d of %s (rfac=%.10e, h=%.10e, ktap=%.10e)\n",
-                 m[i].id, rfac*beam.energy, islc, elm.name, rfac, sqrt(h2), elm.ktap)
-          if nphot > 5 then
-            warn(">5 photons emitted, synch. radiat. too high at x=%.5e, y=%.5e", x, y)
-          elseif nphot > 2 then
-            warn(">2 photons emitted, thinner slicing strongly recommended")
-          end
-        end
-      end
-    end
-
-    -- tapering, should be applied only on ref particle/damap, not #1
-    if ntap <= taper and i == 1 then
-      if is_damap(m[i]) then
-        dp1, ndp1 = dp1:get0(), ndp1:get0()
-      end
-      elm.ktap = (dp1+ndp1)/2 - 1
-    end
-
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,  m[i].px,       y,  m[i].py,       t,       pt)
-  ::continue::
   end
 end
 

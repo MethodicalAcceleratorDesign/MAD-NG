@@ -1604,6 +1604,38 @@ function TestTrackRad:testSolenoid ()
   end
 end
 
+-- damping+ (double pass) = damping: was redoing slices from the exit (zero field, damap x0 alias),
+-- lost thin kicks (no redo), failed backward (entry/exit swapped), ignored taper, saved rows twice
+function TestTrackRad:testDampingPlus ()
+  local damap in MAD
+  local hkicker, rbend in element
+  local bm = beam { particle='positron', energy=10 }
+  local function mk () return sequence 'dp' { l=8, refer='entry',
+    quadrupole 'q'  { at=0  , l=0.5, k1=0.2 },
+    sbend      'b'  { at=1  , l=2  , angle=0.1, k1=0.05, e1=0.03, e2=-0.02 },
+    multipole  'm'  { at=3.5, lrad=0.5, knl={0.001, 0.02, 0.3} },
+    solenoid   's'  { at=4  , l=1  , ks=0.3 },
+    rbend      'r'  { at=5.5, l=1.5, angle=0.05, e1=0.01 } } end
+  local X = { {0,1e-4,0,0,0,1e-3}, {1e-3,1e-4,-5e-4,2e-4,0,1e-3} } -- #1 zero field at quad entry
+  for _,dir in ipairs{1, -1} do
+    local r = {}
+    for k,rad in ipairs{'damping', 'damping+'} do
+      local seq = mk()
+      local X0 = damap { nv=6, mo=2 } X0:setvar(X[2])
+      local t, m = track { sequence=seq, beam=bm, X0={X[1], X[2]}, dir=dir, radiate=rad, taper=true,
+                           nslice=3, save='atbody', observe=0 }
+      local _, d = track { sequence=mk(), beam=bm, X0=X0, dir=dir, radiate=rad, nslice=3, save=false }
+      r[k] = {m=m, d=d[1], n=t:nrow(), ktap=seq.b.ktap}
+    end
+    for _,v in ipairs{'x','px','y','py','t','pt'} do
+      for i=1,2 do assertEquals(r[2].m[i][v], r[1].m[i][v], v..' '..i..' dir='..dir) end
+      assertTrue((r[2].d[v]-r[1].d[v]):norm() < 1e-15, v..' damap dir='..dir)
+    end
+    assertEquals(r[2].n, r[1].n)
+    assertTrue(r[1].ktap ~= 0 and r[2].ktap == r[1].ktap, 'ktap '..r[2].ktap..' '..r[1].ktap)
+  end
+end
+
 -- taper: the tapering cancels the energy sawtooth orbit; select was ignored (read as selector)
 function TestTrackRad:testTaper ()
   local taper, cofind in MAD
