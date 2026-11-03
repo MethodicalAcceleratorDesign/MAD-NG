@@ -67,10 +67,12 @@ def main():
         if any(not e['blocks'] or set(e['blocks'])-set(catalog)-optional for e in equations):
             raise RuntimeError('equation inventory references a missing executable block')
         result['equation_inventory']={'count':len(equations),'sha256':digest(root/'equations.json')}
-        if args.lhc:catalog['lhc-chromatic-basis']='tracking'
+        if args.lhc:
+            catalog['lhc-chromatic-basis']='tracking'
+            catalog['lhc-canonical']='tracking'
         selection=','.join(catalog)
         result['catalog']=catalog
-        machine_values={}
+        machine_values={};cell_maps={}
         pass_line=re.compile(r'^PASS\s+(\S+)\s+cmap=(false|true)\s+checks=(\d+)\s+calls=(\d+)\s+CPU=([\d.]+)s$')
         counts={}
         for jit in ['on','off']:
@@ -79,13 +81,18 @@ def main():
                 name=f'{engine}-jit-{jit}'
                 completed,log=run(name,[*flags,str(root/'run.mad'),selection,engine,'audit'])
                 if completed.returncode:raise RuntimeError('benchmark failed: '+str(log))
-                blocks={};metrics={};totals=[];values={}
+                blocks={};metrics={};totals=[];values={};coefficients={}
                 for line in completed.stdout.splitlines():
                     match=pass_line.fullmatch(line)
                     if match:
                         block,cmap,nchecks,ncalls,seconds=match.groups()
                         if block in blocks or cmap!=('true' if engine=='cpp' else 'false'):raise RuntimeError('duplicate or wrong-engine result')
                         blocks[block]={'checks':int(nchecks),'calls':int(ncalls),'cpu_seconds':float(seconds)}
+                    elif line.startswith('LHC_MAP\t'):
+                        _,method,coordinate,mono,value=line.split('\t')
+                        key=(int(method),int(coordinate),mono);number=float(value)
+                        if not args.lhc or key in coefficients or not math.isfinite(number):raise RuntimeError('invalid LHC map coefficient')
+                        coefficients[key]=number.hex()
                     elif line.startswith('VALUE\t'):
                         _,block,mode,series,obs,x,expected,native,alternative=line.split('\t')
                         if block!='lhc-chromatic-basis' or mode!=engine or not args.lhc:raise RuntimeError('unexpected machine value')
@@ -120,6 +127,8 @@ def main():
                     expected|={('lhc-basis-generator',obs,x) for obs in range(1,5) for x in [2,4]}
                     if set(values)!=expected:raise RuntimeError('incomplete LHC values')
                     machine_values[jit,engine]=values
+                    if len(coefficients)<100:raise RuntimeError('missing LHC cell map coefficients')
+                    cell_maps[jit,engine]=coefficients
                 result['runs'].append({'engine':engine,'jit':jit,'log':str(log),'totals':dict(zip(['checks','twiss','track'],totals[0])),'blocks':blocks})
                 print(name,'PASS',sum(v['checks'] for v in blocks.values()),'comparisons',flush=True)
         for engine in ['lua','cpp']:
@@ -141,6 +150,9 @@ def main():
             for jit in ['on','off']:
                 lua,cpp=machine_values[jit,'lua'],machine_values[jit,'cpp']
                 if any(lua[k][3].hex()!=cpp[k][3].hex() for k in lua):raise RuntimeError('LHC native Lua/C++ results differ: JIT '+jit)
+            if cell_maps['on','lua']!=cell_maps['on','cpp'] or cell_maps['off','lua']!=cell_maps['off','cpp']:
+                raise RuntimeError('LHC cell Lua/C++ coefficient mismatch')
+            result['lhc_cell_coefficients']=len(cell_maps['on','lua'])
             result['lhc_native_bit_parity']=True
         if not args.no_exports:
             for name,exporter in [('base','export.mad'),('extra','export-extra.mad')]:

@@ -1,0 +1,76 @@
+# Lie / tracking: ATS slides 19-26
+
+Standalone diagnostics using only the public MAD-NG API. The repository sources
+and the original PDF are unchanged.
+
+```
+/path/to/mad -q check-lie.mad cpp
+/path/to/mad -joff -q check-lie.mad lua
+python3 verify.py --mad /path/to/mad --output /path/to/empty-results
+```
+
+The verifier runs Lua/C++ with JIT on/off in fresh processes, requires every
+numerical assertion to pass, checks that diagnostic rows agree between the two
+tracking engines, and records source/binary/log hashes. `--slides /path/to.pdf`
+optionally records the source document hash. It does not need the slides to run.
+
+The suite includes **expected limitation checks**: a cubic polynomial Hamiltonian
+with a constant vector-field component does not produce the correct low-order
+flow jet at a low working order. A successful diagnostic run reproduces that
+counterexample, then verifies guard-order convergence to the known closed flow.
+It does not certify the low-order result as correct. If this operator behavior
+changes, that expected-limitation assertion must be reviewed.
+
+Other controls cover the exact drift, canonical relative-time translation,
+nominal/parametric sextupoles, identical DKD Lie compositions versus tracking,
+continuous-flow convergence, ten independent second-order sextupole coefficients,
+and off-axis working-order convergence. Parameters retain order-1 identity
+buffers even when `po=2` is requested.
+
+
+Render the three-page illustrated report without rerunning physics:
+
+```
+python3 report.py --evidence /path/to/results --output /path/to/report
+```
+
+## LHC extension
+
+The parent verifier's `--lhc` option also runs `lhc-canonical.mad` (80 comparisons,
+10 tracking calls per process). It loads the frozen lattice, selects the real
+MB.A13R2.B1, MQ.12R2.B1 and MS.13R2.B1 strengths, and checks their bodies against
+Hamiltonian Lie compositions through degree four. The MQ and MS checks include
+relative strength knobs through parameter degree two. The MQ Hamiltonian is
+split into the exact paraxial quadrupole and the remaining kinetic drift; it is
+not compared with a single exponential of their sum at finite integration step.
+
+A 106.897031806941 m cell, MQ.12R2.B1 entrance to MQ.14R2.B1 entrance, preserves
+all original elements and fringes, with a relative MS.13R2.B1 knob. It checks all
+15 canonical Poisson brackets through degree three and all six forward/backward
+outputs through degree four. Methods 2 and 4 are both exercised. Complete
+nonzero coefficients of the cell maps through degree four, including the
+parameter, are compared bit for bit between Lua and C++ for each JIT setting.
+
+Residuals use fixed scales (x,y=1 mm; px,py=0.1 mrad; t=1 cm; pt=1e-5; knob=1e-3).
+Map coefficients are multiplied by input monomial scales and divided by the
+output scale. Bracket residuals are multiplied by 1e-7/(scale_i*scale_j).
+This dimensionless reporting prevents large dimensional high-order coefficients
+from obscuring errors at the stated physical scales. The tolerances are 2e-11.
+The fringing cell check establishes canonical structure and reversibility; it
+is not an independent validation of the physical fringe-field approximation.
+The independent body Hamiltonian comparisons explicitly disable fringes.
+
+The complete parent run contains 6,443 comparisons per engine (6,279 reference,
+84 LHC chromatic-generator comparisons, 80 LHC body/cell comparisons), plus the
+146 standalone Lie diagnostics. The magnetic B77 remainder on the full LHC is
+kept visible; the paper-model control is separate and is not a proposed change
+to the production magnets. The known constant-field Lie limitation remains an
+explicit expected-limitation diagnostic, not a correctness pass.
+
+After the parent `verify.py --lhc` and `report-extra.py --lhc --reuse-data`, and
+this directory's verifier and renderer, assemble all evidence without new calls:
+
+```
+python3 final-report.py --franchi /path/to/franchi-results \
+  --lie /path/to/lie-results --output /path/to/final-report
+```

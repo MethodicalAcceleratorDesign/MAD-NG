@@ -260,7 +260,8 @@ only when proceeding to that separate application.
 
 The recommended two-command workflow above runs the numerics once and renders
 all figures from the certified exports. The 36 default blocks make 6,279
-comparisons per engine; the optional `lhc-chromatic-basis` adds 84. Comparison
+comparisons per engine; `--lhc` adds 84 chromatic-basis and 80 body/cell
+comparisons, for 6,443 in each of four fresh processes. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
 time kick. A passing suite with missing BPM rows is explicitly rejected.
@@ -305,3 +306,18 @@ applications; the independent physical references are in the other blocks.
 The full numbered inventory and its physical boundary are documented in
 [coverage.md](coverage.md). The exact original ESRF/EBS figure inputs are not
 supplied; the named reference lattices are the accepted substitutes.
+
+## LHC canonical maps and ATS Lie audit
+
+`--lhc` now also checks the real MB, MQ and MS bodies against Hamiltonian Lie
+compositions, and a 106.897 m B1 cell with its original fringes for 6D
+symplecticity and backward tracking. The complete native cell coefficients
+through degree four (including a sextupole knob) agree bit for bit between Lua
+and C++ with either JIT setting. The private release-validation binary was built
+from snapshot `891d7404`; no production changes were required for these additions.
+
+[lie-tracking/README.md](lie-tracking/README.md) supplies the separate 146-check
+ATS slides 19-26 audit, its illustrated renderer, the LHC normalization scales,
+and a final report assembler. The constant-field finite-jet limitation is an
+explicit expected-limitation diagnostic. Neither that PASS nor a canonical
+fringe-map check is presented as proof of physical correctness in all regimes.

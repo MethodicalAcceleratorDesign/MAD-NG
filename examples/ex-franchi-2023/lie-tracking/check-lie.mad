@@ -1,0 +1,153 @@
+local damap,element,track in MAD
+local sqrt,norm in MAD.gmath
+local beam=MAD.beam{particle='positron',energy=1}
+local cpp=arg[1]=='cpp';local checks=0
+local function peak(a,b,order,knob)
+  local largest,where=0,''
+  for i=1,6 do
+    local mono=MAD.monomial(a[i].d.nn)
+    for _,value in (a[i]-b[i]):cutord(order+1):iter(mono) do
+      if knob==nil or mono[7]==knob then
+        if norm(value)>largest then
+          local powers={};for j=1,#mono do powers[j]=mono[j] end
+          largest=norm(value);where=i..':'..table.concat(powers)
+        end
+      end
+    end
+  end
+  return largest,where
+end
+local function near(a,b,tolerance,label)
+  assert(norm(a-b)<=tolerance,string.format('%s: %.17g > %.17g',label,norm(a-b),tolerance))
+  checks=checks+1
+end
+local function agree(a,b,order,tolerance,label)
+  local value,where=peak(a,b,order)
+  near(value,0,tolerance,label..' '..where);return value
+end
+local function tracked(seq,x,method)
+  local _,m,err=track{sequence=seq,beam=beam,X0=x,cmap=cpp,method=method,save=false}
+  assert(not err and m.npar==1,'tracking failed');return m[1]
+end
+local function split(x,hd,hk,length,method,nslice)
+  local w=1.35120719195965777;local v=1-2*w
+  local d=method==2 and {.5,.5} or {w/2,(w+v)/2,(w+v)/2,w/2}
+  local k=method==2 and {1} or {w,v,w}
+  local drifts,kicks={},{}
+  for i,value in ipairs(d) do drifts[i]=x:exppb(length/nslice*value*hd) end
+  for i,value in ipairs(k) do kicks[i]=x:exppb(length/nslice*value*hk) end
+  local z=x:copy()
+  for slice=1,nslice do
+    for i,kick in ipairs(kicks) do z=drifts[i]*z;z=kick*z end
+    z=drifts[#drifts]*z
+  end
+  return z
+end
+for _,offset in ipairs{0,.001} do for _,order in ipairs{2,4,6} do
+  local x=damap{nv=6,mo=order+1}:set0{px=offset,py=offset/10}
+  local pz=sqrt(1+2*x.pt/beam.beta+x.pt^2-x.px^2-x.py^2)
+  local hd=-pz+x.pt/beam.beta;local exact=x:copy()
+  exact.x=x.x+2*x.px/pz;exact.y=x.y+2*x.py/pz
+  exact.t=x.t+2/beam.beta-2*(1/beam.beta+x.pt)/pz
+  local seq=MAD.sequence{l=2,element.drift 'd' {l=2}}
+  local native=tracked(seq,x,4)
+  local f=-x:vec2fld(2*hd)
+  local a=agree(native,exact,order,1e-12,'drift direct expression')
+  local b=agree(x:exppb(2*hd),exact,order,1e-12,'drift Hamiltonian Lie')
+  agree(x:exppb(f),exact,order,1e-12,'drift vector-field Lie')
+  agree(x+f,exact,order,1e-12,'drift first bracket')
+  local absolute=x:exppb(2*(hd-x.pt/beam.beta));absolute.t=absolute.t+2/beam.beta
+  agree(absolute,exact,order,1e-12,'explicit reference-time translation')
+  local too_low=x:exppb(2*hd:cutord(order+1))
+  agree(too_low,exact,order-1,1e-12,'insufficient Hamiltonian order preserves lower orders')
+  assert(peak(too_low,exact,order)>1e-3,'missing Hamiltonian degree must affect the last map degree')
+  print(string.format('DRIFT\t%s\t%g\t%d\t%.17g\t%.17g',cpp and 'cpp' or 'lua',offset,order,a,b))
+end end
+local configurations={{name='nominal-2',mo=2,np=0,po=0,k0=10},
+  {name='nominal-3',mo=3,np=0,po=0,k0=10},{name='parametric-on',mo=3,np=1,po=1,k0=10},
+  {name='parametric-off',mo=5,np=1,po=2,k0=0}}
+for _,config in ipairs(configurations) do
+  local order=config.mo;local length=.5
+  local x=damap{nv=6,mo=order+1,np=config.np,po=config.po,pn=config.np==1 and {'k'} or nil}
+  local k=config.k0+(config.np==1 and x.k or 0)
+  local hd=-sqrt(1+2*x.pt/beam.beta+x.pt^2-x.px^2-x.py^2)+x.pt/beam.beta
+  local hk=k*(x.x^3-3*x.x*x.y^2)/6
+  local continuous=x:exppb(length*(hd+hk))
+  agree(continuous,x:exppb(-x:vec2fld(length*(hd+hk))),order,1e-12,'Hamiltonian/field interface')
+  if config.name=='parametric-off' then
+    local expected={['3000002']=length^3/12,['2100002']=5*length^4/48,
+      ['1200002']=length^5/24,['0300002']=length^6/144,['1020002']=length^3/12,
+      ['0120002']=-length^4/48,['1011002']=length^4/8,['0111002']=length^5/60,
+      ['1002002']=length^5/40,['0102002']=length^6/144}
+    for mono,value in pairs(expected) do
+      near(continuous.px:get(mono),value,2e-14,'analytic second-order sextupole '..mono)
+    end
+  end
+  for _,method in ipairs{2,4} do
+    local previous
+    for _,nslice in ipairs{1,2,4,8} do
+      local seq=MAD.sequence{l=length,element.sextupole 'sf' {l=length,k2=k,fringe=0,nslice=nslice}}
+      local native=tracked(seq,x,method);local discrete=split(x,hd,hk,length,method,nslice)
+      local same=agree(native,discrete,order,3e-11,'same DKD composition')
+      local error,where=peak(native,continuous,order)
+      local should_be_exact=config.name=='nominal-2' and method==4
+      if should_be_exact then near(error,0,1e-12,'method4 quadratic sextupole map')
+      elseif previous then near(math.log(previous/error)/math.log(2),method,.02,'continuum integration order') end
+      if config.name=='parametric-off' and method==4 then
+        near(peak(native,continuous,order,0),0,1e-12,'zero field leaves the exact drift')
+        near(peak(native,continuous,order,1),0,1e-12,'method4 first sextupole sensitivity')
+        if nslice==1 then near(native.px:get('1200002'),.0018056665177785579,2e-15,'slide26 coefficient reproduced') end
+      end
+      previous=error
+      print(string.format('SEXT\t%s\t%s\t%d\t%d\t%.17g\t%.17g\t%s',cpp and 'cpp' or 'lua',config.name,method,nslice,error,same,where))
+      if config.name=='parametric-off' then
+        print(string.format('COEFFICIENT\t%s\t%d\t%d\t%.17g\t%.17g',cpp and 'cpp' or 'lua',method,nslice,native.px:get('1200002'),continuous.px:get('1200002')))
+      end
+    end
+  end
+  local seq=MAD.sequence{l=length,element.sextupole 'sf' {l=length,k2=k,fringe=0}}
+  local sixth=tracked(seq,x,6)
+  near(norm((sixth.px-continuous.px):cutord(order+1)),0,3e-11,'method6 momentum at these Taylor degrees')
+  local eighth=tracked(seq,x,8)
+  agree(eighth,continuous,order,3e-11,'method8 full map at these Taylor degrees')
+end
+for _,offset in ipairs{0,.001,.01} do
+  local previous,first,last
+  for guard=1,5 do
+    local x=damap{nv=6,mo=2+guard}:set0{x=offset,y=offset/5,px=.001,py=.0001}
+    local hd=-sqrt(1+2*x.pt/beam.beta+x.pt^2-x.px^2-x.py^2)+x.pt/beam.beta
+    local hk=10*(x.x^3-3*x.x*x.y^2)/6
+    local lie=x:exppb(.5*(hd+hk))
+    local seq=MAD.sequence{l=.5,element.sextupole 'sf' {l=.5,k2=10,fringe=0,nslice=8}}
+    local reference=tracked(seq,x,8);local error,where=peak(lie,reference,2)
+    if guard==1 then first=error;assert(error>1e-9,'nonzero orbit must expose the finite Hamiltonian-order effect') end
+    if guard<=3 and previous then assert(error<previous*.01,'guard-order convergence') end
+    if guard==5 then near(error,0,3e-11,'off-axis high-guard Hamiltonian limit');last=error end
+    previous=error
+    print(string.format('OFFAXIS\t%s\t%.17g\t%d\t%.17g\t%s',cpp and 'cpp' or 'lua',offset,guard,error,where))
+  end
+end
+for _,a in ipairs{0,.04} do
+  local length=.5;local previous
+  for workord=3,8 do
+    local x=damap{nv=6,mo=workord};local h=x.px*(a+x.x^2)
+    local lie=x:exppb(length*h);local exact=x:copy()
+    if a==0 then
+      exact.x=x.x/(1-length*x.x);exact.px=x.px*(1-length*x.x)^2
+    else
+      local c=math.sqrt(a);local cs,sn=math.cos(c*length),math.sin(c*length)
+      exact.x=(x.x*cs+c*sn)/(cs-x.x*sn/c);exact.px=x.px*(cs-x.x*sn/c)^2
+    end
+    near(h:get('210000'),1,0,'cubic Hamiltonian represented exactly')
+    local error,where=peak(lie,exact,2)
+    if a==0 then near(error,0,1e-13,'fixed-point polynomial Hamiltonian')
+    else
+      if workord==3 then assert(error>1e-6,'known nonstationary jet limitation no longer reproduced') end
+      if previous then assert(error<previous*.03,'nonstationary jet guard convergence') end
+      if workord==8 then near(error,0,1e-13,'nonstationary polynomial high-order limit') end
+    end
+    previous=error
+    print(string.format('POLYNOMIAL\t%s\t%.17g\t%d\t%.17g\t%s',cpp and 'cpp' or 'lua',a,workord,error,where))
+  end
+end
+print('PASS',cpp and 'cpp' or 'lua',checks)
