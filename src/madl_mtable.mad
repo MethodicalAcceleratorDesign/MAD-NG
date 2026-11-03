@@ -177,9 +177,13 @@ end
 
 -- get index from row position (direct)
 local function index_of_num (tbl, num, ref_, dir_)
-  if ref_ then return num + index_of_ref(tbl, ref_) end
-  local num = index_of_idx(tbl, num)
-  if not num then return nil end
+  if ref_ then
+    num = num + index_of_ref(tbl, ref_)
+    if num < 1 or num > tbl.__dat.nr then return nil end
+  else
+    num = index_of_idx(tbl, num)
+    if not num then return nil end
+  end
   local idx, dir = num, dir_ or 0
   if not is_integer(idx) then
         if dir ==  0 then idx = round(idx)
@@ -366,9 +370,6 @@ end
 
 -- finalize mtable
 local function fini_mtbl (tbl)
-  -- clear cycle (if any)
-  tbl:raw_set('__cycle', nil)
-
   -- sanity checks
   if option.debug > 2 then check_mtbl(tbl) end
 end
@@ -862,12 +863,12 @@ local function ins_col (tbl, key_, kval, val, nvec_)
     table.insert(data, ci, setmetatable({__col=val, __dat=data, __slf=tbl}, gen_mt) )
     data.ng = data.ng+1
   elseif is_iterable(val) then -- iterable
-    local nr = data.nr
+    local nr, rmax = data.nr, data.rmax == 1e8 and max(data.nr,2) or data.rmax -- 1e8: no vector
     if ci > cg then ci = cg end
     if is_vector(val) or is_number(val[1]) and nr > 0 and not nvec_ and data.nvec ~= data.cidx then
-      table.insert(data, ci,  vector(data.rmax):reshape(nr):fill(val))
+      table.insert(data, ci,  vector(rmax):reshape(nr):fill(val)) ; data.rmax = rmax
     elseif is_cvector(val) or is_complex(val[1]) and nr > 0 and not nvec_ and data.nvec ~= data.cidx then
-      table.insert(data, ci, cvector(data.rmax):reshape(nr):fill(val))
+      table.insert(data, ci, cvector(rmax):reshape(nr):fill(val)) ; data.rmax = rmax
     else
       local nn = max(nr,#val)
       table.insert(data, ci, table.new(nn,0))
@@ -914,6 +915,7 @@ local function ren_col (tbl, key, nkey)
   local data = tbl.__dat
   local ci = is_integer(key) and ireflect(key, data.nc) or data.cidx[key]
   assert(ci and ci >= 1 and ci <= data.nc, "invalid argument #2 (valid column expected)")
+  assertf(is_nil(data.cidx[nkey]), "invalid argument #3 (column name '%s' already in use)", nkey)
   data.cidx[ci], data.cidx[nkey], data.cidx[data.cidx[ci]] = nkey, ci, nil
   if data.cref == ci then tbl.refcol = nkey end
   return tbl
@@ -1167,7 +1169,7 @@ local function remove (tbl, rng_, sel_)
 
   -- collect indexes of elements to remove
   local idx_r, nr
-  if is_number(rng_) and is_nil(sel_) and 1 <= rng_ and rng_ <= data.nr+1 then
+  if is_number(rng_) and is_nil(sel_) and 1 <= rng_ and rng_ <= data.nr then
     idx_r, nr = { rng_ }, 1
     -- if true then tbl:remrow(rng_) return tbl end -- uniformity test
   else
@@ -1311,15 +1313,6 @@ local function sort (tbl, cmp, rng_, sel_)
   return tbl:make_dict()
 end
 
--- special --------------------------------------------------------------------o
-
-local function cycle (tbl, a)
-  assert(is_mtable(tbl), "invalid argument #1 (mtable expected)")
-  assert(is_nil(a) or index_of(tbl, a), "invalid argument #2 (valid reference expected)")
-  tbl:raw_set('__cycle', a)
-  return tbl
-end
-
 -- iterators ------------------------------------------------------------------o
 
 local function niliter (state, i)
@@ -1355,15 +1348,8 @@ local function iter (tbl, rng_, ntrn_, dir_)
 
   local data, start, stop = tbl.__dat
   if is_nil(rng_) then
-    local idx1, idxn = 1, data.nr
-    dir = dir_ or 1
-    if dir < 0 then idx1, idxn = idxn, idx1 end
-    if is_nil(tbl.__cycle) then
-      start, stop = idx1, idxn
-    else
-      start = assert(index_of(tbl, tbl.__cycle), "invalid cycle reference")
-      stop  = start == idx1 and idxn or start-dir
-    end
+    start, stop, dir = 1, data.nr, dir_ or 1
+    if dir < 0 then start, stop = stop, start end
   else
     start, stop, dir = range_of(tbl, rng_, nil, dir_)
     if is_nil(start) then return niliter end
@@ -1714,7 +1700,6 @@ mtable :set_methods {
   remove       = remove,
 --replace      = replace, ??
 
-  cycle        = cycle,
   iter         = iter,
 
   -- read/write

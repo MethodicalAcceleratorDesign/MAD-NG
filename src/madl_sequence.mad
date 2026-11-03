@@ -922,7 +922,7 @@ end
 
 local cnt_mt = set_concept({
   __len       =\s   -> s.__idx.n,
-  __index     =\s,i -> s.__dat[s.__idx[i]],
+  __index     =\s,i -> s.__dat[s.__idx[ireflect(i, s.__idx.n)]],
   __ipairs    =\s   -> (cnt_iter, s, 0),
   __tostring  =\s   -> string.format("sequence count: %p", s),
 }, not_mappable + not_extendable + not_mutable)
@@ -1628,34 +1628,36 @@ local function unique (seq, fmt_)
   assert(is_sequence(seq), "invalid argument #1 (sequence expected)")
   if is_string(fmt_) then fmt_ = bind1st(string.format, fmt_) end
   assert(is_nil(fmt_) or is_callable(fmt_), "invalid argument #2 (callable expected)")
-  local data, lst = seq.__dat, table.new(0,100)
+  local data, lst, dup = seq.__dat, table.new(0,100), {}
 
-  for en,ei in pairs(data.eidx) do
-    if is_table(ei) then
-      table.clear(lst)
-      for i=1,ei.n do
-        local idx = ei[i]
-        local elm = data[idx]
-        lst[elm] = (lst[elm] or 0)+1
-      end
-      for i=1,ei.n do
-        local idx, nam = ei[i]
-        local elm = data[idx]
-        if fmt_ then
-          nam = fmt_(elm.name, i, idx)
-          if data.eidx[nam] ~= nil then
-            error("cannot rename uniquely element '"..nam.."' (already in use)")
-          end
-          data.eidx[nam] = idx
-        end
-        if lst[elm] > 1 then
-          data[idx] = elm(nam,{})    -- replaced by unique child
-        elseif fmt_ then
-          elm.name = nam             -- override with unique name
-        end
-      end
-      if fmt_ then data.eidx[en] = nil end
+  for en,ei in pairs(data.eidx) do -- snapshot, eidx is modified below
+    if is_table(ei) then dup[#dup+1] = en end
+  end
+  for _,en in ipairs(dup) do
+    local ei = data.eidx[en]
+    table.clear(lst)
+    for i=1,ei.n do
+      local idx = ei[i]
+      local elm = data[idx]
+      lst[elm] = (lst[elm] or 0)+1
     end
+    for i=1,ei.n do
+      local idx, nam = ei[i]
+      local elm = data[idx]
+      if fmt_ then
+        nam = fmt_(elm.name, i, idx)
+        if data.eidx[nam] ~= nil then
+          error("cannot rename uniquely element '"..nam.."' (already in use)")
+        end
+        data.eidx[nam] = idx
+      end
+      if lst[elm] > 1 then
+        data[idx] = elm(nam,{})    -- replaced by unique child
+      elseif fmt_ then
+        elm.name = nam             -- override with unique name
+      end
+    end
+    if fmt_ then data.eidx[en] = nil end
   end
   fini_sequ(seq)
   return seq
@@ -1686,12 +1688,8 @@ local function fwditer (state, i)
   local soff in state
 
   if i == state.stop then
-    if state.turn == 0 then
-      if not state.cycle then return nil end
-      state.cycle = false
-    else
-      state.turn = state.turn-1
-    end
+    if state.turn == 0 then return nil end
+    state.turn = state.turn-1
   end
 
   if i < state.ne then
@@ -1708,12 +1706,8 @@ local function bwditer (state, i)
   local soff in state
 
   if i == state.stop then
-    if state.turn == 0 then
-      if not state.cycle then return nil end
-      state.cycle = false
-    else
-      state.turn = state.turn-1
-    end
+    if state.turn == 0 then return nil end
+    state.turn = state.turn-1
   end
 
   if i > 1 then
@@ -1796,7 +1790,7 @@ end
 
 ---
 
-local function iter (seq, rng_, ntrn_, dir_)
+local function mkiter (seq, rng_, ntrn_, dir_, cyc)
   local nturn, dir = ntrn_ or 1
   assert(is_sequence(seq)   , "invalid argument #1 (sequence expected)")
   assert(is_nznatural(nturn), "invalid argument #3 (natural > 0 expected)")
@@ -1808,7 +1802,7 @@ local function iter (seq, rng_, ntrn_, dir_)
     local idx1, idxn = 1, data.ne
     dir = dir_ or 1
     if dir < 0 then idx1, idxn = idxn, idx1 end
-    if is_nil(seq.__cycle) then
+    if not cyc or is_nil(seq.__cycle) then
       start, stop = idx1, idxn
     else
       start = assert(index_of(seq, seq.__cycle), "invalid cycle reference")
@@ -1829,8 +1823,12 @@ local function iter (seq, rng_, ntrn_, dir_)
     seq=seq, seq_l=seq.l, stop=stop, cycle=cycle, turn=nturn-1}, start-dir
 end
 
+local function iter (seq, rng_, ntrn_, dir_) -- cycle ignored
+  return mkiter(seq, rng_, ntrn_, dir_, false)
+end
+
 local function siter (seq, rng_, ntrn_, dir_)
-  local iter, state, start = iter(seq, rng_, ntrn_, dir_)
+  local iter, state, start = mkiter(seq, rng_, ntrn_, dir_, true)
   if iter == niliter then return iter end
   -- implicit drift (reused)
   state.minlen = seq.minlen or minlen
@@ -1892,7 +1890,7 @@ local function dumpseq (seq, filnam_, info_)
       res[#res] = res[#res] ..
         string.format('%11.4f%11.4f%11.4f%11.4f%11.4f%11.4f',
           (al.dx   or 0)+(eal.dx   or 0),(al.dy   or 0)+(eal.dy   or 0),(al.dz   or 0)+(eal.dz   or 0),
-          (al.dthe or 0)+(eal.dthe or 0),(al.dphi or 0)+(eal.dphi or 0),(al.dpsi or 0)+(eal.dpsi or 0))
+          (al.dtheta or 0)+(eal.dtheta or 0),(al.dphi or 0)+(eal.dphi or 0),(al.dpsi or 0)+(eal.dpsi or 0))
     end
     if e[1] then
       for is=1,#e do
