@@ -21,12 +21,13 @@ From this directory, with a MAD-NG executable:
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.
 Argument 2 selects `both` (default), `lua` or `cpp`.
-`all` runs the nineteen synthetic blocks; `machines` is a separate, optional study.
+`all` runs the twenty-seven synthetic blocks; `machines` is a separate, optional study.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
 The development executable is built in an isolated workspace from the source
-snapshot at commit `6ae92be97fafa683d58737ab550173f9ce27719f`.
+snapshot at commit `6ae92be97fafa683d58737ab550173f9ce27719f`, with
+`madl_gphys.mad` from `1efacd8f` for the coasting generator correction.
 The original snapshot binary is preserved separately. The extended coupling
 cases require the fixes described in [findings.md](findings.md). Its source manifest,
 build log and binary remain outside the repository. Re-running with a different
@@ -53,6 +54,11 @@ Additional blocks extend the physical and algebraic checks:
 | `conventions` | Tilt versus normal/skew field rotation, full third-order maps. |
 | `normalform` | Native one-turn reconstruction, truncated B-matrix ORM, focusing RDTs and exact beta identity. |
 | `chromatic-coupling` | B77 direct/F terms, zero-geometric limit, exact TPSA and off-energy controls, perturbation orders. |
+| `generators` | Public `normal():analyse()`, `gnfu`, `haml`: chromatic coupling and geometric sextupole lattice sums, using native Twiss optics. |
+| `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
+| `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
+| `calibration` | BPM/corrector gain gauge, native SVD and anchored thirteen-gain fit from one Twiss. |
+| `distributed-fit` | Twelve distributed normal/skew errors, noise-free and noisy ORM reconstruction; native SVD conditioning and linearized noise prediction. |
 | `coupled-dispersion` | General coupled second-order dispersion and the truncated B-matrix route. |
 | `hamiltonian` | General field coefficients, rigidity/feed-down expansions and chromatic second-order Poisson brackets. |
 | `integrals` | Joint hard-edge polynomial/exponential integrals versus independent Gauss quadrature. |
@@ -60,11 +66,17 @@ Additional blocks extend the physical and algebraic checks:
 | `bends` | Sector and combined-function body transport and integration-order checks. |
 | `harmonics` | Actual scalar tracking and simultaneous harmonic fits, independently of the coupling extractor. |
 | `paper-audit-extra` | Reproducible counterexamples for other inconsistent printed formulas. |
+| `paper-audit-b8` | Plane-selection and source-phase counterexamples for B85/B87. |
+| `paper-audit-otm` | Bias from the C87 spatial-mean extraction heuristic. |
+| `finite-integrals` | Exact double integrals and the small-phase order of C50. |
 
 `common.mad` constructs the rings and counts native commands. `reference.mad`
 implements scalar analytic references without calling MAD-NG optics, eigensolvers
 or matrix inversion. The Gaussian solve, transport matrices and optics propagation
-are separate implementations.
+are separate implementations used as references. `generators` and `second-order`
+use native Twiss optics as inputs to the literal lattice sums; all normal-form
+construction and generator extraction use the public MAD-NG API. Tracking harmonic
+fits use native complex-matrix `solve`. See [generating-functions.md](generating-functions.md).
 
 ## Physical model and conventions
 
@@ -144,6 +156,13 @@ additional Twiss calls. The fit counters are cross-checked with `match.ncall`.
 The initial synthetic fits use four Twiss calls with TPSA versus ten with
 FD+Broyden for the linear error model, and two calls for the sextupole model.
 These are case-specific results, not a general optimizer performance claim.
+The twelve-error distributed fit takes four calls without noise and nine with
+the chosen deterministic normalized noise of `1e-6`. Its Jacobian condition
+number is about 19.8; the noise-induced parameter shift agrees with the native
+SVD linearization. The separate `calibration` block fits twelve BPM coordinate gains and one
+corrector gain, after fixing the other corrector gain to remove the global
+scale ambiguity. It uses one Twiss and four inexpensive fit evaluations;
+those fit evaluations do not repeat the physics.
 CPU times include analysis and may contain JIT compilation. They are diagnostics;
 a performance claim needs warmed, alternating measurements under controlled load.
 
@@ -186,3 +205,15 @@ numerical export; `--reuse-data` verifies those data hashes before plotting.
 `figures/*.pdf` are individual vector figures suitable for the guide;
 `figures/*.gp` records the rendering commands. The chapter material and its scope
 are outlined in [guide-notes.md](guide-notes.md).
+
+For all additional figures and the equation findings, use:
+
+```sh
+python3 report-extra.py --mad /path/to/mad-franchi-2023 --output /path/to/results --lhc
+```
+
+The extended report includes native generator comparisons, the B78 sign control
+and the distributed noisy fit. In `gnf-api-*.tsv`, column 5 records the full
+complex residual even though columns 3/4 show magnitudes. Other extended tables
+use column 5 for the named alternative. Separate data manifests record the
+executable used for each export.

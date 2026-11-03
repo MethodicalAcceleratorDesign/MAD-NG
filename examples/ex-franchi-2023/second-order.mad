@@ -1,0 +1,72 @@
+local C,H=require 'common',require 'hamiltonian-reference'
+local norm in MAD.gmath
+local pi=math.pi
+-- Independent real Hamiltonians; exppb also supplies the canonical time kick.
+local function chromatic_map (tw,q,x,cells,sign)
+  local r=x:copy()
+  for j=1,2 do
+    local i,c,s=2*j-1,math.cos(2*pi*q[j]),math.sin(2*pi*q[j])
+    r[i],r[i+1]=c*x[i]+s*x[i+1],-s*x[i]+c*x[i+1]
+  end
+  r.t=x.t+.01*x.pt
+  local function h(cell,kn,ks)
+    local b=tw.rows['qf'..cell]
+    local px,py=2*pi*(q[1]-b.mux),2*pi*(q[2]-b.muy)
+    local xx=math.sqrt(b.bx)*(math.cos(px)*x.x-math.sin(px)*x.px)
+    local yy=math.sqrt(b.by)*(math.cos(py)*x.y-math.sin(py)*x.py)
+    return .5*kn*(xx^2-yy^2)-ks*xx*yy
+  end
+  local g=x:exppb(h(cells[1],.03,0)*x.e)
+  local d=x:exppb(h(cells[2],0,sign*.002)*x.pt*x.d)
+  local m=cells[1]<=cells[2] and d*g*r or g*d*r
+  m.status='Mset'
+  return m
+end
+
+return function ()
+  local tw=C.twiss{};local q={tw.t.q1,tw.t.q2};local zero={0,0}
+  for energy=0,1 do
+    for _,cells in ipairs{{0,1},{1,0},{0,0},{2,5}} do
+      for _,sign in ipairs{-1,1} do
+        local function source(cell,kn,ks)
+          local r=tw.rows['qf'..cell]
+          return H.rotate(H.field(kn,ks,r.bx,r.by,2),
+                          2*pi*(q[1]-r.mux),2*pi*(q[2]-r.muy))
+        end
+        local g,d=source(cells[1],.03,0),source(cells[2],0,sign*.002)
+        local gd,gp=H.select(g,false),H.select(g,true)
+        local dd,dp=H.select(d,false),H.select(d,true)
+        local ordered={}
+        if cells[1]<cells[2] then ordered=H.halfbracket(g,d)
+        elseif cells[2]<cells[1] then ordered=H.halfbracket(d,g) end
+        local bar=H.plus(H.halfbracket(gd,H.weight(dp,q,zero,'ratio')),
+                         H.halfbracket(dd,H.weight(gp,q,zero,'ratio')))
+        local hat=H.plus(H.halfbracket(gp,H.weight(dp,q,zero,'inverse')),
+                         H.halfbracket(dp,H.weight(gp,q,zero,'inverse')))
+        local printed=H.weight(H.select(H.plus(ordered,H.plus(bar,hat)),true),q,zero,'inverse')
+        local corrected=H.select(H.plus(ordered,H.plus(bar,hat),-1),true)
+        local f2=H.weight(corrected,q,zero,'inverse')
+        local fg,fd=H.weight(gp,q,zero,'inverse'),H.weight(dp,q,zero,'inverse')
+        local x=C.knobs({'e','d'},2,5);local ke,je={},{}
+        ke[cells[1]+1],je[cells[2]+1]=.03*x.e,sign*.002*x.d
+        local m
+        if energy==0 then
+          local _,maps=C.track({qerr=ke,skew=je},{X0=x});m=maps[1]
+        else m=chromatic_map(tw,q,x,cells,sign) end
+        local nf=MAD.gphys.normal(m):analyse('all')
+        local discrepancy=0
+        for _,key in ipairs{'1001','1010','0110','0101','2000','0200','0020','0002'} do
+          local ms=key..'0'..energy
+          C.near(nf:gnfu(key..'00','10'),fg[key] or 0i,2e-13,'B78 first-order normal control')
+          C.near(nf:gnfu(ms,'01'),fd[key] or 0i,2e-13,'B78 first-order skew control')
+          C.near(nf:gnfu(ms,'11'),f2[key] or 0i,2e-13,'B78 mixed native gnfu')
+          C.near(nf:haml(ms,'11'),corrected[key] or 0i,2e-13,'B78 mixed native haml')
+          if C.second_order_observer then C.second_order_observer(cells,sign,key,nf:gnfu(ms,'11'),f2[key] or 0i,printed[key] or 0i) end
+          discrepancy=math.max(discrepancy,norm(nf:gnfu(ms,'11')-(printed[key] or 0i)))
+        end
+        assert(discrepancy>1e-5,'literal B78 correction brackets disagree in this convention')
+        print(string.format('B78 energy_degree=%d sources=%d,%d sign=%d printed_discrepancy=%.6g',energy,cells[1],cells[2],sign,discrepancy))
+      end
+    end
+  end
+end

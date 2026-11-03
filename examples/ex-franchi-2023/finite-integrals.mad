@@ -1,0 +1,42 @@
+local C,R,I=require 'common',require 'reference',require 'integral-reference'
+local exp,conj,real,imag,norm=MAD.gmath.exp,MAD.gmath.conj,MAD.gmath.real,MAD.gmath.imag,MAD.gmath.norm
+return function ()
+  local o=R.optics{ql=.8};local m,w,j,length=.5,3,2,.8
+  for p=1,2 do
+    local e=o.at(m)[p];local k=(p==1 and .18 or -.18)/length
+    local source=I.model(e.beta,e.alfa,k,0,0,0,length)
+    local tau=R.phase(o,w,m,p)-C.pi*o.q[p]
+    local z=exp(2i*tau)*I.integrate(I.product(I.conjugate(source.u),I.conjugate(source.u)),length)/length
+    local ic,iss=real(z),imag(z)
+    local steerer=o.at(w)[p];local tj=R.phase(o,j,w,p)-C.pi*o.q[p];local last
+    for _,l in ipairs{.6,.3,.15,.075} do
+      local function integrand(s)
+        local u=I.values(steerer.beta,steerer.alfa,0,0,0,0,s)
+        local square=u*u;local beta=real(u*conj(u))
+        local c2,s2=real(square)/beta,imag(square)/beta
+        local projected=exp(1i*tj)*conj(u)
+        return real(projected)*(ic*c2-iss*s2)+1i*imag(projected)*(iss*c2+ic*s2)
+      end
+      local exact=I.quadrature(integrand,l)/l
+      local mean=math.sqrt(steerer.beta)+(-steerer.alfa+1i)*l/(2*math.sqrt(steerer.beta))
+      local tc,ts=real(mean),imag(mean);local cs,sn=math.cos(tj),math.sin(tj)
+      local approx=ic*(cs*tc+sn*ts)-2*iss*ts*cs+1i*(iss*(sn*tc-cs*ts)+2*ic*ts*sn)
+      local err=norm(exact-approx)
+      if last then assert(err<last*.3 and err>last*.2,'C50 small-phase truncation order') end
+      last=err
+      if l==.6 then
+        local direct=I.quadrature(function(s)
+          local position=w+s;local b=o.at(position)[p].beta
+          local outer=R.phase(o,j,position,p)-C.pi*o.q[p]
+          local inner=I.quadrature(function(u)
+            local phi=2*(R.phase(o,position,m+u,p)-C.pi*o.q[p])
+            return o.at(m+u)[p].beta*(math.cos(phi)+1i*math.sin(phi))
+          end,length)/length
+          return math.sqrt(b)*(math.cos(outer)*real(inner)+1i*math.sin(outer)*imag(inner))
+        end,l)/l
+        C.near(exact,direct,3e-11,'C40/C41 exact double integral')
+      end
+      print(string.format('FINITE p=%d L=%g C50_remainder=%.6g',p,l,err))
+    end
+  end
+end

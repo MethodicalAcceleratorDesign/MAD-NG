@@ -262,7 +262,7 @@ def main():
         para('609 BPMs, one normal/skew quadrupole source and two thin correctors. All four responses are obtained with two Twiss commands. Figure 8 zooms the first 2.5 km; the raw table covers the full ring.')
     para('<b>Limits:</b> this is an optical periodic channel, not a surveyed ring or a reproduction of the ESRF lattice. '
          'Thin bends generate dispersion without curved-body focusing. Synthetic fringes are disabled. '
-         'The general higher-order Hamiltonian terms, complete chromatic-coupling formulas and ESRF figures remain in coverage.md.')
+         'The extended report adds Hamiltonian and chromatic-coupling checks. Detailed remaining work, including ESRF figures, is recorded in coverage.md.')
     flow.append(PageBreak())
     para('Reading the figures and reproducing them','Heading1')
     for title,text in [

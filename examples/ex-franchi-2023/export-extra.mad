@@ -1,0 +1,177 @@
+local here=arg[0]:match('^(.*[/\\])') or './'
+package.path=here..'?.mad;'..package.path
+local C,R,N,D,T=require 'common',require 'reference',require 'normalform-reference',require 'coupled-reference',require 'thick-chromatic-reference'
+local real,imag,conj,norm=MAD.gmath.real,MAD.gmath.imag,MAD.gmath.conj,MAD.gmath.norm
+local out=assert(arg[1],'usage: mad export-extra.mad existing-output-directory')
+local function writer(name)
+  local file=assert(io.open(out..'/'..name..'.tsv','w'))
+  file:write('# observable\tx\treference\tnative\talternative\n');return file
+end
+local function record(file,id,x,a,b,c)
+  file:write(string.format('%d\t%.17g\t%.17g\t%.17g\t%.17g\n',id,x,a,b,c or 0/0))
+end
+local function samples(t)
+  local list={}
+  for name,row in pairs(t.rows) do if name:match('^[bp]%d+$') then list[#list+1]={name,row} end end
+  table.sort(list,function(a,b) return a[2].s<b[2].s end);return list
+end
+local function value(row,name)
+  return MAD.gphys.optfun(row.a,name,nil,nil,{beta=C.beam.beta})
+end
+for _,cmap in ipairs{false,true} do
+  C.cmap=cmap;local engine=cmap and 'cpp' or 'lua'
+  local file=writer('chromatic-coupling-'..engine)
+  for _,j in ipairs{0,.002} do
+    local opt={bend=.02,vbend=.003,sext=.8,sskew=.4,skew=j,probe_step=.25}
+    local o=R.optics(opt);local model=R.model(opt);local dispersion={}
+    o.dispersion=function(_,s)
+      if not dispersion[s] then dispersion[s]=D.dispersion(model,s) end
+      return unpack(dispersion[s])
+    end
+    local tw=C.twiss(opt,{coupling=true});local plus,minus;local h=1e-5
+    if j==0 then plus=C.twiss(opt,{deltap=h,coupling=true});minus=C.twiss(opt,{deltap=-h,coupling=true}) end
+    for _,b in ipairs(samples(tw)) do
+      local name,row=b[1],b[2];local _,pred,direct=R.chromatic_rdt(o,row.s)
+      for mode,f in ipairs{'f1001','f1010'} do
+        local native=C.beam.beta*value(row,f..'-000001')
+        local alternate=-conj(direct[mode])
+        if plus then alternate=(value(plus.rows[name],f..'-')-value(minus.rows[name],f..'-'))/(2*h) end
+        local a=-conj(pred[mode]);local id=(j==0 and 0 or 4)+2*mode-1
+        record(file,id,row.s,real(a),real(native),real(alternate))
+        record(file,id+1,row.s,imag(a),imag(native),imag(alternate))
+      end
+    end
+  end
+  file:close();print('EXPORTED chromatic coupling',engine);io.flush()
+
+  file=writer('focusing-'..engine)
+  local opt={qerr=.001,probe_step=.25};local ideal=R.optics{probe_step=.25}
+  local tw=C.twiss(opt);local q={tw.t.q1,tw.t.q2}
+  local tracked=C.track(opt,{X0={1e-7,2e-8,3e-8,-4e-8,0,0},nturn=256,save=true,observe=0,
+    savesel=function(e,f,lw,islc)
+      return (not e or e.name:match('^b%d+$')) and MAD.symint.slcsel.atstd(e,f,lw,islc)
+    end})
+  local tracking={};local names=tracked:getcol('name')
+  for _,b in ipairs(C.bpm(tw)) do
+    local harmonics={}
+    for plane,coord in ipairs{'x','y'} do
+      local be=ideal.at(b[2].s)[plane];local root=math.sqrt(be.beta);local data={}
+      for i=1,#tracked do if names[i]==b[1] then
+        local x,px=tracked[coord][i],tracked[plane==1 and 'px' or 'py'][i]
+        data[#data+1]=x/root-1i*(be.alfa*x/root+root*px)
+      end end
+      assert(#data==256,'tracking sample count');local coeff=N.spectrum(data,q)
+      local ratio=coeff[2*plane]/conj(coeff[2*plane-1]);local amp=norm(ratio)
+      harmonics[plane]=.125*math.log((1+amp)/(1-amp))*1i*ratio/amp
+    end
+    tracking[b[1]]=harmonics
+  end
+  for _,b in ipairs(samples(tw)) do
+    local name,row=b[1],b[2];local a=N.from_map(row.a)
+    local m=C.mul(a,C.mul(N.rotation(q[1],q[2]),N.inverse(a)))
+    local exact=N.focusing(ideal,row.s,m,q)
+    for plane=1,2 do
+      local pred=(plane==1 and -1 or 1)*.001*ideal.at(.5)[plane].beta*MAD.gmath.exp(2i*R.phase(ideal,row.s,.5,plane))/(8*(1-MAD.gmath.exp(4i*C.pi*ideal.q[plane])))
+      local alternate=tracking[name] and tracking[name][plane]
+      if alternate then C.near(alternate,exact[plane],3e-12,'export tracking/OTM control') end
+      record(file,2*plane-1,row.s,real(pred),real(exact[plane]),alternate and real(alternate) or 0/0)
+      record(file,2*plane,row.s,imag(pred),imag(exact[plane]),alternate and imag(alternate) or 0/0)
+    end
+  end
+  file:close();print('EXPORTED focusing',engine);io.flush()
+
+  file=writer('sextupole-thick-'..engine)
+  for _,l in ipairs{.05,.1,.2,.4} do
+    local opt={ql=.8,bend=.02,vbend=.003,sext=.8,sskew=.4,sextl=l}
+    local o=R.optics(opt);local errors={}
+    local prediction={};for _,s in ipairs{0,2,10,18,26,34,42} do prediction[s]=T.chromatic(o,s) end
+    for _,method in ipairs{2,4} do
+      local tw=C.twiss(opt,{method=method,coupling=true});local err={0,0,0}
+      for p=1,2 do err[1]=math.max(err[1],norm(C.beam.beta*tw.t[p==1 and 'dq1' or 'dq2']-prediction[0].dq[p])) end
+      for _,b in ipairs(C.bpm(tw)) do
+        local row=b[2];local pred=prediction[row.s]
+        for p,coord in ipairs{'x','y'} do
+          local d2=2*C.beam.beta^2*row.a[coord]:get('000002')+C.beam.beta/C.beam.gamma^2*row.a[coord]:get('000001')
+          local rdt=C.beam.beta*value(row,p==1 and 'f1001-000001' or 'f1010-000001')
+          err[2]=math.max(err[2],norm(d2-pred.d2[p]));err[3]=math.max(err[3],norm(rdt+conj(pred.rdt[p])))
+        end
+      end
+      errors[method]=err
+    end
+    for p=1,3 do record(file,p,l,0,errors[2][p],errors[4][p]) end
+  end
+  file:close();print('EXPORTED thick sextupoles',engine);io.flush()
+
+  file=writer('bends-'..engine)
+  C.bend_observer=function(k,method,l,residual)
+    if k~=0 then record(file,(k>0 and 0 or 2)+(method==2 and 1 or 2),l,0,residual) end
+  end
+  require('bends')();C.bend_observer=nil;file:close()
+  file=writer('otm-mean-'..engine)
+  local scan={}
+  C.otm_observer=function(strength,s,p,pred,good,bad)
+    scan[strength]=scan[strength] or {0,0}
+    scan[strength][1]=math.max(scan[strength][1],norm(good-pred))
+    scan[strength][2]=math.max(scan[strength][2],norm(bad-pred))
+    if strength==.001 then
+      record(file,2*p-1,s,real(pred),real(good),real(bad))
+      record(file,2*p,s,imag(pred),imag(good),imag(bad))
+    end
+  end
+  require('paper-audit-otm')();C.otm_observer=nil;file:close()
+  file=writer('otm-scan-'..engine)
+  for strength,v in pairs(scan) do record(file,1,strength,0,v[1],v[2]) end
+  file:close()
+  print('EXPORTED body and OTM studies',engine);io.flush()
+  file=writer('gnf-api-'..engine)
+  C.generator_observer=function(case,nf,f,h)
+    for j,ms in ipairs{'100101','101001','300000'} do
+      local scale=j<3 and C.beam.beta or 1
+      local g,ham=scale*nf:gnfu(ms),scale*nf:haml(ms)
+      record(file,j,case,norm(f[j]),norm(g),norm(g-f[j]))
+      record(file,j+3,case,norm(h[j]),norm(ham),norm(ham-h[j]))
+    end
+  end
+  require('generators')();C.generator_observer=nil;file:close()
+  file=writer('second-order-'..engine);local case=0
+  C.second_order_observer=function(cells,sign,key,native,reference,printed)
+    if key=='1001' then case=case+1 end
+    local j=key=='1001' and 1 or key=='1010' and 3 or nil
+    if j then
+      record(file,j,case,real(reference),real(native),real(printed))
+      record(file,j+1,case,imag(reference),imag(native),imag(printed))
+    end
+  end
+  require('second-order')();C.second_order_observer=nil;file:close()
+  file=writer('distributed-fit-'..engine)
+  local stats=assert(io.open(out..'/distributed-summary-'..engine..'.tsv','w'))
+  stats:write('# noise\tcalls\tresidual\tcondition\n')
+  C.distributed_observer=function(noise,knobs,truth,ncall,residual,condition,predicted)
+    stats:write(string.format('%.17g\t%d\t%.17g\t%.17g\n',noise,ncall,residual,condition))
+    for i=1,6 do
+      local offset=noise==0 and 0 or 2
+      record(file,offset+1,i,truth.qerr[i],knobs['k'..i]:get0(),truth.qerr[i]+noise*predicted[i])
+      record(file,offset+2,i,truth.skew[i],knobs['j'..i]:get0(),truth.skew[i]+noise*predicted[i+6])
+    end
+  end
+  require('distributed-fit')();C.distributed_observer=nil;file:close();stats:close()
+  print('EXPORTED native GNF and distributed fit',engine);io.flush()
+  file=writer('chromatic-brackets-'..engine)
+  local indices={['1001']=1,['1010']=3,['0110']=5,['0101']=7,['2000']=9,['0200']=11,['0020']=13,['0002']=15}
+  C.chromatic_bracket_observer=function(case,order,sign,key,reference,native,printed)
+    local x=4*(case-1)+(order==1 and 2 or 0)+(sign==1 and 2 or 1)
+    local j=indices[key]
+    record(file,j,x,real(reference),real(native),real(printed))
+    record(file,j+1,x,imag(reference),imag(native),imag(printed))
+  end
+  require('chromatic-brackets')();C.chromatic_bracket_observer=nil;file:close()
+  file=writer('calibration-'..engine);local spectrum=writer('calibration-svd-'..engine)
+  C.calibration_observer=function(truth,knobs,unfixed,anchored)
+    for j=1,13 do record(file,j==13 and 2 or 1,j==13 and 1 or j,truth[j],knobs['g'..j]:get0(),0) end
+    for j=1,14 do record(spectrum,1,j,0,unfixed[j],j<=13 and anchored[j] or nil) end
+  end
+  require('calibration')();C.calibration_observer=nil;file:close();spectrum:close()
+  print('EXPORTED nonlinear chromatic brackets and gain calibration',engine);io.flush()
+
+
+end

@@ -1,0 +1,46 @@
+local C,R,N,I=require 'common',require 'reference',require 'normalform-reference',require 'integral-reference'
+local exp,real,norm=MAD.gmath.exp,MAD.gmath.real,MAD.gmath.norm
+return function ()
+  local o=R.optics{};local last_good,last_bad
+  local unit={at=function() return {{beta=1,alfa=0},{beta=1,alfa=0}} end}
+  for _,strength in ipairs{.001,.0005,.00025} do
+    local model=R.model{qerr=strength};local pert=R.optics{qerr=strength}
+    local rotation=N.rotation(pert.q[1],pert.q[2]);local cache={}
+    local function normalized(s)
+      if not cache[s] then
+        local cs=N.cs(o,s);cache[s]=C.mul(cs,C.mul(N.turn(model,s),N.inverse(cs)))
+      end
+      return cache[s]
+    end
+    local positions={0};for _,e in ipairs(model.events) do if e.kind=='q' then positions[#positions+1]=e.s end end
+    positions[#positions+1]=model.len
+    local mean=C.eye()
+    for p=1,2 do for a=1,2 do for b=1,2 do
+      local i,j=2*p+a-2,2*p+b-2;local sum=0
+      for k=2,#positions do
+        local start=positions[k-1];local length=positions[k]-start
+        sum=sum+real(I.quadrature(function(s) return normalized(start+s)[i][j]-rotation[i][j] end,length))
+      end
+      mean[i][j]=sum/model.len
+    end end end
+    local good_error,bad_error=0,0
+    for _,s in ipairs{2,10,18,26,34,42} do
+      local m=normalized(s);local shifted=C.eye()
+      for i=1,4 do for j=1,4 do shifted[i][j]=m[i][j]-mean[i][j] end end
+      local good,bad=N.focusing(unit,s,m,pert.q),N.focusing(unit,s,shifted,pert.q)
+      for p=1,2 do
+        local predicted=(p==1 and -1 or 1)*strength*o.at(.5)[p].beta*exp(2i*R.phase(o,s,.5,p))/(8*(1-exp(4i*C.pi*o.q[p])))
+        good_error=math.max(good_error,norm(good[p]-predicted))
+        bad_error=math.max(bad_error,norm(bad[p]-predicted))
+        if C.otm_observer then C.otm_observer(strength,s,p,predicted,good[p],bad[p]) end
+      end
+    end
+    if last_good then
+      assert(good_error<last_good*.3,'C88 direct focusing remainder')
+      assert(bad_error>last_bad*.4 and bad_error<last_bad*.6,'C87 spatial subtraction leaves a first-order bias')
+    end
+    assert(bad_error>good_error,'C87 subtraction is not an exact single-error identity')
+    last_good,last_bad=good_error,bad_error
+    print(string.format('AUDIT C87 dK=%g direct_error=%.6g mean_subtracted_error=%.6g',strength,good_error,bad_error))
+  end
+end

@@ -1,0 +1,42 @@
+local C=require 'common'
+local exp,conj in MAD.gmath
+local pi=math.pi
+return function ()
+  for case,opt in ipairs{{sext=.008},{bend=.02,sskew=.4},
+                       {bend=.02,vbend=.003,sext=.8},
+                       {bend=.02,vbend=-.003,sext=-.8,sskew=-.4}} do
+    local tw=C.twiss(opt,{coupling=true});local t=tw.t
+    local names=t:getcol('name');local f,h={0i,0i,0i},{0i,0i,0i}
+    local q={t.q1-t.q2,t.q1+t.q2,3*t.q1}
+    for i=1,#t do
+      local sf,sd=names[i]:match('^sf%d+$'),names[i]:match('^sd%d+$')
+      if sf or sd then
+        local kn=(sf and 1 or -1)*(opt.sext or 0)
+        local ks=sf and (opt.sskew or 0) or 0
+        local feed=C.beam.beta*(kn*t.dy[i]+ks*t.dx[i])
+        local phase={t.q1-t.mu1[i]-t.q2+t.mu2[i],
+                     t.q1-t.mu1[i]+t.q2-t.mu2[i],3*(t.q1-t.mu1[i])}
+        local amp={feed*math.sqrt(t.beta11[i]*t.beta22[i])/4,
+                   feed*math.sqrt(t.beta11[i]*t.beta22[i])/4,-kn*t.beta11[i]^1.5/48}
+        for j=1,3 do h[j]=h[j]+amp[j]*exp(2i*pi*phase[j]) end
+      end
+    end
+    for j=1,3 do f[j]=h[j]/(1-exp(2i*pi*q[j])) end
+    local _,maps=C.track(opt,{X0=MAD.damap{nv=6,mo=4}})
+    local nf=MAD.gphys.normal(maps[1]):analyse('all')
+    for j,ms in ipairs{'100101','101001','300000'} do
+      local scale=j<3 and C.beam.beta or 1
+      C.near(scale*nf:gnfu(ms),f[j],2e-11,'B71/C13 native gnfu '..ms)
+      C.near(scale*nf:haml(ms),h[j],2e-11,'B70/C13 native haml '..ms)
+    end
+    for j,ms in ipairs{'011001','010101','030000'} do
+      local scale=j<3 and C.beam.beta or 1
+      C.near(scale*nf:gnfu(ms),conj(f[j]),2e-11,'real generator conjugate '..ms)
+    end
+    if C.generator_observer then C.generator_observer(case,nf,f,h,tw) end
+    for j,key in ipairs{'f1001','f1010'} do
+      local v=C.beam.beta*MAD.gphys.optfun(tw.start,key..'-000001',nil,nil,{beta=C.beam.beta})
+      C.near(v,-conj(f[j]),2e-11,'zero-geometric gnfu/optfun '..key)
+    end
+  end
+end

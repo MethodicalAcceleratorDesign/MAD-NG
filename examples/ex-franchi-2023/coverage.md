@@ -7,7 +7,7 @@ are audited rather than used as truth; details are in `findings.md`.
 
 | Paper | Executable coverage | Limits |
 |---|---|---|
-| II, (1)-(5), VII, (49)-(53) | `orbit`, `correction`, `sextupoles`: independent affine orbit targets; normal/skew quadrupole and sextupole reconstruction using native parametric match. | Distributed LOCO calibration, noise and identifiability studies remain. |
+| II, (1)-(5), VII, (49)-(53) | `orbit`, `correction`, `sextupoles`: independent affine orbit targets; normal/skew quadrupole and sextupole reconstruction using native parametric match. | `distributed-fit` reconstructs six normal and six skew errors, including noise and native SVD conditioning. `calibration` checks the global gain gauge and an anchored thirteen-gain fit. |
 | (6)-(8), (15)-(16) | `conventions`, `linear`, `response`: explicit tilt/field equivalence in full third-order maps, phase wrapping on both sides of sources, more than one-turn phases. | Scalar tilt equivalence uses thin fields. |
 | (9), (C61), (B44)-(B45) | `normalform`, `harmonics`, `paper-audit`: focusing lattice sum, exact beta identity, one-turn-matrix RDTs, independent turn-by-turn harmonic extraction. | The lattice sum is first order; signed-error halving checks its second-order remainder. |
 | (10), (A8), (A13) | `coupling`, `normalform`, `harmonics`: geometric coupling lattice sums, normalizer ratios, tracking harmonics, both skew signs. | First-order RDT convention is explicit; finite-strength remainder retained. |
@@ -18,23 +18,31 @@ are audited rather than used as truth; details are in `findings.md`.
 | (40)-(45), (B89)-(B98) | `chromatic`, `coupled-dispersion`: physical-delta second derivative, both sextupole components, exact coupled resolvent and truncated B-matrix form. | Exact hard-edge thin-source reference; B-matrix remainder checked by halving. |
 | (46)-(48), (B56)-(B77) | `chromatic-coupling`: full direct plus F terms, exact zero-geometric limit, skew/sextupole cases, normalizer coefficients, public optfun and off-energy controls. | Canonical-to-slope beta conversion is explicit. Fixed-sextupole remainder is second order in geometric skew; pure-quadratic remainder is cubic. |
 | (A9)-(A12), (B1)-(B13), (B89)-(B96) | `hamiltonian`: normal/skew fields through octupoles, dispersion shifts, rigidity expansion through delta squared, independent coefficient formulas versus Cartesian complex TPSA polynomials. | Algebraic coefficient validation; no high-order particle-tracking claim follows from a coefficient count. |
-| (B78)-(B88) | `hamiltonian`: ordered, detuning and phase-dependent chromatic Poisson-bracket terms, rotation denominators and their derivatives, operator sum. | Algebraic operator route validated against native Poisson brackets. Full physical second-order normal-form reconstruction and every literal B85/B87 expansion remain to be reconciled. |
+| (B78)-(B88) | `hamiltonian`: ordered, detuning and phase-dependent chromatic Poisson-bracket terms, rotation denominators and their derivatives, operator sum. | Algebraic operator route validated against native Poisson brackets. The literal B85/B87 selection/phase problems have counterexamples in `paper-audit-b8`. `second-order` checks native mixed quadratic-error `gnfu`/`haml`, fixes first-order conventions and tests the two bracket signs. `chromatic-brackets` also checks nonlinear degree pairs 3+1 and 1+3 and the tune-denominator derivative through public canonical-map APIs. Combining this perturbative Hamiltonian with B77 on a realistic lattice still requires a common reference basis. |
 | (C1)-(C23), (C28)-(C35), (C42)-(C57) | `integrals`, `thick-hardware`: joint hard-edge averages from exponential/polynomial primitives, independent Gauss quadrature, tune/phase/beta/D2/coupling responses for thick sextupoles. | Stable zero-gradient limit. The C56 sign is audited; integral definitions take precedence. |
 | (C24)-(C27), (C31), (C36) | `bends`, `integrals`, `paper-audit-extra`: sector body and forced dispersion, combined-function linear transport, signed-gradient and length scans, integration-order remainder. | C26 fails its defining integral. Combined-function native integration error is not relabeled a fringe bug. |
-| (C37)-(C41), (C47)-(C50) | `thick-hardware`: finite steerer impulse and mixed quadrupole response via joint Green products, both planes. | Exact drift-source averaging; every approximate PC/PS expansion and overlapping source intervals are not separately covered. |
+| (C37)-(C41), (C47)-(C50) | `thick-hardware`: finite steerer impulse and mixed quadrupole response via joint Green products, both planes. | Exact drift-source averaging; `finite-integrals` checks the C40/C41 double integral and the second-order small-phase remainder of C50. Overlapping source intervals remain outside this case. |
 | (C58)-(C60) | `thick`, optional `machines`: exact beta integral and native parametric tune derivative on synthetic and real LHC/FCC lattices. | Real-lattice residuals retained; no matching of the paper's ESRF percentages. |
 | (C62)-(C72) | `integrals`, `thick`, `paper-audit`: joint complex focusing/coupling integrals and skew ORM derivatives. | C71 factorization audited; arbitrary multi-source thick RDT reconstruction remains. |
-| (C73)-(C93) | `normalform`, `harmonics`, `paper-audit-extra`: real/complex CS transformations, one-turn reconstruction, focusing extraction and turn-by-turn comparison. | Printed C84/C86/C90/C93 errors audited. C87 spatial-mean removal is not claimed valid for arbitrary distributed errors. |
+| (C73)-(C93) | `normalform`, `harmonics`, `paper-audit-extra`: real/complex CS transformations, one-turn reconstruction, focusing extraction and turn-by-turn comparison. | Printed C84/C86/C90/C93 errors audited. `paper-audit-otm` exhibits the first-order bias from C87 spatial-mean subtraction, even in a single-error example. |
 | Figures 1-18 | Reference-lattice data/figures plus a separate 609-BPM LHC B1 thick-source comparison. | Exact ESRF/EBS lattices and original error configurations are unavailable. The LHC is a different named application. |
 
 ## Remaining work before claiming the whole paper validated
 
-1. Reconcile the fully expanded B85/B87 terms and the second-order physical
-   normal-form reconstruction with the coordinate conventions of B77.
-2. Extend the distributed-error and source-overlap studies, including the C87
-   spatial-mean heuristic, multi-source thick RDTs and PC/PS small-phase expansion.
-3. Add full calibration/conditioning/noise examples for the inverse problems.
+1. Demonstrate a complete second-order chromatic prediction on a realistic lattice
+   in the B77 reference basis. The native canonical controls cover every degree
+   pair contributing to a quadratic energy-linear term, including denominator
+   derivatives; they do not justify adding B78 to B77 without removing overlap.
+2. Extend the distributed-error and source-overlap studies, including arbitrary
+   multi-source thick RDTs and overlapping magnet/corrector intervals.
+3. Extend the separate twelve-error noisy inverse and thirteen-gain calibration
+   examples to a joint LOCO fit with gains, rolls and magnetic errors. The gain
+   gauge, conditioning and linearized noise propagation are already checked.
 4. Reproduce ESRF/EBS figures only with their exact lattice/error inputs.
+
+`generators` also checks native `gnfu`/`haml` against thin-source chromatic and
+geometric sums with native Twiss inputs; no reference optics solver is involved
+in that block.
 
 `run.mad all both` executes every listed synthetic block. `machines` is optional.
 The report exports numeric data with 17-digit precision and vector figures.

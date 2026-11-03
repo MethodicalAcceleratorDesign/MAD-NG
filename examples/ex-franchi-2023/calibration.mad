@@ -1,0 +1,51 @@
+local C=require 'common'
+local norm in MAD.gmath
+return function ()
+  local orbit=C.knobs({'h','v'})
+  local tw=C.twiss({h=orbit.h,v=orbit.v,skew=.003},{X0=orbit})
+  local rows={};local scale=0
+  for cell=0,5 do for source=1,2 do for plane,coord in ipairs{'x','y'} do
+    local r=tw.rows['b'..cell].a[coord]:get(C.mono(2,source))
+    rows[#rows+1]={r=r,gain=2*cell+plane,source=source};scale=math.max(scale,math.abs(r))
+  end end end
+  local jac=MAD.matrix(#rows,14)
+  for i,row in ipairs(rows) do
+    jac:set(i,row.gain,row.r/scale);jac:set(i,12+row.source,row.r/scale)
+  end
+  local singular=jac:svd();local gauge=MAD.matrix(14,1):fill(1)
+  gauge[13],gauge[14]=-1,-1
+  C.near(norm(jac*gauge),0,1e-14,'global BPM/corrector gain gauge')
+  assert(singular[14]<1e-12*singular[1] and singular[13]>1e-8*singular[1],'one gain gauge expected')
+  local anchored=MAD.matrix(#rows,13)
+  for i=1,#rows do
+    for j=1,12 do anchored:set(i,j,jac:get(i,j)) end
+    anchored:set(i,13,jac:get(i,14))
+  end
+  local s=anchored:svd();assert(s[13]>1e-8*s[1],'anchoring the horizontal corrector removes the gauge')
+  local names,truth={},{}
+  for j=1,13 do names[j]='g'..j;truth[j]=j==13 and .002 or .001*math.cos(.8*j) end
+  local x=C.knobs(names);local knobs,variables,eq={},{},{}
+  for j,name in ipairs(names) do
+    knobs[name]=x[name]:copy();variables[j]={var='knobs.'..name,min=-.02,max=.02}
+  end
+  for i=1,#rows do local row=i;eq[i]={expr=function(t)return t[row]:get0() end,weight=1} end
+  local function command ()
+    local residuals={}
+    for i,row in ipairs(rows) do
+      local base=x.x:same():set0(row.r/scale)
+      local corrector=row.source==2 and knobs.g13 or 0
+      local target=row.r*(1+truth[row.gain])*(1+(row.source==2 and truth[13] or 0))/scale
+      residuals[i]=base*(1+knobs['g'..row.gain])*(1+corrector)-target
+    end
+    return residuals
+  end
+  local status,value,ncall=MAD.match{command=command,variables=variables,equalities=eq,
+    jacobian=function(t,g,J)
+      for i=1,#rows do for j=1,13 do J:set(i,j,t[i]:get(C.mono(13,j))) end end
+    end,objective={fmin=1e-13},maxcall=12,info=0}
+  assert(value<1e-13 and ncall<12,'gain calibration did not converge: '..tostring(status))
+  for j=1,13 do C.near(knobs[names[j]]:get0(),truth[j],2e-10,'gain calibration') end
+  if C.calibration_observer then C.calibration_observer(truth,knobs,singular,s,ncall,value) end
+  print(string.format('CALIBRATION cmap=%s physics_calls=1 fit_calls=%d residual=%.6g anchored_condition=%.6g',
+                     tostring(C.cmap),ncall,value,s[1]/s[13]))
+end
