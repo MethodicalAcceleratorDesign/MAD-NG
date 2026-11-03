@@ -29,7 +29,7 @@ local string, table, io in _G
 local ipairs, pairs, tostring, tonumber in _G
 local type, getmetatable, setmetatable, assert, error, rawequal in _G
 
-local abs, min, max, modf in math
+local abs, min, max in math
 
 local option, warn, trace, gfunc                                 in MAD
 local ident, second, bind1st, bind2nd, bind2st, ltrue, lfalse,
@@ -1144,27 +1144,36 @@ local function deselect (seq, flg_, rng_, sel_, not_)
   return seq:foreach(act, rng_, sel_, not_)
 end
 
-local do_filter = \ei,el,i,mi =>
-  local n=ei.n+1 ; ei[n], ei.n = mi and mi+el.sat or i, n end
+local do_filter = \ei,si,el,i,mi =>
+  local n=ei.n+1 ; ei[n], si[n], ei.n = mi or i, mi and i or 0, n end
 
--- return the list of indexes of selected elements
--- fractional part is the "sat" of sub-elements.
+-- return the list of indexes of selected elements, its size and the list of
+-- indexes of sub-elements in their parent (0 for elements).
 local function filter (seq, rng_, sel_, not_)
-  local ei = table.new(8,1)
-  local act = bind1st(do_filter, ei)
+  local ei, si = table.new(8,1), table.new(8,0)
+  local act = bind2st(do_filter, ei, si)
   ei.n = 0
   seq:foreach(act, rng_, sel_, not_)
   local n = ei.n ; ei.n = nil
-  return ei, n
+  return ei, n, si
 end
 
- -- local helper to remove sub-elements from ei returned by filter
-local function rmsubelm (ei, ne)
+ -- local helper to remove sub-elements from ei and si returned by filter
+local function rmsubelm (ei, ne, si)
   local n = 0
   for i=ne,1,-1 do -- backward: remove while iterating
-    if not is_index(ei[i]) then table.remove(ei, i) ; n = n+1 end
+    if si[i] > 0 then table.remove(ei, i) ; table.remove(si, i) ; n = n+1 end
   end
   return ne-n
+end
+
+ -- local helper to check that (ei,si) returned by filter are increasing
+local function chkinc (ei, ne, si)
+  for i=2,ne do
+    if ei[i] < ei[i-1] or ei[i] == ei[i-1] and si[i] <= si[i-1] then
+      error("invalid range, indexes must be increasing")
+    end
+  end
 end
 
 -- methods (R/W), no dict change ----------------------------------------------o
@@ -1215,8 +1224,8 @@ local function misalign (seq, knd_, mis, rng_, sel_)
   end
 
   -- collect indexes of elements to misalign
-  local idx_m, ne = filter(seq, rng_, sel_)
-  ne = rmsubelm(idx_m, ne) -- sub-elements cannot be misaligned vs sequence
+  local idx_m, ne, sdx_m = filter(seq, rng_, sel_)
+  ne = rmsubelm(idx_m, ne, sdx_m) -- sub-elements cannot be misaligned vs sequence
   if ne == 0 then return seq end
 
   -- basic check...
@@ -1266,8 +1275,8 @@ local function move (seq, rng_, sel_)
   local data = seq.__dat
 
   -- collect indexes of elements to move
-  local idx_m, ne = filter(seq, rng_, sel_, true)
-  ne = rmsubelm(idx_m, ne) -- sub-elements cannot be moved inside sequence
+  local idx_m, ne, sdx_m = filter(seq, rng_, sel_, true)
+  ne = rmsubelm(idx_m, ne, sdx_m) -- sub-elements cannot be moved inside sequence
   if ne == 0 then return end
 
   -- basic check...
@@ -1309,21 +1318,21 @@ local function remove (seq, rng_, sel_)
   local data = seq.__dat
 
   -- collect indexes of elements to remove
-  local idx_r, nr = filter(seq, rng_, sel_, true)
+  local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
   if nr == 0 then return end
 
   -- basic check...
-  assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
+  chkinc(idx_r, nr, sdx_r)
 
   -- remove $start/$stop markers from the list of elements to remove
-  if idx_r[nr] == #seq then table.remove(idx_r)     ; nr = nr-1 end
-  if idx_r[ 1] == 1    then table.remove(idx_r, 1 ) ; nr = nr-1 end
+  if idx_r[nr] == #seq then table.remove(idx_r)    ; table.remove(sdx_r)    ; nr = nr-1 end
+  if idx_r[ 1] == 1    then table.remove(idx_r, 1) ; table.remove(sdx_r, 1) ; nr = nr-1 end
 
   -- remove elements by decreasing indexes -- to optimize to avoid O(N^2) removal
   local dbg, ne = option.debug > 1, 0
   local elm_r = table.new(nr,0)
   for i=nr,1,-1 do
-    if is_index(idx_r[i]) then
+    if sdx_r[i] == 0 then
       local ii, n = idx_r[i], data.ne-ne
       if dbg then
         io.write("seq: removing element '", data[ii].name, "'\n")
@@ -1336,16 +1345,16 @@ local function remove (seq, rng_, sel_)
       table.move(data.algn, ii+1, n, ii)[n] = nil -- sparse
       table.move(data.elgn, ii+1, n, ii)[n] = nil
     else
-      local ii, sat = modf(idx_r[i])
+      local ii, si = idx_r[i], sdx_r[i]
       if dbg then
-        io.write("seq: removing sub-element in '", data[ii].name, "' at '", sat, "'\n")
+        io.write("seq: removing sub-element '", data[ii][si].name, "' in '", data[ii].name, "'\n")
       end
-      elm_r[i] = data[ii]:remove_sat(sat)
+      elm_r[i] = data[ii]:remove(si)
     end
   end
   data.ne = data.ne - ne
   build_index(seq)
-  return elm_r, idx_r
+  return elm_r, idx_r, sdx_r
 end
 
 local function replace (seq, elm, rng_, sel_)
@@ -1379,30 +1388,30 @@ local function replace (seq, elm, rng_, sel_)
   if seq.rbarc == true then rbend_wrp(elm) end
 
   -- collect indexes of elements to replace
-  local idx_r, nr = filter(seq, rng_, sel_, true)
+  local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
   if nr == 0 then return end
-  assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
+  chkinc(idx_r, nr, sdx_r)
   assert(idx_r[ 1] > 1             , "invalid range, $start marker selected")
   assert(idx_r[nr] < #seq          , "invalid range, $end marker selected")
   local dbg = option.debug > 1
   local elm_r = table.new(nr,0)
   for i=1,nr do                                -- replace elements
     local ie = (i-1)%ne+1                      -- recycle list of elements
-    if is_index(idx_r[i]) then
+    if sdx_r[i] == 0 then
       local ii = idx_r[i]
       if dbg then
         io.write("seq: relacing element '", data[ii].name, "'\n")
       end
       elm_r[i], data[ii], data.spos[ii] = data[ii], elm[ie], uninitialized
     else
-      local ii, sat = modf(idx_r[i])
+      local ii, si = idx_r[i], sdx_r[i]
       if dbg then
-        io.write("seq: relacing sub-element in '", data[ii].name, "' at '", sat, "'\n")
+        io.write("seq: relacing sub-element '", data[ii][si].name, "' in '", data[ii].name, "'\n")
       end
-      elm[ie].sat = sat ; elm_r[i] = data[ii]:replace_at(elm[ie])
+      elm_r[i] = data[ii][si] ; elm[ie].sat = elm_r[i].sat ; data[ii][si] = elm[ie]
     end
   end
-  nr = rmsubelm(idx_r, nr)                     -- remove the sub-elements
+  nr = rmsubelm(idx_r, nr, sdx_r)              -- remove the sub-elements
   for i=1,nr do elem_pos   (seq, idx_r[i]) end -- recompute the positions
   for i=1,nr do check_shr  (seq, idx_r[i]) end -- shared elements by their parent
   for i=1,nr do check_drift(seq, idx_r[i]) end -- check surrounding drifts
@@ -1432,8 +1441,8 @@ local function install (seq, elm, rng_, sel_, cmp_)
   local subelm = elm.subelem
 
   -- collect indexes of reference where to insert
-  local idx_r, nr = filter(seq, rng_, sel_, true)
-  nr = rmsubelm(idx_r, nr) -- sub-elements cannot be selected
+  local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
+  nr = rmsubelm(idx_r, nr, sdx_r) -- sub-elements cannot be selected
   if nr > 0 then
     assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
   end
