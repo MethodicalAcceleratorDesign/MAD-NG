@@ -1321,6 +1321,39 @@ function TestMatch:testMatchNLoptDefaultLocal ()
   end
 end
 
+-- NLopt calls after a forced stop (MAXCALL) do not call the command (TNEWTON was +20 calls)
+function TestMatch:testMatchNLoptForcedStop ()
+  for _,m in ipairs{'LD_TNEWTON', 'LD_TNEWTON_RESTART', 'LD_TNEWTON_PRECOND',
+                    'LD_TNEWTON_PRECOND_RESTART'} do
+    local q = { x1=-1.2, x2=1 }
+    local status, fmin, ncall = match {
+      command := { q.x1, q.x2 },
+      variables  = { { var='q.x1', min=-2, max=2 }, { var='q.x2', min=-2, max=2 } },
+      equalities = { { expr=\t -> 10*(t[2]-t[1]^2) }, { expr=\t -> 1-t[1] } },
+      objective = { method=m }, maxcall=100, info=0,
+    }
+    assertEquals(status, 'MAXCALL', m) ; assertTrue(ncall <= 100+2, m) -- FD probes
+  end
+end
+
+-- noise level reached with an exact Jacobian: ROUNDOFF (was MAXCALL, walk in the noise)
+function TestMatch:testMatchNoiseStop ()
+  local sin in math
+  local e = \x -> 1e-10*sin(1e15*x)                         -- changes at each ulp of x
+  for _,m in ipairs{'LD_JACOBIAN', 'LD_LMDIF'} do
+    local q = { x1=0, x2=0 }
+    local status, fmin, ncall = match {
+      command    := { q.x1-1+e(q.x1+q.x2), q.x2-2+e(q.x1-q.x2) },
+      jacobian   = \_,_,jac => jac:fill{{1,0},{0,1}} end,  -- exact up to the noise
+      variables  = { { var='q.x1' }, { var='q.x2' } },
+      equalities = { { expr=\t -> t[1] }, { expr=\t -> t[2] } },
+      objective  = { method=m, fmin=1e-20 }, maxcall=500, info=0,
+    }
+    assertEquals(status, 'ROUNDOFF', m) ; assertTrue(ncall <= 50, m)  -- was 500
+    assertTrue(fmin < 1e-9, m) ; assertAllAlmostEquals({q.x1, q.x2}, {1, 2}, 1e-9)
+  end
+end
+
 -- JACOBIAN under determined with a variable out of bound: rejected (jstra>=1, it does not move),
 -- or clipped at each step (jstra=0, the other variable converges linearly)
 function TestMatch:testMatchJstra ()
