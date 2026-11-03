@@ -55,11 +55,57 @@ against native complex TPSA Poisson brackets as algebra. The separate physical
 the two correction brackets. It uses only native tracking and normal-form APIs
 for the compared result. The `chromatic-brackets` block extends the native control to nonlinear degree
 pairs 3+1 and 1+3, and to tune-denominator derivatives. It also checks the
-reduced map directly. A complete realistic-lattice prediction in the B77
-reference basis remains separate from these canonical Hamiltonian controls.
-Do not add these terms to B77 blindly: for a purely quadratic skew perturbation,
-B77 already agrees with the native derivative up to a cubic remainder. A common
-coordinate/truncation convention must be established before combining the two.
+reduced map directly. The `chromatic-basis` block now supplies the common-frame thin-lattice
+prediction, including the dispersive-translation bracket. Removing either
+conversion term fails an intended sensitivity control. B77 already differentiates
+energy-dependent optics and includes sextupole feed-down; B78 cannot simply be
+added as a further physical correction.
+
+## Frozen LHC reference and model boundary
+
+The optional LHC case uses checksummed, distributed B1 inputs. Global maps are
+expanded about the native physical closed orbit, and the initial normalization
+point is explicitly saved. Methods 2 and 4 are checked with Lua and C++.
+The API bridge between the linear RDT derivative and the full generator agrees
+to about 2e-12; this bridge uses native lower-order inputs.
+
+A separate magnetic-source prediction agrees to about 3e-12 in the `paper`
+reference control. This control uses native isolated bend maps with nonlinear
+transverse monomials and nominal offsets removed; energy dependence is retained.
+It is a 4D coasting model for testing the magnetic Hamiltonian assumptions,
+not a proposed change to production physics or a 6D canonical completion.
+The prediction checks geometric source sums and mixed Green-function dispersion
+separately before comparing the full chromatic generator.
+
+The original full model retains a complex B77 remainder of about 3.42e-6 in
+1001 and 4.30e-8 in 1010, for both integration orders. Removing the nonlinear
+bend contributions greatly reduces it. This exposes a model boundary; it does
+not prove a production bug or a paper typo. Full curvilinear kinetic and fringe
+contributions remain to be included in an independent analytic prediction.
+
+## Verification strength
+
+The default 29 blocks make 10,660 comparisons across both engines; the optional
+LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
+Nine deliberately injected defects are rejected for the intended reason in
+each engine. Exported native columns agree bit for bit between Lua and C++;
+the audited LHC native values do so with JIT on and off separately.
+Source, binary, input, raw-data and log hashes identify the numerical evidence.
+Counts include reference consistency checks, not only independent observables.
+
+Native order-4 tracking maps also satisfy all 15 coordinate Poisson brackets
+through degree 3 and forward/backward identity through degree 4. Both integration
+orders cover thin and thick magnets, a TPSA knob, combined dipole fields and
+faces/fringes. The maximum weighted coefficient residual is about 3e-15.
+Coordinate scales are (1e-3,1e-4,1e-3,1e-4,1e-2,1e-5), and the knob scale is
+1e-3. The common canonical action scale is 1e-7. This is a coefficientwise
+truncated-map test, not an unbounded phase-space error estimate. Degree-4
+Poisson brackets would require order-5 maps and are not asserted here.
+
+No further production bug was established in this extension. One benchmark
+weakness was fixed: missing BPM rows could previously skip comparison loops.
+The wrappers now require surviving particles, map data and complete named BPM
+coverage. A negative control proves that missing data cannot silently pass.
 
 The hard-edge thick-integral implementation keeps products joint. It covers
 quadrupole focusing and defocusing, drift correctors/sextupoles, forced dispersion,

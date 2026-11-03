@@ -1,0 +1,47 @@
+local C,collect,predict=require 'common',require 'lhc-basis-data',require 'lhc-basis-reference'
+local norm,real,imag in MAD.gmath
+return function ()
+  for _,method in ipairs{2,4} do for _,mode in ipairs{'full','paper'} do
+    local calls=C.calls.twiss+C.calls.track;local data=collect(mode,method);local ref=predict(data)
+    for k=1,2 do
+      C.near(data.intrinsic[k],ref.intrinsic[k],1e-9,'LHC intrinsic generator in a common frame')
+      C.near(data.gnf[k],ref.bridge[k],1e-9,'LHC full generator in a common frame')
+      if mode=='paper' then
+        C.near(data.geometric[k],ref.geometric[k==1 and '1001' or '1010'],1e-9,'LHC magnetic geometric coupling')
+        C.near(data.linear[k],ref.linear[k],1e-9,'LHC B77 in the paper reference model')
+        C.near(data.gnf[k],ref.predicted[k],1e-9,'LHC B77 full magnetic generator prediction')
+      end
+      print(string.format('LHC BASIS method=%d model=%s mode=%d API_error=%.6g B77_remainder=%.6g',
+        method,mode,k,norm(data.gnf[k]-ref.bridge[k]),norm(data.linear[k]-ref.linear[k])))
+    end
+    if mode=='paper' then
+      for i=1,4 do
+        C.near(data.origin[i],0,1e-14,'LHC paper-model zero reference orbit')
+        C.near(data.rows[1].de[i],ref.dispersion[i],1e-10,'LHC mixed dispersion from the Green response')
+      end
+      for key,v in pairs(ref.cubic) do
+        local scale=math.max(1,norm(v))
+        C.near(data.cubic[key]/scale,v/scale,1e-9,'LHC geometric cubic source sum')
+      end
+    end
+    if C.lhc_basis_observer then C.lhc_basis_observer(data,ref) end
+    if C.audit then
+      local id=(method==2 and 0 or 2)+(mode=='full' and 1 or 2)
+      local function emit(series,k,expected,native,alternative)
+        for part,component in ipairs{real,imag} do
+          print(string.format('VALUE\tlhc-chromatic-basis\t%s\t%s\t%d\t%d\t%.17g\t%.17g\t%.17g',
+            C.cmap and 'cpp' or 'lua',series,2*k+part-2,id,component(expected),component(native),
+            alternative and component(alternative) or 0/0))
+        end
+      end
+      for k=1,2 do
+        emit('lhc-basis-api',k,ref.bridge[k],data.gnf[k],data.linear[k])
+        emit('lhc-basis-paper',k,ref.linear[k],data.linear[k])
+        if mode=='paper' then emit('lhc-basis-generator',k,ref.predicted[k],data.gnf[k],ref.linear[k]) end
+      end
+    end
+
+    print(string.format('LHC BASIS method=%d model=%s rows=%d global_Twiss=1 global_track=1 local_maps=%d calls=%d',
+      method,mode,#data.rows,data.local_maps,C.calls.twiss+C.calls.track-calls))
+  end end
+end

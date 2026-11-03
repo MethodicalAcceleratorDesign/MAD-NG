@@ -61,7 +61,7 @@ coordinates in the element interface.
 
 These checks cover geometric and energy-linear quadratic-error Hamiltonians.
 They do not establish every nonlinear chromatic contraction in B80-B88.
-The latter still needs a full native lattice control with a common B77 basis.
+The common thin-lattice basis is checked in `chromatic-basis`; the realistic-lattice model boundary is checked separately below.
 
 ## Nonlinear chromatic brackets
 
@@ -87,3 +87,67 @@ These controls fix the B78 operator convention. Applying it on top of B77
 requires a common orbit/normalization reference and removal of terms already
 represented by energy-dependent optics or sextupole feed-down. The examples
 do not prescribe adding another correction to the production physics.
+
+## B77 and the full generator
+
+`chromatic-basis` predicts the coefficient linear in a distributed skew-error
+amplitude `e` and physical energy offset `delta`. It uses the existing scalar
+reference optics and literal B77 lattice sums. It does not read the native mixed
+generator coefficient, or any native lower-order coefficient, into its prediction.
+
+At the zero-orbit, uncoupled reference point, write `E` for the geometric
+quadratic coupling generator, `D` for the chromatic quadratic focusing generator,
+`R` for the phase rotation needed by the triangular CS convention, `T` for the
+linear generator of the mixed dispersive translation, and `S` for the geometric
+cubic sextupole generator. With `B(A,B)` denoting the half Poisson bracket in B82:
+
+    G_e,delta = f_B77 - B(D-2R,E) - B(T,S).
+
+`R_1100=-2*Re(D_2000)` and `R_0011=-2*Re(D_0020)`. The first bracket converts
+the energy-dependent CS frame to the fixed frame used to extract `gnfu`. The
+second restores the nonlinear dispersive translation in the full normalizer.
+The nominal linear dispersion is already in the left linear factor and must
+not be included again.
+
+The focusing input follows from B35 and the canonical identity
+`d beta/ds=-2*alpha/(1+delta)`. If `b=beta_delta/beta`, then
+`D_2000=(alpha*b-alpha_delta)/8+i*b/8`, with the conjugate coefficient for
+`0200`; similarly in the vertical plane. The reference evaluates these spatial
+and energy derivatives analytically. The dispersive translation uses the
+independent Green responses to each skew source. `S` uses the cubic field sum.
+
+Every focusing, geometric-coupling and sextupole input is checked separately
+against the public native API before the mixed coefficient. Both the intrinsic
+normalizer `A1*A2` and the full `A0*A1*A2` are tested. The four reference lattices
+include distributed errors, both skew signs, both sextupole signs and phases
+spanning more than one turn. Removing either bracket must fail the sensitivity
+controls. This comparison is at a stated Taylor order, not at an empirically
+chosen finite skew amplitude.
+
+B77 already differentiates the energy-dependent optics and includes sextupole
+feed-down. B78 cannot be appended as an extra physical kick without first
+establishing this common basis and removing overlap. On a real lattice the
+Taylor map must be computed about its physical closed orbit, and the initial
+normalization point must be explicitly saved before comparing coefficients.
+
+## Frozen LHC reference
+
+`lhc-chromatic-basis` retains the original native physical model and a named
+magnetic reference control. The latter replaces all bends by cached native
+isolated-element maps, discarding transverse monomials above degree one and
+nominal transverse offsets. Full energy dependence is retained. Its transverse
+map defines a 4D coasting control; the retained time coordinate is not claimed
+to complete a canonical 6D map.
+
+The global native Taylor map is centered on the physical nominal closed orbit.
+Raw complex mode waves from the public Twiss normalizer, with the initial mode
+phase removed, supply optical kernels without subtracting large unwrapped
+phases. Thick sextupoles use midpoint quadrature for method 2 and two-point
+Gauss quadrature for the cubic Taylor sector of method 4.
+
+Both models check the common-frame API bridge using native lower-order inputs.
+Only the magnetic reference control asserts an independent source-sum prediction
+of the full mixed generator: geometric coupling/cubic sources and mixed
+Green-function dispersion are checked separately. The full-model magnetic B77
+remainder is reported explicitly. Curvilinear kinetic and fringe contributions
+are not silently absorbed into the reference or called paper typos.

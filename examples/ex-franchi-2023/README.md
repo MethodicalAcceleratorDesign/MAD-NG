@@ -21,17 +21,15 @@ From this directory, with a MAD-NG executable:
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.
 Argument 2 selects `both` (default), `lua` or `cpp`.
-`all` runs the twenty-seven synthetic blocks; `machines` is a separate, optional study.
+`all` runs the twenty-nine default blocks; `machines` is a separate, optional study.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
-The development executable is built in an isolated workspace from the source
-snapshot at commit `6ae92be97fafa683d58737ab550173f9ce27719f`, with
-`madl_gphys.mad` from `1efacd8f` for the coasting generator correction.
-The original snapshot binary is preserved separately. The extended coupling
-cases require the fixes described in [findings.md](findings.md). Its source manifest,
-build log and binary remain outside the repository. Re-running with a different
-executable tests that executable: no project source modules are reloaded by the runner.
+The current evidence uses an isolated executable built from committed source
+snapshot `f23848fb`. It includes the four corrections in [findings.md](findings.md).
+Its source manifest and binary remain outside the repository. Re-running with a
+different executable tests that executable: no project source modules are
+reloaded by the runner. The verifier records the supplied binary and build manifest.
 
 ## Blocks
 
@@ -51,9 +49,11 @@ Additional blocks extend the physical and algebraic checks:
 
 | Block | Added route |
 |---|---|
+| `canonical-tracking` | Native 6D Poisson brackets through degree 3 and forward/backward identity through degree 4; methods 2/4, thick magnets, a TPSA knob, combined fields and dipole faces/fringes. |
 | `conventions` | Tilt versus normal/skew field rotation, full third-order maps. |
 | `normalform` | Native one-turn reconstruction, truncated B-matrix ORM, focusing RDTs and exact beta identity. |
 | `chromatic-coupling` | B77 direct/F terms, zero-geometric limit, exact TPSA and off-energy controls, perturbation orders. |
+| `chromatic-basis` | Independent B77-to-generator conversion: frame and orbit brackets, four lattices, distributed skew errors, both signs; every lower-order input is checked separately. |
 | `generators` | Public `normal():analyse()`, `gnfu`, `haml`: chromatic coupling and geometric sextupole lattice sums, using native Twiss optics. |
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
@@ -190,8 +190,8 @@ It also shows perturbation-order scans, thick versus midpoint formulas, the join
 integral audit, and every Twiss evaluation used by the synthetic correction fits.
 The observer hook used to record fit evaluations is inactive during normal tests.
 
-`--lhc` additionally runs `export-lhc.mad` against the existing sibling LHC B1
-model. One baseline Twiss supplies beta/phase; one batched parametric Twiss supplies
+`--lhc` additionally runs `export-lhc.mad` against the frozen LHC B1
+model in `lattice/`, unpacked into the output directory with hash verification. One baseline Twiss supplies beta/phase; one batched parametric Twiss supplies
 the four field-response vectors at 609 BPMs. The source is `MQY.B5L2.B1` and the
 selected correctors are zero-length elements. The analytic correction integrates
 joint Green products through the source quadrupole, retaining the midpoint result
@@ -224,10 +224,11 @@ Run the suite in four fresh processes (Lua/C++, JIT on/off), validate its
 negative controls and compare the native numeric exports bit for bit:
 
 ```sh
-python3 verify.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification
+python3 verify.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification --lhc
+python3 report-extra.py --mad /path/to/mad-franchi-2023 --output /path/to/new-verification --reuse-data --lhc
 ```
 
-The output directory must be empty, preventing stale data from becoming
+The verifier output directory must be empty, preventing stale data from becoming
 evidence for a new executable. `verification.json` records the binary and suite
 hashes, available source-build manifest, per-observable maximum errors and
 tolerance fractions, command counts, negative controls and data hashes. A
@@ -243,6 +244,24 @@ does not provide a second implementation of that machinery.
 Twiss/track wrappers require one surviving particle and valid map data. BPM
 coverage is checked before entering comparison loops. Sensitivity controls
 remove BPM data, reverse phases/skew signs, corrupt energy conversion, add a
-wrong linear kick, and remove sextupoles. Each must fail its intended numerical
+wrong linear kick, remove sextupoles, and omit the frame/orbit conversion terms. Each must fail its intended numerical
 or coverage check in both engines. A crash or unrelated exception does not
 count as detecting the fault.
+
+The recommended two-command workflow above runs the numerics once and renders
+all figures from the certified exports. The 29 default blocks make 5,330
+comparisons per engine; the optional `lhc-chromatic-basis` adds 84. Comparison
+counts include lower-order and structural checks. Nine negative controls must
+fail for the intended reason in each engine, including an omitted canonical
+time kick. A passing suite with missing BPM rows is explicitly rejected.
+
+The optional LHC case compares methods 2/4 and two models. `full` retains the
+original element maps. `paper` replaces bends by transversely linear native
+maps with their nominal transverse offsets removed, retaining energy dependence.
+This is a 4D coasting control of the magnetic Hamiltonian approximation, not a
+6D canonical replacement for the physical model. Global tracking is centered on
+the native nominal closed orbit; the origin normalization point is explicitly saved.
+The common-frame API bridge uses native lower-order inputs. In the paper control,
+a separate prediction uses magnetic source sums and independent Green responses.
+Figures keep the full-model B77 remainder visible. See `lattice/README.md` and
+`generating-functions.md` for the precise model boundary.

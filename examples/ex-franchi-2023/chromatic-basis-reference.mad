@@ -1,0 +1,61 @@
+local C,R,H=require 'common',require 'reference',require 'hamiltonian-reference'
+local exp,conj,real in MAD.gmath
+local pi=math.pi
+local function predict(opt,js)
+ local o=R.optics(opt);local at=o.at(0);local q=o.q
+ local fd,fr,fe,ys={}, {}, {}, {};local fl={0i,0i}
+ local dq,db0=R.chromatic(o,0)
+ for p,key in ipairs{'2000','0020'} do
+  local db=db0;local sm=0
+  for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
+   local dx,dy=R.dispersion(o,e.s)
+   local f=e.kind=='q' and e.kn or -e.kn*dx+e.ks*dy
+   sm=sm+(p==1 and 1 or -1)*f*o.at(e.s)[p].beta*math.sin(2*R.phase(o,0,e.s,p)-2*pi*q[p])/math.sin(2*pi*q[p])
+  end end
+  fd[key]=-at[p].alfa/8-sm/16+1i*db[p]/8
+  fd[p==1 and '0200' or '0002']=conj(fd[key])
+  fr[p==1 and '1100' or '0011']=-2*real(fd[key])
+ end
+ local disp={0,0,0,0}
+ for _,e in ipairs(o.model.events) do
+  if e.kind=='sext' then
+   local be=o.at(e.s)
+   ys=H.plus(ys,H.rotate(H.field(e.kn,e.ks,be[1].beta,be[2].beta,3),R.phase(o,0,e.s,1),R.phase(o,0,e.s,2)))
+  end
+  local j=e.name:match('^qf(%d+)$');j=j and (js[tonumber(j)+1] or 0) or 0
+  if j~=0 then
+   local be=o.at(e.s);local fg=H.rotate(H.field(0,j,be[1].beta,be[2].beta,2),R.phase(o,0,e.s,1),R.phase(o,0,e.s,2))
+   fg=H.weight(H.select(fg,true),q,{0,0},'inverse');fe=H.plus(fe,fg)
+   local _,db=R.chromatic(o,e.s);local dx,dy=R.dispersion(o,e.s)
+   local r1,r2=R.response(o.model,0,e.s,1),R.response(o.model,0,e.s,2)
+   for i=1,4 do disp[i]=disp[i]+j*(dy*r1[i]+dx*r2[i]) end
+   for mode,sign in ipairs{-1,1} do
+    local qq=q[1]+sign*q[2];local qp=dq[1]+sign*dq[2]
+    local phase=R.dphase(o,0,e.s,1)+sign*R.dphase(o,0,e.s,2)
+    fl[mode]=fl[mode]+fg[mode==1 and '1001' or '1010']*(-1+(db[1]+db[2]+2)/2+1i*phase+2i*pi*qp/(exp(-2i*pi*qq)-1))
+   end
+  end
+ end
+ for _,e in ipairs(o.model.events) do if e.kind=='sext' then
+  local dx,dy=0,0
+  for _,src in ipairs(o.model.events) do
+   local j=src.name:match('^qf(%d+)$');j=j and (js[tonumber(j)+1] or 0) or 0
+   if j~=0 then local x,y=R.dispersion(o,src.s)
+    dx=dx+j*y*R.green(o,e.s,src.s,1);dy=dy+j*x*R.green(o,e.s,src.s,2)
+   end
+  end
+  local be=o.at(e.s);local feed=(e.kn*dy+e.ks*dx)*math.sqrt(be[1].beta*be[2].beta)/4
+  for mode,sign in ipairs{-1,1} do fl[mode]=fl[mode]+feed*exp(1i*(R.phase(o,0,e.s,1)+sign*R.phase(o,0,e.s,2)))/(1-exp(2i*pi*(q[1]+sign*q[2]))) end
+ end end
+ local shift={}
+ for p,keys in ipairs{{'1000','0100'},{'0010','0001'}} do
+  local dx,dp=disp[2*p-1]/math.sqrt(at[p].beta),(at[p].alfa*disp[2*p-1]+at[p].beta*disp[2*p])/math.sqrt(at[p].beta)
+  shift[keys[1]],shift[keys[2]]=(dp+1i*dx)/2,(dp-1i*dx)/2
+ end
+ ys=H.weight(ys,q,{0,0},'inverse')
+ local frame=H.halfbracket(H.plus(fd,fr,-2),fe);local orbit=H.halfbracket(shift,ys)
+ local prediction={}
+ for k,key in ipairs{'1001','1010'} do prediction[k]=fl[k]-(frame[key] or 0i)-(orbit[key] or 0i) end
+ return {gnf=prediction,linear=fl,focusing=fd,geometric=fe,sextupole=ys,frame=frame,orbit=orbit}
+end
+return predict

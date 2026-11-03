@@ -81,8 +81,16 @@ identify what was run. Record the chosen FD steps and perturbation scan ranges.
 CPU values from one pass are diagnostics, not a performance comparison under
 controlled load.
 
-The chapter should link to `coverage.md`. Higher-order Hamiltonian products,
-the full analytic chromatic-coupling terms, the complete thick-element integral
-catalogue, independent harmonic RDT extraction and ESRF/EBS figure reproduction
-remain outside the present implementation. No statement about *all equations*
-should be made before those entries are completed.
+The chapter should link to `coverage.md` and distinguish lattice tracking,
+canonical-map controls and algebraic identities. The extended figures cover
+nonlinear chromatic brackets, full B77 frame/orbit conversion, noisy distributed
+reconstruction, gain calibration and the frozen LHC reference. In the LHC,
+show the full physical model and magnetic reference control side by side;
+do not present a control-model agreement as validation of omitted curvature terms.
+Joint magnetic/gain/roll LOCO and arbitrary overlapping thick sources remain open.
+Exact ESRF/EBS reproduction requires the original inputs.
+
+Use the two-command verification/rendering workflow in the README. The PDF and
+raw data are linked by hashes. Present negative controls and the 6D symplectic/
+reversibility checks alongside the equation residuals. The displayed 1e-16 floor
+is a plot convention; raw data and tolerance fractions remain unmodified.

@@ -6,6 +6,7 @@ import hashlib
 import html
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -43,13 +44,22 @@ def main():
     subprocess.run(command,check=True)
     base=out/'base-evidence.pdf';shutil.copyfile(out/'franchi-2023-evidence.pdf',base)
     if not args.reuse_data:
+        environment=os.environ.copy()
+        reference_manifest=None
+        if args.lhc:
+            from reference_data import prepare
+            inputs,reference_manifest=prepare(out/'lattice')
+            environment['MAD_FRANCHI_LHC']=str(inputs)
         with (out/'export-extra.log').open('w') as log:
             subprocess.run([str(binary),'-q',str(root/'export-extra.mad'),str(data)],
-                           stdout=log,stderr=subprocess.STDOUT,check=True)
+                           stdout=log,stderr=subprocess.STDOUT,check=True,env=environment)
+            if args.lhc:
+                subprocess.run([str(binary),'-q',str(root/'export-lhc-basis.mad'),str(data)],
+                               stdout=log,stderr=subprocess.STDOUT,check=True,env=environment)
         if hashlib.sha256(binary.read_bytes()).hexdigest()!=binary_hash or hashes(root.glob('*.mad'))!=source_hashes:
             raise RuntimeError('executable or examples changed during export')
         provenance={'binary':str(binary),'binary_sha256':binary_hash,
-                    'source_sha256':source_hashes,'data_sha256':hashes(data.glob('*.tsv'))}
+                    'source_sha256':source_hashes,'reference_data':reference_manifest,'data_sha256':hashes(data.glob('*.tsv'))}
         provenance_file.write_text(json.dumps(provenance,indent=2)+'\n')
     else:
         provenance=json.loads(provenance_file.read_text())
@@ -60,7 +70,9 @@ def main():
     gnuplot=shutil.which('gnuplot')
     if not gnuplot:parser.error('gnuplot is required')
     cases={}
-    for name in ['chromatic-coupling','focusing','sextupole-thick','bends','otm-mean','otm-scan','gnf-api','second-order','distributed-fit','chromatic-brackets','calibration','calibration-svd']:
+    names=['chromatic-basis','canonical-tracking','chromatic-coupling','focusing','sextupole-thick','bends','otm-mean','otm-scan','gnf-api','second-order','distributed-fit','chromatic-brackets','calibration','calibration-svd']
+    if args.lhc:names+=['lhc-basis-api','lhc-basis-paper','lhc-basis-generator']
+    for name in names:
         cases[name]={}
         for engine in ['cpp','lua']:
             rows=read_rows(data/f'{name}-{engine}.tsv');cases[name][engine]=rows
@@ -92,9 +104,10 @@ def main():
         script.write_text('\n'.join(header+commands+['unset multiplot','unset output'])+'\n')
         subprocess.run([gnuplot,str(script)],check=True);pages.append(target)
     summary=[]
-    def comparison(filename,title,case,observables,alternate,tracking=False,axis="s [m]",span="0:48"):
+    def comparison(filename,title,case,observables,alternate,tracking=False,axis="s [m]",span="0:48",ticks=None):
         cpp,lua=figures/f'{case}-cpp.tsv',figures/f'{case}-lua.tsv'
         commands=[f'set multiplot layout 4,2 rowsfirst title {quoted(title)} font ",12" margins 0.13,0.97,0.07,0.92 spacing 0.12,0.055']
+        if ticks:commands.append('set xtics '+ticks)
         for obs,label in observables:
             rows=selected(cases[case]['cpp'],obs)
             error=max(abs(r[3]-r[2]) for r in rows)
@@ -108,13 +121,13 @@ def main():
                        'set format y "%g"','set xlabel '+quoted(axis),'set ylabel '+quoted(label),
                        'set title "Values"','set key top right']
             curves=[f'{quoted(cpp)} using {cond}:3 with lines ls 1 title "Analytic reference"',
-                    f'{quoted(cpp)} using {cond}:4 with points ls 2 title "Native C++"',
-                    f'{quoted(cpp)} using {cond}:5 with '+('points' if tracking else 'lines')+f' ls 4 title {quoted(alternate)}']
+                    f'{quoted(cpp)} using {cond}:4 with points ls 2 title "Native C++"']
+            if alternate:curves.append(f'{quoted(cpp)} using {cond}:5 with '+('points' if tracking else 'lines')+f' ls 4 title {quoted(alternate)}')
             commands+=['plot '+', \\\n'.join(curves),'set logscale y',f'set yrange [1e-16:{upper:.17g}]',
                        'set format y "10^{%L}"','set ylabel "Absolute difference"','set title "Residuals and remainders"']
             curves=[f'{quoted(cpp)} using {cond}:(err($4-$3)) with lines ls 2 title "C++ - reference"',
-                    f'{quoted(lua)} using {cond}:(err($4-$3)) with lines ls 3 title "Lua - reference"',
-                    f'{quoted(cpp)} using {cond}:(err($5-'+('$4' if tracking else '$3')+')) with '+('points' if tracking else 'lines')+f' ls 4 title {quoted("Tracking - OTM" if tracking else alternate+" - reference")}']
+                    f'{quoted(lua)} using {cond}:(err($4-$3)) with lines ls 3 title "Lua - reference"']
+            if alternate:curves.append(f'{quoted(cpp)} using {cond}:(err($5-'+('$4' if tracking else '$3')+')) with '+('points' if tracking else 'lines')+f' ls 4 title {quoted("Tracking - OTM" if tracking else alternate+" - reference")}')
             commands+=['plot '+', \\\n'.join(curves)]
         render(filename,commands)
     labels=['Re f_{10011}','Im f_{10011}','Re f_{10101}','Im f_{10101}']
@@ -190,6 +203,30 @@ def main():
               f'plot {quoted(gain)} using ($1==2?$2:1/0):3 with points pt 6 ps 2 lc rgb "#222222" title "Injected", {quoted(gain)} using ($1==2?$2:1/0):4 with points ls 2 title "Native match"']
     render('18-calibration',commands)
 
+    comparison('19-chromatic-basis','B77 to full generator: independent frame and dispersive-orbit conversion',
+               'chromatic-basis',list(enumerate(labels,1)),'Unconverted B77',
+               axis='Lattice/sign case',span='0.7:8.3')
+    canonical=figures/'canonical-tracking-cpp.tsv';canonical_lua=figures/'canonical-tracking-lua.tsv'
+    commands=['set multiplot layout 2,1 title "Native 6D tracking: canonical structure and reversibility" font ",12" margins 0.14,0.97,0.10,0.91 spacing 0.10,0.12',
+              'set logscale y','set yrange [1e-17:1e-10]','set xrange [0.7:10.3]',
+              'set xtics 1','set format y "10^{%L}"','set xlabel "Cases 1-5: method 2; cases 6-10: method 4"']
+    for obs,label in [(1,'Poisson brackets through degree 3'),(2,'Forward/backward identity through degree 4')]:
+        commands+=['set title '+quoted(label),'set ylabel "Maximum weighted coefficient residual"',
+                   f'plot {quoted(canonical)} using ($1=={obs}?$2:1/0):(err($4)) with linespoints ls 2 title "C++", {quoted(canonical_lua)} using ($1=={obs}?$2:1/0):(err($4)) with linespoints ls 3 title "Lua"']
+        summary.append(dict(case='canonical-tracking',observable=obs,max_residual=max(r[3] for r in selected(cases['canonical-tracking']['cpp'],obs))))
+    render('20-canonical-tracking',commands)
+    if args.lhc:
+        ticks='("M2 full" 1,"M2 paper" 2,"M4 full" 3,"M4 paper" 4)'
+        comparison('21-lhc-basis-api','LHC: common-frame API bridge (native lower-order inputs)',
+                   'lhc-basis-api',list(enumerate(labels,1)),'Unconverted linear RDT',
+                   axis='Physical model / magnetic reference control',span='0.7:4.3',ticks=ticks)
+        comparison('22-lhc-b77-models','LHC B77: full native physics versus 4D magnetic reference control',
+                   'lhc-basis-paper',list(enumerate(labels,1)),None,
+                   axis='Physical model / magnetic reference control',span='0.7:4.3',ticks=ticks)
+        comparison('23-lhc-generator','LHC magnetic reference control: independent full-generator prediction',
+                   'lhc-basis-generator',list(enumerate(labels,1)),'Unconverted B77',
+                   axis='4D coasting control; bends transversely linearized',span='1.7:4.3',ticks=ticks)
+
     from reportlab.lib import colors,pagesizes
     from reportlab.lib.styles import getSampleStyleSheet,ParagraphStyle
     from reportlab.platypus import SimpleDocTemplate,Paragraph,Spacer,LongTable,TableStyle
@@ -197,7 +234,37 @@ def main():
     styles=getSampleStyleSheet();styles.add(ParagraphStyle(name='EvidenceBody',fontSize=9,leading=12,spaceAfter=6))
     def inline(s):
         return re.sub(r'`([^`]+)`',lambda m:'<font face="Courier">'+m[1]+'</font>',html.escape(s))
-    flow=[];lines=(root/'findings.md').read_text().splitlines();i=0
+    flow=[]
+    certificate=out/'verification.json'
+    if certificate.exists():
+        record=json.loads(certificate.read_text())
+        if not record.get('verified') or record['binary_sha256']!=provenance['binary_sha256']:
+            raise ValueError('verification certificate does not match the exported data')
+        for name,digest in record['log_sha256'].items():
+            if hashlib.sha256((out/name).read_bytes()).hexdigest()!=digest:
+                raise ValueError('verified log changed: '+name)
+        for directory,metadata in [(out/'data',json.loads((out/'data-provenance.json').read_text())),(data,provenance)]:
+            for name,digest in metadata['data_sha256'].items():
+                if hashlib.sha256((directory/name).read_bytes()).hexdigest()!=digest:
+                    raise ValueError('verified data changed: '+name)
+        flow.append(Paragraph('Verification record',styles['Heading1']))
+        flow.append(Paragraph('Four fresh processes; source and binary stability checked during execution. '
+            'The recorded numerical sources can differ from later documentation or renderer edits.',styles['EvidenceBody']))
+        rows=[['Engine / JIT','Comparisons','Twiss','Track']]
+        for run in record['runs']:
+            total=run['totals'];rows.append([run['engine']+' / '+run['jit'],total['checks'],total['twiss'],total['track']])
+        table=LongTable(rows,colWidths=[185,115,110,110],repeatRows=1)
+        table.setStyle(TableStyle([('BACKGROUND',(0,0),(-1,0),colors.HexColor('#dce7f0')),('BOTTOMPADDING',(0,0),(-1,-1),8)]))
+        flow.append(table);flow.append(Spacer(1,10))
+        for label,value in [('UTC',record['utc']),('Binary SHA-256',record['binary_sha256']),
+                            ('Certificate SHA-256',hashlib.sha256(certificate.read_bytes()).hexdigest())]:
+            flow.append(Paragraph(inline(label+': '+value),styles['EvidenceBody']))
+        flow.append(Paragraph('Negative controls: '+str(len(record['sensitivity']))+
+            ' intended failures accepted. Native export bit parity: '+str(record['export_bit_parity_checked'])+
+            '. LHC parity (JIT on and off separately): '+str(record.get('lhc_native_bit_parity',False))+'.',styles['EvidenceBody']))
+        from reportlab.platypus import PageBreak
+        flow.append(PageBreak())
+    lines=(root/'findings.md').read_text().splitlines();i=0
     while i<len(lines):
         line=lines[i]
         if line.startswith('|'):
@@ -233,6 +300,11 @@ def main():
         '16: six normal and six skew errors are reconstructed with and without deterministic synthetic noise. '
         '17: all degree pairs contributing to linear chromatic focusing/coupling are checked through native exppb and normal, including tune-denominator derivatives. '
         '18: the BPM/corrector gain gauge is exhibited by native SVD and fixed before fitting. '
+        '19: independent B77-to-generator prediction in four thin lattices, both skew signs. '
+        '20: six-coordinate Poisson brackets and native forward/backward tracking; five cases include thick magnets, a TPSA knob, combined fields and dipole faces/fringes. '
+        '21: LHC API consistency after a common-frame conversion, using native lower-order inputs. '
+        '22: the magnetic B77 prediction agrees in its reference-model control; the full physical model retains a visible remainder. '
+        '23: independent magnetic source sums predict the full generator in that control. The transversely linearized bends are a 4D coasting reference, not a 6D canonical model. '
         'Data remain unfiltered; a 10^-16 display floor is used only for logarithmic plots.',styles['EvidenceBody']))
     findings=out/'equation-findings.pdf'
     SimpleDocTemplate(str(findings),pagesize=pagesizes.A4,leftMargin=35,rightMargin=35,topMargin=35,bottomMargin=35).build(flow)

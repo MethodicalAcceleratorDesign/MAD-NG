@@ -1,0 +1,120 @@
+local C,H=require 'common',require 'hamiltonian-reference'
+local complex in MAD
+local conj,imag,norm in MAD.gmath
+local here=debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])')
+local pi=math.pi
+local function pair(a,p,pt)
+  local q,pp={0,0,0,0,0,pt,0},{0,0,0,0,0,pt,0}
+  q[2*p-1],pp[2*p]=1,1
+  return complex(a[2*p-1]:get(table.concat(q)),a[2*p-1]:get(table.concat(pp))),
+         complex(a[2*p]:get(table.concat(q)),a[2*p]:get(table.concat(pp)))
+end
+local function linear_bends(seq,x,beam,method)
+  local replacements,cache={},{}
+  local fields={'kind','straight_field','l','angle','k0','k0s','k1','k1s','k2','k2s',
+    'k3','k3s','k4','k4s','k5','k5s','e1','e2','h1','h2','hgap','fint','fintx',
+    'fringe','kill_ent_fringe','kill_exi_fringe','dir','tilt','model'}
+  seq:foreach(function(e)
+    if e.kind~='sbend' and e.kind~='rbend' then return end
+    local values={}
+    for _,key in ipairs(fields) do
+      local v=e[key];values[#values+1]=type(v)=='number' and string.format('%.17g',v) or tostring(v)
+    end
+    for _,key in ipairs{'knl','ksl'} do
+      values[#values+1]=key
+      for _,v in ipairs(e[key] or {}) do values[#values+1]=string.format('%.17g',v) end
+    end
+    local key=table.concat(values,';');local map=cache[key]
+    if not map then
+      local one=MAD.sequence{l=e.l,refer='entry',e{at=0}}
+      C.calls.track=C.calls.track+1
+      local _,flow,err=MAD.track{sequence=one,beam=beam,X0=x,cmap=C.cmap,method=method,save=false}
+      assert(not err and flow.npar==1,'native bend map failed')
+      map=flow[1]:copy();local mono=MAD.monomial(7)
+      for j=1,4 do
+        local remove={}
+        for _ in map[j]:iter(mono) do if mono:ord(4)>1 then remove[#remove+1]=mono:copy() end end
+        for _,m in ipairs(remove) do map[j]:set(m,0) end
+        map[j]:set0(0)
+      end
+      cache[key]=map
+    end
+    replacements[#replacements+1]=MAD.element.genmap(e.name){at=e.at,l=e.l,damap=map,fringe=0}
+  end)
+  seq:replace(replacements,nil,function(e)return e.kind=='sbend' or e.kind=='rbend' end)
+  local n=0;for _ in pairs(cache) do n=n+1 end
+  return #replacements,n
+end
+return function(mode,method)
+  assert(mode=='full' or mode=='paper','unknown LHC reference model')
+  local warn=MADX.option.warn;MADX.option.warn=false
+  local inputs=(os.getenv('MAD_FRANCHI_LHC') or here..'../ex-lhc'):gsub('[/\\]+$','')..'/'
+  MADX:load(inputs..'lhcb1.mad');MADX:load(inputs..'lhc_var0.mad')
+  local seq=MADX.lhcb1;seq.dir=1
+  local beam=MAD.beam{particle='proton',energy=6800};local beta=beam.beta
+  local x=MAD.damap{nv=6,mo=4,np=1,po=1,pn={'j'}}
+  local count,localmaps=0,0
+  if mode=='paper' then count,localmaps=linear_bends(seq,x,beam,method) end
+  local s,source
+  seq:foreach(function(e,i)
+    if not source and e.kind=='quadrupole' and e.l>0 and e.k1~=0 and
+       e.k1s==0 and e.angle==0 and e.tilt==0 then source=e.name;s=seq:spos(i) end
+  end)
+  assert(source,'no straight normal quadrupole for the skew probe')
+  local strength=2e-5
+  local probe=MAD.element.multipole 'franchi_skew_probe' {at=s,ksl={0,strength*x.j}}
+  seq:install(probe,nil,nil,'<=')
+  C.calls.twiss=C.calls.twiss+1
+  local t,m,err=MAD.twiss{sequence=seq,beam=beam,X0=x,method=method,cmap=C.cmap,
+    observe=0,savemap=true,info=0,savesel=function(e,f,lw,i)
+      return MAD.symint.slcsel.atstd(e,f,lw,i) and
+             (f.spos==f.s0 or not e or e.name==probe.name or e.kind=='sextupole')
+    end}
+  assert(not err and m.npar==1 and #t>0,'LHC Twiss failed')
+  assert(t.s[1]==0,'initial normalization point was not saved')
+  local origin={t.x[1],t.px[1],t.y[1],t.py[1]};local initial=x:copy()
+  for i=1,4 do initial[i]=initial[i]+origin[i] end
+  C.calls.track=C.calls.track+1
+  local _,flow,terr=MAD.track{sequence=seq,beam=beam,X0=initial,method=method,cmap=C.cmap,save=false}
+  assert(not terr and flow.npar==1,'LHC one-turn map failed')
+  for i=1,4 do flow[1][i]=flow[1][i]-origin[i] end
+  local nf=MAD.gphys.normal(flow[1]):analyse('all');assert(nf.rk==4,'coasting LHC expected')
+  local intrinsic=(nf.a_1*nf.a_2):real();intrinsic.status='Aset'
+  local ng=nf:analyse('all',intrinsic)
+  local data={mode=mode,method=method,source=source,strength=strength,origin=origin,
+    replaced_bends=count,local_maps=localmaps,q={},dq={},rows={},linear={},geometric={},gnf={},intrinsic={},cubic={}}
+  local names=t:getcol('name');local phase,phase_derivative={},{}
+  for p=1,2 do
+    local u=pair(t.__map[1],p,0);local du=beta*pair(t.__map[1],p,1)
+    phase[p]=u/norm(u);phase_derivative[p]=imag(du/u)
+    local v=pair(m[1],p,0);local dv=beta*pair(m[1],p,1)
+    data.q[p]=(v/u):carg()/(2*pi);if data.q[p]<0 then data.q[p]=data.q[p]+1 end
+    data.dq[p]=imag(dv/v-du/u)/(2*pi)
+  end
+  for i=1,#t do
+    local a=t.__map[i];local e=seq[names[i]]
+    local row={name=names[i],s=t.s[i],l=e and e.l or 0,k2=e and e.k2 or 0,k2s=e and e.k2s or 0,
+      u={},p={},du={},dp={},d={},de={},orbit={},orbit_e={}}
+    for p=1,2 do
+      local u,pp=pair(a,p,0);local du,dp=pair(a,p,1)
+      row.u[p],row.p[p]=u/phase[p],pp/phase[p]
+      row.du[p]=(beta*du-1i*phase_derivative[p]*u)/phase[p]
+      row.dp[p]=(beta*dp-1i*phase_derivative[p]*pp)/phase[p]
+    end
+    for j=1,4 do
+      row.d[j]=beta*a[j]:get('0000010');row.de[j]=beta*a[j]:get('0000011')
+      row.orbit[j]=a[j]:get0();row.orbit_e[j]=a[j]:get('0000001')
+    end
+    data.rows[i]=row;if names[i]==probe.name then data.probe=i end
+  end
+  assert(data.probe,'missing skew probe optics')
+  for k,key in ipairs{'1001','1010'} do
+    local f=k==1 and 'f1001' or 'f1010';local ctx={beta=beta}
+    data.linear[k]=-conj(beta*MAD.gphys.optfun(t.__map[1],f..'-000001',1,nil,ctx))
+    data.geometric[k]=-conj(MAD.gphys.optfun(t.__map[1],f..'_',1,nil,ctx))
+    data.gnf[k]=beta*nf:gnfu(key..'01',1);data.intrinsic[k]=beta*ng:gnfu(key..'01',1)
+  end
+  H.indices(3,function(v)local key=table.concat(v);data.cubic[key]=nf:gnfu(key..'00') end)
+  MADX.option.warn=warn
+  return data
+end

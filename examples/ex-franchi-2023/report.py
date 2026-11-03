@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import statistics
@@ -51,16 +52,22 @@ def main():
                 snapshot = info.get('commit')
         if not args.mad:
             parser.error('--mad is required to export numerical data')
+        environment=os.environ.copy()
+        reference_manifest=None
+        if args.lhc:
+            from reference_data import prepare
+            inputs,reference_manifest=prepare(out/'lattice')
+            environment['MAD_FRANCHI_LHC']=str(inputs)
         with (out/'export.log').open('w') as log:
             subprocess.run([str(args.mad.resolve()), '-q', str(root/'export.mad'), str(data)],
-                           stdout=log, stderr=subprocess.STDOUT, check=True)
+                           stdout=log, stderr=subprocess.STDOUT, check=True, env=environment)
             if args.lhc:
                 subprocess.run([str(args.mad.resolve()), '-q', str(root/'export-lhc.mad'), str(data)],
-                               stdout=log, stderr=subprocess.STDOUT, check=True)
+                               stdout=log, stderr=subprocess.STDOUT, check=True, env=environment)
         if hashlib.sha256(binary.read_bytes()).hexdigest() != binary_hash:
             raise RuntimeError('the executable changed during data export')
         provenance = dict(binary=str(binary), binary_sha256=binary_hash,
-                          runtime_snapshot=snapshot, lhc=args.lhc,
+                          runtime_snapshot=snapshot, lhc=args.lhc, reference_data=reference_manifest,
                           exporter_sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest()
                                            for p in root.glob('*.mad')},
                           data_sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest()

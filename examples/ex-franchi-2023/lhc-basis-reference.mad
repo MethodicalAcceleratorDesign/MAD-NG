@@ -1,0 +1,94 @@
+local H=require 'hamiltonian-reference'
+local exp,conj,real,imag,norm in MAD.gmath
+local pi=math.pi
+local function wave(row,p,u)
+  return row.u[p]+u*row.p[p],row.du[p]+u*(row.dp[p]-row.p[p])
+end
+local function kernel(data,row,k,u)
+  local sign=k==1 and -1 or 1
+  local q,qp=data.q[1]+sign*data.q[2],data.dq[1]+sign*data.dq[2]
+  local x,dx=wave(row,1,u);local y,dy=wave(row,2,u)
+  x,dx=conj(x),conj(dx)
+  if sign==1 then y,dy=conj(y),conj(dy) end
+  local r=exp(2i*pi*q);local dr=2i*pi*qp*r
+  local n=r*x*y;local dn=r*(2i*pi*qp*x*y+dx*y+x*dy)
+  return n/(4*(1-r)),dn/(4*(1-r))+n*dr/(4*(1-r)^2)
+end
+local function green(data,row,u,p,momentum)
+  local probe=data.rows[data.probe];local phase=2*pi*data.q[p]
+  local z=momentum and row.p[p] or wave(row,p,u)
+  local wrap=row.s+u<probe.s and phase or 0
+  return real(z*conj(probe.u[p])*exp(1i*(wrap-phase/2)))/(2*math.sin(phase/2))
+end
+local function shift(row,disp)
+  local out={}
+  for p,keys in ipairs{{'1000','0100'},{'0010','0001'}} do
+    local be=norm(row.u[p])^2;local al=-real(row.u[p]*conj(row.p[p]))
+    local dx=disp[2*p-1]/math.sqrt(be)
+    local dp=(al*disp[2*p-1]+be*disp[2*p])/math.sqrt(be)
+    out[keys[1]],out[keys[2]]=(dp+1i*dx)/2,(dp-1i*dx)/2
+  end
+  return out
+end
+return function(data)
+  local q=data.q;local origin=data.rows[1];local probe=data.rows[data.probe]
+  local d,r,me,ne={}, {}, {}, {};local source={0i,0i};local ms={}
+  for p,key in ipairs{'2000','0020'} do
+    local u,pp,du,dp=origin.u[p],origin.p[p],origin.du[p],origin.dp[p]
+    local b=2*real(du/u);local al=-real(u*conj(pp))
+    local da=-real(du*conj(pp)+u*conj(dp))
+    d[key]=(al*b-da)/8+1i*b/8;d[p==1 and '0200' or '0002']=conj(d[key])
+    r[p==1 and '1100' or '0011']=-2*real(d[key])
+  end
+  for k,key in ipairs{'1001','1010'} do
+    local value,derivative=kernel(data,probe,k,0)
+    me[key]=data.strength*value;source[k]=data.strength*derivative
+    me[k==1 and '0110' or '0101']=conj(me[key])
+    ne[key]=data.geometric[k];ne[k==1 and '0110' or '0101']=conj(ne[key])
+  end
+  local nodes=data.method==2 and {{-.5,1}} or {{-.5-.5/math.sqrt(3),.5},{-.5+.5/math.sqrt(3),.5}}
+  for _,row in ipairs(data.rows) do if row.k2~=0 or row.k2s~=0 then
+    for _,node in ipairs(nodes) do
+      local u,w=node[1]*row.l,node[2]*row.l
+      local yj=row.orbit_e[3]+u*row.orbit_e[4]
+      local xj=row.orbit_e[1]+u*row.orbit_e[2]
+      local dyj=row.de[3]+u*(row.de[4]-row.orbit_e[4])
+      local dxj=row.de[1]+u*(row.de[2]-row.orbit_e[2])
+      if data.mode=='paper' then
+        dxj=data.strength*probe.d[3]*green(data,row,u,1)
+        dyj=data.strength*probe.d[1]*green(data,row,u,2)
+      end
+      for k,key in ipairs{'1001','1010'} do
+        local value,derivative=kernel(data,row,k,u)
+        local g=w*(row.k2*yj+row.k2s*xj)*value
+        me[key]=me[key]+g;me[k==1 and '0110' or '0101']=conj(me[key])
+        source[k]=source[k]+w*((row.k2*dyj+row.k2s*dxj)*value+(row.k2*yj+row.k2s*xj)*derivative)
+      end
+      local ux=exp(2i*pi*q[1])*conj(wave(row,1,u))
+      local uy=exp(2i*pi*q[2])*conj(wave(row,2,u))
+      for key,v in pairs(H.field(w*row.k2,w*row.k2s,1,1,3)) do
+        local p,s,t,z=key:byte(1,4);p,s,t,z=p-48,s-48,t-48,z-48
+        ms[key]=(ms[key] or 0i)+v*ux^p*conj(ux)^s*uy^t*conj(uy)^z
+      end
+    end
+  end end
+  ms=H.weight(ms,q,{0,0},'inverse')
+  local disp={}
+  for p=1,2 do
+    local strength=data.strength*probe.d[3-2*(p-1)]
+    disp[2*p-1]=strength*green(data,origin,0,p)
+    disp[2*p]=strength*green(data,origin,0,p,true)
+  end
+  local mt,nt=shift(origin,disp),shift(origin,origin.de)
+  local md=H.halfbracket(H.plus(d,r,-2),me)
+  local nd=H.halfbracket(H.plus(d,r,-2),ne)
+  local mo,no=H.halfbracket(mt,ms),H.halfbracket(nt,data.cubic)
+  local result={linear=source,geometric=me,cubic=ms,dispersion=disp,focusing=d,
+    frame=nd,orbit=no,predicted={},bridge={},intrinsic={}}
+  for k,key in ipairs{'1001','1010'} do
+    result.predicted[k]=source[k]-(md[key] or 0i)-(mo[key] or 0i)
+    result.intrinsic[k]=data.linear[k]-(nd[key] or 0i)
+    result.bridge[k]=result.intrinsic[k]-(no[key] or 0i)
+  end
+  return result
+end
