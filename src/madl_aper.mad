@@ -18,7 +18,7 @@
   Purpose:
   - Provide a catalog of aperture models used to check particle positions
     during tracking (i.e. track). maps have the following calling convention:
-      apermap(elm, map, len_weight)
+      apermap(elm, mflw, aperture, islice)
   - Provide an aperture margin estimate n1 (TODO)
 
  o-----------------------------------------------------------------------------o
@@ -38,25 +38,25 @@ local minang                         in MAD.constant
 
 -- aperture models ------------------------------------------------------------o
 
-local apmodel = {
-  square     = \x,y,ap -> x < ap[1] and y < ap[1],
-  rectangle  = \x,y,ap -> x < ap[1] and y < ap[2],
+local apmodel = { -- boundaries are inside (MAD-X loses particles beyond)
+  square     = \x,y,ap -> x <= ap[1] and y <= ap[1],
+  rectangle  = \x,y,ap -> x <= ap[1] and y <= ap[2],
 
-  circle     = \x,y,ap -> x^2 + y^2 < ap[1]^2,
-  ellipse    = \x,y,ap -> ((x/ap[1])^2 + (y/ap[2])^2 < 1),
+  circle     = \x,y,ap -> x^2 + y^2 <= ap[1]^2,
+  ellipse    = \x,y,ap -> ((x/ap[1])^2 + (y/ap[2])^2 <= 1),
 
-  rectcircle = \x,y,ap -> x < ap[1] and y < ap[2] and x^2 + y^2 < ap[3]^2,
-  rectellipse= \x,y,ap -> x < ap[1] and y < ap[2] and (x/ap[3])^2 + (y/ap[4])^2 < 1,
+  rectcircle = \x,y,ap -> x <= ap[1] and y <= ap[2] and x^2 + y^2 <= ap[3]^2,
+  rectellipse= \x,y,ap -> x <= ap[1] and y <= ap[2] and (x/ap[3])^2 + (y/ap[4])^2 <= 1,
 
-  racetrack  = \x,y,ap -> x < ap[1] and y < ap[2] and (x < ap[1]-ap[3] or y < ap[2]-ap[4] or
-                          ((x-(ap[1]-ap[3]))/ap[3])^2 + ((y-(ap[2]-ap[4]))/ap[4])^2 < 1),
+  racetrack  = \x,y,ap -> x <= ap[1] and y <= ap[2] and (x <= ap[1]-ap[3] or y <= ap[2]-ap[4] or
+                          ((x-(ap[1]-ap[3]))/ap[3])^2 + ((y-(ap[2]-ap[4]))/ap[4])^2 <= 1),
 
-  octagon    = \x,y,ap -> x < ap[1] and y < ap[2] and -- corners cut by (ap1-ap3,ap2)-(ap1,ap2-ap4)
-                          y < ap[2] - (x-(ap[1]-ap[3]))*(ap[4] or ap[3])/ap[3],
+  octagon    = \x,y,ap -> x <= ap[1] and y <= ap[2] and -- corners cut by (ap1-ap3,ap2)-(ap1,ap2-ap4)
+                          y <= ap[2] - (x-(ap[1]-ap[3]))*(ap[4] or ap[3])/ap[3],
 
   polygon    = \x,y,vx,vy -> _C.mad_pol_inside(x,y, #vx, vx._dat, vy._dat),
-  bbox       = \x,px,y,py,ap -> x < ap[1] and px < ap[2] and
-                                y < ap[3] and py < ap[4],
+  bbox       = \x,px,y,py,ap -> x <= ap[1] and px <= ap[2] and
+                                y <= ap[3] and py <= ap[4],
 }
 
 -- aperture check -------------------------------------------------------------o
@@ -120,8 +120,7 @@ local function lostpar (elm, mflw, i, islc)
 end
 
 local function checkaper (chkap)
-  return function (elm, mflw, _, islc)
-    local ap = elm.aperture or mflw.aperture
+  return function (elm, mflw, ap, islc)
     if is_number(ap) then ap = {ap} end
 
     local tilt, xoff, yoff = aperframe(elm, ap) -- x-y quantities: same frame for both edir and sdir
@@ -149,8 +148,7 @@ local function checkaper (chkap)
   end
 end
 
-local function checkpoly (elm, mflw, _, islc)
-  local ap = elm.aperture or mflw.aperture
+local function checkpoly (elm, mflw, ap, islc)
   local tilt, xoff, yoff = aperframe(elm, ap) -- x-y quantities: same frame for both edir and sdir
   local maper = ap.maper and apmodel[ap.maper.kind] or ffalse -- no shortcut by default
 
@@ -186,9 +184,7 @@ local function checkpoly (elm, mflw, _, islc)
   return true
 end
 
-local function checkbbox (elm, mflw, _, islc)
-  local ap = elm.aperture or mflw.aperture
-
+local function checkbbox (elm, mflw, ap, islc)
   local i = 1
   while i <= mflw.npar do
     local x, px, y, py, t, pt in mflw[i]
@@ -224,9 +220,12 @@ local apcheck = setmetatable({
 for k,v in pairs(apcheck) do M[k] = v end
 
 function M.apercheck (elm, mflw, lw, islc)
-  local knd = elm.apertype or mflw.aperture.kind
---print(elm.name, elm.apertype, elm.aperture)
-  return apcheck[knd](elm, mflw, lw, islc)
+  local ap, knd = elm.aperture, elm.apertype or 'circle' -- MAD-X default apertype
+  if knd == 'circle' and (is_number(ap) and ap or ap and ap[1]) == 0 then -- MAD-X: undefined
+    ap = nil
+  end
+  if not ap then ap = mflw.aperture ; knd = ap.kind or 'circle' end
+  return apcheck[knd](elm, mflw, ap, islc)
 end
 
 function M.apersave (mflw)
