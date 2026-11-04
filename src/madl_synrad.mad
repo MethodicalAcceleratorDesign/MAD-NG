@@ -29,9 +29,9 @@ local M = {}
 
 -- locals ---------------------------------------------------------------------o
 
-local _C, warn                            in MAD
+local _C, warn, vector, matrix            in MAD
 local abs, sqrt, tan, rand, randp         in MAD.gmath
-local is_damap                            in MAD.typeid
+local is_damap, is_number                 in MAD.typeid
 local printf                              in MAD.utility
 local hbar, clight                        in MAD.constant
 local bxby, bxbyh                         in MAD.dynmap
@@ -63,6 +63,23 @@ local function track_photon (elm, m, x, y, ex, ey, ph_fac, beam)
 
   m.npar, m.tpar, m.nphot = m.npar+1, m.tpar+1, m.nphot+1
   table.insert(m, m.npar, ph)
+end
+
+-- quantum excitation (twiss) ------------------------------------------------o
+
+-- invariants of the modes of A excited by the photons energy variance (as quantum)
+
+local A1, v0 = matrix(6), \x -> is_number(x) and x or x:get0()
+
+local function srad_emit (ems, A, beam, pt, dp1, npx, npy, h2, hlw)
+  pt, dp1, npx, npy, h2, hlw = v0(pt), v0(dp1), v0(npx), v0(npy), v0(h2), v0(hlw)
+  local  hkck = sqrt(h2)
+  local gamma = (1 + beam.beta*pt)*beam.gamma
+  local ucrit = kcrit * gamma^2/beam.mass * hkck
+  local   var = 11/27 * beam.aphot * dp1 * hkck*hlw * ucrit^2 -- <u^2> = 11/27 ucrit^2
+  local     c = (1/beam.beta + pt)/dp1^2 -- d(px,py)/dpt of the momenta update
+  local     w = A:get1(A1):solve(vector{0, npx*c, 0, npy*c, 0, 1})
+  for k=1,3 do ems[k] = ems[k] + 0.5*var*(w[2*k-1]^2 + w[2*k]^2) end
 end
 
 -- synchrotron radiation ------------------------------------------------------o
@@ -124,6 +141,11 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad)
     local  rfac = 0
     local nphot = 0
 --  printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
+
+    local ems = m.__emit and m.__emit[m[i].id] -- emittances (twiss)
+    if ems and rad == "damping" and is_damap(m[i]) then
+      srad_emit(ems, m[i], beam, pt, dp1, npx, npy, h2, hlw)
+    end
 
     if rad == "damping" then
       rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw

@@ -84,7 +84,8 @@ end
 
 local cvtlst = { 'deltap',
   'q1', 'q2', 'q3', 'dq1', 'dq2', 'dq3', 'alfap','etap','gammatr',
-  'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8', 'jx', 'je'
+  'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8', 'jx', 'je',
+  'ex', 'ey', 'et'
 }
 
 local function fill_sum (mflw)
@@ -105,7 +106,7 @@ local function fill_sum (mflw)
   -- momentum compaction & phase slip factors, gamma transition
   local npar, ofun, chrm, q1, q2, q3, dq1, dq2, dq3, nf0,
         synch_1, synch_2, synch_3, synch_4, synch_5, synch_6, synch_8, jx, je,
-        alfap, etap, gammatr in __twdat
+        ex, ey, et, ems, alfap, etap, gammatr in __twdat
   local beam, len = mflw.beam, mtbl.length
 
   for i=1,mflw.npar do
@@ -184,6 +185,15 @@ local function fill_sum (mflw)
         -- damping partition numbers (Sands): Jx = 1 - I4/I2, Je = 2 + I4/I2 (0 without bends)
         local r = of.synch_2 ~= 0 and of.synch_4/of.synch_2
         jx[id], je[id] = r and 1-r or 0, r and 2+r or 0
+      end
+
+      -- emittances: equilibrium of the modes (radiate) J = l2 J + <dJ>, else from beam
+      local e, l2 = ems and ems[id], nf0[id].l2
+      if e and l2 then
+        local f = \k -> l2[k] < 1 and e[k]/(1-l2[k]) or 0 -- 0: undamped mode
+        ex[id], ey[id], et[id] = f(1), f(2), f(3)
+      else
+        ex[id], ey[id], et[id] = beam.ex, beam.ey, beam.et
       end
     end
   end
@@ -503,7 +513,7 @@ local function twiss_nform (self, mflw0)
     local bet = (m.beam or mflw0.beam).beta
 
     -- convert in place one-turn-map M into normal form A
-    local nf
+    local nf, l2
     if m.status ~= 'Aset' then -- compute normal form
       nf = normal(m)
       if nf.q1_ == 0 or nf.q2_ == 0 then -- unstable transverse plane: stop
@@ -511,7 +521,15 @@ local function twiss_nform (self, mflw0)
       elseif nf.rk == 6 and nf.ipt == 0 and nf.q3_ == 0 then -- unstable longitudinal plane
         mflw0.__twdat, mflw0.__twd4 = nil, true ; return
       end
+      local M = m:get1()
       nf.a:copy(m):set0(nf.x0).status = 'Aset'
+      -- squared moduli of the eigenvalues of the modes (damping)
+      local A = m:get1() ; M = A:solve(M*A)
+      l2 = {} for k=1,3 do
+        local i = 2*k-1
+        l2[k] = M:get(i,i)*M:get(i+1,i+1) - M:get(i,i+1)*M:get(i+1,i)
+      end
+      if nf.q3_ == 0 then l2[3] = 1 end -- no longitudinal mode (4D)
 
     elseif m.__nf then -- extract normal form nf from normalizing map m aka a
       nf = m.__nf
@@ -524,7 +542,7 @@ local function twiss_nform (self, mflw0)
     end
 
     -- backup initial conditions
-    nf0[m.id] = { nf=nf, id=m.id, mt={} } ; nf.ar=m:copy():set0(0)
+    nf0[m.id] = { nf=nf, id=m.id, mt={}, l2=l2 } ; nf.ar=m:copy():set0(0)
 
     -- create beta0 from damap
     local of = map2bet(m, nil, coupling, bet, sdir)
@@ -546,6 +564,7 @@ local twheader = {
   -- see also cvtlst above
   'q1', 'q2', 'q3', 'dq1', 'dq2', 'dq3', 'alfap', 'etap', 'gammatr',
   'synch_1', 'synch_2', 'synch_3', 'synch_4', 'synch_5', 'synch_6', 'synch_8', 'jx', 'je',
+  'ex', 'ey', 'et',
 }
 
 local optlst = {
@@ -597,6 +616,16 @@ local function twiss_init (self, mflw)
   __twdat.synch_8 = table.new(n,0)
   __twdat.jx      = table.new(n,0)
   __twdat.je      = table.new(n,0)
+  __twdat.ex      = table.new(n,0)
+  __twdat.ey      = table.new(n,0)
+  __twdat.et      = table.new(n,0)
+
+  -- quantum excitation of the modes (see synrad)
+  if mflw.radiate then
+    __twdat.ems = table.new(n,0)
+    for i=1,n do __twdat.ems[i] = {0, 0, 0} end
+    mflw.__emit = __twdat.ems
+  end
 
   if save then
     -- extend mtbl
