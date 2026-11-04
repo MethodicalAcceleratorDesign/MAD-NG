@@ -125,3 +125,37 @@ the measured slope for a nonlinear scalar equation with an exact solution,
 and the measured slope for the FODO map from two to four steps per element.
 All three schemes are also checked in native tracking for forward and
 backward maps and for particle agreement with the map constant.
+
+## Track an element from its field equations
+
+```sh
+/path/to/mad -q field-element.mad
+```
+
+The only model to supply is `rhs`. The example uses the normalized transverse
+magnetic field of a straight quadrupole with a sextupole component. In this
+body the vector potential has only a longitudinal component, so the
+transverse canonical momenta equal the transverse mechanical momenta.
+The equations use the exact longitudinal momentum and MAD-NG's relative
+time coordinate. The comparison uses a body with fringes disabled.
+
+The script demonstrates three uses of the same equations:
+
+1. Integrate a particle or a TPSA map with RK8. Refine from 4 to 8 to 16
+   steps to check the integration of the supplied field.
+2. Reconstruct the Hamiltonian with `H = -field:fld2vec()`. Verify the
+   reconstruction through field degree six with `-id:vec2fld(H)`, then
+   translate the reconstructed field to the incoming orbit and use
+   `exppb` with two guard orders.
+3. Install `rkint.body` in a named `symint.DKD` slot and track the element
+   in a sequence. The adapter integrates with respect to the normalized
+   coordinate, so the callback multiplies the derivative per metre by the
+   element length. The native tracking body gives an independent comparison.
+
+For a longitudinal profile, supply its dependence on the integration
+coordinate to the RK callback. The single Lie exponential in this example
+uses an autonomous body field. With a different electromagnetic model, the
+user supplies its equations in the chosen coordinates and the entrance and
+exit conventions appropriate to that model.
+
+This example can introduce the Practical Guide chapter before the FODO study.
