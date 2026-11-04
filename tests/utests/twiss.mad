@@ -30,7 +30,7 @@ local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
 
 local sequence, beam, track, cofind, twiss, plot, vector, matrix,
       option, filesys, mtable                                    in MAD
-local sin, frac                                                  in MAD.gmath
+local sin, sqrt, frac                                            in MAD.gmath
 local make_symp                                                  in MAD.gphys
 local fnone, ftrue, ffalse                                       in MAD.gfunc
 local marker, drift, quadrupole, multipole                       in MAD.element
@@ -795,6 +795,38 @@ function TestTwiss:testTwissEmit ()
   assertTrue(tw.ey < 1e-30)
   tw = twiss { sequence=seq, beam=bm, nslice=10, method=4, info=0 }
   assertEquals({tw.ex, tw.ey, tw.et}, {2e-9, 3e-9, 4e-9})
+end
+
+-- rms beam sizes: equilibrium of the radiating twiss vs PTC (EQUILSIGMA, 5=delta, 6=ct),
+-- the same after one turn (damped A), else from the beam (4D: dispersion times sigpt)
+function TestTwiss:testTwissBeamsize ()
+  local sbend, rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  els[#els+1] = rfcavity 'rf' { volt=0.1, harmon=200, lag=0.4, at=100 }
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=1, ex=2e-9, ey=3e-9, sige=1e-3 }
+  local tw  = twiss { sequence=seq, beam=bm, nslice=10, method=4, radiate=true,
+                      beamsize=true, info=0 }
+  local ref = { sigx=1.304427257e-05, sigpx=1.803013656e-07,
+                sigt=1.656993283e-03, sigpt=8.987852907e-08 }
+  for k,v in pairs(ref) do
+    assertAlmostEquals(tw[k][1]^2, v, 1e-4*v)
+    assertAlmostEquals(tw[k][#tw], tw[k][1], 1e-8*tw[k][1])
+  end
+  assertTrue(tw.sigy[1] < 1e-15)
+  tw = twiss { sequence=seq, beam=bm, nocavity=true, beamsize=true, info=0 }
+  local sigpt = bm.sige/bm.beta
+  for i=1,#tw do
+    assertAlmostEquals(tw.sigx[i], sqrt(tw.beta11[i]*bm.ex + (tw.dx[i]*sigpt)^2), 1e-14*tw.sigx[i])
+    assertAlmostEquals(tw.sigy[i], sqrt(tw.beta22[i]*bm.ey), 1e-14*tw.sigy[i])
+    assertAlmostEquals(tw.sigpt[i], sigpt, 1e-14*sigpt)
+  end
 end
 
 -- twiss and cofind again from their mflow failed (is_integer not imported)

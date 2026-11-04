@@ -88,6 +88,8 @@ local cvtlst = { 'deltap',
   'ex', 'ey', 'et'
 }
 
+local bsname = { 'sigx', 'sigpx', 'sigy', 'sigpy', 'sigt', 'sigpt' }
+
 local function fill_sum (mflw)
   if not mflw.__twdat then return end -- not yet in twiss
 
@@ -106,7 +108,7 @@ local function fill_sum (mflw)
   -- momentum compaction & phase slip factors, gamma transition
   local npar, ofun, chrm, q1, q2, q3, dq1, dq2, dq3, nf0,
         synch_1, synch_2, synch_3, synch_4, synch_5, synch_6, synch_8, jx, je,
-        ex, ey, et, ems, alfap, etap, gammatr in __twdat
+        ex, ey, et, ems, alfap, etap, gammatr, bsiz, bsid, bsw, nrow in __twdat
   local beam, len = mflw.beam, mtbl.length
 
   for i=1,mflw.npar do
@@ -195,6 +197,26 @@ local function fill_sum (mflw)
       else
         ex[id], ey[id], et[id] = beam.ex, beam.ey, beam.et
       end
+
+      -- weights of the rms beam sizes: emittances of the modes, else (4D) sigt, sigpt
+      if bsiz then
+        bsw[id] = ofun[id].rank >= 6 and {ex[id], ey[id], et[id], et[id]}
+               or {ex[id], ey[id], beam.sigt^2, (beam.sige/beam.beta)^2}
+      end
+    end
+  end
+
+  -- rms beam sizes: sig^2 = sum_k (w_k + dJ_k) (A_r,2k-1^2 + A_r,2k^2) (see fill_row)
+  if bsiz then
+    local col = {}
+    for k=1,6 do col[k] = mtbl[bsname[k]] end
+    for r=1,nrow do
+      local w, j = bsw[bsid[r]], 27*(r-1)
+      local w1, w2, w3, w4 = w[1]+bsiz[j+1], w[2]+bsiz[j+2], w[3]+bsiz[j+3], w[4]+bsiz[j+3]
+      for k=1,6 do
+        local i = j+4*k-1
+        col[k][r] = sqrt(w1*bsiz[i+1] + w2*bsiz[i+2] + w3*bsiz[i+3] + w4*bsiz[i+4])
+      end
     end
   end
 
@@ -249,7 +271,7 @@ local function fill_row (elm, mflw, lw, islc)
   if not mflw.__twdat then return end -- not yet in twiss
 
   local beam, mtbl, info, trkopt, trkrdt, saveanf in mflw
-  local nrow, ofun, nf0, opts, rdts, onam in mflw.__twdat
+  local nrow, ofun, nf0, opts, rdts, onam, bsiz, bsid in mflw.__twdat
   local mt = trkopt and table.new(0,64) or nil
 
   -- optical functions of this point (twissact computes them only where twiss needs them)
@@ -273,6 +295,23 @@ local function fill_row (elm, mflw, lw, islc)
         local col = mtbl[k]
         if not is_table(col) then col:_reshapeto(nrow) end
         col[nrow] = of[k]
+      end
+
+      -- rms beam sizes: excitation since the start (A is damped), squares of A per mode
+      if bsiz then
+        local A, j, ems = of.A, 27*(nrow-1), mflw.__emit and mflw.__emit[m.id]
+        bsid[nrow] = m.id
+        for k=1,3 do bsiz[j+k] = ems and ems[k] or 0 end
+        for r=1,6 do
+          local i = j+4*r-1
+          bsiz[i+1] = A:get(r,1)^2 + A:get(r,2)^2
+          bsiz[i+2] = A:get(r,3)^2 + A:get(r,4)^2
+          bsiz[i+3] = A:get(r,5)^2
+          bsiz[i+4] = A:get(r,6)^2
+          local col = mtbl[bsname[r]]
+          if not is_table(col) then col:_reshapeto(nrow) end
+          col[nrow] = 0
+        end
       end
 
       -- maps of the lab frame (element frame rolled by the tilt)
@@ -578,7 +617,7 @@ local optlst = {
 }
 
 local function twiss_init (self, mflw)
-  local save, chrom, coupling, trkopt, trkrdt, saveanf in self
+  local save, chrom, coupling, trkopt, trkrdt, saveanf, beamsize in self
   local npar, beam, mtbl, __twdat in mflw
   local n = npar
 
@@ -660,6 +699,12 @@ local function twiss_init (self, mflw)
                "invalid rdt's name '%s' (must start by 'f')", k)
         mtbl:addcol(k,{0})
       end
+    end
+
+    -- add rms beam sizes columns (see fill_row and fill_sum)
+    if beamsize then
+      __twdat.bsiz, __twdat.bsid, __twdat.bsw = {}, {}, {}
+      for _,k in ipairs(bsname) do mtbl:addcol(k,{0}) end
     end
 
     -- add __nf col
@@ -815,6 +860,7 @@ local twiss = command 'twiss' {
   coupling=false,    -- compute optical functions for coupling modes      (twss)
   trkopt=false,      -- compute (list of) parametric optical functions    (twss)
   trkrdt=false,      -- compute (list of) RDTs                            (twss)
+  beamsize=false,    -- compute rms beam sizes from the emittances        (twss)
 
   nturn=nil,         -- number of turns                                   (trck)
   nstep=nil,         -- number of elements to track for last phase        (trck)
@@ -863,7 +909,7 @@ local twiss = command 'twiss' {
 
   __attr = tblcat(   -- list of all setup attributes
     cofind.__attr,
-    {'chrom', 'coupling', 'trkopt', 'trkrdt', 'saveanf'},
+    {'chrom', 'coupling', 'trkopt', 'trkrdt', 'saveanf', 'beamsize'},
     {noeval=cofind.__attr.noeval}
   )
 } :set_readonly() -- reference twiss command is readonly
