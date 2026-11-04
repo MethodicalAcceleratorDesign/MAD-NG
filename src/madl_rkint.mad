@@ -1,0 +1,73 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Runge-Kutta integrators
+ |
+ | Methodical Accelerator Design - Copyright (c) 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+]=]
+
+local vector, symint in MAD
+local is_damap, is_function, is_nznatural in MAD.typeid
+
+local M = {}
+
+function M.rk4 (rhs, s, z, h)
+  local hh = h/2
+  local a = rhs(s,    z)
+  local b = rhs(s+hh, z+hh*a)
+  local c = rhs(s+hh, z+hh*b)
+  local d = rhs(s+h,  z+h*c)
+  return z + (h/6)*(a+2*b+2*c+d)
+end
+
+function M.integrate (rhs, s0, s1, z, opt)
+  local n = opt and opt.nstep or 1
+  assert(is_nznatural(n), "invalid nstep (positive integer expected)")
+  if s0 == s1 then return z end
+  local h = (s1-s0)/n
+  for i=0,n-1 do z = M.rk4(rhs, s0+i*h, z, h) end
+  return z
+end
+
+function M.body (rhs)
+  assert(is_function(rhs), "invalid body rhs (function expected)")
+  return function (elm, m, lw)
+    assert(not m.cmap, "rkint.body requires Lua tracking (cmap=false)")
+    assert(not m.radiate, "rkint.body requires radiation off")
+    local n, h, slc, first, dir = symint.get_slicing(elm, m, lw)
+    local atslice, off = m.atslice, (dir-1)/2
+    atslice(elm, m, h or lw*slc[first+dir], first+off)
+    for i=1,n do
+      local ds = h or lw*slc[first+i*dir]
+      local s = m.clw-off
+      m.clw = m.clw+ds
+      for j=1,m.npar do
+        local p = m[j]
+        local map = is_damap(p)
+        local z = map and p or vector{p.x,p.px,p.y,p.py,p.t,p.pt}
+        local beam = p.beam or m.beam
+        local r = M.rk4(function (u, y) return rhs(elm,u,y,beam) end, s,z,ds)
+        if map then
+          for k=1,6 do p[k] = r[k] end
+        else
+          p.x,p.px,p.y,p.py,p.t,p.pt = r[1],r[2],r[3],r[4],r[5],r[6]
+        end
+      end
+      atslice(elm, m, ds, first+off+i*dir)
+      assert(not m.redo, "rkint.body does not support slice redo")
+    end
+  end
+end
+
+return { rkint = M }

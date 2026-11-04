@@ -109,3 +109,12 @@ Planned Practical Guide chapter — **Tracking from Hamiltonians with Lie maps**
 Use this FODO to illustrate field translation at each element entrance,
 convergence with guard orders, and the effect of truncating the supplied
 Hamiltonian before translation.
+
+The reference integration uses `MAD.rkint.integrate` with a field composition
+as its right-hand side. The example also installs `rkint.body(element_rhs)`
+in `symint.DKD.rk4` and selects `model='DKD', method='rk4', cmap=false` for a
+separate comparison. This routes the participating magnet bodies through RK4
+while the usual tracker handles element boundaries. The example checks the
+forward and backward maps and the agreement between a particle and the map
+constant, then restores the scheme slot. The RHS provides the complete body
+derivative with respect to normalized element position.

@@ -1,4 +1,4 @@
-local damap, element, track in MAD
+local damap, element, rkint, symint, track in MAD
 local sqrt in MAD.gmath
 local beam = MAD.beam {particle='proton', energy=7}
 local target = tonumber(arg[1]) or 3
@@ -9,9 +9,6 @@ local function limited(order)
   local z = id:copy()
   z:trunc(order)
   return z
-end
-local function project(z)
-  return z:cutord(target+1, limited(target))
 end
 
 local drift = -sqrt(1+2*id.pt/beam.beta+id.pt^2-id.px^2-id.py^2)+id.pt/beam.beta
@@ -61,15 +58,10 @@ local function lie(z, workord, fs, recenter)
 end
 
 local function rk(z, fs, steps)
-  local h = 1/steps
   for _,f in ipairs(fs) do
-    for j=1,steps do
-      local a = f:compose(z,limited(target))
-      local b = f:compose(project(z+h/2*a),limited(target))
-      local c = f:compose(project(z+h/2*b),limited(target))
-      local d = f:compose(project(z+h*c),limited(target))
-      z = project(z+h/6*(a+2*b+2*c+d))
-    end
+    z = rkint.integrate(function (_, y)
+      return f:compose(y,limited(target))
+    end, 0,1,z,{nstep=steps})
   end
   return z
 end
@@ -140,4 +132,32 @@ for _,offset in ipairs {0,.001,.01,.03} do
   assert(error(fullrk,guard) < 2e-11, 'full polynomial solvers disagree')
   assert(error(shortrk,shortlie) < 2e-11, 'short polynomial solvers disagree')
 end
+-- Install a named scheme locally for this comparison.
+local rhs = {}
+for i,f in ipairs(full) do rhs['e'..i] = f end
+local previous = symint.DKD.rk4
+symint.DKD.rk4 = rkint.body(function (elm, _, z)
+  local f = assert(rhs[elm.name], 'missing body field for '..elm.name)
+  if MAD.typeid.is_damap(z) then return f:compose(z,limited(target)) end
+  return f:eval(z)
+end)
+local ok, err = pcall(function ()
+  local x = limited(target):set0 {x=.01, y=.002, px=.001, py=-.0005, pt=.002}
+  local seq = model(128)
+  local function body(initial, dir)
+    local _,m,failed = track {sequence=seq,beam=beam,X0=initial,model='DKD',
+      cmap=false,method='rk4',dir=dir,save=false}
+    assert(not failed and m.npar==1, 'RK body tracking failed')
+    return m[1]
+  end
+  local f = body(x,1)
+  assert(error(f,native(seq32,x,8)) < 3e-10, 'RK body disagrees with native tracking')
+  assert(error(body(f,-1),x) < 3e-10, 'RK body backward tracking failed')
+  local p = body({x=.01, y=.002, px=.001, py=-.0005, pt=.002},1)
+  for i,name in ipairs {'x','px','y','py','t','pt'} do
+    assert(math.abs(p[name]-f[i]:get0()) < 2e-13, 'particle and map disagree')
+  end
+end)
+symint.DKD.rk4 = previous
+assert(ok,err)
 print('PASS')
