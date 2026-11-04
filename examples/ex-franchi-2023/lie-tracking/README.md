@@ -111,10 +111,17 @@ convergence with guard orders, and the effect of truncating the supplied
 Hamiltonian before translation.
 
 The reference integration uses `MAD.rkint.integrate` with a field composition
-as its right-hand side. The example also installs `rkint.body(element_rhs)`
-in `symint.DKD.rk4` and selects `model='DKD', method='rk4', cmap=false` for a
-separate comparison. This routes the participating magnet bodies through RK4
-while the usual tracker handles element boundaries. The example checks the
-forward and backward maps and the agreement between a particle and the map
-constant, then restores the scheme slot. The RHS provides the complete body
-derivative with respect to normalized element position.
+as its right-hand side. The `order` option selects classical RK4, Butcher RK6,
+or Cooper–Verner RK8. The same option selects the stepper in
+`rkint.body(element_rhs, {order=p})`. The example installs each adapter in a
+named `symint.DKD` slot, selects it with `model='DKD'` and `cmap=false`,
+and restores the slot after the comparison. The RHS supplies the complete
+body derivative with respect to normalized element position. The usual
+tracker handles element boundaries.
+
+The `FODO-RK` rows report the error against the converged Lie flow of the
+same supplied field at 10 mm. The `RK-ORDER` rows give the scheme order,
+the measured slope for a nonlinear scalar equation with an exact solution,
+and the measured slope for the FODO map from two to four steps per element.
+All three schemes are also checked in native tracking for forward and
+backward maps and for particle agreement with the map constant.
