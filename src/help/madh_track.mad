@@ -16,7 +16,7 @@
  o-----------------------------------------------------------------------------o
 
   Purpose:
-  - TODO
+  - Provide the command track to track particles and damaps through sequences.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -27,19 +27,117 @@ local __help = {}
 
 __help.track = [=[
 NAME
-  track -- track
+  track -- track particles and damaps through a sequence
 
 SYNOPSIS
-  TODO
+  local mtbl, mflw, eidx, elm = track {
+    sequence=seq,     -- sequence (required)
+    beam=nil,         -- beam (default sequence.beam, required)
+    range=nil,        -- range of tracking (default sequence.range)
+    dir=1,            -- s-direction of tracking (1 or -1)
+    s0=0,             -- initial s-position offset [m]
+    X0=0,             -- initial coordinates, damap(s), beta0 or nform (list of)
+    O0=0,             -- initial coordinates of the reference orbit (or true)
+    deltap=0,         -- initial deltap (or list of)
+    nturn=1,          -- number of turns to track
+    nstep=-1,         -- number of elements to track (-1: all)
+    nslice=1,         -- number of slices (or weights, or generator)
+    method=4,         -- order of the integration scheme (1 to 8)
+    model='TKT',      -- model of integration ('DKD' or 'TKT')
+    mapdef=false,     -- damap setup (or list of, true => {})
+    secnmul=false,    -- maximum number of curved multipoles for sbends
+    implicit=false,   -- slice implicit elements too (e.g. plots)
+    misalign=false,   -- consider misalignments
+    aperture=false,   -- default aperture (sequence.aperture or circle 1)
+    fringe=true,      -- enable fringe fields (or fringe flags)
+    frngmax=2,        -- maximum multipole order of fringe fields
+    radiate=false,    -- radiation 'damping[+]', 'quantum[+]' or 'photon[+]'
+    taper=false,      -- tapering compensation (or number of iterations)
+    nocavity=false,   -- disable rfcavities (i.e. enforce 5D)
+    totalpath=false,  -- variable t is the totalpath
+    cmap=true,        -- use C/C++ maps when available
+    save=true,        -- save in mtable (or slice selector name, see below)
+    aper=true,        -- check aperture (or slice selector name, see below)
+    observe=1,        -- save only observed elements (every n turns, 0: all)
+    reserve=0,        -- preallocate n rows (0: guess)
+    savemap=false,    -- save damaps in column __map (1: matrix only)
+    atentry=fnil,     -- action called when entering an element
+    atslice=fnil,     -- action called after each element slice
+    atexit=fnil,      -- action called when exiting an element
+    atsave=fnil,      -- action called last when saving in mtable
+    ataper=fnil,      -- action called last when checking aperture
+    atdebug=fnil,     -- action called when debugging the maps
+    savesel=fnil,     -- save selector (predicate)
+    apersel=fnil,     -- aperture selector (predicate)
+    coitr=nil,        -- closed orbit search (O0=true): maximum iterations
+    cotol=nil,        -- closed orbit search (O0=true): tolerance
+    costp=nil,        -- closed orbit search (O0=true): jacobian step
+    O1=nil,           -- closed orbit search (O0=true): final translation
+    info=nil,         -- information level (output on terminal)
+    debug=nil,        -- debugging level (output on terminal)
+    usrdef=nil,       -- user defined data attached to the mflow
+    mflow=nil,        -- mflow to resume, exclusive with other attributes
+  }                   --   except nstep, info and debug
 
 DESCRIPTION
-  The module track provides...
+  The command track tracks particles and damaps (Differential Algebra maps)
+  through the elements of a sequence over the range and the number of turns
+  requested, with the symplectic integrators of symint and the maps of dynmap.
+  - X0 sets the tracked objects: particles {x,px,y,py,t,pt} (or mappable with
+    these keys), damaps, beta0 blocks or normal forms (converted to damaps).
+    Particles are converted to damaps only if mapdef is set. Each object can
+    hold a beam (overrides beam), nosave=true (not saved), nocopy=true (tracked
+    in place) and ref=true (reference particle). Each deltap duplicates X0.
+  - O0 is the reference orbit added to X0. O0=true searches for it first with
+    cofind (using coitr, cotol, costp and O1).
+  - The status of each tracked object records its initialization: 'Xset'
+    (coordinates), 'Mset' (damap), 'Aset' (beta0 or normal form). Objects
+    hitting the aperture get the status 'lost' and are removed from mflw.
+  - The actions atxxx are called as act(elm, mflw, lw, islc) with the element,
+    the map flow, the slice length weight and the slice index islc: -1 entry,
+    -3 begin, 0..nsl slices, -4 end, -2 exit. The selectors savesel and apersel
+    have the same arguments and return a boolean.
+  - save and aper accept the names of the slice selectors of symint (e.g.
+    'atentry', 'atexit', 'atbody', 'atmid', 'atslice', 'atfull', 'atall'),
+    true means 'atexit' for save and 'atend' for aper (see help 'survey, track,
+    twiss: save setup').
+  - By default (observe=1) only observed elements are saved, i.e. $end unless
+    the sequence observes more (see sequence:select{flag='observed'}).
+  - radiate with taper sets the 'damping' radiation. A '+' adds the radiation
+    at both ends of the slices. Damaps can only track damping radiation.
+  - Tracking stops when nstep elements are tracked, when all objects are lost,
+    or when an action returns a true value. The returned mflw can be passed
+    back to track (mflow=mflw) to resume the tracking.
 
 RETURN VALUES
-  The track command
+  The mtable (nil if save=false) with one row per saved object and position,
+  and the columns:
+    name, kind, s, l, id, x, px, y, py, t, pt, pc, ktap, slc, turn, tdir, eidx,
+    sidx, status, (__map), and the generated column ename;
+  the header attributes direction, observe, implicit, misalign, radiate,
+  particle, energy, deltap and lost (number of objects lost);
+  then the mflow (tracked objects in mflw[1..mflw.npar]), and the index and the
+  element where the tracking stopped (if any).
+
+ERRORS
+  track triggers an error if sequence or beam are missing or invalid, or if an
+  attribute has an invalid type or value (e.g. nslice, method, model, radiate).
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local quadrupole in MAD.element
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local mtbl, mflw = track { sequence=seq, X0={x=1e-3}, nturn=10 }
+  print(#mtbl, mtbl.lost, mtbl.s[#mtbl])     -- 10 0 100 ($end at each turn)
+  local mtbl = track { sequence=seq, X0={x=1e-3}, observe=0, mapdef=true }
+  print(mtbl[1].name, mtbl[2].name, mtbl[2].status) -- $start qf Xset
 
 SEE ALSO
-  element, sequence, survey
+  sequence, beam, cofind, twiss, survey, symint, dynmap, damap, mtable
 ]=]
 
 __help['track: references'] = [=[
