@@ -74,3 +74,38 @@ this directory's verifier and renderer, assemble all evidence without new calls:
 python3 final-report.py --franchi /path/to/franchi-results \
   --lie /path/to/lie-results --output /path/to/final-report
 ```
+
+## FODO tracking from Hamiltonians
+
+`fodo.mad` builds a 3.9 m FODO cell with thick quadrupoles and two sextupoles.
+The Lie path uses only the element Hamiltonians. For each element it translates
+the supplied vector field to the incoming reference particle, applies
+`exppb` at the working order, composes with the incoming deviations, and
+projects to the requested map order. The two orders of guard are additional
+**working orders**. The supplied Hamiltonians in this example have degree seven.
+
+```sh
+/path/to/mad -q fodo.mad 2 lua
+/path/to/mad -q fodo.mad 3 lua
+/path/to/mad -joff -q fodo.mad 3 cpp
+```
+
+The native reference uses method 8 with 32 slices and checks convergence
+against 16 slices. A separate integration composes the supplied field with
+the current jet at each RK4 stage and extrapolates in step size. Errors are
+maximum coefficient differences scaled by input monomial scales and divided
+by the output scale. The initial offsets in (y,p_x,p_y,p_t) are respectively
+(x/5,x/10,-x/20,x/5). They specify an injected trajectory through the cell.
+
+For the cubic map with working order five, the errors are about 6.2e-13 at
+10 mm and 1.2e-10 at 30 mm. The quadratic map with working order four gives
+9.3e-11 and 1.9e-8 at the same offsets. These are measured results for this
+cell and these launches. Working-order convergence checks the propagation
+of the supplied Hamiltonian. At 10 mm, cutting the supplied Hamiltonian to
+degree four before translation leaves about 4.4e-7 of error in the cubic map,
+even at working order seven. The two solvers agree on the truncated model.
+
+Planned Practical Guide chapter — **Tracking from Hamiltonians with Lie maps**.
+Use this FODO to illustrate field translation at each element entrance,
+convergence with guard orders, and the effect of truncating the supplied
+Hamiltonian before translation.
