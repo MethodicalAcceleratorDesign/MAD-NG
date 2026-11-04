@@ -159,3 +159,26 @@ user supplies its equations in the chosen coordinates and the entrance and
 exit conventions appropriate to that model.
 
 This example can introduce the Practical Guide chapter before the FODO study.
+
+## Mix field-defined and native bodies in an LHC cell
+
+From this directory, prepare the frozen LHC B1 inputs and run:
+
+```sh
+python3 ../reference_data.py --output /tmp/franchi-lhc
+/path/to/mad -q lhc-rk-body.mad /tmp/franchi-lhc
+```
+
+The same `symint.DKD.rk8` entry dispatches to the field callback of each
+selected element. Only MB.A13R2.B1, MQ.12R2.B1 and MS.13R2.B1 select the RK
+slot. Their cloned elements carry distinct `rk_rhs` functions, retrieved
+with `var_get` to avoid evaluation as a deferred attribute. The other
+elements of the 106.897 m cell use their native maps. All entry and exit
+maps, including the dipole fringes, follow the normal tracking path.
+
+The sector callback uses the canonical body equations for the reference
+field. The quadrupole and sextupole callbacks use straight body equations.
+The script checks eleven calls per step on each selected element and
+compares the cubic map of the entire cell with a refined native reference.
+At four RK8 steps per selected body, the normalized coefficient residual
+is about 1.1e-13 on this lattice.
