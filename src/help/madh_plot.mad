@@ -23,46 +23,54 @@ local __help = {}
 
 __help.plot = [=[
 NAME
-  plot
+  plot -- plot tables, data and layouts of sequences with gnuplot
 
 SYNOPSIS
-  my_plot = plot 'myplot' { parameters... }
+  plot { table=tbl, x1y1={s={'beta11', 'beta22'}}, sequence=seq, ... }
+  plot { data={x=vec, y1=vec1}, x1y1={x='y1'}, output='file.pdf' }
+  local cmd = plot { ..., exec=false }    -- setup kept for later plots
 
 DESCRIPTION
-  This module provides a high level interface to 'gnuplot' a cross-platform
-  command-line graphing utility (see http://www.gnuplot.info). It requires
-  gnuplot 5+ to be installed to work and this documentation heavily lean on the
-  gnuplot manual (available at http://www.gnuplot.info/docs_5.0/gnuplot.pdf).
-
-  It works by generating a gnuplot script and passing it to an instance of
-  gnuplot using gplot to manage these resources (see gplot).
-
-  This command offers two main functionalities:
-  - A user-friendly way to dump data to gnuplot (to generate plots)
-  - The generation of a gnuplot script to create a layout from a sequence.
-
-  To see the complete list of available parameters, their default value, and the
-  way to define them properly see "plot: options" .
+  The command plot provides a high level interface to gnuplot (version 5 or
+  later must be installed, see http://www.gnuplot.info): it generates a
+  gnuplot script and sends it to a gnuplot instance managed by gplot.
+  - The data come from the columns of an mtable (table, tablerange) or from
+    vectors or lists (data), the axes x1y1, x1y2, x2y1, x2y2 select the
+    columns to plot against the column of the x axis (see help 'plot axes').
+  - The layout of a sequence (or of a list of sequences) is drawn above,
+    below or inside the plot (sequence, laypos, see help 'plot layout'),
+    laypos='in' draws the layout from the survey (X-Z plane by default).
+  - The output is a window of the terminal term (default 'qt', windows
+    numbered by output) or a pdf file (output='file.pdf'), scrdump saves the
+    script (see help 'plot output').
+  - The labels, ranges, styles, fonts and the gnuplot commands can be
+    customized, the title is interpolated with name, version, date and time
+    (see utility strinter).
+  - The list of all attributes and their defaults is in help 'plot options',
+    each attribute has its subtopic (e.g. help 'plot laypos'). The unit tests
+    tests/utests/plot.mad contain many examples.
 
 RETURN VALUE
-  The plot command.
+  The plot command (its instance when exec=false).
+
+ERRORS
+  plot triggers an error for invalid attributes (e.g. unknown columns, sid out
+  of range, element kinds without shape) or if gnuplot cannot be started.
 
 EXAMPLES
-  This simple example shows how to plot the "y1" column of table tbl against the
-  line indexes as well as the layout of sequence seq on the top. See tests for
-  more examples.
-
-  plot {
-    sequence = seq,
-    table    = tbl,
-    x1y1     = "y1",
+  local sequence, beam, twiss, plot in MAD
+  local quadrupole in MAD.element
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
   }
-
-  For complete and working examples involving all kinds of parameters refer to
-  the unit tests of the plot command (see tests/utest/plot.mad)
+  seq.beam = beam { particle='proton', energy=450 }
+  local tws = twiss { sequence=seq }
+  plot { table=tws, sequence=seq, x1y1={s={'beta11', 'beta22'}},
+         title='FODO', output='fodo.pdf' }    -- layout on top, betas below
 
 SEE ALSO
-  gplot, mtable, plot sequence, command.
+  plot options, plot axes, plot layout, plot output, gplot, mtable.
 ]=]
 
 __help['plot: options'] = [=[
@@ -76,13 +84,19 @@ OPTIONS
   sid         = 1,          -- 1 <= n <= 25
 
   -- windows setup
-  term        = "wxt",
+  term        = "qt",
   wsizex      = 800,        -- x > 0
   wsizey      = 500,        -- y > 0
 
   -- output
   output      = nil,        -- ("filename") -> pdf | number -> wid
+  closewin    = true,       -- boolean, close all plots windows on exit or not
   scrdump     = nil,        -- ("filename")
+
+  -- title
+  name       = nil,         -- default: table.name
+  date       = nil,         -- default: table.date
+  time       = nil,         -- default: table.time
 
   -- table or data input
   data        = nil,        -- { x=tbl.x, y=vec } (precedence over table)
@@ -100,17 +114,20 @@ OPTIONS
   W0          = nil,        -- W0                | {W0, W0, ...}
 
   -- layout style
-  laypos      = "top",      -- "top" | "bottom" | "middle" | "in" | 0 < y < 1
+  laypos      = "top",      -- "top" | "bottom" | "middle" | "middle0" | "in"
+                            -- | 0 < y < 1
   laysize     = nil,        -- 0 < y < 1
   layonly     = nil,        -- boolean
   laydisty    = 0,          -- y >= 0 | { y1, y2, ... }
   laydistx    = 0,          -- x >= 0 | { x1, x2, ... }
   layshift    = 0,          -- x >= 0
+  layproj     = nil,        -- custom matrix or string (only XZ or ZX so far)
   layangle    = true,       -- boolean
   elemsel     = ftrue,      -- element selector (i.e. predicate)
   elemname    = true,       -- boolean
   elemwidth   = nil,        -- unsigned size of element before elemscale
   elemscale   = 1,          -- multiplier or default size
+  elemshift   = true,       -- boolean, shift the elements by their strength
   kindcolor   = true,       -- {
                             --   quadrupole = "blue",
                             --   sbend = {
@@ -134,7 +151,7 @@ OPTIONS
                             -- x1y1 = "y1",
 
   -- labels
-  title       = "${name} MAD ${version}, ${date}, ${time}",
+  title       = "${name} MAD ${version} ${date} ${time}",
   legend      = nil,        -- { y = "distance" }
   xlabel      = nil,        -- strings
   x2label     = nil,        -- strings
@@ -182,7 +199,7 @@ OPTIONS
   border      = nil,        -- 0 <= n <= 15
 
   -- object shift
-  oshft       = 1000000,    -- n >= 0
+  objshft     = 1000000,    -- n >= 0
 
   -- build the command (do not execute)
   exec        = exec,
@@ -221,16 +238,16 @@ SYNOPSIS
 
 DESCRIPTION
   The term attribute holds the name of the gnuplot windows terminal used by the
-  command. Its default value is "wxt". The attributes wsizex and wsizey define
+  command. Its default value is "qt". The attributes wsizex and wsizey define
   the width and height of the graphical window in pixels.
 
-EXAMPLES
-  The following example shows how to use the QT terminal with a window of
+USAGE
+  The following example shows how to use the wxt terminal with a window of
   800x500 pixels.
 
   plot {
     [...]
-    term   = "qt",
+    term   = "wxt",
     wsizex = 800,
     wsizey = 500,
   }
@@ -257,10 +274,11 @@ DESCRIPTION
   - A string value will use the "pdfcairo" terminal and generate a pdf
     file with this string as a name.
   The attribute scrdump holds the name of the file where the gnuplot script will
-  be saved. A nil value means that the scrdump is not saved (default).
+  be saved. A nil value means that the scrdump is not saved (default). The
+  attribute closewin (default true) closes the plot windows at the exit of MAD.
 
-EXAMPLES
-  The following example creates a "wxt" window with an id of 2 and does not save
+USAGE
+  The following example creates a "qt" window with an id of 2 and does not save
   the script.
 
   plot {
@@ -282,6 +300,7 @@ SEE ALSO
   None.
 ]=]
 __help['plot.scrdump'] = __help['plot.output']
+__help['plot.closewin'] = __help['plot.output']
 
 __help['plot.data'] = [=[
 NAME
@@ -299,7 +318,7 @@ DESCRIPTION
   tables) of numbers or vectors, both of correct length. The columns from table
   can be restricted by the attribute tablerange to match the correct length.
 
-EXAMPLES
+USAGE
   The following example plots 'y1' against 'x1' and 'y2' against 'x2', where
   'x1' is a vector and 'y2' is a table taken from data, and 'x2', 'y2' are
   columns taken from the table mtbl restricted to values within tablerange.
@@ -313,6 +332,14 @@ EXAMPLES
     data  = { x1 = vec , y2 = tbl  },
     x1y1  = { x1 = 'y1', x2 = 'y2' },
   }
+
+EXAMPLES
+  local plot, linspace in MAD
+  local x = linspace(0, 2*math.pi, 50)
+  plot { data={x=x, s=x:sin(), c=x:cos()}, x1y1={x={'s', 'c'}},
+         styles={s='lines', c='points'}, colors={s='blue', c='red'},
+         xlabel='x [rad]', ylabel='f(x)', legend={s='sin', c='cos'},
+         yrange={-1.2, 1.2}, title='sin and cos', output='sincos.pdf' }
 
 SEE ALSO
   mtable, plot.x1y1, plot.x1y2, plot.x2y1, plot.x2y2.
@@ -340,7 +367,7 @@ DESCRIPTION
   sequences respectively. The attributes nturn, s0, X0, A0 and W0 are forwarded
   to the survey command run to build the layout when laypos is "in".
 
-EXAMPLES
+USAGE
   The following example plots the survey of lhcb1 from IP2 to IP4 with X0 and A0
   as initial survey conditions.
 
@@ -385,16 +412,17 @@ SYNOPSIS
 
 DESCRIPTION
   The attribute laypos defines the position of the layout amongst "top",
-  "bottom", "middle" or "in". It can also be a number in the interval (0, 1)
-  representing the relative position along the y-axis, using screen coordinates
-  (see gnuplot manual). The special case "in" will draw the layout inside the
-  plot using survey to place the elements of the sequence.
+  "bottom", "middle", "middle0" (at y=0) or "in". It can also be a number in
+  the interval (0, 1) representing the relative position along the y-axis,
+  using screen coordinates (see gnuplot manual). The special case "in" will draw the layout inside the
+  plot using survey to place the elements of the sequence, projected by layproj
+  ("XZ" by default, "-XZ", "X-Z", "-X-Z", "ZX", "-ZX", ... or a 3x3 matrix).
     The attribute laysize defines the total size taken by the layout along the
   y-axis in screen coordinates. The attributes laydisty (resp. laydistx) defines
   the vertical (resp. horizontal) positions of the 2..n sequences along the
   y-axis (resp. x-axis) relatively to the first sequence of the list. The
   attribute layshift shifts all sequences along the x-axis (similar to s0 for
-  suyvey). The boolean attribute layangle enables the layangle flags of elements
+  survey). The boolean attribute layangle enables the layangle flags of elements
   to take into account their angle in the layout.
     The attribute elemsel defines a predicate used to select (or filter out)
   elements to draw. The boolean attribute elemname enables the labeling of the
@@ -403,9 +431,12 @@ DESCRIPTION
   elemscale are respectively the base width and its multiplier for the layout of
   elements. The attribute kindcolor allows to define the fillcolor and fillstyle
   (see gnuplot manual) for each element kind. Setting it to true will use
-  default color and fillstyle.
+  default color and fillstyle. The boolean attribute elemshift (default true)
+  shifts the elements above or below the line depending on the sign of their
+  strength (e.g. focusing or defocusing quadrupoles). The boolean attribute
+  layonly draws only the layout.
 
-EXAMPLES
+USAGE
   The example hereafter plots the layout of the two lhc beams around IP5. The
   laydisty attribute uses the mechanical separation to adjust the distance
   between the two beams along the y-axis while the layshift attribute shifts the
@@ -444,10 +475,27 @@ EXAMPLES
     }
   }
 
+EXAMPLES
+  local sequence, survey, plot in MAD
+  local quadrupole, sbend in MAD.element
+  local els = {}
+  for c=0,3 do
+    els[#els+1] = quadrupole('qf'..c) { at=10*c  , l=1, k1= 0.3 }
+    els[#els+1] = sbend     ('b'..c ) { at=10*c+3, l=4, angle=math.pi/4 }
+    els[#els+1] = quadrupole('qd'..c) { at=10*c+8, l=1, k1=-0.3 }
+  end
+  local seq = sequence 'ring' { l=40, refer='entry', els }
+  local srv = survey { sequence=seq }
+  plot { table=srv, sequence=seq, laypos='in', x1y1={z='x'},  -- x vs z
+         styles={x='lines'}, title='survey', output='ring.pdf' }
+
 SEE ALSO
   plot survey, gnuplot: screen coordinate, fillstyle, fillcolor.
 ]=]
 __help['plot.laypos'   ] = __help['plot.layout']
+__help['plot.layonly'  ] = __help['plot.layout']
+__help['plot.layproj'  ] = __help['plot.layout']
+__help['plot.elemshift'] = __help['plot.layout']
 __help['plot.laysize'  ] = __help['plot.layout']
 __help['plot.laydisty' ] = __help['plot.layout']
 __help['plot.laydistx' ] = __help['plot.layout']
@@ -475,7 +523,7 @@ DESCRIPTION
   right (see gnuplot Axes). If no abscissa columns is provided (i.e. x1y1 =
   "y1") then row indexes are used as abscissa.
 
-EXAMPLES
+USAGE
   This example will plot: y1 and y2 against x1, y3 against x2, y4 against row
   indexes using x1y1 axis and y5 against x3 using x2y2 axis.
 
@@ -506,12 +554,13 @@ SYNOPSIS
   plot.y2label
 
 DESCRIPTION
-  The attribute title is a string used for the plot title. The legend must be a
-  table matching the columns names used in axes selections (see plot.axes) or a
-  string. The attributes xlabel, x2label, ylabel, y2label are the axis label
-  strings.
+  The attribute title is a string used for the plot title, interpolated with
+  name, version, date and time (default: the name, date and time of the
+  table). The legend must be a table matching the columns names used in axes
+  selections (see plot.axes) or a string. The attributes xlabel, x2label,
+  ylabel, y2label are the axis label strings.
 
-EXAMPLES
+USAGE
   This example plots two lines and sets all labels, legend and title.
 
   plot {
@@ -533,6 +582,9 @@ __help['plot.xlabel' ] = __help['plot.title']
 __help['plot.x2label'] = __help['plot.title']
 __help['plot.ylabel' ] = __help['plot.title']
 __help['plot.y2label'] = __help['plot.title']
+__help['plot.name'   ] = __help['plot.title']
+__help['plot.date'   ] = __help['plot.title']
+__help['plot.time'   ] = __help['plot.title']
 
 __help['plot.xrange'] = [=[
 NAME
@@ -551,7 +603,7 @@ DESCRIPTION
   equivalent to 'set xrange [min:max] reverse' except that the latter still
   allows for autoscale with 'set xrange [] reverse' (see gnuplot manual).
 
-EXAMPLES
+USAGE
   This example sets the range of the x1y1 axis to a square between -1e2
   and 1e2 reversed on x1 and the x2y2 axis to a square between -0.5 and 0.5.
 
@@ -601,7 +653,7 @@ DESCRIPTION
   utility.strinterp). The plot command defines few variables that plotcmd can
   also use (see plot: interpolation).
 
-EXAMPLES
+USAGE
   This example shows how to activate/deactivate gnuplot multiplot mode at the
   beginning and the end of the script.
 
@@ -672,7 +724,7 @@ DESCRIPTION
     A full customization can be obtained by providing both, a customized plotcmd
   that uses a customized set of (numbered) variables.
 
-EXAMPLES
+USAGE
   This example uses of both features, using a customized plotcmd string and
   plotvar table to override color3.
 
@@ -726,7 +778,7 @@ DESCRIPTION
   in screen coordinate (see gnuplot manual). The attributes psizex, psizey
   define the size of the plot along the x and y axes in screen coordinate.
 
-EXAMPLES
+USAGE
   The following example generates a plot that has its origin in the center of
   the drawing and take a quarter of its surface (in the top right corner).
 
@@ -762,9 +814,10 @@ DESCRIPTION
   The attributes styles, colors, dashtypes, linewidths, pointtypes, pointsizes
   allow to set gnuplot line style for each selected column to plot, matching
   directly gnuplot styles (see gnuplot manual). The attribute datastyles does
-  the same using grouped styles for each column (see below).
+  the same using grouped styles for each column (see below). The attribute
+  smooths sets the gnuplot smoothing of each column (e.g. "csplines").
 
-EXAMPLES
+USAGE
   The two following examples set all possible styles for 'y1' using the two
   approach while generating the same result.
 
@@ -802,6 +855,7 @@ __help['plot.linewidths'] = __help['plot.styles']
 __help['plot.pointtypes'] = __help['plot.styles']
 __help['plot.pointsizes'] = __help['plot.styles']
 __help['plot.datastyles'] = __help['plot.styles']
+__help['plot.smooths'   ] = __help['plot.styles']
 
 __help['plot.font'] = [=[
 NAME
@@ -828,7 +882,7 @@ DESCRIPTION
   only on the sides of interest by adding the code of each side (see gnuplot
   manual).
 
-EXAMPLES
+USAGE
   The following example generates a plot that as fonts "Arial Black" and
   "Aclonica"for title and legend with a size of 21 and 11 points respectively.
   The legend will be placed at the bottom right corner of the plot, the grid
@@ -873,7 +927,7 @@ DESCRIPTION
   this attribute otherwise the plot command will override your objects with
   indexes above objshift.
 
-EXAMPLES
+USAGE
   plot {
     [...]
     objshft = 1000000,
@@ -900,7 +954,7 @@ DESCRIPTION
 RETURN VALUE
   An instance of the gplot object.
 
-EXAMPLES
+USAGE
   gplot:set_sid(3)
   gplot:write("reset")
   gplot:printf("set xrange [%e:%e]", xmin, xmax)
@@ -920,7 +974,7 @@ DESCRIPTION
   The attribute sid holds the number id of the gnuplot instance that the gplot
   object is currently managing.
 
-EXAMPLES
+USAGE
   gplot.sid          -- 1
   gplot:set_sid(2)
   gplot.sid          -- 2
@@ -968,7 +1022,7 @@ ERRORS
   set_sid triggers an error if the provided sid is not within the allowed range
   (currently 1 <= sid <= 25).
 
-EXAMPLES
+USAGE
   gplot.sid          -- =1
   gplot:set_sid(2)
   gplot.sid          -- =2
@@ -996,7 +1050,7 @@ DESCRIPTION
 RETURN VALUE
   It returns a boolean indicating if the current gnuplot instance is busy.
 
-EXAMPLES
+USAGE
   gplot:is_busy()                       -- =false
   plot { prolog = "pause 5" }           -- pause during 5 seconds
   gplot:is_busy()                       -- =true
