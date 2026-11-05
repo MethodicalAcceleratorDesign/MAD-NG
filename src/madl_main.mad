@@ -306,45 +306,88 @@ local function help_subt (hlp, key)
   return res
 end
 
+-- key of the topic name (exact, else canonical)
+local function help_find (hlp, nam)
+  local key, cnam = nil, string.lower(help_cnam(nam))
+  for k,v in pairs(hlp) do
+    assert(is_string(v), "invalid data for "..k.." (string expected)")
+    if k == nam then return k end
+    if string.lower(help_cnam(k)) == cnam then key = k end
+  end
+  return key
+end
+
+-- display the page of key and the list of its subtopics, return #subtopics
+local function help_page (hlp, key, nopage_)
+  if not nopage_ then io.write(hlp[key]) end
+  local sub = help_subt(hlp, key)
+  if #sub > 0 then
+    io.write("\nSubtopics of ", help_cnam(key), ":\n  ", help_fmt(sub, 80), ".\n")
+  end
+  return #sub
+end
+
+-- display the topics matching the pattern (main topics if not given)
+local function help_search (hlp, pattern_)
+  local pattern, sel = pattern_ or "^([%w_]+)$", {}
+  for k in pairs(hlp) do
+    local ok, res = pcall(string.match, k, pattern)
+    if ok and res or pattern_ and string.find(string.lower(k), string.lower(pattern), 1, true) then
+      sel[#sel+1] = k
+    end
+  end
+  table.sort(sel)
+  local str = help_fmt(sel, 80)
+  if str == '' then
+    io.write("  No help found for '", pattern, "'.\n")
+  elseif is_nil(pattern_) then
+    io.write("Topics (help 'topic' or help 'topic subtopic'):\n  ", str, ".\n")
+  else
+    io.write("Topics matching '", pattern, "':\n  ", str, ".\n")
+  end
+end
+
+-- interactive navigation (as gnuplot): name -> subtopic, '?' -> list, empty -> up
+local function help_nav (hlp, key_)
+  local path = { key_ }
+  while true do
+    local key = path[#path]
+    io.write("\n", key and "Subtopic of "..help_cnam(key)..": " or "Help topic: ")
+    local line = io.read()
+    if is_nil(line) then io.write("\n") ; return end   -- EOF
+    line = string.match(line, "^%s*(.-)%s*$")
+    if line == '' then                                  -- up
+      if is_nil(key) then return end
+      path[#path] = nil
+    elseif line == '?' then                             -- list
+      if key then help_page(hlp, key, true) else help_search(hlp) end
+    else                                                -- down
+      local k = help_find(hlp, key and help_cnam(key).." "..line or line)
+      if k then
+        if help_page(hlp, k) > 0 then path[#path+1] = k end
+      elseif key then
+        io.write("  No subtopic '", line, "' for ", help_cnam(key), ".\n")
+        help_page(hlp, key, true)
+      else
+        help_search(hlp, line)
+      end
+    end
+  end
+end
+
 function M.help (from, pattern_)
   if from ~= MAD and is_nil(pattern_) then
     from, pattern_ = MAD, from  -- right shift
   end
-  local pattern = pattern_ or "^([%w_]+)$"
-  assert(from == MAD       , "invalid argument #1 (MAD expected)")
-  assert(is_string(pattern), "invalid argument #2 (string expected)")
+  assert(from == MAD, "invalid argument #1 (MAD expected)")
+  assert(is_nil(pattern_) or is_string(pattern_), "invalid argument #2 (string expected)")
 
-  local hlp, sel, key = help_grab(MAD[_hlp]), {}, nil
-  local cpat = string.lower(help_cnam(pattern))
-  for k,v in pairs(hlp) do
-    assert(is_string(v), "invalid data for "..k.." (string expected)")
-    if k == pattern then key = k break end
-    if string.lower(help_cnam(k)) == cpat then key = k end
-  end
+  local hlp = help_grab(MAD[_hlp])
+  local key = pattern_ and help_find(hlp, pattern_)
+  local nav = key and help_page(hlp, key) > 0 or is_nil(pattern_)
 
-  if key then -- topic found
-    io.write(hlp[key])
-    local str = help_fmt(help_subt(hlp, key), 80)
-    if str ~= '' then
-      io.write("\nSubtopics of ", help_cnam(key), ":\n  ", str, ".\n")
-    end
-  else -- search topics
-    for k in pairs(hlp) do
-      local ok, res = pcall(string.match, k, pattern)
-      if ok and res or string.find(string.lower(k), string.lower(pattern), 1, true) then
-        sel[#sel+1] = k
-      end
-    end
-    table.sort(sel)
-    local str = help_fmt(sel, 80)
-    if str == '' then
-      io.write("  No help found for '", pattern, "'.\n")
-    elseif is_nil(pattern_) then
-      io.write("Topics (help 'topic' or help 'topic subtopic'):\n  ", str, ".\n")
-    else
-      io.write("Topics matching '", pattern, "':\n  ", str, ".\n")
-    end
-  end
+  if not key then help_search(hlp, pattern_) end
+  if nav and M.env.is_interactive() then help_nav(hlp, key) end
   io.write("\n")
 end
 
