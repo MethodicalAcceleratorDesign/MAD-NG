@@ -282,6 +282,30 @@ local function help_fmt (tt, n)
   return table.concat(tt, ', ')
 end
 
+-- canonical name: separators ':', '.' and spaces after a word become one space
+local help_cnam = \k -> (string.gsub(string.gsub(k, "([%w_%]%)#])%s*[:%.]%s*", "%1 "), "%s+", " "))
+
+-- subtopics of key: keys starting by key+' ' without a closer parent
+local function help_subt (hlp, key)
+  local pre, sub = string.lower(help_cnam(key)).." ", {}
+  for k in pairs(hlp) do
+    local c = help_cnam(k)
+    if #c > #pre and string.lower(string.sub(c, 1, #pre)) == pre then
+      sub[#sub+1] = string.sub(c, #pre+1)
+    end
+  end
+  table.sort(sub)
+  local res = {}
+  for i,s in ipairs(sub) do
+    local top = true
+    for j=1,i-1 do -- sorted: parents come first
+      if string.sub(s, 1, #sub[j]+1) == sub[j].." " then top = false ; break end
+    end
+    if top then res[#res+1] = s end
+  end
+  return res
+end
+
 function M.help (from, pattern_)
   if from ~= MAD and is_nil(pattern_) then
     from, pattern_ = MAD, from  -- right shift
@@ -291,26 +315,35 @@ function M.help (from, pattern_)
   assert(is_string(pattern), "invalid argument #2 (string expected)")
 
   local hlp, sel, key = help_grab(MAD[_hlp]), {}, nil
+  local cpat = string.lower(help_cnam(pattern))
   for k,v in pairs(hlp) do
     assert(is_string(v), "invalid data for "..k.." (string expected)")
-    local kl = string.lower(k)
-    if k == pattern or kl == pattern then
-      key = k
-    elseif string.match(k, pattern) or string.match(kl, pattern) then
-      sel[#sel+1] = k
-    end
+    if k == pattern then key = k break end
+    if string.lower(help_cnam(k)) == cpat then key = k end
   end
 
-  if #sel == 0 and is_nil(key) then
-    io.write("  No help found for '" .. pattern .. "'.")
-  elseif not is_nil(key) then
+  if key then -- topic found
     io.write(hlp[key])
-  end
-
-  table.sort(sel)
-  local str = help_fmt(sel, 80)
-  if str ~= '' then
-    io.write("\nRelated topics:\n  ", str, ".\n")
+    local str = help_fmt(help_subt(hlp, key), 80)
+    if str ~= '' then
+      io.write("\nSubtopics of ", help_cnam(key), ":\n  ", str, ".\n")
+    end
+  else -- search topics
+    for k in pairs(hlp) do
+      local ok, res = pcall(string.match, k, pattern)
+      if ok and res or string.find(string.lower(k), string.lower(pattern), 1, true) then
+        sel[#sel+1] = k
+      end
+    end
+    table.sort(sel)
+    local str = help_fmt(sel, 80)
+    if str == '' then
+      io.write("  No help found for '", pattern, "'.\n")
+    elseif is_nil(pattern_) then
+      io.write("Topics (help 'topic' or help 'topic subtopic'):\n  ", str, ".\n")
+    else
+      io.write("Topics matching '", pattern, "':\n  ", str, ".\n")
+    end
   end
   io.write("\n")
 end
@@ -395,6 +428,9 @@ MAD = wprotect(setmetatable(M, {__tostring := "MAD"}))
 
 -- import MAD as a self reference
 MAD:import { MAD = MAD }
+
+-- register the help of MAD itself (not loaded by loadmod)
+do local hlp = assert(loadreq('madh_main') or loadreq('help.madh_main')) ; M[_hlp][hlp] = hlp end
 
 -- load eXternal modules
 for _,m in ipairs(xmodules) do MAD:import(m) end
