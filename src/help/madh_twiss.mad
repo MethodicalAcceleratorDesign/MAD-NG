@@ -27,69 +27,125 @@ NAME
 SYNOPSIS
   local mtbl, mflw, eidx = twiss {
     sequence=seq,     -- sequence (required)
-    X0=nil,           -- initial coordinates, damap(s) or beta0 (periodic if
-                      --   not beta0 nor normal form)
-    chrom=false,      -- chromatic functions by finite difference (or dp step)
+    beam=nil,         -- beam (default sequence.beam)
+    range=nil,        -- range of the sequence (default sequence.range)
+    dir=nil,          -- direction of tracking (1 or -1)
+    s0=nil,           -- initial position s
+    X0=nil,           -- initial conditions: nil/coordinates (periodic, closed
+                      --   orbit searched), beta0 block, damap or normal form
+    O0=nil,           -- initial reference orbit (cofind starting point)
+    deltap=nil,       -- relative momentum deviation(s) (number or list)
+    chrom=false,      -- chromatic functions by finite difference (true or dp)
     coupling=false,   -- optical functions of the coupled modes
     trkopt=false,     -- list of parametric optical functions to track
     trkrdt=false,     -- list of RDTs to track (names starting by 'f')
     beamsize=false,   -- rms beam sizes from the emittances
-    mapdef=2,         -- damap setup (true => {xy=1}, number => {xy=n})
-    observe=0,        -- save after all elements
+    mapdef=2,         -- damap setup (true => {xy=1}, number => {xy=n}, table)
+    observe=0,        -- save after all elements (1: observed elements only)
     saveanf=nil,      -- save the analysed normal forms in column __nf
-    -- all the other attributes of track and cofind with the same meaning
+    -- the attributes of track (nturn, nslice, method, model, misalign, fringe,
+    --   radiate, nocavity, totalpath, cmap, save, aper, atentry, atexit, ...)
+    -- and of cofind (coitr, cotol, costp, O1) with the same meaning
   }
 
 DESCRIPTION
-  The command twiss computes the closed orbit(s) with cofind (unless X0 is a
-  beta0 block or a normal form), the one-turn map(s) and their normal form(s),
-  and tracks the normalizing map(s) along the sequence to compute the optical
-  functions (alfaij, betaij, gamaij for the plane i and the mode j).
-  - Attributes left to nil take the defaults of track (inheritance).
+  The command twiss computes the closed orbit(s) with cofind, the one-turn
+  map(s) and their normal form(s), and tracks the normalizing map(s) along the
+  sequence to compute the optical functions at each element (slice) saved.
+  - Attributes left to nil take the defaults of track (inheritance), except
+    observe=0 (all the elements are saved) and mapdef=2 (damaps of order 2,
+    i.e. chromaticities from the normal form).
+  - X0 nil, a list of coordinates or damaps: periodic case, cofind searches
+    the closed orbit from X0 (or O0) and the normal form of the one-turn map
+    gives the initial optical functions. X0 a beta0 block (or list of): the
+    initial optical functions of a transfer line, no closed orbit search.
+    X0 a normalizing damap (status Aset) or a normal form: used as is.
   - deltap can be a list: one closed orbit and set of optical functions per
-    deltap, the summary values in the header are then lists too.
+    deltap (rows interleaved), the summary values in the header are then lists
+    too.
+  - chrom=true adds a second set of deltaps shifted by 1e-6 (or the number
+    chrom) to compute by finite difference the chromatic functions: dmu1,
+    dmu2, dmu3 (dmu/dpt), Dx, Dpx, Dy, Dpy (dispersion of the orbit), ddx,
+    ddpx, ddy, ddpy (second order dispersion), wx, wxp, wy, wyp (Montague
+    functions, amplitude and phase), and the synchrotron integrals. These
+    extra rows are not saved.
   - The chromaticities dq1, dq2, dq3 come from the normal form for mapdef of
     order >= 2 (default), or by finite difference with chrom for order 1.
-  - chrom=true doubles the deltaps with an offset of 1e-6 (or chrom) to compute
-    the chromatic functions (dmu, Dx, Dpx, ddx, ddpx, wx, wxp, ...) by finite
-    difference.
-  - coupling=true adds the columns of the coupled modes, the Edwards-Teng
-    parameters (betx, bety, alfx, alfy, kpa, ev1, ev2, r11, r12, r21, r22) and
-    the linear RDTs f1010 and f1001.
+  - coupling=true adds the optical functions of the coupled modes (alfaij,
+    betaij, gamaij for i ~= j), the Edwards-Teng parameters (betx, bety,
+    alfx, alfy, kpa, ev1, ev2, r11, r12, r21, r22) and the linear RDTs f1010
+    and f1001.
+  - trkopt lists the optical functions as polynomials of the map and of its
+    parameters (knobs, see mapdef and damap): the name is the function (alfa,
+    beta, gama, mu, dmu, dx, dpx, dy, dpy, wx, wxp, wy, wyp, alfx, betx, alfy,
+    bety, kpa, ev, f, r, disp) followed by its plane(s), then '_' and the
+    exponents of the parameters (empty for the value) or '-' and the
+    exponents of the variables and parameters. E.g. 'beta11_' (value),
+    'beta11_1' (d/dk1 for the first knob), 'mu1-000001' (d/dpt in 6D).
+  - trkrdt lists the resonance driving terms to compute from the normal form
+    analysis at each row, named 'f' followed by the exponents jklm (4D) or
+    jklmnp (6D) of the generating function, e.g. 'f3000', 'f1001', 'f2110'.
+    The damaps must be of order >= the order of the RDTs (mapdef).
+  - beamsize=true adds the rms beam sizes sigx, sigpx, sigy, sigpy, sigt,
+    sigpt from the emittances ex, ey, et (see below) and the quantum
+    excitation accumulated since the start (radiate).
   - An unstable transverse plane stops twiss (nil returned with a warning),
     an unstable longitudinal plane in 6D restarts twiss in 4D (nocavity=true).
-  - The tunes q1, q2, q3 are 0 when not computed (e.g. q3 in 4D).
+  - The phase advances mu1, mu2, mu3 are in units of 2pi and cumulated from
+    the start, the tunes q1, q2, q3 are their final values (0 when not
+    computed, e.g. q3 in 4D), the planes of the modes follow their eigenvectors
+    (mode flips are followed for coupled lattices).
 
 RETURN VALUES
-  The mtable (or nil if twiss did not complete) with the columns of track, the
-  columns of the optical functions:
+  The mtable (or nil if twiss did not complete) of type 'twiss' with the
+  columns of track (name, kind, s, l, id, x, px, y, py, t, pt, pc, ktap, slc,
+  turn, tdir, eidx, sidx, status, and the generated column ename), the
+  optical functions:
     alfa11, beta11, gama11, mu1, dx, dpx, alfa22, beta22, gama22, mu2, dy, dpy,
     alfa33, beta33, gama33, mu3,
-  the columns requested by chrom, coupling, trkopt, trkrdt and beamsize (sigx,
-  sigpx, sigy, sigpy, sigt, sigpt), the header attributes of track and:
-    chrom, coupling, trkopt, trkrdt, length, q1, q2, q3, dq1, dq2, dq3, alfap,
-    etap, gammatr, synch_1..6, synch_8, jx, je, ex, ey, et;
-  then the mflow and the index of the element where the tracking stopped.
+  the columns added by chrom, coupling, trkopt, trkrdt and beamsize, and the
+  header attributes of track and:
+    chrom, coupling, trkopt, trkrdt  the setup,
+    length                           the length tracked [m],
+    q1, q2, q3, dq1, dq2, dq3        the tunes and the chromaticities (d/dpt),
+    alfap, etap, gammatr             the momentum compaction, the phase slip
+                                     factor and gamma transition,
+    synch_1..synch_6, synch_8        the synchrotron integrals (chrom only),
+    jx, je                           the damping partition numbers (chrom),
+    ex, ey, et                       the equilibrium emittances of the modes
+                                     with radiate, else those of the beam;
+  then the mflow and the index of the element where the tracking stopped (nil
+  if the tracking completed).
 
 ERRORS
-  twiss triggers the errors of track and cofind, and an error if mapdef=false
-  or if trkopt or trkrdt contains invalid names.
+  twiss triggers the errors of track and cofind, and an error if mapdef=false,
+  if trkopt or trkrdt contains invalid names, if beta11 or beta22 is not
+  positive with chrom, or if RDTs are requested with an Aset damap X0.
 
 EXAMPLES
   local sequence, beam, twiss in MAD
+  local quadrupole, sbend in MAD.element
   local printf in MAD.utility
-  local quadrupole in MAD.element
-  local seq = sequence 'fodo' { l=10, refer='entry',
-    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
-    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
-  }
-  seq.beam = beam { particle='proton', energy=450 }
-  local mtbl = twiss { sequence=seq, chrom=true }
-  printf("%.4f %.4f\n", mtbl.q1, mtbl.dq1)          -- 0.2459 -0.3099
-  printf("%.4f %.4f\n", mtbl.beta11[1], mtbl.beta22[1]) -- 15.3838 3.4110
+  local els, ang = {}, 2*math.pi/16
+  for c=0,7 do                                   -- 8 FODO cells of 10 m
+    els[#els+1] = quadrupole('qf'..c) { at=10*c    , l=1, k1= 0.3 }
+    els[#els+1] = sbend     ('ba'..c) { at=10*c+1.5, l=3, angle=ang }
+    els[#els+1] = quadrupole('qd'..c) { at=10*c+5  , l=1, k1=-0.3 }
+    els[#els+1] = sbend     ('bb'..c) { at=10*c+6.5, l=3, angle=ang }
+  end
+  local seq = sequence 'ring' { l=80, refer='entry', els }
+  seq.beam = beam { particle='positron', energy=1 }
+  local tws = twiss { sequence=seq, chrom=true, trkopt={'beta11-000001'} }
+  printf("%.6f %.6f %.6f %.6f\n", tws.q1, tws.q2, tws.dq1, tws.dq2)
+                                     -- 2.454994 1.967114 -1.628186 -1.730022
+  printf("%.6f %.4f\n", tws.alfap, tws.gammatr)       -- 0.197950 2.2476
+  printf("%.6f %.6f %.6f\n", tws.beta11[1], tws.dx[1], tws.Dx[1])
+                                     -- 14.022062 3.462279 3.462280
+  printf("%.6f\n", tws['beta11-000001'][1])            -- -17.849486
+  tws:write("twiss.tfs", {'name', 's', 'beta11', 'beta22', 'dx', 'mu1'})
 
 SEE ALSO
-  track, cofind, beta0, gphys, damap, mtable
+  track, cofind, beta0, gphys, damap, mtable, synrad, match.
 ]=]
 
 -- end ------------------------------------------------------------------------o
