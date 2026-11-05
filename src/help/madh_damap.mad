@@ -28,27 +28,55 @@ SYNOPSIS
   local m = damap { xy=o1, pt=o2, np=n, po=o3, vn=names, pn=names }
   local m = damap { nv=n, mo=o, np=n, po=o, no={...} }  -- as gtpsad
   local c = cdamap { ... }                              -- complex variant
-  m.x, m.px, m.y, m.py, m.t, m.pt                       -- variables (GTPSA)
+  m.x, m.px, m.y, m.py, m.t, m.pt, m[i], m.knob         -- variables (GTPSA)
+  local r = m1*m2, m^-1, m:eval(X), m:get1()            -- operations
 
 DESCRIPTION
   The module damap provides the maps of GTPSA used by the commands to track the
-  derivatives of the orbit (e.g. one-turn maps). A damap is a list of GTPSA
-  (one per variable, accessed by index or by name) initialized to the identity.
+  derivatives of the orbit (e.g. one-turn maps, normalizing maps). A damap is
+  a list of GTPSA (one per variable, accessed by index or by name) sharing the
+  same descriptor, initialized to the identity, i.e. m.x = x0 + dx.
   - The planes orders xy (default 1) and pt (default xy) build a 6D map with
-    the variables x, px, y, py, t, pt; np parameters of order po (default 1)
-    can be added, named by pn. Otherwise the arguments are those of gtpsad.
-  - Methods:
-      nv, np, maxord, maxlen, ordlen, mord, trunc  sizes and orders
-      same, copy, cplx, real, imag                 constructors
-      get0, set0, clr0, get1, set1, setvar, clear  orbit, linear part, values
-      getord, cutord, clrord, eye                  orders
-      inv, pinv, compose (or *), translate, eval   map operations
-      exppb, logpb, lieexppb, factor_map, vec2fld, fld2vec  Lie operators
-      convert, fromptc, toptc                      variables orders and PTC
-      dif, write, print, read                      differences and I/O
-  - Operators: -m, m+n, m-n, m*n (composition), m/n, m^n (power, -1 inverse),
-    m==n.
-  - get1 returns the matrix of the linear part, get0 the vector of the orbit.
+    the variables x, px, y, py, t, pt (orders xy for x, px, y, py and pt for
+    t, pt); np parameters (knobs) of order po (default 1) can be added, named
+    by pn (default none) and accessible by name, e.g. m.k1. With mo, vo or no,
+    the arguments are those of gtpsad (nv variables, default names from
+    cvname). vn renames the variables.
+  - The commands set m.status: 'Xset' (built from coordinates), 'Mset' (from
+    a damap), 'Aset' (normalizing map from a beta0 block or a normal form).
+    track tracks damaps when mapdef is set or X0 contains damaps.
+
+  Methods (r_ is an optional result damap, 'in' for in place):
+  - Sizes and orders: nv(), np(), maxord(), maxlen(), ordlen(o), mord(),
+    trunc(o), getord(o), cutord(o), clrord(o) (see tpsa).
+  - Constructors: same(), copy([r_]), real(), imag(), cplx(re, im).
+  - Orbit and linear part: get0([v]) returns the vector of the constant
+    terms (the orbit), set0(v [,a]) sets them (number or list), clr0() keeps
+    the orbit, sets the linear part to the identity and clears the higher
+    orders, get1([m]) returns the matrix of the linear part (rows: variables,
+    columns: derivatives), set1(m) sets it, getm(tbl [,m]) returns the
+    matrix of the coefficients of the monomials tbl, setvar(v) sets the
+    identity map around the point v, eye([e]) sets e*identity (default 1),
+    clear().
+  - Map operations: compose(m2 [,r_]) or m1*m2 (composition m1(m2)), inv([r_])
+    or m^-1 (inverse), pinv(sel [,r_]) (partial inverse on the variables
+    selected by sel, a list of booleans), m^n (power), translate(v [,r_]) (map
+    expanded around v, i.e. m composed with v+identity), eval(v [,r_]) (value
+    of the map at the deviations v).
+  - Lie operators: exppb(f [,r_]) (r = exp(:f:) m, f a damap of vector field
+    or a tpsa Hamiltonian), logpb([m0] [,r_]) (vector field of the map),
+    lieexppb(fs [,r_ [,inv]]) (product of the exponentials of the list fs),
+    factor_map([dir]) (factorization m = l exp(f.grad) or exp(f.grad) l),
+    vec2fld(f [,s] [,r_]) and fld2vec([f] [,s]) (vector field <-> generating
+    function).
+  - Conversions: convert(r [,tbl [,pb]]) (copy to another descriptor with the
+    variables mapped by tbl and pb the sign of the swapped pairs), toptc() and
+    fromptc() (swap t and pt to/from the order of PTC).
+  - I/O: print([name] [,eps]), write(file [,name] [,eps]), damap:read(file),
+    dif(m2 [,r_] [,sum]) (relative difference, sum prints the summary).
+  - Operators: -m, m+n, m-n, m*n (composition, also with numbers and GTPSA:
+    term by term), m/n (composition with the inverse), m^n (power, -1
+    inverse), m==n (with tolerance in eq(m, n, tol)).
 
 RETURN VALUES
   The constructors damap and cdamap, and cvname (names of the canonical
@@ -56,7 +84,7 @@ RETURN VALUES
 
 ERRORS
   The constructors trigger an error for invalid arguments, the operations for
-  incompatible maps.
+  incompatible maps (different descriptors or lengths).
 
 EXAMPLES
   local damap in MAD
@@ -66,11 +94,14 @@ EXAMPLES
   local id = m*m:inv()                 -- composition: identity to order 2
   print(id.x:get'1', id.x:get'2')      -- coefficients of x (1) and x^2 (0)
   print(m:get1():get(1,2), m:nv())     -- 0.5 6 (matrix of the linear part)
-  local m0 = damap { xy=1, np=1 }      -- 6 variables at order 1, 1 parameter
-  print(#m0, m0:np(), m0:maxord())     -- 6 1 1
+  local v = m:eval{1e-3, 0, 0, 0, 0, 0}
+  print(v[1], v[2])                    -- 0.001 -1e-07
+  print((m^2).x:get'01')               -- 1 (0.5 + 0.5)
+  local p = damap { xy=1, np=1, pn={'k1'} } -- 6 variables, 1 knob named k1
+  print(#p, p:np(), p.k1:get'0000001') -- 6 1 1
 
 SEE ALSO
-  tpsa, ctpsa, gtpsad, monomial, matrix, track, gphys
+  tpsa, ctpsa, gtpsad, monomial, matrix, track, twiss, gphys, cvname.
 ]=]
 __help.cdamap = __help.damap
 
