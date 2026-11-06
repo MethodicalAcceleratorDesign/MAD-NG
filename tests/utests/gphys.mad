@@ -109,6 +109,46 @@ end
 TestGphys = {}
 
 -- x = a x0 + b px0: <x^2> = a^2 sx^2 + b^2 spx^2
+function TestGphys:testSynchZeroFocusing ()
+  local beam = MAD.beam {particle='positron', energy=1}
+  local dx, dp = .2*beam.beta, .03*beam.beta
+  local i1 = .1*(dx+dp/2+.1/6)
+  local i5 = .001*(dx^2+dp^2+.2*(-dx/6+dp/2)+.01*(1/20+1/3))
+  for _,z in ipairs{0,-1e-14,1e-14} do
+    local b = MAD.beta0 {beta11=1, beta22=1, dx=.2, dpx=.03}
+    b.A = MAD.matrix(6):eye()
+    MAD.gphys.syn2bet(b, {el=1, eh=.1, nmul=2, knl={.1,-(.1^2)+z},
+                         edir=1, beam=beam}, {})
+    assertAlmostEquals(b.synch_1, i1, 1e-14)
+    assertAlmostEquals(b.synch_5, i5, 1e-16)
+  end
+end
+
+function TestGphys:testSynchIntegralQuadrature ()
+  local beam = MAD.beam {particle='positron', energy=1}
+  local dx, dp = .2*beam.beta, .03*beam.beta
+  for _,z in ipairs{-.500001,-.5,-.01,0,.01,.5,.500001} do
+    local b = MAD.beta0 {beta11=1, beta22=1, dx=.2, dpx=.03}
+    b.A = MAD.matrix(6):eye()
+    MAD.gphys.syn2bet(b, {el=1, eh=.1, nmul=2, knl={.1,z-.1^2},
+                         edir=1, beam=beam}, {})
+    local dsum, hsum, n = 0, 0, 4096
+    for j=0,n do
+      local l = j/n
+      local sn, cs = MAD.gmath.sincosq(z*l^2)
+      local _, cm = MAD.gmath.sincosmq(z*l^2)
+      local u = l*sn
+      local d, p = dx*cs+dp*u-.1*l^2*cm, -dx*z*u+dp*cs+.1*u
+      local beta, alfa, gama = cs^2+u^2, cs*u*(z-1), cs^2+z^2*u^2
+      local w = (j == 0 or j == n) and 1 or j%2 == 1 and 4 or 2
+      dsum = dsum+w*d
+      hsum = hsum+w*(gama*d^2+2*alfa*d*p+beta*p^2)
+    end
+    assertAlmostEquals(b.synch_1, .1*dsum/(3*n), 1e-14)
+    assertAlmostEquals(b.synch_5, .001*hsum/(3*n), 1e-16)
+  end
+end
+
 function TestGphys:testBeamsizeHighOrder ()
   local d = gtpsad{nv=6, mo=64, no={1,64,1,1,1,1}}
   local x = tpsa(d)
