@@ -2197,13 +2197,30 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
   end
 
   -- physical quantities in the forward frame at the physical entry (twiss calls it there)
-  local eh   = eh*edir
-  local k1   = knl[2]/el*edir*beam.charge
-  local te1  = tan((e1 or 0)*edir)
-  local te2  = tan((e2 or 0)*edir)
+  -- values of the parameters (tpsa knobs): the integrals are scalars of the summary
+  local el   = fval(el)
+  local eh   = fval(eh)*edir
+  local k1   = fval(knl[2])/el*edir*beam.charge
+  local te1  = tan(fval(e1 or 0)*edir)
+  local te2  = tan(fval(e2 or 0)*edir)
   local beta = beam.beta
-  local dx   = bb0.dx *beta
-  local dpx  = bb0.dpx*beta + dx*eh*te1
+
+  -- roll of the element frame (tilt and dpsi, no edir): bend plane = x of the element frame
+  local tlt, algn in mflw
+  local rol = fval((tlt or 0) + (algn and algn.dpsi or 0))
+  local cr, sr = cos(rol), sin(rol)
+
+  -- dispersion of the lab frame projected on the bend plane
+  local Dx, Dpx, Dy, Dpy = bb0.dx*beta, bb0.dpx*beta, bb0.dy*beta, bb0.dpy*beta
+  local dx   = cr*Dx  + sr*Dy
+  local dpx  = cr*Dpx + sr*Dpy + dx*eh*te1
+
+  -- rows 1,2 of A^-1 (symplectic): normalized coordinates of mode 1
+  local A, get = bb0.A, bb0.A.get
+  local p1, p2, p3, p4 =  get(A,2,2), -get(A,1,2),  get(A,4,2), -get(A,3,2)
+  local q1, q2, q3, q4 = -get(A,2,1),  get(A,1,1), -get(A,4,1),  get(A,3,1)
+  local b11, b21 = cr*p1+sr*p3, cr*q1+sr*q3 -- columns x, px of the bend plane in B
+  local b12, b22 = cr*p2+sr*p4, cr*q2+sr*q4
 
   -- global gradient combining weak focusing and dipole gradient
   -- k2 can be positive or negative and k can be real or imaginary
@@ -2216,9 +2233,12 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
 
   -- propagation of dispersion at exit
   if eh ~= 0 then -- bend contribution
-    local betx = bb0.beta11
-    local alfx = bb0.alfa11 - betx*eh*te1
-    local gamx = (1 + alfx^2) / betx
+    -- mode 1 invariant H = |a + B c|^2 of the dispersion (c generated in the bend plane)
+    local a1, a2 = p1*Dx+p2*Dpx+p3*Dy+p4*Dpy, q1*Dx+q2*Dpx+q3*Dy+q4*Dpy
+    local b11, b21 = b11 - eh*te1*b12, b21 - eh*te1*b22 -- column x after the edge
+    local hx0      = a1^2 + a2^2
+    local gamx, alfx, betx = b11^2+b21^2, b11*b12+b21*b22, b12^2+b22^2
+    local ux, upx  = b11*a1+b21*a2, b12*a1+b22*a2 -- gamx*dx+alfx*dpx, alfx*dx+betx*dpx
 
     local k2 = eh^2 + k1
     local k  = sqrt(k2+0i)
@@ -2228,9 +2248,8 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
     local kl2, kl3 = kl^2, kl^3
     local dx2      = real(dx*ckl + dpx*skl/k + eh*(1-ckl)/k2)
     local dispavg  = real(dx*skl/kl + dpx*(1-ckl)/(k*kl) + eh*(kl-skl)/(k2*kl))
-    local curlyavg = real( gamx*dx^2 + 2*alfx*dx*dpx + betx*dpx^2
-              + 2*eh*el*(-(gamx*dx + alfx*dpx)*(kl-skl)/(kl2*k)
-                         +(alfx*dx + betx*dpx)*(1 -ckl)/(kl2))
+    local curlyavg = real( hx0
+              + 2*eh*el*(-ux*(kl-skl)/(kl2*k) + upx*(1 -ckl)/(kl2))
             + (eh*el)^2*(  gamx*(3*kl - 4*skl + skl*ckl)/(2*k2*kl3)
                          - alfx*(1 -ckl)^2  /(k*kl3)
                          + betx*(kl-ckl*skl)/(2*kl3)) )
@@ -2262,7 +2281,7 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
     local u1x = real(sin(sk1*el)^2)/(k1*el)
     local dx2 = real(cos(sk1*el)*dx + dpx/sk1*sin(sk1*el))
     local dispavg = (dx^2+dx2^2)/2
-    local betxavg = bb0.beta11*u0x - bb0.alfa11*u1x + bb0.gama11*u2x
+    local betxavg = (b12^2+b22^2)*u0x - (b11*b12+b21*b22)*u1x + (b11^2+b21^2)*u2x
 
     synch_6 =  k1^2*betxavg*el
     synch_8 =  k1^2*dispavg*el
