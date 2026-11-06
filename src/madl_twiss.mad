@@ -28,7 +28,7 @@ local assert, error, table in _G
 local abs, max, sqrt, floor in math
 
 local command, track, cofind, option, warn, vector, matrix, range in MAD
-local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, dp2pt, unroll,
+local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, unroll,
       ofname, ofcname, ofhname, ofchname, msort, par2vec          in MAD.gphys
 local sign, frac                                                  in MAD.gmath
 local chain, achain                                               in MAD.gfunc
@@ -161,7 +161,7 @@ local function fill_sum (mflw)
         dq3[id] = q3[id]~=0 and optfun(m, "dmu3_", nil, nil, mt, m0, mt0) or 0
       elseif chrm then
         --print("dq(DP)")
-        local dpt  = dp2pt(chrm, beam.beta)
+        local dpt  = __twdat.cdpt[id]
         local ofdp = ofun[id+npar]
         dq1[id] = (ofdp.mu1 - of.mu1) / dpt
         dq2[id] = (ofdp.mu2 - of.mu2) / dpt
@@ -245,7 +245,7 @@ end
 
 -- optical functions (and chromatic) of the damaps of the flow at its current point
 local function ofun_update (mflw)
-  local ofun, chrm, npar in mflw.__twdat
+  local ofun, chrm, npar, cdpt in mflw.__twdat
   check_chrom(chrm, mflw)
 
   -- map to beta0 block
@@ -257,16 +257,12 @@ local function ofun_update (mflw)
 
   -- chromatic functions
   if chrm then
-    local beam in mflw
-    local dpt = dp2pt(chrm, beam.beta)
     for i=1,mflw.npar do
-      local id, beam in mflw[i]
+      local id in mflw[i]
       if id > npar then
-        local beam in mflw[i]
-        local dpt = beam and dp2pt(chrm, beam.beta) or dpt
         local id0 = id-npar
         assert(ofun[id].id == id, "unexpected corrupted optical function index (dp)")
-        chr2bet(ofun[id0], ofun[id], dpt)
+        chr2bet(ofun[id0], ofun[id], cdpt[id0])
       end
     end
   end
@@ -540,7 +536,7 @@ local function check_normal (m, of)
   option.numfmt = fmt
 end
 
-local function twiss_nform (self, mflw0)
+local function twiss_nform (self, mflw0, cdpt)
   local npar, sdir, info, debug in mflw0
   local coupling, trkrdt, saveanf in self
 
@@ -550,7 +546,7 @@ local function twiss_nform (self, mflw0)
   end
 
   -- prepare mflw0 to twiss extensions
-  mflw0.__twdat = {ofun={}, nf0={}, nact=0, nofun=0}
+  mflw0.__twdat = {ofun={}, nf0={}, nact=0, nofun=0, cdpt=cdpt}
   local ofun, nf0 in mflw0.__twdat
 
   for i=1,npar do
@@ -789,6 +785,18 @@ function twiss_flow (self)
   mflw.ccmd = "twiss"
   if mflw.debug >= 3 then twdump(mflw,'da.') end
 
+  local cdpt
+  if self.save and self.chrom then
+    local n = mflw.npar/2
+    cdpt = table.new(n,0)
+    for i=1,n do
+      local pt0, pt1 = mflw[i].pt, mflw[i+n].pt
+      assert(pt0 and pt1, "twiss chrom requires a pt coordinate")
+      cdpt[i] = pt1:get0() - pt0:get0()
+      assert(cdpt[i] ~= 0, "twiss chrom energy step is too small")
+    end
+  end
+
   -- clear setup already included
   self.O0, self.deltap = 0, 0
 
@@ -824,7 +832,7 @@ function twiss_flow (self)
   end
 
   -- compute normal forms (update mflw, keep order)
-  twiss_nform(self, mflw)
+  twiss_nform(self, mflw, cdpt)
   if mflw.debug >= 3 then twdump(mflw,'nf.') end
 
   return mflw, mflw.__twdat ~= nil
