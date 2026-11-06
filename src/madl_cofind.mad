@@ -112,13 +112,31 @@ local function newton (X0, X, R, T, tol)
   return dx, rnk
 end
 
+-- Report primary-particle losses after all converged orbits have been restored.
+local function finish_flow (mflw)
+  msort(mflw)
+  local tbl = mflw.mtbl
+  if tbl then
+    local lost = 0
+    for i=1,mflw.tpar do if mflw[i].status == 'lost' then lost = lost+1 end end
+    tbl.lost = lost
+  end
+  return tbl, mflw
+end
+
 -- cofind using jacobian ------------------------------------------------------o
 
 local function cofind_jac (self, mflw)
   local coitr, cotol, costp, totalpath in self
+  local tbl = mflw.mtbl
+  local ids, first = tbl and {}, tbl and #tbl+1
 
   -- save current orbits, extend mflw of n particles to n*(1+6) particles
   local n, X0, dH = mflw.npar, table.new(mflw.npar,0), table.new(mflw.npar,0)
+  local inactive = n < mflw.tpar and {}
+  if inactive then
+    for i=n+1,mflw.tpar do inactive[#inactive+1] = mflw[i] end
+  end
   for i=n,1,-1 do
     local m, ii = mflw[i], 7*(i-1)+1
     local mt = {__index=m, __newindex=
@@ -128,6 +146,7 @@ local function cofind_jac (self, mflw)
       mflw[ii+j], mc.id, mc.nosave = mc, ii+j, true
       setmetatable(mc,mt)  -- connect secondary particles to primary particle
     end
+    if ids then ids[ii] = m.id end
     mflw[ii], m.id, m.coid = m, ii, m.id
     X0[m.coid] = par2vec(m)            -- save current orbit by original id
     dH[m.coid] = costp * X0[m.coid]:norm() -- save current diff step
@@ -253,13 +272,20 @@ local function cofind_jac (self, mflw)
     end
   end
   assert(7*j == mflw.tpar, "unexpected corrupted set of particle blocks")
+  if inactive then
+    for i=1,#inactive do mflw[j+i] = inactive[i] end
+    j = j+#inactive
+  end
   mflw.tpar = j
 
-  -- 7. update mtbl particle status
-  -- TODO
+  -- 7. expose original ids, only in the rows appended by this call
+  if tbl then
+    local col = tbl:getcol'id'
+    for i=first,#tbl do col[i] = ids[col[i]] or col[i] end
+  end
 
   -- 8. particles are ordered by stable/unstable/singular/lost then by id
-  return mflw.mtbl, msort(mflw)
+  return finish_flow(mflw)
 end
 
 -- cofind using map -----------------------------------------------------------o
@@ -364,7 +390,7 @@ local function cofind_map (self, mflw)
   -- TODO
 
   -- 8. damaps are ordered by stable/unstable/singular/lost then by id
-  return mflw.mtbl, msort(mflw)
+  return finish_flow(mflw)
 end
 
 -- cofind mflow ---------------------------------------------------------------o
