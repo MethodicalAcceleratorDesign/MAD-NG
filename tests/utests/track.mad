@@ -695,13 +695,13 @@ TestTrackSubelem = {}
 
 -- a subelement replaces the parent on its length: its rows run from sat to sat + l (s in the
 -- sequence, l from the subelement start), the rows of the parent skip it and the parent is
--- extended by the subelement if it overshoots its end, for the directions of
+-- bounded by the parent, for the directions of
 -- the sequence (edir) and of the tracking (sdir); the particle is tracked through the
 -- subelement and the rest of the body, as in the sequence where the parent is split
 function TestTrackSubelem:testRows ()
   local bm = beam { particle='proton', energy=7000 }
   local X0 = {1e-3, 2e-4, -5e-4, 1e-4, 0, 0}
-  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2.5} } do -- inside, overshooting the end
+  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2} } do -- inside, ending at the parent exit
     for _,edir in ipairs{ 1, -1 } do
       for _,sdir in ipairs{ 1, -1 } do
         local function run (seq)
@@ -759,34 +759,34 @@ function TestTrackSubelem:testRows ()
   end
 end
 
--- subelements going back in the parent (sat decreasing): signed body steps between them, here
--- the kicks of the Yoshida 4 integrator in a drift = DKD quadrupole (no step was taken: drift 1.35 l)
-function TestTrackSubelem:testYoshida ()
-  local multipole in element
-  local bm = beam { particle='proton', energy=1 }
-  local X0 = {x=3e-3, px=-2e-4, y=-2e-3, py=3e-4, t=0, pt=2e-3}
-  local w  = 1.35120719195965777
-  local d, k, l, k1 = { w/2, (1-w)/2 }, { w, 1-2*w }, 1.5, -0.2
-  local s1, s2 = d[1], d[1]+d[2]
-  for _,edir in ipairs{ 1, -1 } do
-    local sa = sequence { l=l, dir=edir, refer='entry', drift { at=0, l=l,
-                          multipole { sat=s1   , knl={0, edir*k1*l*k[1]} },
-                          multipole { sat=s2   , knl={0, edir*k1*l*k[2]} },
-                          multipole { sat=s2+d[2], knl={0, edir*k1*l*k[1]} } } }
-    local sb = sequence { l=l, dir=edir, refer='entry',
-                          quadrupole { at=0, l=l, k1=edir*k1, model='DKD', method=4, nslice=1 } }
-    local _, fa = track { sequence=sa, beam=bm, X0=X0, save=false }
-    local _, fb = track { sequence=sb, beam=bm, X0=X0, save=false }
-    local X1 = {x=fa[1].x, px=fa[1].px, y=fa[1].y, py=fa[1].py, t=fa[1].t, pt=fa[1].pt}
-    local _, ba = track { sequence=sa, beam=bm, X0=X1, dir=-1, save=false }
-    for kk,v in pairs(X0) do
-      assertAlmostEquals(fa[1][kk], fb[1][kk], 1e-15, kk)
-      assertAlmostEquals(ba[1][kk], v, 1e-15, kk)
-    end
-    for _,sdir in ipairs{ 1, -1 } do
-      local ms = MAD.survey { sequence=sa, dir=sdir }
-      assertAlmostEquals(ms.z[#ms] - ms.z[1], sdir*l, 1e-15)
-    end
+-- Returning in the parent or overlapping a preceding child is forbidden.
+function TestTrackSubelem:testPositionKnob ()
+local E=MAD.element
+local function run(sat,X,cm)
+ local seq=MAD.sequence{l=1,refer='entry',E.drift{at=0,l=1,E.quadrupole{l=.2,k1=.7,sat=sat}}}
+ local _,m=MAD.track{sequence=seq,beam=MAD.beam{},X0=X,cmap=cm,save=false,method=2}
+ return m[1]
+end
+local O={.01,.02,-.01,-.02,0,0}
+for _,cm in ipairs{false,true} do
+ local X=MAD.damap{nv=6,np=1,mo=2,po=1,pn={'s'}}:set0(O)
+ local a=run(X.s,X,cm)
+ local b,c,d=run(0,O,cm),run(1e-4,O,cm),run(2e-4,O,cm)
+ for i,k in ipairs{'x','px','y','py','t','pt'} do
+  local da=a[i]:get('0000001')
+  local fd=(-3*b[k]+4*c[k]-d[k])/(2e-4)
+  assert(math.abs(da-fd)<1e-9,k..' '..da..' '..fd)
+ end
+end
+end
+
+function TestTrackSubelem:testRejectBackward ()
+  local assertErrorMsgContains in MAD.utest
+  for _,spec in ipairs{ {sat=.2,l=0}, {sat=.6,l=.3} } do
+    assertErrorMsgContains('invalid subelement', function ()
+      return sequence {l=2, refer='entry', quadrupole {at=0,l=2,
+        drift {sat=.4,l=.6}, drift {sat=spec.sat,l=spec.l}}}
+    end)
   end
 end
 

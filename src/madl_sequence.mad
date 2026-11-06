@@ -37,7 +37,6 @@ local bind1st, bind2nd, bind2st, ltrue, lfalse,
 local sequence, marker, drift, drift_element, flags,
       changedir, changeref                                       in MAD.element
 local minlen                                                     in MAD.constant
-local fval                                                       in MAD.gmath
 local strtrim, strsplit, strbracket, bsearch, openfile,
       printf, assertf, errorf, lst2tbl                           in MAD.utility
 local is_nil, is_boolean, is_logical, is_number, is_integer,
@@ -45,6 +44,8 @@ local is_nil, is_boolean, is_logical, is_number, is_integer,
       is_iterable, is_mappable, is_callable, is_range, is_element,
       is_object, is_functor, set_concept, concept                in MAD.typeid
 local not_mappable, not_extendable, not_mutable                  in concept
+local check_subelem in MAD.element
+local fval in MAD.gmath
 local implicit, observed                                         in flags
 
 -- backup original methods and metamethods
@@ -802,6 +803,9 @@ end
 -- finalize sequence
 local function fini_sequ (seq)
   local data = seq.__dat
+  for i=1,data.ne do
+    if data[i][1] ~= nil and data[i].kind ~= "assembly" then check_subelem(data[i]) end
+  end
 
   -- clear memoization
   data.last_from    = nil
@@ -1434,7 +1438,11 @@ local function replace (seq, elm, rng_, sel_)
       if dbg then
         io.write("seq: relacing sub-element '", data[ii][si].name, "' in '", data[ii].name, "'\n")
       end
-      elm_r[i] = data[ii][si] ; elm[ie].sat = elm_r[i].sat ; data[ii][si] = elm[ie]
+      elm_r[i] = data[ii][si]
+      local e = elm[ie](nil, {sat=elm_r[i].sat})
+      local list = {} ; for j=1,#data[ii] do list[j] = data[ii][j] end
+      list[si] = e ; check_subelem(data[ii], list)
+      data[ii][si] = e
     end
   end
   local idx_m = table.move(idx_r, 1, nr, 1, table.new(nr,0)) -- keep idx_r
@@ -1447,16 +1455,19 @@ local function replace (seq, elm, rng_, sel_)
   return elm_r, idx_r, sdx_r
 end
 
-local function in_elem (seq, idx, spos)
+local function in_elem (seq, idx, spos, len)
   local data = seq.__dat
-  return spos > data.spos[idx] and spos < data.spos[idx]+data.ds[idx]
+  local tol = seq.minlen or minlen
+  return data.ds[idx] > 0 and spos >= data.spos[idx]-tol and
+         spos+fval(len) <= data.spos[idx]+data.ds[idx]+tol
 end
 
 local function install (seq, elm, rng_, sel_, cmp_)
   assert(is_sequence(seq), "invalid argument #1 (sequence expected)")
-  local data = seq.__dat
+  local data, subelm = seq.__dat
 
   if is_rawtable(elm) and is_nil(rng_) and is_nil(sel_) and elm.elements then
+    subelm = elm.subelem
     rng_, sel_, elm = elm.range, elm, elm.elements -- packed form: extract elements, range, selector
   end
 
@@ -1466,7 +1477,8 @@ local function install (seq, elm, rng_, sel_, cmp_)
   if ne == 0 then return seq end
 
   -- inject subelements
-  local subelm = elm.subelem
+  if is_nil(subelm) then subelm = elm.subelem end
+  assert(is_nil(subelm) or is_boolean(subelm), "invalid subelem (boolean expected)")
 
   -- collect indexes of reference where to insert
   local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
@@ -1501,6 +1513,7 @@ local function install (seq, elm, rng_, sel_, cmp_)
   local ins, spos, upos = table.new(ni,0), table.new(ni,0), table.new(ni,0)
   for ie=1,ne do
     local e = elm[ie]
+    assert(not (subelm and is_sequence(e)), "invalid subelement (nested sequence)")
     if e.from ~= 'selected' then
       i = i + 1
       ins[i], spos[i], upos[i] = e, elem_pos(seq, 2        , e)
@@ -1549,13 +1562,16 @@ local function install (seq, elm, rng_, sel_, cmp_)
       end
       data.ne = data.ne + sdata.ne - 2
       check_drift(seq, idx+sdata.ne - 3) -- check surrounding drifts of lst
-    elseif subelm and in_elem(seq, prv, spos[ie]) then -- insert sub-element
-      local elm, sat = data[prv], 0
+    elseif subelm then -- insert a contained sub-element, including at the entry
+      local pi = in_elem(seq, idx, spos[ie], len) and idx or
+                 in_elem(seq, prv, spos[ie], len) and prv
+      if not pi then errorf("invalid subelement '%s' (no containing parent)", ins[ie].name) end
+      local elm, sat = data[pi], 0
       if dbg then
         io.write("seq: installing sub-element '",ins[ie].name," in '",elm.name,"'\n")
       end
-      if data.ds[prv] > 0 then sat = (spos[ie]-data.spos[prv])/data.ds[prv] end
-      ins[ie].sat = sat ; elm:insert_sat(ins[ie]) -- check neg. dft or overlap ok?
+      if data.ds[pi] > 0 then sat = (spos[ie]-data.spos[pi])/data.ds[pi] end
+      elm:insert_sat(ins[ie](nil, {sat=sat}))
     else                                               -- insert element
       if dbg then
         io.write("seq: installing element '", ins[ie].name, "'\n")
@@ -1714,21 +1730,6 @@ local function niliter (state, i)
   return nil
 end
 
--- length of the subelements beyond the end of the parent: it extends the parent (as tracksub)
-local function ovfl (state, i)
-  local elm, l = state.data[i], state.ds[i]
-  if #elm == 0 or l == 0 or elm.kill_body then return 0 end
-  local w = 1
-  for j=1,#elm do w = max(w, fval(elm[j].sat + elm[j].l/l)) end
-  if w == 1 then return 0 end
-  local ov = (w-1)*l
-  if state.spos[i+1] - (state.spos[i]+l+ov) < -state.minlen then
-    errorf("invalid subelement of '%s' at s = %.6gm (overlaps the next element by %.6gm)",
-           elm.name, state.spos[i], state.spos[i]+l+ov-state.spos[i+1])
-  end
-  return ov
-end
-
 local function fwditer (state, i)
   local soff in state
 
@@ -1786,8 +1787,7 @@ local function fwdsiter (state, i)
     return i, data[i], spos[i]+soff, ds[i]
   end
 
-  local ov = isdft and 0 or ovfl(state, i)
-  local dl = isdft and 0 or (spos[i+1]-spos[i]) - ds[i] - ov
+  local dl = isdft and 0 or (spos[i+1]-spos[i]) - ds[i]
 
   if dl <= state.minlen then  -- not implicit drift or too small (discard)
     i = i+1
@@ -1797,7 +1797,7 @@ local function fwdsiter (state, i)
     state.isdft = true
     state.dft_l = dl
     state.dft_s = 'drift__'..i
-    return i, state.dft, (spos[i]+ds[i]+ov)+soff, dl
+    return i, state.dft, (spos[i]+ds[i])+soff, dl
   end
 end
 
@@ -1819,7 +1819,7 @@ local function bwdsiter (state, i)
     return i, data[i], spos[i]+ds[i]-soff, -ds[i]
   end
 
-  local dl = isdft and 0 or (spos[i]-spos[i-1]) - ds[i-1] - ovfl(state, i-1)
+  local dl = isdft and 0 or (spos[i]-spos[i-1]) - ds[i-1]
 
   if dl <= state.minlen then  -- not implicit drift or too small (discard)
     i = i-1

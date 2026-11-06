@@ -25,6 +25,7 @@ local M = {}
 
 -- locals ---------------------------------------------------------------------o
 
+local table in _G
 local object, gfunc                                              in MAD
 local errorf                                                     in MAD.utility
 local is_number, is_string, is_object,
@@ -112,6 +113,24 @@ M.element :set_methods {
 
 -- methods --------------------------------------------------------------------o
 
+-- Validate the physical intervals in declaration order, also after knob updates.
+function M.check_subelem (self, list_, l_)
+  local fval in MAD.gmath
+  local tol = MAD.constant.minlen
+  local list, l, last = list_ or self, fval(l_ or self.l), 0
+  assert(l > 0, "invalid subelement parent (positive length expected)")
+  for i=1,#list do
+    local e = list[i]
+    assert(is_element(e) and e[1] == nil, "invalid subelement (non-nested element expected)")
+    local at, len = fval(e.sat)*l, fval(e.l)
+    if not (at >= -tol and len >= 0 and at+len <= l+tol and at >= last-tol) then
+      errorf("invalid subelement '%s' in '%s' (outside parent, backward or overlapping)",
+             e.name, self.name)
+    end
+    last = at+len
+  end
+end
+
 local function index_sat (self, sat, cmp_)
   assert(is_element(self), "invalid argument #1 (element expected)")
   assert(is_number(sat)  , "invalid argument #2 (number expected)")
@@ -134,7 +153,11 @@ local function insert_sat (self, elm, cmp_)
   local cmp = is_string(cmp_) and (opstr[cmp_] or gfunc[cmp_]) or cmp_ or gfunc.lt
   assert(is_callable(cmp), "invalid argument #3 (callable expected)")
 
-  return self:insert(index_sat(self, elm.sat, cmp), elm)
+  local idx, list = index_sat(self, elm.sat, cmp), {}
+  for i=1,#self do list[i] = self[i] end
+  table.insert(list, idx, elm)
+  M.check_subelem(self, list)
+  return self:insert(idx, elm)
 end
 
 local function replace_sat (self, elm)
@@ -143,7 +166,11 @@ local function replace_sat (self, elm)
 --  assert(elm.l == 0      , "invalid sub-element, zero-length required")
 
   local idx, old = index_sat(self, elm.sat)
-  if idx <= #self then self[idx], old = elm, self[idx] end
+  if idx <= #self then
+    local list = {} ; for i=1,#self do list[i] = self[i] end
+    list[idx] = elm ; M.check_subelem(self, list)
+    self[idx], old = elm, self[idx]
+  end
   return old
 end
 

@@ -911,12 +911,12 @@ end
 
 -- a subelement replaces the parent on its length: its rows run from sat to sat + l (s in the
 -- sequence, l from the subelement start), the rows of the parent skip it and the parent is
--- extended by the subelement if it overshoots its end, for the directions of
+-- bounded by the parent, for the directions of
 -- the sequence (edir) and of the survey (sdir)
 function TestSurvey:testSubelementRows ()
   local sequence, survey, element in MAD
   local quadrupole, drift in element
-  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2.5} } do -- inside, overshooting the end
+  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2} } do -- inside, ending at the parent exit
     for _,edir in ipairs{ 1, -1 } do
       for _,sdir in ipairs{ 1, -1 } do
         local seq = sequence 'SEQ' { l=5, dir=edir, refer='entry', quadrupole 'P' { l=2, k1=0.1, at=1 } }
@@ -954,37 +954,21 @@ function TestSurvey:testSubelementRows ()
   end
 end
 
--- a subelement overshooting the end extends the parent: the next implicit drift is shortened,
--- the following elements stay at their position in the sequence (s = z), forward and backward;
--- an overshoot beyond the next element is an error
-function TestSurvey:testSubelementOverflow ()
+-- Invalid intervals are rejected before tracking, including direct mutations later.
+function TestSurvey:testSubelementBounds ()
   local sequence, survey, track, beam, element in MAD
-  local quadrupole, marker, multipole in element
-  for _,sub in ipairs{ multipole 'S' { sat=1.5, knl={0,0} }, quadrupole 'S' { sat=0.8, l=0.6, k1=0 } } do
-    for _,edir in ipairs{1,-1} do
-      local seq = sequence { l=6, dir=edir, refer='entry',
-                             quadrupole 'P' { l=1, k1=0, at=1, sub }, marker 'M' { at=4 } }
-      for _,sdir in ipairs{1,-1} do
-        local mt = survey { sequence=seq, dir=sdir, implicit=true }
-        for i=1,#mt do
-          if mt.name[i] ~= 'P' then -- z = s outside the parent
-            assertAlmostEquals(math.abs(mt.z[i]-mt.z[1]), math.abs(mt.s[i]-mt.s[1]), 1e-14)
-          end
-        end
-        assertAlmostEquals(math.abs(mt.z[#mt]-mt.z[1]), 6, 1e-14)
-      end
-      local X0 = {0, 0.1, 0, 0.05, 0, 0}
-      local _, f = track { sequence=seq, beam=beam{}, X0=X0, save=false }
-      local _, b = track { sequence=seq, beam=beam{}, X0=f[1], dir=-1, save=false }
-      assertAlmostEquals(f[1].x, 0.6/math.sqrt(1-0.1^2-0.05^2), 1e-14) -- path 6
-      for j,k in ipairs{'x','px','y','py','t','pt'} do
-        assertAlmostEquals(b[1][k], X0[j], 1e-15)
-      end
-    end
+  local quadrupole, marker in element
+  for _,spec in ipairs{ {sat=-.1,l=0}, {sat=1.1,l=0}, {sat=.8,l=.3}, {sat=.2,l=-.1} } do
+    assertErrorMsgContains('invalid subelement', function ()
+      return sequence {l=3, refer='entry',
+        quadrupole 'P' {at=0, l=1, quadrupole 'S' {sat=spec.sat,l=spec.l}}}
+    end)
   end
-  local seq = sequence { l=6, refer='entry', quadrupole 'P' { l=1, k1=0, at=1,
-                         quadrupole 'S' { sat=0.8, l=2, k1=0 } }, marker 'M' { at=2.5 } }
-  assertErrorMsgContains("overlaps the next element", survey, { sequence=seq })
+  local p = quadrupole 'P' {at=0,l=1, marker 'S' {sat=.5}}
+  local seq = sequence {l=3,refer='entry',p}
+  p[1].sat = 1.1
+  assertErrorMsgContains('invalid subelement', survey, {sequence=seq})
+  assertErrorMsgContains('invalid subelement', track, {sequence=seq,beam=beam{}})
 end
 
 -- nslice given as a list of weights failed (is_iterable not imported)
