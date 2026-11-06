@@ -65,7 +65,7 @@ local function set_work (wrk, sequ, range, model, orbit, target, plan)
     --        shr: seq->pseq, idx: seq->mod (s2m), mod.idx: mod->seq (m2s).
     wrk[k] = {
       seq=sequ[k], rng=range[k], mod=model[k], orb=orbit[k], tgt=tgt,
-      mon={n=0}, cor={n=0}, shr={}, idx={}, im={}, jc={},
+      mon={n=0}, cor={n=0}, shr={}, idx={}, im={}, jc={}, oi={}, ti={},
     }
   end
 
@@ -74,11 +74,18 @@ end
 
 -- collect monitors and correctors from sequences and models ------------------o
 
+local function orbit_index (tbl, elm, idx, kind)
+  if is_mtable(tbl) and tbl.refcol then
+    return assertf(tbl:index_of(elm.name), "monitor '%s' missing from %s table", elm.name, kind)
+  end
+  return idx
+end
+
 local function get_moncor (wrk)
   local pln in wrk
 
   for k,w in ipairs(wrk) do
-    local seq, rng, mod, mon, cor, shr, idx in w
+    local seq, rng, mod, orb, tgt, mon, cor, shr, idx, oi, ti in w
     local m2s = mod.eidx
 
     for i,e in seq:iter(rng) do
@@ -95,6 +102,10 @@ local function get_moncor (wrk)
         local j = mod:index_of(e.name)
         assert(i == m2s[j], "inconsistency detected between sequence and model")
         idx[i] = j -- link from sequence indexes to model indexes
+        if pln.mon[knd] then
+          oi[i] = orbit_index(orb, e, j, 'orbit')
+          ti[i] = orbit_index(tgt, e, j, 'target')
+        end
       end
 
       ::continue::
@@ -169,12 +180,12 @@ local function rem_moncut (wrk, moncut)
   local info in wrk
   local q, bet in wrk.pln
   for _,w in ipairs(wrk) do
-    local seq, mod, mon, idx, im in w
-    local q, bet = mod[q], mod[bet]
+    local seq, mod, orb, mon, idx, oi, im in w
+    local q, bet = orb[q], mod[bet]
     local v = vector(mon.n)
 
     for i,ii in ipairs(mon) do
-      v[i] = q[idx[ii]]/sqrt(bet[idx[ii]])
+      v[i] = q[oi[ii]]/sqrt(bet[idx[ii]])
     end
 
     local n, avg, sdev = 0, v:mean(), v:stddev()
@@ -293,7 +304,7 @@ mon\cor |  1  | 1&2 |  2  | 2&3 |  3  | 3&4 | ..
 
 local function mak_system (wrk, kind, units)
   local aij, ai, aj = aij_fct[kind], 0, 0
-  assert(is_number(units), "invalid units (number expected)")
+  assert(is_number(units) and units ~= 0, "invalid units (nonzero number expected)")
   assert(is_callable(aij), "invalid kind ('line' or 'ring' expected)")
 
   local A  = matrix(wrk.nmon, wrk.ncor)
@@ -302,7 +313,7 @@ local function mak_system (wrk, kind, units)
   local q, bet, mu, nu in wrk.pln
 
   for k,w in ipairs(wrk) do
-    local mod, orb, tgt, mon, cor, shr, idx, im, jc in w
+    local mod, orb, tgt, mon, cor, shr, idx, oi, ti, im, jc in w
     local bet, mu, nu = mod[bet], mod[mu], mod[nu]
     local pidx, pjc
 
@@ -324,9 +335,9 @@ local function mak_system (wrk, kind, units)
 
     -- orbit vector
     for _,ii in ipairs(mon) do
-      local mi, im = idx[ii], im[ii]
-      Bx[im] = (orb.x[mi] - tgt.x[mi])/units
-      By[im] = (orb.y[mi] - tgt.y[mi])/units
+      local im = im[ii]
+      Bx[im] = (orb.x[oi[ii]] - tgt.x[ti[ii]])/units
+      By[im] = (orb.y[oi[ii]] - tgt.y[ti[ii]])/units
     end
 
     ai = ai + mon.n
@@ -349,7 +360,7 @@ end
 local mmth = { micado='nsolve', svd   ='ssolve', lsq  ='solve',
                nsolve='nsolve', ssolve='ssolve', solve='solve' }
 
-local function get_correct (wrk, method, ncor, tol, units)
+local function get_correct (wrk, method, ncor, tol)
   local A, B in wrk
   local mth = mmth[string.lower(tostring(method))]
 
@@ -375,7 +386,6 @@ local function get_correct (wrk, method, ncor, tol, units)
 
   if wrk.info >= 1 then
     local B, E in wrk
-    local u = 1e3*units
     printf("correct summary:\n\z
             .         average [mm]   stddev [mm]    RMS [mm]       peak-to-peak [mm]\n\z
             before   % 8.6f      % 8.6f      % 8.6f      % 8.6f\n\z
@@ -394,12 +404,13 @@ end
 -- save results to mtables ----------------------------------------------------o
 
 local function sav_mtable (wrk, lst, self)
-  local X, E in wrk
+  local X, E, B in wrk
+  local units in self
   local q, kq, ckq in wrk.pln
   local oq, okq = q.."_old", kq.."_old"
 
   for k,w in ipairs(wrk) do
-    local seq, rng, mod, mon, cor, shr, idx, im, jc in w
+    local seq, rng, mod, tgt, mon, cor, shr, idx, ti, im, jc in w
     local dir in seq
     local mtbl = lst[k]
 
@@ -424,8 +435,9 @@ local function sav_mtable (wrk, lst, self)
         }
         ei = #mtbl
       end
-      mtbl[ q][ei] = E[im[ii]]
-      mtbl[oq][ei] = mod[q][idx[ii]]
+      local target = tgt[q][ti[ii]]/units
+      mtbl[ q][ei] = E[im[ii]] + target
+      mtbl[oq][ei] = B[im[ii]] + target
     end
 
     -- add/update corrector
@@ -526,7 +538,7 @@ local function exec (self)
     if corcnd then rem_corcnd(wrk, corcnd, corcut, cortol) end
 
     -- compute corrector strengths
-    get_correct(wrk, method, ncor, tol, units)
+    get_correct(wrk, method, ncor, tol)
 
     -- save data to mtable(s) (one per sequence)
     sav_mtable(wrk, lst, self)

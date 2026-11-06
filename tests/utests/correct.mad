@@ -109,4 +109,62 @@ function TestCorrect:testCondNothing ()
   assertNil( (A:pcacnd()) )
 end
 
+function TestCorrect:testMeasuredRowsAndTarget ()
+  local mtable in MAD
+  local assertAlmostEquals in MAD.utest
+  local seq = mkring()
+  local mod = twiss {sequence=seq,beam=beam {particle='proton',energy=10}}
+  local function measured (sparse,scale,ref)
+    local t = mtable {ref == false and 'name' or {'name'},'x','y'}
+    local first,last,step = 1,#mod,1
+    if sparse then first,last,step = #mod,1,-1 end
+    for i=first,last,step do
+      local r = mod[i]
+      if not sparse or r.kind == 'monitor' then
+        t = t+{r.name,(r.x+1e-4)*scale,(r.y-2e-4)*scale}
+      end
+    end
+    return t
+  end
+  local full = measured(false,1)
+  local ref = correct {sequence=seq,model=mod,orbit=full,plane='xy',method='svd',corset=false}
+  for _,scale in ipairs{1,1e3} do
+    for _,sparse in ipairs{false,true} do
+      local orb = measured(sparse,scale,sparse)
+      local t = correct {sequence=seq,model=mod,orbit=orb,units=scale,
+        plane='xy',method='svd',corset=false}
+      for i=1,#ref do
+        for _,k in ipairs{'x_old','y_old','x','y','hkick','vkick'} do
+          assertAlmostEquals(t[k][i],ref[k][i],1e-13)
+        end
+      end
+      local t = correct {sequence=seq,model=mod,orbit=orb,target=orb,units=scale,
+        plane='xy',method='svd',corset=false}
+      for i=1,#t do
+        if t.kind[i] == 'monitor' then
+          local j = full:index_of(t.ename[i])
+          for _,q in ipairs{'x','y'} do
+            assertAlmostEquals(t[q][i],full[q][j],1e-15)
+            assertAlmostEquals(t[q..'_old'][i],full[q][j],1e-15)
+          end
+        end
+      end
+    end
+  end
+end
+
+function TestCorrect:testMeasuredMonitorCut ()
+  local mtable in MAD
+  local seq = mkring()
+  local mod = twiss {sequence=seq,beam=beam {particle='proton',energy=10}}
+  mod.x:zeros()
+  local orb = mtable {{'name'},'x','y'}
+  for i=1,#mod do
+    if mod.kind[i] == 'monitor' then orb=orb+{mod[i].name,0,0} end
+  end
+  orb.x[1] = .1
+  local t = correct {sequence=seq,model=mod,orbit=orb,plane='x',method='svd',moncut=1,corset=false}
+  assertNil(t:index_of(orb[1].name))
+end
+
 -- end ------------------------------------------------------------------------o
