@@ -1,0 +1,195 @@
+local mtable, match, beam, sequence, damap, survey, track, twiss, plot, beta0, nrange in MAD
+local printf, tblcat, timeit, errorf in MAD.utility
+local is_nil, is_callable            in MAD.typeid
+local mchklost                       in MAD.gphys
+
+local dosrv = false
+local dotrk = true
+local dotws = true
+local doplt = true
+local dopdf = true
+
+local doring	 = true		-- true: instead of just sector, full ring is used as seq
+local doscrab  = true		-- turn on/off crab sextupoles
+local dochroma = true		-- calculates and plots chroma cruve via twiss command.
+
+-- build the status string
+local lbl = (doring and "_RING" or "").."_scrab"..(doscrab and "ON" or "OFF")
+
+-- sequence --------------------------------------------------------------------
+
+-- load/convert fccee_z
+local seqname  = doring and "fccee_p_ring" or "fcc_sector"
+local seqlabel = "LCC92a107"..lbl
+
+MADX:load("LCC92a107_z.seq") -- LCC 92a107 lattice (converted from FCC_92a_107_save.md8)
+
+if doscrab then
+	MADX.cs_frac = 0.8
+	MADX.cs_comp = 0.6
+else
+	MADX.cs_frac = 0
+	MADX.cs_comp = 0
+end
+
+-- these should be always like this...
+MADX.rf_on     = 0
+MADX.sxt_on    = 1
+MADX.dogleg_on = 0
+
+-- beam ------------------------------------------------------------------------
+
+local beam_z = beam { particle="positron", energy=45.6 }
+
+-- slice doublets around IPs with ns slices
+local function slice_ipmag (seq, ns)
+  if seq.QD0AR and seq.QD0AR[1] and not seq.QD0AR[1].nslice then
+    for _,lr in ipairs {"L","R"} do
+    for _,ab in ipairs {"A","B"} do
+    for _,fd in ipairs {"QD0","QF1"} do
+    for _, m in ipairs (seq[fd..ab..lr]) do
+      m.nslice = math.max(ns,3)
+    end end end end
+  end
+  return seq
+end
+
+-- make a sequence from a bline (if needed) and attach beam_z
+local function getseq (nam, ns_)
+  local seq = MADX[nam]
+  if seq.kind == 'bline' then
+    seq = timeit(\-> sequence(nam, {MADX[nam]}), "build seq "..nam)
+    MADX[nam] = seq ; seq.beam = beam_z -- attach beam
+    slice_ipmag(seq, ns_ or 16) -- slice IPs doublets
+    printf("beamline '%s' converted (%d elements, L=%.4f [m])\n",
+           nam, #seq, seq.l)
+    seq:dumpseq(nam.."_seq.dat") -- dump sequence
+  end
+  return seq
+end
+
+-- survey ----------------------------------------------------------------------
+
+if dosrv then
+
+local seq = getseq(seqname)
+local srv = timeit(\ survey { sequence=seq }, "survey")
+--          :remove \row -> row.kind == "drift"
+            :write(seqlabel.."_sector_sv")
+
+end -- dosrv
+
+-- track -----------------------------------------------------------------------
+
+if dotrk then
+
+local seq = getseq(seqname)
+local trk, mflw = timeit(\ track { sequence=seq, -- mapdef=2,
+                                   nslice=3, observe=0, info=2 },
+                           "track"..seqname)
+trk:write(seqlabel.."_sector_tk")
+-- mflw[1]:print("OTM")
+
+end -- dotrk
+
+-- twiss -----------------------------------------------------------------------
+
+local function mktws (nam, lbl)
+  local seq = getseq(nam)
+  local tbl = timeit(\ twiss { sequence=seq, chrom=true, -- method=6,
+                               nslice=#seq < 250 and 10 or 3,
+                                 save=#seq < 250 and 'atstd' or nil, info=2 },
+                       "twiss "..nam)
+              :write(seqlabel.."_"..lbl.."_tw")
+  return tbl
+end
+
+local function pltws(tbl, lbl, rng)
+  if not doplt then return tbl end
+  local seq = tbl.__seq
+  plot {
+    title=lbl,
+    table=tbl, tablerange=rng,
+    sequence=seq,   range=rng, s0=rng and seq:spos(rng[1]) or 0,
+    xlabel = "s [m]", ylabel = "\u{03b2}_{x,y} [m]",
+    x1y1 = { s={'beta11', 'beta22'} },
+    x1y2 = { s={'mu1', 'mu2'} },
+    styles = 'lines',
+    output = dopdf and seqlabel..'.pdf' or nil,
+    -- scrdump = tbl.name .. "_" .. lbl .. "_tws.gp",
+  }
+  plot {
+    title=lbl,
+    table=tbl, tablerange=rng,
+    sequence=seq,   range=rng, s0=rng and seq:spos(rng[1]) or 0,
+    xlabel = "s [m]", ylabel = "W_{x,y} [m]",
+    x1y1 = { s={'wx'} },
+    x1y2 = { s={'wy'} },
+    styles = 'lines',
+    output = dopdf and seqlabel..'.pdf' or nil,
+    -- scrdump = tbl.name .. "_" .. lbl .. "_tws.gp",
+  }    
+  plot {
+    title=lbl,
+    table=tbl, tablerange=rng,
+    sequence=seq,   range=rng, s0=rng and seq:spos(rng[1]) or 0,
+    xlabel = "s [m]", ylabel = "d^2x/dp^2 [m]",
+    x1y1 = { s={'ddx'} },
+    styles = 'lines',
+    output = dopdf and seqlabel..'.pdf' or nil,
+    -- scrdump = tbl.name .. "_" .. lbl .. "_tws.gp",
+  }  
+  return tbl
+end
+
+-- intial TWISS ---------------------------------------------------------
+
+if dotws then
+
+local tr = mktws(seqname , 'sector')
+pltws(tr, 'IP->IP'  )
+pltws(tr, 'IP right side', {"IP","SCRABR[1]"})
+pltws(tr, 'IP left side' , {"SCRABL[4]","IP[2]"})
+
+printf("*** sector info ***\n")
+printf("seq='%s', length=%.5f\n", tr.name, tr.length);
+printf("q1=%.5f, dq1=%.2f, betxmax=%.3f, dxmax=%.5f\n",
+		     tr.q1, tr.dq1, tr.beta11:max(), tr.dx:max())
+printf("q2=%.5f, dq2=%.2f, betymax=%.3f, dymax=%.5f\n",
+		     tr.q2, tr.dq2, tr.beta22:max(), tr.dy:max())
+printf("alpha=%.5e, gammatr=%.5f\n", tr.alfap, tr.gammatr);
+printf("IP betx*=%.5e, bety*=%.5e\n",tr.beta11[2],tr.beta22[2])
+
+local tw_ucell = mktws("cell_u", 'arc cell')
+pltws(tw_ucell, 'U CELL')
+
+end -- dotws
+
+-- chromaticity curve ---------------------------------------------------------
+
+if dochroma then
+
+	local tr  = mktws(seqname, 'ref')
+	local qx0 = tr.q1
+	local qy0 = tr.q2
+	local tab = mtable {'dpp','qx','qy', 'dqx', 'dqy' }
+
+  for n, dpp in ipairs(nrange(-0.02,0.02,21)) do
+    printf('n=%d, dpp=%.2f\n', n, dpp)
+		tr = mchklost(twiss { sequence=getseq(seqname), observe=1, nslice=3, deltap=dpp})
+		printf('qx=%10.6f, qy=%10.6f, dqx=%10.6f, dqy=%10.6f\n',
+            tr.q1,     tr.q2,     tr.dq1,     tr.dq2)
+		tab:addrow{dpp, tr.q1-qx0, tr.q2-qy0, tr.dq1, tr.dq2}
+	end
+
+	plot {
+	    title="Chromaticity curve",
+	    table=tab,
+	    xlabel = "dpp", ylabel = "ΔQ_{x,y}",
+	    xrange = {-0.021,0.021},
+	    x1y1 = { dpp={'qx', 'qy'} },
+	    styles = 'points',
+	    output = dopdf and seqlabel..'.pdf' or nil,
+	    -- scrdump = tbl.name .. "_" .. lbl .. "_tws.gp",
+	  }
+end

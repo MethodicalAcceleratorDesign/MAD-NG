@@ -57,7 +57,7 @@ is an extension beyond the paper, not an unfilled equation in this inventory.
 geometric sums with native Twiss inputs; no reference optics solver is involved
 in that block.
 
-`run.mad all both` executes every listed synthetic block. `machines` is optional.
+`ex-franchi-2023.mad all both` executes every listed synthetic block. `machines` is optional.
 The report exports numeric data with 17-digit precision and vector figures.
 
 ## Structural checks beyond the paper

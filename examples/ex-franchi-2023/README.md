@@ -13,10 +13,10 @@ All numbered equation families have executable coverage within the stated assump
 From this directory, with a MAD-NG executable:
 
 ```sh
-/path/to/mad-franchi-2023 -q run.mad
-/path/to/mad-franchi-2023 -q run.mad chromatic,coupling cpp
-/path/to/mad-franchi-2023 -q run.mad response lua
-/path/to/mad-franchi-2023 -q run.mad machines cpp
+/path/to/mad-franchi-2023 -q ex-franchi-2023.mad
+/path/to/mad-franchi-2023 -q ex-franchi-2023.mad chromatic,coupling cpp
+/path/to/mad-franchi-2023 -q ex-franchi-2023.mad response lua
+/path/to/mad-franchi-2023 -q ex-franchi-2023.mad machines cpp
 ```
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.

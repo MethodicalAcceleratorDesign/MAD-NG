@@ -54,7 +54,7 @@ def main():
         return completed,log
 
     try:
-        listing,_=run('catalog',['-q',str(root/'run.mad'),'list'])
+        listing,_=run('catalog',['-q',str(root/'ex-franchi-2023.mad'),'list'])
         if listing.returncode:raise RuntimeError('catalog failed')
         catalog=dict(line.split('\t')[1:] for line in listing.stdout.splitlines() if line.startswith('BLOCK\t'))
         if not catalog:raise RuntimeError('empty catalog')
@@ -79,7 +79,7 @@ def main():
             flags=['-q'] if jit=='on' else ['-joff','-q']
             for engine in ['lua','cpp']:
                 name=f'{engine}-jit-{jit}'
-                completed,log=run(name,[*flags,str(root/'run.mad'),selection,engine,'audit'])
+                completed,log=run(name,[*flags,str(root/'ex-franchi-2023.mad'),selection,engine,'audit'])
                 if completed.returncode:raise RuntimeError('benchmark failed: '+str(log))
                 blocks={};metrics={};totals=[];values={};coefficients={}
                 for line in completed.stdout.splitlines():

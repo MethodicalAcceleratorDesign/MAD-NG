@@ -14,7 +14,7 @@ path to MAD-NG using `MAD_FRANCHI_LHC`. To run the optional case directly:
 
 ```sh
 python3 reference_data.py --output /tmp/franchi-lhc
-MAD_FRANCHI_LHC=/tmp/franchi-lhc /path/to/mad run.mad lhc-chromatic-basis cpp
+MAD_FRANCHI_LHC=/tmp/franchi-lhc /path/to/mad ex-franchi-2023.mad lhc-chromatic-basis cpp
 ```
 
 The full model retains the original element maps. The separate `paper` control
