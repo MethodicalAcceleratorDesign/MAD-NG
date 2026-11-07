@@ -33,18 +33,19 @@ local randseed                                                   in MAD.gmath
 -- helpers --------------------------------------------------------------------o
 
 -- ring of 8 cells with misaligned quadrupoles, 2 monitors and 2 correctors per plane and cell
-local function mkring ()
+local function mkring (duplicate)
   local els, ang = {}, 2*pi/16
+  local mon = duplicate == 'shared' and monitor 'bm' {at=.2,from='prev'} or nil
   local dq = { 0.7, -0.3, 0.2, -0.9, 0.5, 0.1, -0.6, 0.8, -0.2, 0.4, -0.8, 0.3, 0.9, -0.5, 0.6, -0.1 }
   for c=0,7 do
     local s, a, b = 20*c, dq[2*c+1]*1e-4, dq[2*c+2]*1e-4
     els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.12, at=s   , misalign={dx=a, dy=-b} }
-    els[#els+1] = monitor   ('bf'..c) { at=s+1.2 }
+    els[#els+1] = mon or monitor   (duplicate and 'bm' or 'bf'..c) { at=s+1.2 }
     els[#els+1] = hkicker   ('hk'..c) { at=s+1.5 }
     els[#els+1] = vkicker   ('va'..c) { at=s+1.7 }
     els[#els+1] = sbend     ('b1'..c) { l=3, angle=ang, at=s+3 }
     els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.12, at=s+10, misalign={dx=b, dy=a} }
-    els[#els+1] = monitor   ('bd'..c) { at=s+11.2 }
+    els[#els+1] = mon or monitor   (duplicate and 'bm' or 'bd'..c) { at=s+11.2 }
     els[#els+1] = vkicker   ('vk'..c) { at=s+11.5 }
     els[#els+1] = hkicker   ('ha'..c) { at=s+11.7 }
     els[#els+1] = sbend     ('b2'..c) { l=3, angle=ang, at=s+13 }
@@ -235,6 +236,44 @@ function TestCorrect:testLineDirections ()
         assertAlmostEquals(h.chkck,1e-4,1e-15)
         local final=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
         assertTrue(final.x:maxabs()<1e-14)
+      end
+    end
+  end
+end
+
+function TestCorrect:testRepeatedMonitors ()
+  local mtable in MAD
+  local assertAlmostEquals,assertEquals in MAD.utest
+  local bm=beam {particle='proton',energy=10}
+  for _,dir in ipairs{1,-1} do
+    local ref
+    for _,duplicate in ipairs{false,true,'shared'} do
+      local seq=mkring(duplicate)
+      local mod=twiss {sequence=seq,beam=bm,dir=dir}
+      local orb=twiss {sequence=seq,beam=bm,dir=dir,misalign=true}
+      local full=correct {sequence=seq,model=mod,orbit=orb,plane='xy',method='svd',corset=false}
+      local measured=mtable {{'name'},'x','y'}
+      for i=#orb,1,-1 do
+        if orb.kind[i] == 'monitor' then
+          measured=measured+{seq:name_of(orb.eidx[i]),orb.x[i],orb.y[i]}
+        end
+      end
+      local sparse=correct {sequence=seq,model=mod,orbit=measured,plane='xy',method='svd',corset=false}
+      assertEquals(#sparse,#full)
+      if not duplicate then ref=full end
+      assertEquals(#full,#ref)
+      for i=1,#full do
+        assertEquals(full.eidx[i],ref.eidx[i])
+        for _,k in ipairs{'x_old','y_old','x','y','hkick','vkick'} do
+          assertAlmostEquals(full[k][i],ref[k][i],1e-13)
+          assertAlmostEquals(sparse[k][i],full[k][i],1e-13)
+        end
+      end
+      local zero=correct {sequence=seq,model=mod,orbit=measured,target=measured,
+        plane='xy',method='svd',corset=false}
+      for i=1,#zero do
+        assertAlmostEquals(zero.hkick[i],0,1e-15)
+        assertAlmostEquals(zero.vkick[i],0,1e-15)
       end
     end
   end
