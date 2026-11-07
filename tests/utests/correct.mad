@@ -167,4 +167,77 @@ function TestCorrect:testMeasuredMonitorCut ()
   assertNil(t:index_of(orb[1].name))
 end
 
+function TestCorrect:testSharedSequences ()
+  local multipole in MAD.element
+  local assertAlmostEquals in MAD.utest
+  local proton=beam {particle='proton',energy=450}
+  local electron=beam {particle='electron',energy=450}
+  local ion=beam {particle='correct_ion',mass=2,charge=2,spin=0,energy=450}
+  local function ring (dir,h,bm)
+    local k=.3/bm.charge
+    return sequence {l=10,refer='entry',dir=dir,beam=bm,
+      quadrupole 'qf' {at=0,l=1,k1=k}, monitor 'm1' {at=1},
+      multipole 'err' {at=2,knl={1e-4}}, h,
+      monitor 'm2' {at=4}, quadrupole 'qd' {at=5,l=1,k1=-k},
+      monitor 'm3' {at=7}, monitor 'm4' {at=9} }
+  end
+  for _,beams in ipairs{{proton,proton},{electron,electron},{proton,electron},{ion,proton}} do
+    for _,dp in ipairs{0,.1} do
+      for _,shared in ipairs{false,true} do
+        for _,dirs in ipairs{{1,1},{1,-1},{1,1,-1}} do
+          local common=hkicker 'hc' {at=2}
+          local seqs,models,correctors={},{},{}
+          for i,dir in ipairs(dirs) do
+            local name=#dirs == 3 and i == 2 and 'other' or 'hc'
+            local h=shared and name == 'hc' and common or hkicker(name) {at=2}
+            seqs[i],correctors[i]=ring(dir,h,beams[(i-1)%2+1]),h
+            models[i]=twiss {sequence=seqs[i],deltap=dp,dir=i%2 == 0 and -1 or 1}
+          end
+          local tables=correct {sequence=seqs,model=models,plane='x',method='svd'}
+          for i,seq in ipairs(seqs) do
+            assertAlmostEquals(correctors[i].chkck,1e-4,6e-12)
+            local t=twiss {sequence=seq,deltap=dp}
+            assertTrue(t.x:maxabs()<1e-10)
+            local j=tables[i]:index_of(correctors[i].name)
+            assertAlmostEquals(tables[i].hkick[j],correctors[i].hkick+correctors[i].chkck,1e-15)
+          end
+        end
+      end
+    end
+  end
+  local a,b=hkicker 'hc' {at=2},hkicker 'hc' {at=2}
+  a:select(MAD.element.flags.disabled)
+  local sa,sb=ring(1,a,proton),ring(-1,b,proton)
+  correct {sequence={sa,sb},model={twiss {sequence=sa},twiss {sequence=sb}},
+           plane='x',method='svd'}
+  assertAlmostEquals(b.chkck,1e-4,2e-12)
+  assertTrue(twiss {sequence=sb}.x:maxabs()<2e-11)
+end
+
+function TestCorrect:testLineDirections ()
+  local multipole in MAD.element
+  local beta0 in MAD
+  local assertAlmostEquals in MAD.utest
+  for _,particle in ipairs{'proton','electron'} do
+    for _,edir in ipairs{1,-1} do
+      for _,sdir in ipairs{1,-1} do
+        local h=hkicker 'hc' {at=2}
+        local err=multipole 'err' {at=2,knl={1e-4}}
+        local mon=monitor 'm' {at=sdir == 1 and 3 or 1}
+        local line=sdir == 1 and {err,h,mon} or {mon,err,h}
+        local seq=sequence {l=4,refer='entry',dir=edir,beam=beam {particle=particle,energy=450},line}
+        local model=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
+        correct {sequence=seq,model=model,kind='line',plane='x',method='svd'}
+        assertAlmostEquals(h.chkck,1e-4,2e-12)
+        local after=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
+        assertTrue(after.x:maxabs()<4e-12) -- cubic remainder of the linear response
+        correct {sequence=seq,model=after,kind='line',plane='x',method='svd'}
+        assertAlmostEquals(h.chkck,1e-4,1e-15)
+        local final=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
+        assertTrue(final.x:maxabs()<1e-14)
+      end
+    end
+  end
+end
+
 -- end ------------------------------------------------------------------------o

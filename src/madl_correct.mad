@@ -27,7 +27,7 @@ local assert, error, table, tostring in _G
 
 local abs, sin, cos, sqrt, pi in math
 
-local vector, matrix, command, mtable                           in MAD
+local vector, matrix, command, mtable, beam                     in MAD
 local rand                                                      in MAD.gmath
 local twopi                                                     in MAD.constant
 local rep, assertf, printf                                      in MAD.utility
@@ -61,10 +61,16 @@ local function set_work (wrk, sequ, range, model, orbit, target, plan)
     assert(is_mtable(orbit[k]),  "invalid orbit (mtable expected)")
     assert(is_iterable(tgt)   ,  "invalid target (iterable expected)")
 
+    local bm = model[k].particle and model[k].energy and beam {particle=model[k].particle, energy=model[k].energy}
+                                  or sequ[k].beam
+    local charge = bm and bm.charge or 1
+    assert(charge ~= 0, "orbit correction requires a charged beam")
+
     -- Notes: mon->seq, cor->seq, im: seq->A,B, jc: seq->A,X,
-    --        shr: seq->pseq, idx: seq->mod (s2m), mod.idx: mod->seq (m2s).
+    --        shr: seq->shared flag, idx: seq->mod, mod.idx: mod->seq.
     wrk[k] = {
       seq=sequ[k], rng=range[k], mod=model[k], orb=orbit[k], tgt=tgt,
+      bdir=sequ[k].dir*charge, sdir=model[k].direction or 1,
       mon={n=0}, cor={n=0}, shr={}, idx={}, im={}, jc={}, oi={}, ti={},
     }
   end
@@ -83,9 +89,10 @@ end
 
 local function get_moncor (wrk)
   local pln in wrk
+  local cnam = {}
 
-  for k,w in ipairs(wrk) do
-    local seq, rng, mod, orb, tgt, mon, cor, shr, idx, oi, ti in w
+  for _,w in ipairs(wrk) do
+    local seq, rng, mod, orb, tgt, mon, cor, shr, idx, oi, ti, jc in w
     local m2s = mod.eidx
 
     for i,e in seq:iter(rng) do
@@ -112,15 +119,13 @@ local function get_moncor (wrk)
     end
 
     local js = 0
-    if k > 1 then -- shared correctors: seq -> pseq
-      local pseq = wrk[k-1].seq
-      for _,ii in ipairs(cor) do
-        local nam = seq[ii].name
-        local j = pseq:index_of(nam)
-        if j then
-          assertf(not shr[ii], "shared corrector %s appears multiple times", nam)
-          shr[ii], js = j, js+1
-        end
+    for j,ii in ipairs(cor) do
+      local nam = seq[ii].name
+      if cnam[nam] then
+        jc[ii], shr[ii], js = cnam[nam], true, js+1
+      else
+        jc[ii] = wrk.ncor+j-js
+        cnam[nam] = jc[ii]
       end
     end
 
@@ -250,6 +255,10 @@ local function rem_corcnd (wrk, corcnd, corcut, cortol)
   for _,ii in ipairs(jc) do rc[ii] = true end
   for c=1,ncol do if rc[c] then m = m+1 else nc[c] = c-m end end
 
+  local cdir = {}
+  for c=1,ncol do if nc[c] then cdir[nc[c]] = wrk.cdir[c] end end
+  wrk.cdir = cdir
+
   for k,w in ipairs(wrk) do
     local seq, cor, shr, idx, jc in w
     local n = 0
@@ -265,8 +274,9 @@ local function rem_corcnd (wrk, corcnd, corcut, cortol)
         jc[jj] = nc[jc[jj]] -- columns of A shifted by remcol
       end
     end
-    wrk.ncor, cor.n = wrk.ncor-n, cor.n-n
+    cor.n = cor.n-n
   end
+  wrk.ncor = A.ncol
 end
 
 -- response matrix and orbit vector -------------------------------------------o
@@ -274,11 +284,12 @@ end
 -- TODO: add dispersion correction (DFS)
 
 local aij_fct = {
-  line = function (beti, mui, betj, muj)
-    return mui > muj and sqrt(beti*betj) * sin(abs(mui-muj)*twopi) or 0
+  line = function (beti, mui, betj, muj, nu, sdir)
+    return sdir*(mui-muj) > 0 and sqrt(beti*betj) * sin(abs(mui-muj)*twopi) or 0
   end,
 
   ring = function (beti, mui, betj, muj, nu)
+    nu = abs(nu)
     return sqrt(beti*betj) * cos(abs(mui-muj)*twopi - pi*nu) / (2*sin(pi*nu))
   end,
 }
@@ -299,37 +310,33 @@ mon\cor |  1  | 1&2 |  2  | 2&3 |  3  | 3&4 | ..
        :
 
   ii=mon[i], seq[ii],          mod[idx[ii]], im[ii] = ai+i
-  jj=cor[j], seq[jj], shr[jj], mod[idx[jj]], jc[jj] = aj+j-js or pjc[shr[jj]]
+  jj=cor[j], seq[jj], shr[jj], mod[idx[jj]], jc[jj] = shared name column
 --]=]
 
 local function mak_system (wrk, kind, units)
-  local aij, ai, aj = aij_fct[kind], 0, 0
+  local aij, ai = aij_fct[kind], 0
   assert(is_number(units) and units ~= 0, "invalid units (nonzero number expected)")
   assert(is_callable(aij), "invalid kind ('line' or 'ring' expected)")
 
   local A  = matrix(wrk.nmon, wrk.ncor)
+  local cdir = {}
   local Bx = vector(wrk.nmon)
   local By = vector(wrk.nmon)
   local q, bet, mu, nu in wrk.pln
 
-  for k,w in ipairs(wrk) do
+  for _,w in ipairs(wrk) do
     local mod, orb, tgt, mon, cor, shr, idx, oi, ti, im, jc in w
     local bet, mu, nu = mod[bet], mod[mu], mod[nu]
-    local pidx, pjc
+    for i,ii in ipairs(mon) do im[ii] = ai+i end
 
-    if k > 1 then pidx, pjc = wrk[k-1].idx, wrk[k-1].jc end
-
-    -- response matrix
-    local js = 0
-    for j,jj in ipairs(cor) do
-      local mj = idx[jj]
-      if  shr[jj]
-      then jc[jj] = pjc[shr[jj]] ; js = js+1
-      else jc[jj] = aj+j-js
-      end
-      for i,ii in ipairs(mon) do
-        local mi = idx[ii] ; im[ii] = ai+i
-        A:set(im[ii], jc[jj], aij(bet[mi],mu[mi], bet[mj],mu[mj], nu))
+    -- response matrix in the kick units of each corrector's first beam
+    for _,jj in ipairs(cor) do
+      local mj, cj = idx[jj], jc[jj]
+      cdir[cj] = cdir[cj] or w.bdir
+      local sign = w.bdir/cdir[cj]
+      for _,ii in ipairs(mon) do
+        local mi = idx[ii]
+        A:set(im[ii], cj, sign*aij(bet[mi],mu[mi], bet[mj],mu[mj], nu, w.sdir))
       end
     end
 
@@ -341,13 +348,13 @@ local function mak_system (wrk, kind, units)
     end
 
     ai = ai + mon.n
-    aj = aj + cor.n - js
   end
 
   wrk.Bx = Bx
   wrk.By = By
 
   wrk.A = A
+  wrk.cdir = cdir
   wrk.B = wrk['B'..q]
 
   if wrk.debug >= 2 then
@@ -404,14 +411,13 @@ end
 -- save results to mtables ----------------------------------------------------o
 
 local function sav_mtable (wrk, lst, self)
-  local X, E, B in wrk
+  local X, E, B, cdir in wrk
   local units in self
   local q, kq, ckq in wrk.pln
   local oq, okq = q.."_old", kq.."_old"
 
   for k,w in ipairs(wrk) do
     local seq, rng, mod, tgt, mon, cor, shr, idx, ti, im, jc in w
-    local dir in seq
     local mtbl = lst[k]
 
     if not mtbl then -- first iteration, create mtable and fill with mon and cor
@@ -454,7 +460,7 @@ local function sav_mtable (wrk, lst, self)
       end
 --    mtbl[  q][ei] = E[jc[jj]]
 --    mtbl[ oq][ei] = mod[q][idx[jj]]
-      mtbl[ kq][ei] = ek + X[jc[jj]]*dir
+      mtbl[ kq][ei] = ek + X[jc[jj]]/cdir[jc[jj]]
       mtbl[okq][ei] = ek
     end
   end
@@ -463,12 +469,12 @@ end
 -- adjust correctors strengths ------------------------------------------------o
 
 local function adj_seqcor (wrk)
-  local X, pln, info in wrk
+  local X, pln, info, cdir in wrk
   local q, kq, ckq   in pln
+  local done = {}
 
   for k,w in ipairs(wrk) do
-    local seq, cor, shr, jc in w
-    local dir in seq
+    local seq, cor, jc in w
 
     if info >= 1 then
       printf("correct: sequence %s for %s-plane\n\z
@@ -476,10 +482,10 @@ local function adj_seqcor (wrk)
     end
 
     for _,jj in ipairs(cor) do
-      if shr[jj] then goto continue end
-
       local el = seq[jj]
-      el[ckq] = el[ckq] + X[jc[jj]]*dir
+      if done[el] then goto continue end
+      done[el] = true
+      el[ckq] = el[ckq] + X[jc[jj]]/cdir[jc[jj]]
 
       if info >= 2 and el[ckq] ~= 0 then
         printf("correct: '%s' %s = %g\n", el.name, ckq, el[ckq])
@@ -501,6 +507,7 @@ local function exec (self)
         corcnd, corcut, cortol, corset, monon, moncut, monerr in self
 
   if is_sequence(sequ) then sequ, range = {sequ}, {range} end
+  range = range or {}
   if is_mtable(model)  then model = {model} end
 
   orbit, target = orbit or model, target or {}
@@ -570,7 +577,7 @@ local correct = command 'correct' {
   method='micado',   -- 'LSQ', 'SVD' or 'MICADO'                          (corr)
   ncor=0,            -- number of correctors to consider by method, 0=all (corr)
   tol=1e-8,          -- rms tolerance on the orbit                        (corr)
-  units=1,           -- units in [m] of the orbit                         (corr)
+  units=1,           -- input orbit divisor: values/units are in m                         (corr)
 
   corcnd=false,      -- precond of correctors using 'svdcnd' or 'pcacnd'  (corr)
   corcut=0,          -- value to theshold singular values in precond      (corr)
