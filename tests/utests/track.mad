@@ -2713,3 +2713,87 @@ function TestTrackPhysicalKnobs:testSADSkewDerivative ()
   end
  end end end end
 end
+
+function TestTrackReview:testSlinkDirections ()
+  local slink in MAD.element
+  local bm=beam {particle='proton',energy=7}
+  for _,edir in ipairs{-1,1} do
+    for _,dir in ipairs{-1,1} do
+      for _,start in ipairs{-1,1} do
+        local target=sequence 'target' {dir=edir,refer='entry',
+          sbend 'b' {l=1,angle=.2,k1=.1},drift 'd' {l=.3}}
+        local entry=sequence 'entry' {dir=start,slink 'link' {sequence=target,dir=dir}}
+        for _,cmap in ipairs{false,true} do
+          for _,order in ipairs{0,2} do
+            local X=order == 0 and {px=.01} or MAD.damap{nv=6,mo=order}:set0{0,.01,0,0,0,0}
+            local _,a=track {sequence=target,dir=dir,beam=bm,X0=X,cmap=cmap}
+            local t,b=track {sequence=entry,beam=bm,X0=X,cmap=cmap,save=true}
+            assertEquals(b.sdir,dir)
+            assertEquals(b.edir,edir)
+            assertEquals(b.tdir,dir*edir)
+            assertEquals(t.tdir[#t],dir*edir)
+            for _,k in ipairs{'x','px','y','py','t','pt'} do
+              local d=a[1][k]-b[1][k]
+              assertAlmostEquals(is_number(d) and d or d:norm(),0,1e-12,k)
+            end
+            b:reset_si()
+            assertEquals(b.sequ,entry)
+            assertEquals(b.sdir,1)
+            assertEquals(b.edir,start)
+            assertEquals(b.tdir,start)
+          end
+        end
+      end
+    end
+  end
+end
+
+function TestTrackReview:testSlinkPredicates ()
+  local slink in MAD.element
+  local a=sbend 'a' {l=1,angle=.1}
+  local b=sbend 'b' {l=2,angle=-.15}
+  local first,second
+  local forward=slink 'forward' {dir=1,update=\e,m => e.sequence=m.sdir == 1 and second or false end}
+  local backward=slink 'backward' {dir=-1,update=\e,m => e.sequence=m.sdir == -1 and first or false end}
+  first=sequence 'first' {refer='entry',a,forward}
+  second=sequence 'second' {refer='entry',backward,b}
+  local joined=sequence 'joined' {refer='entry',a,b}
+  local bm=beam {particle='proton',energy=7}
+  for _,dir in ipairs{-1,1} do
+    for _,cmap in ipairs{false,true} do
+      local X=MAD.damap{nv=6,mo=2}:set0{.001,.01,-.002,0,0,.001}
+      local _,ref=track {sequence=joined,dir=dir,beam=bm,X0=X,cmap=cmap}
+      local _,got=track {sequence=dir == 1 and first or second,dir=dir,beam=bm,X0=X,cmap=cmap}
+      for _,k in ipairs{'x','px','y','py','t','pt'} do
+        assertAlmostEquals((ref[1][k]-got[1][k]):norm(),0,1e-12,k)
+      end
+    end
+  end
+end
+
+function TestTrackReview:testSlinkAssemblyFrame ()
+  local assembly,slink in MAD.element
+  local bm=beam {particle='proton',energy=7}
+  for _,edir in ipairs{-1,1} do
+    local a=assembly 'a' {l=1,drift 'd1' {l=1,at=0}}
+    local b=assembly 'b' {l=2,misalign={dx=.002,dtheta=.03},
+      sbend 'b1' {l=2,angle=.2,at=0}}
+    local target=sequence 'target' {dir=edir,refer='entry',b}
+    local prefix=sequence 'prefix' {dir=-edir,refer='entry',a}
+    local linked=sequence 'linked' {dir=-edir,refer='entry',a,
+      slink 'link' {sequence=target}}
+    for _,cmap in ipairs{false,true} do
+      for _,order in ipairs{0,2} do
+        local X=order == 0 and {x=.001,px=.01} or
+          MAD.damap{nv=6,mo=order}:set0{.001,.01,0,0,0,0}
+        local _,p=track {sequence=prefix,beam=bm,X0=X,cmap=cmap}
+        local _,ref=track {sequence=target,beam=bm,X0=p[1],cmap=cmap}
+        local _,got=track {sequence=linked,beam=bm,X0=X,cmap=cmap}
+        for _,k in ipairs{'x','px','y','py','t','pt'} do
+          local d=ref[1][k]-got[1][k]
+          assertAlmostEquals(is_number(d) and d or d:norm(),0,1e-12,k)
+        end
+      end
+    end
+  end
+end
