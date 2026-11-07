@@ -308,7 +308,7 @@ void
 FUN(setprm) (T *t, NUM v, idx_t ip)
 {
   assert(t); DBGFUN(->);
-  ensure(t->mo == 1 , "parameters must be a GPTSA of order 1, got %d", t->mo);
+  ensure(t->mo >= 1 , "parameters must have an order >= 1, got %d", t->mo);
   ensure(0 < ip && ip <= t->d->np,
          "index 1<= %d <=%d is not a GPTSA parameter", ip, t->d->np);
 
