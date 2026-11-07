@@ -1790,7 +1790,7 @@ function TestTrackMADX:testAperN1Roll ()
   compare(run(seq,1,false,nil,false),run(refseq,1,false))
   local t=twiss {sequence=seq,beam=bm,cmap=false,save='atfull',
     X0=beta0 {beta11=1,beta22=4,x=.001,y=-.002,px=.0001,py=-.00005},
-    atsave=aper_n1:var_get'atsave'}
+    atsave=aper_n1:var_get'atsave',savesel=aper_n1:var_get'savesel'}
   compare(run(seq,1,false,t,false),run(refseq,1,false))
   local calls=0
   local _,t=aper_n1 {sequence=seq,beam=bm,cmap=false,
@@ -1805,6 +1805,42 @@ function TestTrackMADX:testAperN1Roll ()
   compare(a,run(refseq,1,false))
   for i=1,#t do assertAlmostEquals(t.roll[i],0,1e-14) end
   compare(run(seq,1,false,t),a)
+end
+
+function TestTrackMADX:testAperN1ThinRoll ()
+  local aper_n1,beta0 in MAD
+  local bm=beam {particle='proton',energy=7,ex=1e-6,ey=1e-6}
+  local function run (seq,dir,cmap,t,nturn)
+    return aper_n1 {sequence=seq,beam=bm,dir=dir,cmap=cmap,mtable=t,nturn=nturn or 1,
+      X0=beta0 {beta11=1,beta22=4},deltap={0,.01},halo={1,1,1,1},cor=0,
+      bbeat=1,dp=0,dparx=0,dpary=0,nco=1,aperoff=true}
+  end
+  for _,kill in ipairs{false,true} do
+    for _,edir in ipairs{-1,1} do
+      for _,dir in ipairs{-1,1} do
+        for _,cmap in ipairs{false,true} do
+          local ref=sequence {l=1,dir=edir,refer='entry',element.multipole 'a' {
+            at=0,knl={0,.01},kill_body=kill,aperture={kind='rectangle',.02,.01,tilt=pi/2}}}
+          local seq=sequence {l=1,dir=edir,refer='entry',element.multipole 'a' {
+            at=0,knl={0,.01},kill_body=kill,tilt=pi/2,aperture={kind='rectangle',.02,.01}}}
+          local a,t=run(seq,dir,cmap)
+          local b=run(ref,dir,cmap)
+          assertEquals(#a,2)
+          assertAlmostEquals(a.n1min,b.n1min,1e-10)
+          for i=1,#a do assertEquals(a.slc[i],-4) end
+          t:setcol('id',\i -> t.id[i] == 1 and 7 or 103)
+          t:sort(\a,b -> a.slc>b.slc)
+          assertAlmostEquals(run(seq,dir,cmap,t).n1min,b.n1min,1e-10)
+          if not kill then
+            local legacy=t:copy():remove{select=\r -> r.slc == -4}
+            assertAlmostEquals(run(seq,dir,cmap,legacy).n1min,b.n1min,1e-10)
+          end
+          local repeated=run(seq,dir,cmap,nil,2)
+          assertEquals(#repeated,4)
+        end
+      end
+    end
+  end
 end
 
 function TestTrackMADX:testAperN1NumericFrame ()

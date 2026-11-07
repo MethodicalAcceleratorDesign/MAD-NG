@@ -34,6 +34,7 @@ local abs, sqrt, sin, cos, tan, atan2, acos, floor, max, pi in math
 local _C, command, mtable, twiss, vector                         in MAD
 local printf, tblcat, tblrep                                     in MAD.utility
 local achain                                                    in MAD.gfunc
+local atfull, atend                                             in MAD.symint.slcsel
 local is_number, is_sequence, is_mappable, is_matrix,
       is_nznatural, is_table                                   in MAD.typeid
 
@@ -201,6 +202,10 @@ local function ratio (cx, cy, hx, hy, nh, vx, vy)
   return rmin
 end
 
+local function save_slice (e, m, lw, i)
+  return atfull(e,m,lw,i) or (not e or e.l == 0) and atend(e,m,lw,i)
+end
+
 local function save_frame (_, m)
   local mtbl, data = m.mtbl, assert(m.__twdat, "aperture frame saving requires twiss")
   local nrow, roll = data.nrow, fval(m.frot)
@@ -270,13 +275,42 @@ local function exec (self)
   local x, y, pt, beta11, beta22 = col'x', col'y', col'pt', col'beta11', col'beta22'
   local dx, dy, sidx = col'dx', col'dy', tws:colname'sidx' and col'sidx'
   local roll = tws:colname'roll' and col'roll'
+  local id = tws:colname'id' and col'id'
+  local turn = tws:colname'turn' and col'turn'
+  local elems, aps, last = table.new(#tws,0), table.new(#tws,0), {}
   local cache = {}
 
+  -- physical end of each thin occurrence, core end or marker exit as fallback
   for i=1,#tws do
-    local elm = sequ[eidx[i]]
-    if elm and sidx and sidx[i] > 0 then elm = elm[sidx[i]] end
+    local ei,si = eidx[i],sidx and sidx[i] or 0
+    local elm = sequ[ei]
+    if elm and si > 0 then elm = elm[si] end
     local ap = elm and elm.name == name[i] and elm.aperture -- not implicit drifts
-    if ap and (elm.l == 0 and slc[i] == -2 or elm.l ~= 0 and slc[i] >= 0) then
+    if ap then
+      elems[i],aps[i] = elm,ap
+      if elm.l == 0 and (slc[i] >= 0 or slc[i] == -2 or slc[i] == -4) then
+        local pid,trn = id and id[i] or 1,turn and turn[i] or 1
+        local group = last[ei] or {} ; last[ei] = group
+        local sub = group[si] or {} ; group[si] = sub
+        local par = sub[pid] or {} ; sub[pid] = par
+        local prev = par[trn]
+        if not prev or slc[i] == -4 or slc[prev] ~= -4 and slc[i] > slc[prev] then
+          par[trn] = i
+        end
+      end
+    end
+  end
+
+  for i=1,#tws do
+    local elm,ap = elems[i],aps[i]
+    local selected = slc[i] >= 0
+    if ap and elm.l == 0 then
+      local group = last[eidx[i]]
+      local sub = group and group[sidx and sidx[i] or 0]
+      local par = sub and sub[id and id[i] or 1]
+      selected = par and par[turn and turn[i] or 1] == i
+    end
+    if ap and selected then
       local knd = elm.apertype or 'circle'
       local pp = cache[elm]
       if not pp then
@@ -352,6 +386,7 @@ local aper_n1 = command 'aper_n1' {
   nco=5,             -- number of azimuths per quadrant for the tolerance   (n1)
   aperoff=false,     -- use aperture tilt and offsets (ignored by MAD-X)    (n1)
   atsave=save_frame, -- retain frame angles in the twiss table             (n1)
+  savesel=save_slice,-- include the physical end of thin elements           (n1)
 
   info=0,            -- information level (output on terminal)            (twss)
 
