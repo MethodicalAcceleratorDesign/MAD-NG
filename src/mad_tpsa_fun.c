@@ -368,7 +368,7 @@ FUN(sincosq) (const T *a, T *s, T *c)
 
   NUM sin_coef[sto+1], cos_coef[cto+1];
 
-  if (fabs(a0) < 1e-12) {
+  if (a0 == 0) {
     sin_coef[0] = 1, cos_coef[0] = 1;
 
     for (ord_t o = 1; o <= sto; ++o)
@@ -454,7 +454,7 @@ FUN(sincosmq) (const T *a, T *s, T *c)
 
   NUM sin_coef[sto+1], cos_coef[cto+1];
 
-  if (fabs(a0) < 1e-12) {
+  if (a0 == 0) {
     sin_coef[0] = -1./6, cos_coef[0] = -1./2;
 
     for (ord_t o = 1; o <= sto; ++o)
