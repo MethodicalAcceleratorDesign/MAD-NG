@@ -887,13 +887,16 @@ function MR.convert (x, r, tbl_, pb_)
   if r == 'in' then r = x end
   r = r or map_alloc(x)
   assert(is_damap(r), "invalid argument #2 (damap expected)")
-  local pb, nv, n, m = pb_ or 0, 0, 0, nil
+  local pb, nv, n, m, nx = pb_ or 0, 0, 0, nil, #x
   if tbl_ then
     assert(is_table(tbl_), "invalid argument #3 (table expected)")
     assert(pb==0 or pb==1 or pb==-1, "invalid argument #4 (-1,0,1 expected)")
     n = #tbl_
     m = int_arr(n)
-    for i=1,n do m[i-1], nv = tbl_[i]-1, max(nv, tbl_[i]) end
+    for i=1,n do
+      m[i-1] = tbl_[i]-1
+      if i <= nx then nv = max(nv,tbl_[i]) end
+    end
   end
   assert(#r >= nv, "invalid argument #2 (nv too small)")
   _C.mad_tpsa_mconv(#x, x.__ta, #r, r.__ta, n, m, pb)
@@ -904,22 +907,39 @@ function MC.convert (x, r, tbl_, pb_)
   if r == 'in' then r = x end
   r = r or map_alloc(x)
   assert(is_cdamap(r), "invalid argument #2 (cdamap expected)")
-  local pb, nv, n, m = pb_ or 0, 0, 0, nil
+  local pb, nv, n, m, nx = pb_ or 0, 0, 0, nil, #x
   if tbl_ then
     assert(is_table(tbl_), "invalid argument #3 (table expected)")
     assert(pb==0 or pb==1 or pb==-1, "invalid argument #4 (-1,0,1 expected)")
     n = #tbl_
     m = int_arr(n)
-    for i=1,n do m[i-1], nv = tbl_[i]-1, max(nv, tbl_[i]) end
+    for i=1,n do
+      m[i-1] = tbl_[i]-1
+      if i <= nx then nv = max(nv,tbl_[i]) end
+    end
   end
   assert(#r >= nv, "invalid argument #2 (nv too small)")
   _C.mad_ctpsa_mconv(#x, x.__ta, #r, r.__ta, n, m, pb)
   return r
 end
 
+local function ptc_indices (x, r)
+  local nv, np, t = x:nv(), x:np(), {}
+  for i=1,nv do t[i] = i end
+  if nv > 4 then t[5], t[6] = 6, 5 end
+  for i=1,np do t[nv+i] = r:nv()+i end
+  return t
+end
+
 local function fromptc (x, r, ctor)
-  if is_nil(r) and x:nv() < 6 then r = ctor{nv=6, mo=x:maxord()} end
-  if x:nv() <= 4 then r = x:convert(r) else r = x:convert(r, {1,2,3,4,6,5}, 1) end
+  if r == 'in' then r = x end
+  local nv, np, po = x:nv(), x:np()
+  if is_nil(r) and nv < 6 then
+    local pn = np > 0 and table.move(x.__vn,nv+1,nv+np,1,{}) or nil
+    r = ctor{nv=6, mo=x:maxord(), np=np, po=po, pn=pn}
+  end
+  r = r or x:same()
+  x:convert(r, ptc_indices(x,r), 1)
   for i=4,r:nv() do if r[i]:isnul() then r[i]:setvar(nil,i) end end
   return r
 end
@@ -927,7 +947,12 @@ end
 MR.fromptc = \x,r -> fromptc(x, r,  damap)
 MC.fromptc = \x,r -> fromptc(x, r, cdamap)
 
-MR.toptc   = \x,r -> x:nv() > 4 and x:convert(r, {1,2,3,4,6,5}, -1) or x:copy(r)
+function MR.toptc (x, r)
+  if r == 'in' then r = x end
+  if x:nv() <= 4 then return x:copy(r) end
+  r = r or x:same()
+  return x:convert(r, ptc_indices(x,r), -1)
+end
 
 -- operators ------------------------------------------------------------------o
 
