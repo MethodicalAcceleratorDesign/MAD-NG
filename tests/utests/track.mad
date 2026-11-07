@@ -1685,6 +1685,128 @@ function TestTrackMADX:testAperN1InvalidNco ()
   end
 end
 
+function TestTrackMADX:testAperN1Roll ()
+  local aper_n1, beta0, mtable, twiss in MAD
+  local assertErrorMsgContains in MAD.utest
+  local cos,sin in math
+  local bm=beam {particle='proton',energy=7,ex=1e-6,ey=4e-6}
+  local function run (seq,dir,cmap,t,aperoff)
+    return aper_n1 {sequence=seq,beam=bm,dir=dir,cmap=cmap,mtable=t,
+      X0=beta0 {beta11=1,beta22=4,x=.001,y=-.002,px=.0001,py=-.00005},
+      halo={1,1,1,1},cor=1e-4,bbeat=1.1,dp=.001,dparx=.2,dpary=.3,
+      nco=1,aperoff=aperoff ~= false,misalign=true}
+  end
+  local function compare (a,b)
+    assertEquals(#a,#b)
+    for i=1,#a do
+      for _,k in ipairs{'s','x','y','beta11','beta22','dx','dy','n1'} do
+        assertAlmostEquals(a[k][i],b[k][i],1e-10,k)
+      end
+    end
+  end
+  local function aperture (angle)
+    local c,s=cos(angle),sin(angle)
+    return {kind='rectangle',.02,.01,tilt=angle+.2,
+            xoff=c*.002+s*.001,yoff=s*.002-c*.001}
+  end
+  for _,k1 in ipairs{0,.2} do
+    for _,angle in ipairs{.37,pi/2} do
+      for _,edir in ipairs{-1,1} do
+        for _,dir in ipairs{-1,1} do
+          for _,cmap in ipairs{false,true} do
+            local refseq=sequence {dir=edir,refer='entry',
+              element.quadrupole 'a' {l=1,k1=k1,tilt=k1 ~= 0 and angle or 0,
+                aperture=aperture(k1 == 0 and angle or 0)}}
+            local ref,t0=run(refseq,dir,cmap)
+            for _,kind in ipairs{'tilt','misalign','place','error','mixed'} do
+              local q=element.quadrupole 'a' {l=1,k1=k1,aperture=aperture(0)}
+              if kind=='tilt' then q.tilt=angle
+              elseif kind=='misalign' then q.misalign={dpsi=angle}
+              elseif kind=='mixed' then q.tilt=.4*angle ; q.misalign={dpsi=.6*angle} end
+              local seq=sequence {dir=edir,refer='entry',q}
+              if kind=='place' then seq:misalign('place',{dpsi=angle},'a') end
+              if kind=='error' then seq:misalign({dpsi=angle},'a') end
+              local a,t=run(seq,dir,cmap)
+              compare(a,ref)
+              assertTrue(t:colname'roll' ~= nil)
+              local copy=t:copy():sort(\a,b -> a.s>b.s)
+              assertAlmostEquals(run(seq,dir,cmap,copy).n1min,ref.n1min,1e-10)
+              if kind=='tilt' and edir==1 and dir==1 and not cmap then
+                local file=os.tmpname() os.remove(file) file=file..'.tfs'
+                t.colfmt={numfmt='%.17g'}
+                t:write(file)
+                local saved=mtable:read(file) os.remove(file)
+                assertAlmostEquals(run(seq,dir,cmap,saved).n1min,ref.n1min,1e-10)
+                assertErrorMsgContains('missing roll column',function ()
+                  run(seq,dir,cmap,t:copy():remcol'roll')
+                end)
+              end
+            end
+            if k1 == 0 then
+              local legacy=t0:copy()
+              if legacy:colname'roll' then legacy:remcol'roll' end
+              compare(run(refseq,dir,cmap,legacy),ref)
+            end
+          end
+        end
+      end
+    end
+  end
+  for _,cmap in ipairs{false,true} do
+    for _,dir in ipairs{-1,1} do
+      for _,kind in ipairs{'subelement','assembly'} do
+        local function build (rotated)
+          local child=element.quadrupole 'c' {l=.2,k1=0,sat=.3,at=.3,from='prev',
+            aperture=aperture(0)}
+          local parents={refer='entry'}
+          for i,angle in ipairs{.3,-.6} do
+            local q=rotated and child or child {aperture=aperture(angle)}
+            if kind=='subelement' then
+              parents[i]=element.quadrupole ('p'..i) {l=1,k1=0,
+                tilt=rotated and angle or 0,q}
+            else
+              parents[i]=element.assembly ('p'..i) {l=1,
+                misalign={dpsi=rotated and angle or 0},q}
+            end
+          end
+          return sequence(parents)
+        end
+        local ref=run(build(false),dir,cmap)
+        local a,t=run(build(true),dir,cmap)
+        compare(a,ref)
+        assertTrue(#a>0)
+        assertTrue(t.roll:maxabs()>.1)
+      end
+    end
+  end
+  local angle,vx,vy=.4,{},{}
+  for i,c in ipairs{{.02,.01},{-.02,.01},{-.02,-.01},{.02,-.01}} do
+    vx[i],vy[i]=cos(angle)*c[1]-sin(angle)*c[2],sin(angle)*c[1]+cos(angle)*c[2]
+  end
+  local refseq=sequence {refer='entry',element.quadrupole 'a' {l=1,k1=0,
+    aperture={kind='polygon',vx=vx,vy=vy}}}
+  local seq=sequence {refer='entry',element.quadrupole 'a' {l=1,k1=0,tilt=angle,
+    aperture={kind='rectangle',.02,.01}}}
+  compare(run(seq,1,false,nil,false),run(refseq,1,false))
+  local t=twiss {sequence=seq,beam=bm,cmap=false,save='atfull',
+    X0=beta0 {beta11=1,beta22=4,x=.001,y=-.002,px=.0001,py=-.00005},
+    atsave=aper_n1:var_get'atsave'}
+  compare(run(seq,1,false,t,false),run(refseq,1,false))
+  local calls=0
+  local _,t=aper_n1 {sequence=seq,beam=bm,cmap=false,
+    X0=beta0 {beta11=1,beta22=4},atsave=function () calls=calls+1 end}
+  assertTrue(calls>0)
+  assertTrue(t:colname'roll' ~= nil)
+  local seq=sequence {refer='entry',element.quadrupole 'a' {l=1,k1=.2,
+    tilt=.3,misalign={dpsi=-.3},aperture=aperture(0)}}
+  local refseq=sequence {refer='entry',element.quadrupole 'a' {l=1,k1=.2,
+    aperture=aperture(0)}}
+  local a,t=run(seq,1,false)
+  compare(a,run(refseq,1,false))
+  for i=1,#t do assertAlmostEquals(t.roll[i],0,1e-14) end
+  compare(run(seq,1,false,t),a)
+end
+
 function TestTrackMADX:testAperN1NumericFrame ()
   local aper_n1, mtable in MAD
   local bm=beam {particle='proton',energy=7,ex=1e-6,ey=1e-6}

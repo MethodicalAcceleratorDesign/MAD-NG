@@ -32,9 +32,12 @@ local assert, ipairs, table in _G
 local abs, sqrt, sin, cos, tan, atan2, acos, floor, max, pi in math
 
 local _C, command, mtable, twiss, vector                         in MAD
-local printf, tblcat                                             in MAD.utility
+local printf, tblcat, tblrep                                     in MAD.utility
+local achain                                                    in MAD.gfunc
 local is_number, is_sequence, is_mappable, is_matrix,
-      is_nznatural                                             in MAD.typeid
+      is_nznatural, is_table                                   in MAD.typeid
+
+local fval                                                      in MAD.gmath
 
 local twopi = 2*pi
 
@@ -198,6 +201,30 @@ local function ratio (cx, cy, hx, hy, nh, vx, vy)
   return rmin
 end
 
+local function save_frame (_, m)
+  local mtbl, data = m.mtbl, assert(m.__twdat, "aperture frame saving requires twiss")
+  local nrow, roll = data.nrow, fval(m.frot)
+  if not data.roll then mtbl:addcol('roll',tblrep(0,#mtbl)) ; data.roll = true end
+  local col = mtbl.roll
+  if not is_table(col) then col:_reshapeto(nrow) end
+  for i=(data.nroll or 0)+1,nrow do col[i] = roll end
+  data.nroll = nrow
+  return true
+end
+
+local function check_frame (self, sequ, tws)
+  if tws:colname'roll' then return end
+  local misalign = tws.misalign
+  if misalign == nil then misalign = self.misalign end
+  sequ:foreach(\e,i,p =>
+    local al = e.misalign or not p and sequ:align(i)
+    local el = misalign and not p and sequ:ealign(i)
+    assert(fval(e.tilt or 0) == 0 and fval(al and al.dpsi or 0) == 0 and
+           fval(el and el.dpsi or 0) == 0,
+           "missing roll column in twiss table, use atsave=aper_n1:var_get'atsave'")
+  end, nil, {subelem=true})
+end
+
 -- n1 command -----------------------------------------------------------------o
 
 local function exec (self)
@@ -214,10 +241,14 @@ local function exec (self)
   local tws = self.mtable
   if not tws then
     local nsl = \e -> e.aperture and max(1, floor(e.l/interval)) or 1
+    local atsave = self:var_get'atsave'
+    if atsave ~= save_frame then atsave = achain(save_frame,atsave) end
     tws = twiss { exec=false } :copy_variables(self) { nslice=nsl, save='atfull',
-                                                    info=info-1 }
+                                                    atsave=atsave, info=info-1 }
     assert(tws, "twiss failed, n1 not computed")
   end
+
+  check_frame(self, sequ, tws)
 
   -- halo polygon in sigma (MAD-X: rectellipse {h, v, r, r} with 9+1 apexes per quadrant)
   local hx, hy = quadrants(rectellipse(halo[3], halo[4], halo[2], halo[2], true))
@@ -238,6 +269,7 @@ local function exec (self)
   local name, kind, s, slc, eidx = col'name', col'kind', col's', col'slc', col'eidx'
   local x, y, pt, beta11, beta22 = col'x', col'y', col'pt', col'beta11', col'beta22'
   local dx, dy, sidx = col'dx', col'dy', tws:colname'sidx' and col'sidx'
+  local roll = tws:colname'roll' and col'roll'
   local cache = {}
 
   for i=1,#tws do
@@ -253,6 +285,14 @@ local function exec (self)
         pp = vx and {vx, vy} or false ; cache[elm] = pp
       end
       if pp then
+        local angle = roll and roll[i] or 0
+        if pp.roll ~= angle then
+          pp.roll,pp.ca,pp.sa = angle,cos(angle),sin(angle)
+          if angle == 0 then pp.vx,pp.vy = pp[1],pp[2]
+          else pp.vx,pp.vy = pipeframe(pp[1],pp[2],angle,0,0) end
+        end
+        local xo,yo = x[i],y[i]
+        if angle ~= 0 then xo,yo = pp.ca*xo-pp.sa*yo,pp.sa*xo+pp.ca*yo end
         -- halo in m, parasitic and design dispersions, tolerances
         local bx, by, ddx, ddy = beta11[i], beta22[i], dx[i], dy[i]
         local sx, sy = bbx*sqrt(ex*bx), bby*sqrt(ey*by)
@@ -271,8 +311,8 @@ local function exec (self)
           local a = 0
           while a < twopi do
             local tx, ty = quad(a, race(xs+dpx, ys+dpy, cor+r, a))
-            local rt = ratio(tx+x[i]+sgn*ddx, ty+y[i]+sgn*ddy, shx._dat, shy._dat, nh,
-                             pp[1], pp[2])
+            local rt = ratio(tx+xo+sgn*ddx, ty+yo+sgn*ddy, shx._dat, shy._dat, nh,
+                             pp.vx, pp.vy)
             if rt < rmin then rmin = rt end
             a = a + dang
           end
@@ -280,7 +320,7 @@ local function exec (self)
 
         local n1 = rmin*halo[1]
         local apv = is_number(ap) and {ap} or ap
-        mtbl = mtbl + { name[i], kind[i], s[i], slc[i], n1, n1*sx, n1*sy, x[i], y[i], bx, by,
+        mtbl = mtbl + { name[i], kind[i], s[i], slc[i], n1, n1*sx, n1*sy, xo, yo, bx, by,
                         ddx, ddy, knd, apv[1] or 0, apv[2] or 0, apv[3] or 0, apv[4] or 0,
                         r, xs, ys }
         if n1 < n1min then n1min, n1name, n1s = n1, name[i], s[i] end
@@ -311,6 +351,7 @@ local aper_n1 = command 'aper_n1' {
   dpary=0.273,       -- fractional vertical parasitic dispersion            (n1)
   nco=5,             -- number of azimuths per quadrant for the tolerance   (n1)
   aperoff=false,     -- use aperture tilt and offsets (ignored by MAD-X)    (n1)
+  atsave=save_frame, -- retain frame angles in the twiss table             (n1)
 
   info=0,            -- information level (output on terminal)            (twss)
 
