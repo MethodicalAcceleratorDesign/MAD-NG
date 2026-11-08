@@ -2356,3 +2356,39 @@ function TestMatch:testMatchZeroRankInfo ()
     assertEquals(q.x,0) assertEquals(q.y,0)
   end end
 end
+
+function TestMatch:testLMDActiveRelease ()
+  for _,exact in ipairs{false,true} do
+    for _,slope in ipairs{false,true} do for sx=-1,1,2 do for sy=-1,1,2 do
+      local dm=MAD.damap{nv=6,mo=1,np=2,po=1,pn={'u','v'}}
+      local knob={x=dm.u,y=dm.v}
+      local vars={}
+      for i,k in ipairs{'x','y'} do
+        local sign=i==1 and sx or sy
+        vars[i]={get=function() return knob[k]:get0() end,
+                 set=function(v) knob[k]:set0(v) end,
+                 min=not slope and sign==1 and 0 or nil,
+                 max=not slope and sign==-1 and 0 or nil,
+                 slope=slope and sign or nil}
+      end
+      local jac=function(t,g,J)
+        for i=1,2 do
+          J:set(i,1,t[i]:get('00000010')):set(i,2,t[i]:get('00000001'))
+        end
+      end
+      local status,fval,ncall=match{
+        command=function() return {sx*knob.x-2*sy*knob.y-1,sy*knob.y+1} end,
+        variables=vars,
+        equalities={{expr=\t -> t[1]:get0()},{expr=\t -> t[2]:get0()}},
+        jacobian=exact and jac or nil,
+        objective={method='LD_LMDIF',bstra=0,geodesic=false},maxcall=100,info=0}
+      assertStop(status,'FTOL','XTOL')
+      assertAlmostEquals(fval,1/sqrt(2),1e-12)
+      assertAlmostEquals(sx*knob.x:get0(),1,1e-7)
+      assertEquals(knob.y:get0(),0)
+      assertTrue(ncall<=16)
+      assertEquals(knob.x:get('00000010'),1)
+      assertEquals(knob.y:get('00000001'),1)
+    end end end
+  end
+end

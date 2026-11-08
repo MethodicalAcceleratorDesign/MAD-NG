@@ -285,11 +285,72 @@ end
 
 -- Active set: variables at a bound or with bad slope pushed outward are fixed --o
 
+-- Primal active set for the tangent cone of bounds and slopes (Lawson-Hanson).
+local function solve_bounds (env, A, b, h, rcond, ncond)
+  local n, x, xslp, xmin, xmax, jskp in env.__var
+  local dir, free, blocked = {}, {}, {}
+  for i=1,n do
+    local lo = xslp[i] > 0 or x[i] <= xmin[i]
+    local hi = xslp[i] < 0 or x[i] >= xmax[i]
+    dir[i] = lo and hi and 2 or lo and 1 or hi and -1 or 0
+    free[i] = dir[i] == 0
+    if jskp then jskp[i] = false end
+  end
+  local rk, sv, tol = 0, vector(1), eps*max(A.nrow,n)*A:norm()
+  h:zeros()
+  while true do
+    local jf, z = {}, vector(n)
+    for i=1,n do if free[i] then jf[#jf+1] = i end end
+    if #jf > 0 then
+      local dz ; dz, rk, sv = A:getsub(nil,jf):ssolve(b,rcond,ncond)
+      for k,i in ipairs(jf) do z[i] = -dz[k] end
+    end
+    local alpha, hits = 1, {}
+    for _,i in ipairs(jf) do
+      if dir[i] ~= 0 and dir[i]*z[i] < 0 then
+        local a = h[i]/(h[i]-z[i])
+        if a < alpha then alpha, hits = a, {[i]=true}
+        elseif a == alpha then hits[i] = true end
+      end
+    end
+    local trial = alpha < 1 and h+alpha*(z-h) or z
+    for i in pairs(hits) do trial[i] = 0 end
+    if (trial-h):norm() > 0 and (A*trial+b):norm() >= (A*h+b):norm() then
+      return h, rk, sv, n-#jf, jf -- singular-value truncation or roundoff
+    end
+    if alpha < 1 then
+      trial:copy(h)
+      if alpha > 0 then table.clear(blocked) end
+      for _,i in ipairs(jf) do
+        if hits[i] or dir[i] ~= 0 and dir[i]*h[i] <= 0 then
+          h[i], free[i] = 0, false
+          if alpha == 0 then blocked[i] = true end -- rejected singular direction
+        end
+      end
+    else
+      for i=1,n do
+        if z[i] ~= h[i] then table.clear(blocked) ; break end
+      end
+      z:copy(h)
+      local r = A*h+b
+      local g = A:tmul(r)
+      local j, best = nil, tol*r:norm()
+      for i=1,n do
+        if not free[i] and not blocked[i] and abs(dir[i]) == 1 then
+          local v = -dir[i]*g[i]
+          if v > best then j, best = i, v end
+        end
+      end
+      if not j then return h, rk, sv, n-#jf, jf end
+      free[j] = true
+    end
+  end
+end
+
 local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on free variables
   local var = env.__var
   local n, x, xslp, xmin, xmax, jskp in var
   local fix, nfx, rk, sv = {}, 0
-  local active = false -- PCA of the full Jacobian does not describe the free system
 
   while true do
     local jf = {}
@@ -307,13 +368,8 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
       end
     end
     if bounded then
-      active = true
-      -- A weak variable may be needed once a stronger one hits a bound or slope.
-      for i=1,n do
-        if fix[i] == 'pca' then fix[i], nfx = nil, nfx-1 end
-        if jskp and not fix[i] then jskp[i] = false end -- refresh needed free columns next FD
-      end
-    elseif not active and jskp then
+      return solve_bounds(env,A,b,h,rcond,ncond)
+    elseif jskp then
       for i=1,n do
         if jskp[i] and abs(h[i]) > abs(x[i]) and x[i] ~= 0 then -- moved >100%
           fix[i], nfx, changed = 'pca', nfx+1, true
