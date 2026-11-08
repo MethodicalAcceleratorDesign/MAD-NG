@@ -228,16 +228,22 @@ local function nlopt_fwrap (env)
     end
 
     -- stop requested, nlopt may still call: no more command calls
-    if var.status == _C.NLOPT_FORCED_STOP or var.status == _C.NLOPT_MAXEVAL_REACHED then
+    if var.__err or var.status == _C.NLOPT_FORCED_STOP or var.status == _C.NLOPT_MAXEVAL_REACHED then
       if df_ ~= nil then for i=1,n do df_[i-1] = 0 end end
-      return var.fval
+      return var.__err and math.huge or var.fval
     end
 
     for i=1,n do x[i], h[i] = x_[i-1], x_[i-1]-x[i] end
 
     var.grdf = grdf and df_ ~= nil
-    local fval = fun()
+    local ok, fval = xpcall(fun, debug.traceback)
     var.grdf = grdf
+    if not ok then
+      var.__err, var.status = fval, _C.NLOPT_FAILURE
+      nlopt_final(env)
+      if df_ ~= nil then for i=1,n do df_[i-1] = 0 end end
+      return math.huge
+    end
     if df_ ~= nil then for i=1,n do df_[i-1] = fgrd[i] end end
     if env.stop == true then
       var.status = _C.NLOPT_FORCED_STOP ; nlopt_final(env)
@@ -353,6 +359,7 @@ local function nloptrun (env)
 
   -- detach arg from var
   var.__arg = nil
+  if var.__err then status, errmsg, var.__err = false, var.__err, nil end
 
   return status, errmsg
 end
