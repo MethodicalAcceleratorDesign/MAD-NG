@@ -387,9 +387,10 @@ end
 -- MAD extensions --------------------------------------------------------------
 
 function json.write (filnam_, val)
+  local str = json.encode(val)
   local file = assert(MAD.utility.openfile(filnam_, 'w'),
                       "unable to open JSON file in write mode")
-  file:write(json.encode(val))
+  file:write(str)
   if type(filnam_) == 'string' then file:close() else file:flush() end
 end
 
