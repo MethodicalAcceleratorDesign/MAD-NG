@@ -401,9 +401,9 @@ end
 function json.read (filnam_)
   local file = assert(MAD.utility.openfile(filnam_, 'r'),
                       "unable to open JSON file in read mode")
-  local val = json.decode(file:read("*a"))
+  local str = file:read("*a")
   if type(filnam_) == 'string' then file:close() end
-  return val
+  return json.decode(str)
 end
 
 return { json = json } -- MAD
