@@ -508,7 +508,7 @@ local function geodesic_step (env, A, ic, free, h, D2, curve)
   end
   if not nonzero then return false end
   if ic.n > 0 then dd:remvec(ic) end
-  dd = dd:concat(vector(A.nrow-#dd), 'col')
+  if A.nrow > #dd then dd = dd:concat(vector(A.nrow-#dd), 'col') end -- augmented (LMDIF)
   local Ar = #free < var.n and A:getsub(nil,free) or A
   local af = Ar:ssolve(dd, env.objective.rcond, env.objective.ncond)
   local a = vector(var.n)
@@ -703,11 +703,13 @@ local function ld_jacobian (env)
   -- check stopping criteria
   if var.chkstp(env) then return true end
 
+  local hist = {}
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
     if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
     analyse_vars(env) -- variables without effect (PCA)
+    local curve = residual_curvature(env,hist)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -774,6 +776,13 @@ local function ld_jacobian (env)
 
     disp_adjrej(env, save_adjrej(xrej, bounded or iv), "rejecting variables")
 
+    -- geodesic correction of the full Newton step (supplied Jacobian, as LMDIF)
+    local accelerated = false
+    if curve and not bounded and iv.n == 0 then
+      local free = {} ; for j=1,#rdx do free[j] = j end
+      accelerated = geodesic_step(env, J, ic, free, rdx, J:sumsqr'col', curve)
+    end
+
     -- Keep the original point for the intersection with the bounds.
     local xprev = #rx == #x and rx or x:copy()
 
@@ -806,8 +815,8 @@ local function ld_jacobian (env)
     -- J^-1 c with the same J, invariant by scaling of constraints (weights, units), only for
     -- square regular systems (Newton), unreliable for least squares and minimum norm steps
     local nmt = false -- accepts the cost increase if the correction contracts
-    if not bounded and var.fstp > 0 and dn > 0 and rk == J.nrow and rk == J.ncol and
-       h:norm() >= (1-1e-10)*dn then
+    if not bounded and not accelerated and var.fstp > 0 and dn > 0 and
+       rk == J.nrow and rk == J.ncol and h:norm() >= (1-1e-10)*dn then
       local cb = c:copy() ; if ic.n > 0 then cb:remrow(ic) end -- rows of J
       nmt = J:ssolve(cb, rcond, ncond):norm() < dn
       if env.info >= 3 and nmt then printf("nlopt: natural monotonicity test passed.\n") end
