@@ -347,9 +347,20 @@ local function solve_bounds (env, A, b, h, rcond, ncond)
   end
 end
 
+local function blocked_move (var, h)
+  local n, x, xslp, xmin, xmax in var
+  for i=1,n do
+    local hi = h[i]
+    if hi*xslp[i] < 0 or hi < 0 and x[i] <= xmin[i] or hi > 0 and x[i] >= xmax[i] then
+      return true
+    end
+  end
+  return false
+end
+
 local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on free variables
   local var = env.__var
-  local n, x, xslp, xmin, xmax, jskp in var
+  local n, x, jskp in var
   local fix, nfx, rk, sv = {}, 0
 
   while true do
@@ -360,14 +371,8 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
     local rdx ; rdx, rk, sv = Ar:ssolve(b, rcond, ncond)
     for k=1,#jf do h[jf[k]] = -rdx[k] end
 
-    local changed, bounded = false, false
-    for i=1,n do
-      local hi = h[i]
-      if hi*xslp[i] < 0 or hi < 0 and x[i] <= xmin[i] or hi > 0 and x[i] >= xmax[i] then
-        fix[i], nfx, changed, bounded = true, nfx+1, true, true
-      end
-    end
-    if bounded then
+    local changed = false
+    if blocked_move(var,h) then
       return solve_bounds(env,A,b,h,rcond,ncond)
     elseif jskp then
       for i=1,n do
@@ -716,6 +721,7 @@ local function ld_jacobian (env)
 
     -- solve (and reduce) system
     local itr, iv, rx, rdx, rk, sv, dn = 1, {n=0}, x:copy()
+    local bounded = false
     while itr <= jiter do
       -- one Newton-Raphson step using SVD to find min_h ||Jh - b||
       rdx, rk, sv = J:ssolve(b, rcond, ncond) ; dn = rdx:norm() -- full correction
@@ -749,13 +755,24 @@ local function ld_jacobian (env)
       -- no variable reduction
       if jstra == 0 then break end
 
+      -- blocked at a bound or slope: active set (as LMDIF), fixed variables are rejected
+      if itr == 1 and blocked_move(var,rdx) then
+        local _, jf ; rdx, rk, sv, _, jf = solve_bounds(env,J,b,rdx,rcond,ncond)
+        adjust_move(env,rdx)
+        local k ; bounded, k = {n=0}, 1
+        for i=1,#rdx do
+          if i == jf[k] then k = k+1 else bounded.n = bounded.n+1 ; bounded[bounded.n] = i end
+        end
+        break
+      end
+
       -- reject variables with wrong slope and bbox (see jstra)
       local _iv = reject_vars(env, J, rx, rdx, iv)
       if _iv.n <= 0 then break end -- none or too many variables rejected
       iv, itr = _iv, itr + 1
     end
 
-    disp_adjrej(env, save_adjrej(xrej, iv), "rejecting variables")
+    disp_adjrej(env, save_adjrej(xrej, bounded or iv), "rejecting variables")
 
     -- Keep the original point for the intersection with the bounds.
     local xprev = #rx == #x and rx or x:copy()
@@ -789,7 +806,8 @@ local function ld_jacobian (env)
     -- J^-1 c with the same J, invariant by scaling of constraints (weights, units), only for
     -- square regular systems (Newton), unreliable for least squares and minimum norm steps
     local nmt = false -- accepts the cost increase if the correction contracts
-    if var.fstp > 0 and dn > 0 and rk == J.nrow and rk == J.ncol and h:norm() >= (1-1e-10)*dn then
+    if not bounded and var.fstp > 0 and dn > 0 and rk == J.nrow and rk == J.ncol and
+       h:norm() >= (1-1e-10)*dn then
       local cb = c:copy() ; if ic.n > 0 then cb:remrow(ic) end -- rows of J
       nmt = J:ssolve(cb, rcond, ncond):norm() < dn
       if env.info >= 3 and nmt then printf("nlopt: natural monotonicity test passed.\n") end
