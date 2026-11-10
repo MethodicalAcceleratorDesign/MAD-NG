@@ -779,7 +779,8 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
     T   dx = (dpz - ddpx)/k0q;
     T   cu = pz*ca - p.px*sa;
     T   su = p.px*ca + pz*sa;
-    T  dxs = atan2(ks*sa*(cu + su*(su+npx)/(pzs+cu)), cu*pzs + su*npx)/k0q; // stable ang+asin(px/pt)-asin(npx/pt)
+    T   da = cu*pzs + su*npx;
+    T  dxs = atan2(ks*sa*(da+pw2), da*(pzs+cu))/k0q;    // stable ang+asin(px/pt)-asin(npx/pt)
 
     // eq. 126 in Forest06
     p.x += dx;
@@ -1540,7 +1541,8 @@ inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
     T pzs = sqrt(pzy - sqr(npx));
     T  cu = pz*ca - p.px*sa;
     T  su = p.px*ca + pz*sa;
-    T dxs = atan2(b1*p.x*sa*(cu + su*(su+npx)/(pzs+cu)), cu*pzs + su*npx)/b1; // stable e+asin(px/pt)-asin(npx/pt)
+    T  da = cu*pzs + su*npx;
+    T dxs = atan2(b1*p.x*sa*(da+pzy), da*(pzs+cu))/b1;   // stable e+asin(px/pt)-asin(npx/pt)
 
     p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + cu);
     p.px  = npx;
