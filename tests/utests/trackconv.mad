@@ -46,8 +46,8 @@
 
 local assertTrue, assertAlmostEquals                            in MAD.utest
 
-local beam, sequence, track                                     in MAD
-local quadrupole, sextupole, sbend, multipole                    in MAD.element
+local beam, sequence, track, damap, matrix                      in MAD
+local quadrupole, sextupole, sbend, rbend, multipole             in MAD.element
 local abs, max, log                                             in math
 
 -- helpers --------------------------------------------------------------------o
@@ -243,6 +243,28 @@ function TestTrackConv:testThinBendMap ()
     for i=1,6 do
       assertAlmostEquals(m[i]:get(1), ref[i], 1e-14)
       for j=1,6 do assertAlmostEquals(m[i]:get(j+1), fd[j][i], 1e-8) end
+    end
+  end
+end
+
+function TestTrackConv:testWeakBendMap ()
+  -- weak bend (FCC-ee BWL.2) from a drift damap = bend map * drift (old dxs lost eps/k0: 1.7e-11)
+  local bm, rg = beam { particle='positron', pc=182.5 }, {1,2,3,4,5,6}
+  local T = matrix(6):eye() ; T:set(1,2,100) ; T:set(3,4,100)
+  local function map (elm, drift, cm)
+    local seq = sequence 'S' { l=elm.l, refer='entry', elm { at=0 }, beam=bm }
+    local X0 = damap { nv=6, mo=1 }
+    if drift then X0.x, X0.y = X0.x + 100*X0.px, X0.y + 100*X0.py end
+    local _, mflw = track { sequence=seq, X0=X0, mapdef=1, cmap=cm, save=false }
+    return mflw[1]:get1():getsub(rg,rg)
+  end
+  for _,elm in ipairs{ rbend 'B' { l=74.031202374745, angle=-4.7288457075523e-4, fringe=1 },
+                       sbend 'B' { l=74.031202374745, angle=-4.7288457075523e-4, e1=1e-4 } } do
+    for _,cm in ipairs{false, true} do
+      local M = map(elm, true, cm)
+      local D = M - map(elm, false, cm)*T
+      assertTrue(M:symperr() < 1e-14, "symplectic")
+      assertTrue(D:map(abs):max() < 1e-15*M:map(abs):max(), "composition")
     end
   end
 end

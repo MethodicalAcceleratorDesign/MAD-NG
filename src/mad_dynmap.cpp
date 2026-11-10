@@ -768,7 +768,8 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
     M p(m,i);
     T  pw2 = 1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.py);
     T   pz = sqrt(pw2 - sqr(p.px));
-    T  pzx = pz - k0q*(rho+p.x);
+    T   ks = k0q*(rho+p.x);
+    T  pzx = pz - ks;
     T  npx = sa*pzx + ca*p.px;
     T  pzs = sqrt(pw2 - sqr(npx));
 
@@ -776,10 +777,9 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
     T  dpz = -dnpx*(npx + p.px)/(pzs + pz);
     T ddpx = -2*pzx*sqr(sa2) - p.px*sa;
     T   dx = (dpz - ddpx)/k0q;
-    T   na = p.px*dpz - pz*dnpx;
-    T   da = pz*pzs + p.px*npx;
-    T dang = atan2(na, da);
-    T  dxs = (ang + dang)/k0q;
+    T   cu = pz*ca - p.px*sa;
+    T   su = p.px*ca + pz*sa;
+    T  dxs = atan2(ks*sa*(cu + su*(su+npx)/(pzs+cu)), cu*pzs + su*npx)/k0q; // stable ang+asin(px/pt)-asin(npx/pt)
 
     // eq. 126 in Forest06
     p.x += dx;
@@ -1534,14 +1534,15 @@ inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
   FOR (i,m.npar) {
     M p(m,i);
     T pzy = 1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.py);
-    T _pt = invsqrt(pzy);
     T  pz = sqrt(pzy - sqr(p.px));
     T pzx = pz - b1*p.x;
     T npx = p.px*ca + pzx*sa;
     T pzs = sqrt(pzy - sqr(npx));
-    T dxs = (we + asin(p.px*_pt) - asin(npx*_pt))/b1;
+    T  cu = pz*ca - p.px*sa;
+    T  su = p.px*ca + pz*sa;
+    T dxs = atan2(b1*p.x*sa*(cu + su*(su+npx)/(pzs+cu)), cu*pzs + su*npx)/b1; // stable e+asin(px/pt)-asin(npx/pt)
 
-    p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + pz*ca - p.px*sa);
+    p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + cu);
     p.px  = npx;
     p.y  += dxs*p.py;
     p.t  -= dxs*(1/m.beta+p.pt);
