@@ -218,8 +218,8 @@ function TestMatch:testMatchFODOLocVar ()
     variables = { --nowarn=true,
       { var = 'k1f', min= 0.2, max= 0.4 },
       { var = 'k1d', min=-0.4, max=-0.2 },
-      get = \x => x[1], x[2] = k1f, k1d end, -- explicit get/set avoid
-      set = \x => k1f, k1d = x[1], x[2] end, -- to flush the JIT...
+      get = \x -> do x[1], x[2] = k1f, k1d end, -- explicit get/set avoid
+      set = \x -> do k1f, k1d = x[1], x[2] end, -- to flush the JIT...
     },
     equalities = {
       { expr = \t -> assert(t).mu1[#t]-0.25 },
@@ -1008,7 +1008,7 @@ function TestMatch:testMatchJacobianWeights ()
       variables  = { nowarn=true, { var='x1' }, { var='x2' } },
       command    := { x1, x2 },
       equalities = { { expr=\t -> t[1]+t[2]-3 }, { expr=\t -> t[1]-t[2]-1, weight=0.1 } },
-      jacobian   = \t,_,J => J:fill{{1,1},{1,-1}} end,
+      jacobian   = \t,_,J -> do J:fill{{1,1},{1,-1}} end,
       objective  = { method=mth, fmin=1e-12 }, maxcall=100,
     }
     assertEquals(status, 'FMIN', mth)
@@ -1027,7 +1027,7 @@ function TestMatch:testMatchJacobianKept ()
       command    := { x1, x2 },
       equalities = { { expr=\t -> -13+t[1]+((5-t[2])*t[2]-2)*t[2] },
                      { expr=\t -> -29+t[1]+((t[2]+1)*t[2]-14)*t[2] } },
-      jacobian   = \t,_,J,env => local x = env.__var.x
+      jacobian   = \t,_,J,env -> do local x = env.__var.x
                      if t[1] ~= x[1] or t[2] ~= x[2] then nbad = nbad+1 end
                      J:fill{{1, -3*t[2]^2+10*t[2]-2}, {1, 3*t[2]^2+2*t[2]-14}} end,
       objective  = { method=mth, fmin=1e-12 }, maxcall=200,
@@ -1084,8 +1084,8 @@ function TestMatch:testMatchOverflow ()
   for i=1,10 do eqs[i] = { expr=\t -> t[i] } end
   local status = match {
     command    := res(),
-    variables  = { nowarn=true, { get=\-> x[1], set=\v => x[1] = v end },
-                                { get=\-> x[2], set=\v => x[2] = v end } },
+    variables  = { nowarn=true, { get=\-> x[1], set=\v -> do x[1] = v end },
+                                { get=\-> x[2], set=\v -> do x[2] = v end } },
     equalities = eqs, maxcall=100,
   }
   assertEquals(status, 'FAILURE')
@@ -1115,7 +1115,7 @@ function TestMatch:testMatchBestStrategy () -- scripted values, independent of x
   for _,c in ipairs{ {0, 1}, {1, 1}, {nil, sqrt(2)} } do -- {bstra, best f}
     local x, k = {0}, 0
     local status, fmin, ncall = match {
-      command    = \ => k = k+1 ; return cval[k] end,
+      command    = \ -> do k = k+1 ; return cval[k] end,
       variables  = { { var='x[1]' } },
       equalities = { { expr = \r -> r[1] }, { expr = \r -> r[2] } },
       objective  = { method='LD_JACOBIAN', bstra=c[1], bisec=0 },
@@ -1130,7 +1130,7 @@ end
 function TestMatch:testMatchInvalidDomain () -- then x=nan, nan is not fulfilled
   local x = {3}
   local status, fmin, ncall = match {
-    command    = \ => if x[1] > 0.5 and x[1] < 1.5 then return nil end return x[1] end,
+    command    = \ -> do if x[1] > 0.5 and x[1] < 1.5 then return nil end return x[1] end,
     variables  = { { var='x[1]' } },
     equalities = { { expr = \r -> r^2-1 } },
     objective  = { method='LN_COBYLA' },
@@ -1316,7 +1316,7 @@ function TestMatch:testMatchNLoptDefaultLocal ()
   local q = { x1=0 }
   for _,m in ipairs{'GN_AGS', 'GD_STOGO', 'GD_STOGO_RAND', 'LD_LBFGS_NOCEDAL'} do
     assertErrorMsgContains("unavailable optimisation method '"..m.."'", match, {
-      command := { q.x1 }, variables = { { name='x1', get := q.x1, set = \x => q.x1 = x end } },
+      command := { q.x1 }, variables = { { name='x1', get := q.x1, set = \x -> do q.x1 = x end } },
       equalities = { { expr=\t -> t[1]-1 } }, objective = { method=m }, info=0 })
   end
 end
@@ -1344,7 +1344,7 @@ function TestMatch:testMatchNoiseStop ()
     local q = { x1=0, x2=0 }
     local status, fmin, ncall = match {
       command    := { q.x1-1+e(q.x1+q.x2), q.x2-2+e(q.x1-q.x2) },
-      jacobian   = \_,_,jac => jac:fill{{1,0},{0,1}} end,  -- exact up to the noise
+      jacobian   = \_,_,jac -> do jac:fill{{1,0},{0,1}} end,  -- exact up to the noise
       variables  = { { var='q.x1' }, { var='q.x2' } },
       equalities = { { expr=\t -> t[1] }, { expr=\t -> t[2] } },
       objective  = { method=m, fmin=1e-20 }, maxcall=500, info=0,
@@ -1381,7 +1381,7 @@ function TestMatch:testMatchNewtonContraction ()
     command    := { q.x1, q.x2 },
     variables  = { { var='q.x1' }, { var='q.x2' } },
     equalities = { { expr=\t -> 10*(t[2]-t[1]^2) }, { expr=\t -> 1-t[1] } },
-    jacobian   = \t,_,J => J:fill{{-20*t[1],10},{-1,0}} end,
+    jacobian   = \t,_,J -> do J:fill{{-20*t[1],10},{-1,0}} end,
     objective  = { method='LD_JACOBIAN', fmin=1e-12 }, maxcall=100, info=0,
   }
   assertEquals(status, 'FMIN')
@@ -1438,7 +1438,7 @@ function TestMatch:testMatchPCAVariablesJacobian ()
     local q = { x1=1, x2=1, x3=0.5, x4=0.5 }
     local status, fmin, ncall = match {
       command    := { q.x1, q.x2, q.x3, q.x4 },
-      jacobian   = \t,_,J => J:fill{{2*t[1], 1, 1e-4, 1e-4}, {1, -2*t[2], 2e-4*t[3], 0}} end,
+      jacobian   = \t,_,J -> do J:fill{{2*t[1], 1, 1e-4, 1e-4}, {1, -2*t[2], 2e-4*t[3], 0}} end,
       variables  = { { var='q.x1' }, { var='q.x2' }, { var='q.x3' }, { var='q.x4' } },
       equalities = { { expr=\t -> t[1]^2+t[2]-3+1e-4*(t[3]+t[4]) },
                      { expr=\t -> t[1]-t[2]^2+1e-4*t[3]^2 } },
@@ -1568,7 +1568,7 @@ function TestMatch:testMatchEarlyTargetCalls ()
       command := q.x,
       variables = {{var='q.x'}},
       equalities = {{expr=\t -> t*t-1,tol=0.5}},
-      jacobian = \t,_,J => J:set(1,1,2*t) end,
+      jacobian = \t,_,J -> do J:set(1,1,2*t) end,
       objective = {method=m,fmin=0.5}, maxcall=100,
     }
     assertEquals(status, 'FMIN', m)
@@ -1596,7 +1596,7 @@ function TestMatch:testMatchInnerCallBudget ()
         command := q.x,
         variables = {{var='q.x'}},
         equalities = {{expr=\t -> t*t-1}},
-        jacobian = jac and (\t,_,J => J:set(1,1,2*t) end) or nil,
+        jacobian = jac and (\t,_,J -> do J:set(1,1,2*t) end) or nil,
         objective = {method=m,fmin=1e-12}, maxcall=3,
       }
       assertEquals(status, 'MAXCALL', m)
@@ -1613,7 +1613,7 @@ function TestMatch:testFeasibleInequalityPenalty ()
       local status,fval,ncall=match {
         command:=q.x, variables={{var='q.x',min=0,max=20}},
         inequalities={{expr=\x -> x-10}},
-        jacobian=analytic and (\t,g,J => J:set(1,1,1) end) or nil,
+        jacobian=analytic and (\t,g,J -> do J:set(1,1,1) end) or nil,
         objective={method=method,fmin=1e-12},maxcall=20,
       }
       assertEquals(status,'FMIN',method)
@@ -1650,7 +1650,7 @@ function TestMatch:testMatchExplicitCallbackWeights ()
   for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
     for _,inequality in ipairs{false,true} do
       local q={x=inequality and 2 or 0}
-      local eqs={nequ=1,{kind='testweight'},exec=\x,c,J =>
+      local eqs={nequ=1,{kind='testweight'},exec=\x,c,J -> do
         c[1]=x[1]-1 ; J:set(1,1,1)
       end}
       local status,fval,ncall=match {
@@ -1674,10 +1674,10 @@ function TestMatch:testMatchExplicitMixedConstraints ()
     local q={x=0,y=0}
     local status,fval=match {
       variables={{var='q.x'},{var='q.y'}},
-      equalities={nequ=1,tol=1e-12,exec=\x,c,J =>
+      equalities={nequ=1,tol=1e-12,exec=\x,c,J -> do
         c[1]=x[1]-2 ; J:set(1,1,1):set(1,2,0)
       end},
-      inequalities={nequ=2,tol=1e-12,{weight=0.5},{weight=3},exec=\x,c,J =>
+      inequalities={nequ=2,tol=1e-12,{weight=0.5},{weight=3},exec=\x,c,J -> do
         c[1],c[2]=x[1]+x[2]-1,-x[2]-2
         J:set(1,1,1):set(1,2,1):set(2,1,0):set(2,2,-1)
       end},
@@ -1698,7 +1698,7 @@ function TestMatch:testMatchDefaultPenaltyGradient ()
     command := q.x,
     variables={{var='q.x'}},
     equalities={{expr=\t -> t-1,weight=2}},
-    jacobian=\t,g,J => J:set(1,1,1) end,
+    jacobian=\t,g,J -> do J:set(1,1,1) end,
     objective={method='LD_LBFGS',fmin=1e-12},maxcall=20,
   }
   assertEquals(status,'FMIN')
@@ -1712,7 +1712,7 @@ function TestMatch:testMatchDefaultPenaltyGradient ()
     local q, calls, gradient={x=-1,y=1},0
     local eqs={{expr=\t -> t[1]+2*t[2]-3,weight=2},
                {expr=\t -> 3*t[1]-t[2]+1,weight=0.5}}
-    if explicit then eqs.exec=\x,c,J =>
+    if explicit then eqs.exec=\x,c,J -> do
       c[1],c[2]=x[1]+2*x[2]-3,3*x[1]-x[2]+1
       J:fill{{1,2},{3,-1}}
     end end
@@ -1723,7 +1723,7 @@ function TestMatch:testMatchDefaultPenaltyGradient ()
         return {q.x,q.y}
       end,
       variables={{var='q.x'},{var='q.y'}},equalities=eqs,
-      jacobian=not explicit and (\t,g,J => J:fill{{1,2},{3,-1}} end) or nil,
+      jacobian=not explicit and (\t,g,J -> do J:fill{{1,2},{3,-1}} end) or nil,
       objective={method='LD_JACOBIAN',fmin=1e-12},maxcall=10,
     }
     assertEquals(status,'FMIN')
@@ -1756,13 +1756,13 @@ function TestMatch:testMatchWeightScaleInvariance ()
       for _,scale in ipairs{1e-3,1,1e3} do
         local q={x=0}
         local eqs={{expr=\t -> t-1,weight=scale},{expr=\t -> t-3,weight=2*scale}}
-        if mode=='exec' then eqs.exec=\x,c,J =>
+        if mode=='exec' then eqs.exec=\x,c,J -> do
           c[1],c[2]=x[1]-1,x[1]-3 ; J:set(1,1,1):set(2,1,1)
         end end
         local status,fval=match {
           command := q.x,
           variables={{var='q.x'}},equalities=eqs,
-          jacobian=mode=='jacobian' and (\t,g,J => J:set(1,1,1):set(2,1,1) end) or nil,
+          jacobian=mode=='jacobian' and (\t,g,J -> do J:set(1,1,1):set(2,1,1) end) or nil,
           objective={method=method,bstra=0,fmin=0,tol=1e-14},maxcall=60,
         }
         assertStop(status,'FTOL','XTOL','ROUNDOFF')
@@ -1781,7 +1781,7 @@ function TestMatch:testMatchBisectionCallEconomy ()
       command := q.x,
       variables={{var='q.x'}},
       equalities={{expr=\t -> t*t-1}},
-      jacobian=\t,g,J => J:set(1,1,2*t) end,
+      jacobian=\t,g,J -> do J:set(1,1,2*t) end,
       objective={method=method,fmin=1e-12},maxcall=30,
     }
     assertEquals(status,'FMIN',method)
@@ -1941,7 +1941,7 @@ function TestMatch:testMatchTPSACurvatureLeastSquares ()
       command := {knob.x^2-1,knob.x^2-2},
       variables={{var='knob.x'}},
       equalities={{expr=\t -> t[1]:get0()},{expr=\t -> t[2]:get0()}},
-      jacobian=\t,g,J => J:set(1,1,t[1]:get('0000001')):set(2,1,t[2]:get('0000001')) end,
+      jacobian=\t,g,J -> do J:set(1,1,t[1]:get('0000001')):set(2,1,t[2]:get('0000001')) end,
       objective={method='LD_LMDIF',bstra=0,fmin=0,tol=1e-14,geodesic=geodesic},maxcall=100,
     }
     assertStop(status,'FTOL','XTOL')
@@ -1994,7 +1994,7 @@ function TestMatch:testMatchExactCurvatureLeastSquares ()
       command := knob.x,
       variables={{var='knob.x'}},
       equalities={{expr=\x -> x^2-1,weight=2},{expr=\x -> x^2-2,weight=3}},
-      jacobian=\x,g,J => J:set(1,1,2*x):set(2,1,2*x);return {hessian={H1,H2}} end,
+      jacobian=\x,g,J -> do J:set(1,1,2*x):set(2,1,2*x);return {hessian={H1,H2}} end,
       objective={method='LD_LMDIF',bstra=0,fmin=0,tol=1e-14,geodesic=geodesic},maxcall=100,
     }
     assertStop(status,'FTOL','XTOL')
@@ -2059,7 +2059,7 @@ function TestMatch:testMatchBoundIntersection ()
         if calls==2 then seen,move=q.x,env.__var.h[1] end
         return {q.x+2*q.y-direction,q.y}
       end,
-      jacobian=\t,g,J => J:fill{{1,2},{0,1}} end,
+      jacobian=\t,g,J -> do J:fill{{1,2},{0,1}} end,
       variables={rtol=0,{var='q.x',min=direction<0 and bound or -inf,
                                  max=direction>0 and bound or inf},{var='q.y'}},
       equalities={{expr=\t -> t[1]},{expr=\t -> t[2]}},
@@ -2083,7 +2083,7 @@ function TestMatch:testMatchTiedBoundIntersections ()
         if calls==2 then seen={q.x,q.y};move={env.__var.h[1],env.__var.h[2]} end
         return {q.x-1,q.y-1}
       end,
-      jacobian=\t,g,J => J:fill{{1,0},{0,1}} end,
+      jacobian=\t,g,J -> do J:fill{{1,0},{0,1}} end,
       variables={rtol=0,{var='q.x',max=0},{var='q.y',max=0}},
       equalities={{expr=\t -> t[1]},{expr=\t -> t[2]}},
       objective={method=method,bstra=0,bisec=0,fmin=0},maxcall=2,
@@ -2107,7 +2107,7 @@ function TestMatch:testMatchBoundStepOrigin ()
         if calls==2 then point,move=q.y,env.__var.h[2] end
         return {q.x+2*q.y-3,q.y-1}
       end,
-      jacobian=\t,g,J => J:fill{{1,2},{0,1}} end,
+      jacobian=\t,g,J -> do J:fill{{1,2},{0,1}} end,
       variables={rtol=0,{var='q.x',max=0},{var='q.y'}},
       equalities={{expr=\t -> t[1]},{expr=\t -> t[2]}},
       objective={method=method,bstra=0,bisec=0,fmin=0},maxcall=2,
@@ -2135,7 +2135,7 @@ function TestMatch:testMatchInvalidTrialLimits ()
         return nil
       end,
       variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
-      jacobian=jac and (\t,g,J => J:set(1,1,1) end) or nil,
+      jacobian=jac and (\t,g,J -> do J:set(1,1,1) end) or nil,
       objective={method=method,fmin=0},maxcall=reason=='MAXCALL' and 2 or 100,
       maxtime=reason=='MAXTIME' and 0.5 or 0,
     }
@@ -2154,7 +2154,7 @@ function TestMatch:testMatchNLoptAnalyticGradient ()
       command=function(env) calls=calls+1 return true end,
       variables={{var='q.x'}},
       objective={method=method,grad=false,fmin=1e-12,
-        exec=\x,g => g[1]=2*(x[1]-1) return (x[1]-1)^2 end},maxcall=20,
+        exec=\x,g -> do g[1]=2*(x[1]-1) return (x[1]-1)^2 end},maxcall=20,
     }
     assertEquals(status,'FMIN')
     assertEquals(ncall,3)
@@ -2173,7 +2173,7 @@ function TestMatch:testMatchNLoptStopped ()
       command=function(env) calls=calls+1 env.stop=true return q.x end,
       variables={{var='q.x'}},
       objective={method=method,submethod='LD_LBFGS',grad=grad,
-        exec=\x,g => if g then g[1]=2*(x[1]-1) end return (x[1]-1)^2 end},
+        exec=\x,g -> do if g then g[1]=2*(x[1]-1) end return (x[1]-1)^2 end},
       maxcall=limit,
     }
     assertEquals(status,'STOPPED',method)
@@ -2202,7 +2202,7 @@ function TestMatch:testMatchStopDuringDerivatives ()
     local q,calls={x=0},0
     local status,_,ncall=match {
       command=function(env) calls=calls+1 return q.x end,
-      jacobian=\t,g,J,env => env.stop=true J:set(1,1,1) end,
+      jacobian=\t,g,J,env -> do env.stop=true J:set(1,1,1) end,
       variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
       objective={method=method,fmin=0},maxcall=20,
     }
@@ -2230,7 +2230,7 @@ function TestMatch:testMatchNestedStopped ()
         assertEquals(env.stop,false)
         return q.x
       end,
-      jacobian=\t,g,J => J:set(1,1,1) end,
+      jacobian=\t,g,J -> do J:set(1,1,1) end,
       variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
       objective={method=outer,fmin=1e-12},maxcall=20,
     }
@@ -2254,14 +2254,14 @@ function TestMatch:testMatchNLoptAnalyticConstraints ()
       return true
     end,
     variables={{var='q.x'},{var='q.y'}},
-    equalities={nequ=1,{weight=0.25},exec=\x,c,J =>
+    equalities={nequ=1,{weight=0.25},exec=\x,c,J -> do
       c[1]=x[1]+x[2]-3 J:set(1,1,1):set(1,2,1)
     end},
-    inequalities={nequ=1,{weight=2},exec=\x,c,J =>
+    inequalities={nequ=1,{weight=2},exec=\x,c,J -> do
       c[1]=x[1]-2 J:set(1,1,1):set(1,2,0)
     end},
     objective={method='LD_SLSQP',grad=false,fmin=1e-20,
-      exec=\x,g =>
+      exec=\x,g -> do
         g[1],g[2]=2*(x[1]-1),2*(x[2]-2)
         return (x[1]-1)^2+(x[2]-2)^2
       end},maxcall=20,
@@ -2291,7 +2291,7 @@ function TestMatch:testMatchCallbackErrorReset ()
         return q.x
       end,
       variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
-      jacobian=\t,g,J => J:set(1,1,1) end,
+      jacobian=\t,g,J -> do J:set(1,1,1) end,
       objective={method=method,reset=reset,fmin=1e-12},maxcall=20,
     }
     assertEquals(status,'FAILURE')
@@ -2313,7 +2313,7 @@ function TestMatch:testMatchStoppedReset ()
         return q.x
       end,
       variables={{var='q.x'}},equalities={{expr=\t -> t-1}},
-      jacobian=\t,g,J => J:set(1,1,1) end,
+      jacobian=\t,g,J -> do J:set(1,1,1) end,
       objective={method=method,reset=reset,fmin=1e-12},maxcall=20,
     }
     assertEquals(status,'STOPPED')
@@ -2354,7 +2354,7 @@ function TestMatch:testMatchZeroRankInfo ()
       command=\ -> q,
       variables={{var='q.x'},{var='q.y'}},
       equalities={{expr=\t -> t.x-1},{expr=\t -> t.y-1}},
-      jacobian=\t,g,J => J:fill{{1,0},{0,1}} end,
+      jacobian=\t,g,J -> do J:fill{{1,0},{0,1}} end,
       objective={method=method,ncond=2},maxcall=5,info=info,
     }
     assertEquals(status,'XTOL')
