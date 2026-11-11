@@ -1,6 +1,6 @@
 -- This is a generated file. DO NOT EDIT!
 
-assert(require("jit").version == "LuaJIT 2.1.1794390643", "LuaJIT core/library version mismatch")
+assert(require("jit").version == "LuaJIT 2.1.1794406170", "LuaJIT core/library version mismatch")
 
 return {
 
