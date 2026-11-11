@@ -1145,17 +1145,34 @@ function TestPlotGplot:testIsBusy()
   end
 end
 
+-- 30 pending files without waiting (was a pool of 25), clean_tmpfile removes unused
+-- files, never pending ones (was a race vs pause 0.3), loads wait behind a pause 2
 function TestPlotGplot:testCleanTmpFile()
-  local tmp = gplot.tmpname.."/madplot-"
-  filesys.mkdir(gplot.tmpname)
+  local tmp = gplot.tmpname
+  local function pending ()
+    local dir, n = nil, 0
+    for d in filesys.dir(tmp) do
+      if d:find("^p%x+%-%d+$") then
+        for f in filesys.dir(tmp.."/"..d) do
+          if f:find("^madplot%-%d+$") then dir, n = tmp.."/"..d, n+1 end
+        end
+      end
+    end
+    return dir, n
+  end
 
-  for i=1,25 do assert(io.open(tmp..i, "w")):close()   end
-  gplot:clean_tmpfile()
-  for i=1,25 do assertFalse(fileexists(tmp..i))        end
+  gplot:set_sid(1)
+  gplot:write("pause 2")
+  for i=1,30 do plot { sid = 1 } end
+  local dir, n = pending()
+  assertEquals(n, 30)
 
-  for i=1,25 do plot { sid = i, prolog = "pause 0.3" } end
+  local stray = dir.."/madplot-0"
+  assert(io.open(stray, "w")):close()
   gplot:clean_tmpfile()
-  for i=1,25 do assertTrue(fileexists(tmp..i))         end
+  assertFalse(fileexists(stray))
+  assertEquals(select(2, pending()), 30)
+  assertTrue(gplot:is_busy())
 end
 
 -- end ------------------------------------------------------------------------o
