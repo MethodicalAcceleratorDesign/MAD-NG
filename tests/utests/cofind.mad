@@ -358,4 +358,46 @@ function TestCOFind:testCOTotalpath ()
   end
 end
 
+function TestCOFind:testCORfdf ()
+  local assertTrue in MAD.utest
+  local rfcavity in MAD.element
+  local normal in MAD.gphys
+  local clight in MAD.constant
+  local c1 = rfcavity 'c1' { at=0   , volt=2.5, harmon=100, lag=0.5 }
+  local c2 = rfcavity 'c2' { at=24.1, volt=2.5, harmon=100, lag=0.5 }
+  local els = { c1 }
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+    if i == 4 then els[#els+1] = c2 end
+  end
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local f0, e = 100*clight*bm.beta/50*1e-6, 1e-5
+  local function res (m)
+    local nf = normal(m) ; return { m.pt:get0(), nf.q1_, nf.q2_, nf.q3_ }
+  end
+  -- relative time: one cofind, two particles with rfdf = +-e
+  local r = {}
+  local _, m = cofind { sequence=seq, beam=bm, radiate=true, mapdef=true, info=0,
+                        X0={ {0,0,0,0,0,0, rfdf=e}, {0,0,0,0,0,0, rfdf=-e} } }
+  for i=1,2 do assertEquals(m[i].status, 'stable') ; r[m[i].id] = res(m[i]) end
+  -- same without damaps (jacobian by finite differences)
+  local _, p = cofind { sequence=seq, beam=bm, radiate=true, mapdef=false, info=0,
+                        X0={ {0,0,0,0,0,0, rfdf=e}, {0,0,0,0,0,0, rfdf=-e} } }
+  -- totalpath: frequencies f0(1+-e), lags referred to the absolute time
+  c2.lag = (0.5 - 100*24.1/50) % 1
+  for i,de in ipairs{e, -e} do
+    c1.freq, c2.freq = f0*(1+de), f0*(1+de)
+    local _, t = cofind { sequence=seq, beam=bm, radiate=true, totalpath=true, mapdef=true,
+                          X0={0,0,0,0,0,0}, info=0 }
+    assertEquals(t[1].status, 'stable')
+    local rt = res(t[1])
+    assertAllAlmostEquals(r[i], rt, 1e-10)
+    assertAlmostEquals(p[i].pt, rt[1], 1e-10)
+  end
+  assertTrue(r[1][1]-r[2][1] < -5e-5) -- f up => pt down
+end
+
 -- end ------------------------------------------------------------------------o
