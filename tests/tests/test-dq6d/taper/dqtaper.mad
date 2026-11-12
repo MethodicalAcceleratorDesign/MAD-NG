@@ -1,0 +1,47 @@
+local beam, track, taper, cofind, twiss, match, option in MAD
+local mchklost in MAD.gphys
+MADX:load("fccee_t.seq", "fccee_t.mad")
+local fcc = MADX.fccee_p_ring
+option.nocharge = true
+fcc.beam = beam { particle="positron", pc=182.5, ex=1.46e-9, ey=2.9e-12 }
+local observed in MAD.element.flags
+fcc:cycle"SP.8" :deselect(observed) ["SP.8"]:select(observed)
+MADX:open_env() lagca1 = lagca1 + 0.5 lagca2 = lagca2 + 0.5 MADX:close_env()
+
+match {
+  command = \ =>
+    taper { sequence=fcc, taper=true, info=0 }
+    return mchklost(cofind { sequence=fcc, radiate=true, save=true, info=0 })
+  end,
+  variables = { rtol=1e-8,
+    { name="lagca1", var="MADX.lagca1", min=0.25, max=0.5 },
+    { name="lagca2", var="MADX.lagca2", min=0.25, max=0.5 },
+  },
+  equalities = { { name="pt", expr=\t -> t.pt[#t], tol = 1e-6 } },
+  objective = { bisec=5 }, maxcall=100, info=2,
+}
+io.write(string.format("matched lagca1=%.14f lagca2=%.14f\n", MADX.lagca1, MADX.lagca2))
+
+local function proto (mf)
+  local ok, r = pcall(function()
+    local nf = mf.__twdat.nf0[1].nf
+    if not nf.v2 then return "no nf.v2" end
+    local L = nf.ci * (nf.a_0 * nf.a_1)^-1
+    local l5, l6 = L[5]:get"000001", L[6]:get"000001"
+    local function dq (k, mp, mm)
+      local v = nf.v2[k] or {}
+      return -((v[mp] or 0)*l5 + (v[mm] or 0)*l6).im/(2*math.pi)
+    end
+    return string.format("dq1=%.9f dq2=%.9f", dq(1,"100010","100001"), dq(3,"001010","001001"))
+  end)
+  return ok and r or ("error: "..tostring(r))
+end
+
+for _,rad in ipairs{true,false} do
+  local tw, mf = twiss { sequence=fcc, radiate=rad, info=0 }
+  io.write(string.format("radiate=%-5s nf/of summary: q1=%.9f q2=%.9f q3=%.6e dq1=%.9f dq2=%.9f x=%.3e pt=%.3e at SP.8\n",
+    tostring(rad), tw.q1, tw.q2, tw.q3, tw.dq1, tw.dq2, tw.x[1], tw.pt[1]))
+  io.write("  proto (killed x.h3 terms): ", proto(mf), "\n")
+  local twc = twiss { sequence=fcc, radiate=rad, chrom=true, info=0 }
+  io.write(string.format("  chrom FD: dq1=%.9f dq2=%.9f\n", twc.dq1, twc.dq2))
+end
