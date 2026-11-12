@@ -69,6 +69,7 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
   // quad, solenoid, multipole, esptum, rfcav
   MP k1, ks, volt, freq, lag;
   int nbsl;
+  num_t rfs;
 
   // fringes
   int frng, fmax;
@@ -92,6 +93,7 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
   // particles/damaps/parametric_damaps (must be last!!)
   int npar;
   MT **par;
+  num_t *rfdf;
 };
 
 struct par_t { // particles
@@ -1294,12 +1296,16 @@ inline void rfcav_kick (cflw<M> &m, num_t lw, int is)
   if (!m.charge) return;
 
   mdump(0);
-  P w  = R(m.freq)*twopi_clight;
+  P w0 = R(m.freq)*twopi_clight;
   P vl = R(m.volt)*(lw*m.edir*m.charge/m.pc);
 
   FOR (i,m.npar) {
     M p(m,i);
-    p.pt += vl*sin(R(m.lag) - w*p.t);
+    P w(w0), lag(R(m.lag));
+    if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
+      lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
+    }
+    p.pt += vl*sin(lag - w*p.t);
   }
   mdump(1);
 }
@@ -1311,12 +1317,16 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
 
   mdump(0);
   num_t wchg = lw*m.edir*m.charge;
-  P w  = R(m.freq)*twopi_clight;
+  P w0 = R(m.freq)*twopi_clight;
   P vl = R(m.volt)*(wchg/m.pc);
 
   FOR (i,m.npar) {
     M p(m,i);
-    T ph = R(m.lag) - w*p.t;
+    P w(w0), lag(R(m.lag));
+    if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
+      lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
+    }
+    T ph = lag - w*p.t;
     T sa = sin(ph), ca = cos(ph);
     T f(ord(p.x) >= ord(p.y) ? p.x : p.y); f = 1.;
 
@@ -1391,13 +1401,17 @@ inline void cav_fringe (cflw<M> &m, num_t lw)
   if (!(fchk(m.el, minlen) && fchk(m.volt, minstr))) return;
 
   mdump(0);
-  P w  = R(m.freq)*twopi_clight;
+  P w0 = R(m.freq)*twopi_clight;
   P vl = R(m.volt)/R(m.el)*(0.5*lw*m.edir*m.charge/m.pc);
 
   FOR (i,m.npar) {
     M p(m,i);
-    T s1 = sin(R(m.lag) - w*p.t);
-    T c1 = cos(R(m.lag) - w*p.t);
+    P w(w0), lag(R(m.lag));
+    if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
+      lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
+    }
+    T s1 = sin(lag - w*p.t);
+    T c1 = cos(lag - w*p.t);
 
     p.px -= vl*s1*p.x;
     p.py -= vl*s1*p.y;

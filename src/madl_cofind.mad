@@ -76,6 +76,21 @@ local function rf_period (mflw) -- totalpath: t period of the lowest RF frequenc
   return fmin > 0 and clight/fmin
 end
 
+local function par_O1 (m, O1, mflw, Y) -- particle final translation: O1, rfdf
+  local O, rfdf = m.O1, m.rfdf
+  if not (O or rfdf) then return O1 end
+  if O then par2vec(O, Y) else O1:copy(Y) end
+  if rfdf and mflw.T == 0 then -- f' = f(1+rfdf): t shift per turn in relative time
+    Y[5] = Y[5] + mflw.sequ.l/(m.beam or mflw.beam).beta*rfdf/(1+rfdf)
+  end
+  return Y
+end
+
+local function par_T (m, T) -- particle RF period: rfdf
+  local rfdf = m.rfdf
+  return T and rfdf and T/(1+rfdf) or T
+end
+
 -- Newton algorithm -----------------------------------------------------------o
 
 local I  = matrix(6):eye()
@@ -178,7 +193,7 @@ local function cofind_jac (self, mflw)
   --       id   = primary and secondary particle id (i.e. in track)
 
   -- save finite differences, final translation, temporaries
-  local O1, X, R = par2vec(self.O1), vector(6), matrix(6)
+  local O1, X, R, Y = par2vec(self.O1), vector(6), matrix(6), vector(6)
 
   -- search for fix points
   for itr=1,coitr do
@@ -242,7 +257,7 @@ local function cofind_jac (self, mflw)
       end end
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-O1, R, T, cotol)
+      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,T), cotol)
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.coid, itr, typ or m.status)
@@ -316,7 +331,7 @@ local function cofind_map_iter (self, mflw, X0)
   local n = mflw.npar
 
   -- save final translation, temporaries
-  local O1, X, R = par2vec(self.O1), vector(6), matrix(6)
+  local O1, X, R, Y = par2vec(self.O1), vector(6), matrix(6), vector(6)
 
   -- search for fix points
   for itr=1,coitr do
@@ -346,7 +361,7 @@ local function cofind_map_iter (self, mflw, X0)
       m:get0(X) ; m:get1(R)
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-O1, R, T, cotol)
+      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,T), cotol)
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.id, itr, typ or m.status)
@@ -507,6 +522,7 @@ local cofind = command 'cofind' {
   cotol=1e-8,        -- closed orbit tolerance (i.e. min |dx|)            (cofn)
   costp=1e-8,        -- relative finite differences step for jacobian     (cofn)
   O1=0,              -- optional final coordinates translation            (cofn)
+                     -- particles: O1 and rfdf (RF frequency f(1+rfdf)) override
 
   info=nil,          -- information level (output on terminal)            (trck)
   debug=nil,         -- debugging information level (output on terminal)  (trck)
