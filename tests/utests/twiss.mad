@@ -1095,8 +1095,45 @@ function TestTwiss:testTwissDqRF () -- chrom="56D": 6D dq = dq of the map withou
     assertAlmostEquals(tw.dq2, t0.dq2, 1e-8*math.abs(t0.dq2))
     assertEquals({tn.dq1, tn.dq2}, {0, 0})
   end
-  assertErrorMsgContains("invalid chrom attribute", twiss,
+  seq.cav.volt = 0
+  assertErrorMsgContains("6D map with RF expected", twiss,
                          { sequence=seq, beam=bm, chrom="6D", info=0 })
+  assertErrorMsgContains("invalid chrom attribute", twiss,
+                         { sequence=seq, beam=bm, chrom="4D", info=0 })
+end
+
+function TestTwiss:testTwissDq6D () -- chrom="6D": dQ/df -> dQ/dpt vs totalpath f(1+-e)
+  local sbend, rfcavity in element
+  local normal in MAD.gphys
+  local clight in MAD.constant
+  local c1 = rfcavity 'c1' { at=0   , volt=2.5, harmon=100, lag=0.5 }
+  local c2 = rfcavity 'c2' { at=24.1, volt=2.5, harmon=100, lag=0.5 }
+  local els = { c1 }
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+    if i == 4 then els[#els+1] = c2 end
+  end
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local tw  = twiss { sequence=seq, beam=bm, radiate=true, chrom="6D", info=0 }
+  local t5  = twiss { sequence=seq, beam=bm, radiate=true, chrom="56D", info=0 }
+  assertTrue(tw.q3 > 0 and tw.pt[1] < -1e-5) -- radiating fixed point
+  assertTrue(math.abs(tw.dq1-t5.dq1) > 1e-3) -- not the dq without cavities
+  -- totalpath: frequencies f0(1+-e), lags referred to the absolute time
+  local e, f0, r = 1e-6*math.abs(tw.alfap-1/bm.gamma^2), 100*clight*bm.beta/50*1e-6, {}
+  c2.lag = (0.5 - 100*24.1/50) % 1
+  for i,de in ipairs{e, -e} do
+    c1.freq, c2.freq = f0*(1+de), f0*(1+de)
+    local _, m = cofind { sequence=seq, beam=bm, radiate=true, totalpath=true, mapdef=1,
+                          X0={0,0,0,0,0,0}, info=0 }
+    assertEquals(m[1].status, 'stable')
+    local nf = normal(m[1]) ; r[i] = { m[1].pt:get0(), nf.q1_, nf.q2_ }
+  end
+  local dpt = r[1][1]-r[2][1]
+  assertAlmostEquals(tw.dq1, (r[1][2]-r[2][2])/dpt, 1e-6*math.abs(tw.dq1))
+  assertAlmostEquals(tw.dq2, (r[1][3]-r[2][3])/dpt, 1e-6*math.abs(tw.dq2))
 end
 
 function TestTwiss:testTwissDqAlfapRad () -- radiation: extra turn without cavities and radiation
