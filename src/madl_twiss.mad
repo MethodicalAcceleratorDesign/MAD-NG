@@ -481,25 +481,48 @@ end
 
 -- one-turn-maps --------------------------------------------------------------o
 
-local function chrom_rf (self, X6, beam) -- 6D dq: dQ/df -> dQ/dpt, centred fin. diff. on f(1+-e)
+local function chrom_fp (X, z0, O1) -- fixed point of the order 2 map X of z0, R translated there
+  local d, Y = vector(6), X:copy()
+  for itr=1,4 do
+    X:translate(d, Y)
+    local dx = (Y:get1()-I6):solve(Y:get0()-O1-z0-d)
+    d = d - dx
+    if dx:maxabs() <= 1e-15 then break end
+  end
+  X:translate(d, Y) ; Y:trunc(1) ; Y.status = X.status
+  return Y
+end
+
+local function chrom_rf (self, X6, beam, T) -- 6D dq: dQ/df -> dQ/dpt, centred fin. diff. on f(1+-e)
   local Xe, sequ = {}, self.sequence
+  local trk = T == 0 and X6[1] and X6[1]:mord() >= 2 -- one track of order 2, no cofind
   for i,m in ipairs(X6) do
     local eta = -m.__sd4*(m.beam or beam).beta^2/sequ.l -- slip factor
     assert(eta ~= 0, "chrom='6D': isochronous map (zero slip factor)")
     local e = chromdp*abs(eta)                      -- dpt ~ chromdp
     for k=1,2 do
-      local X = m:copy():clr0() ; X:trunc(1)
+      local X = m:copy():clr0() ; if not trk then X:trunc(1) end
       X.beam, X.rfdf, Xe[2*i+k-2] = m.beam, k == 1 and e or -e, X
     end
   end
-  local _, mflw = cofind { exec=false } :copy_variables(self)
-                         { X0=Xe, save=false, nstep=-1 }
-  local r = {}
+  local _, mflw
+  if trk then
+    _, mflw = track { exec=false } :copy_variables(self)
+                    { X0=Xe, save=false, taper=false, nstep=-1 }
+  else
+    _, mflw = cofind { exec=false } :copy_variables(self)
+                     { X0=Xe, save=false, nstep=-1 }
+  end
+  local r, O1 = {}, par2vec(self.O1 or 0)
   for i=1,mflw.tpar do
     local X = mflw[i]
-    if X.status == 'stable' then
+    if X.status ~= 'lost' and (trk or X.status == 'stable') then
+      if trk then -- cofind O1 with rfdf in relative time: t shift per turn
+        local Ot = O1:copy() ; Ot[5] = Ot[5] + sequ.l/(X.beam or beam).beta*X.rfdf/(1+X.rfdf)
+        X = chrom_fp(X, Xe[X.id]:get0(), Ot) -- Xe: initial orbits (copied by track)
+      end
       local nf = normal(X)
-      r[X.id] = { X.pt:get0(), nf.q1_, nf.q2_ }
+      r[mflw[i].id] = { X.pt:get0(), nf.q1_, nf.q2_ }
     end
   end
   for i,m in ipairs(X6) do
@@ -571,7 +594,7 @@ local function twiss_track (self, mflw0)
   if self.chrom == "6D" then
     assert(k > 1 or j == 0, "chrom='6D': 6D map with RF expected")
     local X = {} ; for i=1,k-1 do if X6[i].__sd4 then X[#X+1] = X6[i] end end
-    chrom_rf(self, X, mflw0.beam)
+    chrom_rf(self, X, mflw0.beam, mflw.T)
   end
 
   -- report
