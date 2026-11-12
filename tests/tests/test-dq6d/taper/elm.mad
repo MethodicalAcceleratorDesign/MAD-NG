@@ -1,0 +1,35 @@
+local beam, cofind, track, option in MAD
+MADX:load("fccee_t.seq", "fccee_t.mad")
+local fcc = MADX.fccee_p_ring
+option.nocharge = true
+fcc.beam = beam { particle="positron", pc=182.5, ex=1.46e-9, ey=2.9e-12 }
+fcc:cycle"SP.8"
+local M = tonumber(os.getenv("M") or 4)
+MADX.lagca1, MADX.lagca2 = 0.5, 0.5
+local _, cm = cofind { sequence=fcc, method=M, nslice=1, info=0 }
+local cols = {'x','px','y','py','t','pt'}
+local rg = {1,2,3,4,5,6}
+local n = #fcc
+local X = {} ; for k,c in ipairs(cols) do X[c] = cm[1][c] end
+local bykind, top = {}, {}
+for i=1,n do
+  local e = fcc[i]
+  local _, mf = track { sequence=fcc, range={i,n}, nstep=1, method=M, nslice=1, mapdef=2, X0=X, save=false }
+  local m = mf[1]
+  local A = m:get1():getsub(rg,rg)
+  local R = A:same() ; local err = A:symperr(R)
+  local b = bykind[e.kind] or {n=0, max=0}
+  b.n = b.n+1 ; if err > b.max then b.max, b.name, b.i = err, e.name, i end
+  bykind[e.kind] = b
+  top[#top+1] = {err, i, e.name, e.kind, R}
+  for _,c in ipairs(cols) do X[c] = m[c]:get0() end
+end
+for k,b in pairs(bykind) do
+  io.write(string.format("method=%d kind=%-12s n=%5d max||M'JM-J||_F=%.3e at %s (#%d)\n", M, k, b.n, b.max, tostring(b.name), b.i or 0))
+end
+table.sort(top, \a,b -> a[1] > b[1])
+for j=1,5 do local t = top[j]
+  io.write(string.format("  top%d %.3e #%d %s %s  R12=%.1e R25=%.1e R26=%.1e R15=%.1e R16=%.1e R56=%.1e\n", j, t[1], t[2], t[3], t[4],
+    t[5]:get(1,2), t[5]:get(2,5), t[5]:get(2,6), t[5]:get(1,5), t[5]:get(1,6), t[5]:get(5,6)))
+end
+io.write(string.format("orbit after 1 turn vs cofind: dx=%.2e dpx=%.2e dt=%.2e dpt=%.2e\n", X.x-cm[1].x, X.px-cm[1].px, X.t-cm[1].t, X.pt-cm[1].pt))

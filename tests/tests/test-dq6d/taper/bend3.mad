@@ -1,0 +1,30 @@
+local beam, sequence, track, damap, option in MAD
+local rbend, quadrupole in MAD.element
+option.nocharge = true
+local bm = beam { particle="positron", pc=182.5 }
+local L, A = 74.031202374745, -0.00047288457075523
+local rg = {1,2,3,4,5,6}
+local function run (elm, T, cmap)
+  local seq = sequence 'S' { l=elm.l, refer='entry', elm { at=0 }, beam=bm }
+  local X0 = damap { nv=6, mo=2 }
+  local v = {'x','px','y','py','t','pt'}
+  local I = X0:copy()
+  for i=1,6 do local s = 0 for j=1,6 do s = s + T:get(i,j)*I[v[j]] end X0[v[i]] = s end
+  local _, mf = track { sequence=seq, method=4, nslice=1, mapdef=2, X0=X0, save=false, cmap=cmap }
+  local Ar = mf[1]:get1():getsub(rg,rg)
+  local E = Ar * T:inv()
+  local R = E:same() ; local s = E:symperr(R)
+  return s, R:get(2,6), E:get(5,2)
+end
+local matrix in MAD
+local Tid = matrix(6):eye()
+local Tdr = matrix(6):eye() ; Tdr:set(1,2,100) ; Tdr:set(3,4,100)                -- drift-like (x,y)
+local Tpt = matrix(6):eye() ; Tpt:set(1,6,0.5) ; Tpt:set(5,2,-0.5)               -- dispersion-like (symplectic)
+local Tmix = Tdr * Tpt
+for _,cm in ipairs{true,false} do
+for _,c in ipairs{ {'identity',Tid}, {'drift 100 m',Tdr}, {'dispersion 0.5',Tpt}, {'drift*disp',Tmix} } do
+  local s, r26, e52 = run(rbend 'B' {l=L, angle=A, fringe=1, frngmax=2}, c[2], cm)
+  io.write(string.format("rbend cmap=%-5s input %-15s symperr(T)=%.1e: ||E'JE-J||=%.3e R26=%.3e E52=%.15e\n", tostring(cm), c[1], c[2]:symperr(), s, r26, e52))
+end end
+local s, r26, e52 = run(quadrupole 'Q' {l=3, k1=0.01}, Tmix, true)
+io.write(string.format("quad  cmap=true  input drift*disp: ||E'JE-J||=%.3e R26=%.3e\n", s, r26))
