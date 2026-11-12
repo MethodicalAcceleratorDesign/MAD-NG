@@ -481,56 +481,69 @@ end
 
 -- one-turn-maps --------------------------------------------------------------o
 
-local function chrom_fp (X, z0, O1) -- fixed point of the order 2 map X of z0, R translated there
-  local d, Y = vector(6), X:copy()
+local function chrom_sd4 (self, X0, j) -- 6D dq: slips of the 4D maps without cavities, before rfdf
+  local X4, sd = table.new(j,0), table.new(j,0)
+  for i=1,j do
+    X4[i] = X0[i]:copy() ; X4[i]:trunc(1) ; X4[i].beam, X4[i].nocopy = X0[i].beam, true
+  end
+  track { exec=false } :copy_variables(self)
+        { X0=X4, save=false, taper=false, nstep=-1, nocavity=true, radiate=false }
+  for i=1,j do sd[i] = X4[i].status ~= 'lost' and sd4(X4[i]:get1()) end
+  return sd
+end
+
+local function chrom_rfdf (X0, j, sd, beam, l) -- 6D dq: 2 damaps of order 1 at f(1+-e) per map
+  local n = j
+  for i=1,j do
+    local m = X0[i]
+    if sd[i] and m:mord() >= 2 then
+      assert(sd[i] ~= 0, "chrom='6D': isochronous map (zero slip factor)")
+      local e = chromdp*abs(sd[i])*(m.beam or beam).beta^2/l -- dpt ~ chromdp
+      for k=1,2 do
+        local X = m:copy() ; X:trunc(1)
+        X.beam, X.rfdf, X.nocopy, X0[n+k] = m.beam, k == 1 and e or -e, true, X
+      end
+      m.__rfx, m.__rfz, n = { X0[n+1], X0[n+2] }, m:get0(), n+2
+    end
+  end
+  return n
+end
+
+local function chrom_fp (B, X, z0, Ot) -- fixed point and R of X (order 1) with the order 2 part of B
+  local B0, R, X0, RX = B:get0(), B:get1(matrix(6)), X:get0(), X:get1(matrix(6))
+  local d, Y, J = vector(6), B:copy(), matrix(6)
   for itr=1,4 do
-    X:translate(d, Y)
-    local dx = (Y:get1()-I6):solve(Y:get0()-O1-z0-d)
+    B:translate(d, Y) ; Y:get1(J)
+    local dx = (RX+J-R-I6):solve(X0+RX*d+Y:get0()-B0-R*d-Ot-z0-d)
     d = d - dx
     if dx:maxabs() <= 1e-15 then break end
   end
-  X:translate(d, Y) ; Y:trunc(1) ; Y.status = X.status
-  return Y
+  B:translate(d, Y) ; Y:get1(J)
+  return X:set0(z0+d):set1(RX+J-R)
 end
 
-local function chrom_rf (self, X6, beam, T) -- 6D dq: dQ/df -> dQ/dpt, centred fin. diff. on f(1+-e)
-  local Xe, sequ = {}, self.sequence
-  local trk = T == 0 and X6[1] and X6[1]:mord() >= 2 -- one track of order 2, no cofind
-  for i,m in ipairs(X6) do
-    local eta = -m.__sd4*(m.beam or beam).beta^2/sequ.l -- slip factor
-    assert(eta ~= 0, "chrom='6D': isochronous map (zero slip factor)")
-    local e = chromdp*abs(eta)                      -- dpt ~ chromdp
-    for k=1,2 do
-      local X = m:copy():clr0() ; if not trk then X:trunc(1) end
-      X.beam, X.rfdf, Xe[2*i+k-2] = m.beam, k == 1 and e or -e, X
-    end
-  end
-  local _, mflw
-  if trk then
-    _, mflw = track { exec=false } :copy_variables(self)
-                    { X0=Xe, save=false, taper=false, nstep=-1 }
-  else
-    _, mflw = cofind { exec=false } :copy_variables(self)
-                     { X0=Xe, save=false, nstep=-1 }
-  end
-  local r, O1 = {}, par2vec(self.O1 or 0)
-  for i=1,mflw.tpar do
-    local X = mflw[i]
-    if X.status ~= 'lost' and (trk or X.status == 'stable') then
-      if trk then -- cofind O1 with rfdf in relative time: t shift per turn
-        local Ot = O1:copy() ; Ot[5] = Ot[5] + sequ.l/(X.beam or beam).beta*X.rfdf/(1+X.rfdf)
-        X = chrom_fp(X, Xe[X.id]:get0(), Ot) -- Xe: initial orbits (copied by track)
+local function chrom_dq (self, X6, beam, T) -- 6D dq: dQ/df -> dQ/dpt, centred fin. diff. on f(1+-e)
+  local l = self.sequence.l
+  for _,m in ipairs(X6) do
+    local rfx, z0, r = m.__rfx, m.__rfz, {}
+    if rfx then
+      local O1, B0 = par2vec(m.O1 or self.O1 or 0), m:get0()
+      for k=1,2 do
+        local X = rfx[k]
+        if X.status ~= 'lost' then -- cofind O1 with rfdf: t shift (relative time) or RF period
+          local rf, Ot = X.rfdf, O1:copy()
+          Ot[5] = O1[5] + (T == 0 and l/(m.beam or beam).beta*rf or B0[5]-O1[5]-z0[5])/(1+rf)
+          local nf = normal(chrom_fp(m, X, z0, Ot))
+          r[k] = { X.pt:get0(), nf.q1_, nf.q2_ }
+        end
       end
-      local nf = normal(X)
-      r[mflw[i].id] = { X.pt:get0(), nf.q1_, nf.q2_ }
-    end
-  end
-  for i,m in ipairs(X6) do
-    local a, b = r[2*i-1], r[2*i]
-    if a and b and a[1] ~= b[1] then
-      local dpt = a[1]-b[1]
-      m.__dq4 = { (a[2]-b[2])/dpt, (a[3]-b[3])/dpt }
-    else warn("6D dq not computed (unstable fixed point at f(1+-e))")
+      local a, b = r[1], r[2]
+      if a and b and a[1] ~= b[1] then
+        local dpt = a[1]-b[1]
+        m.__dq4 = { (a[2]-b[2])/dpt, (a[3]-b[3])/dpt }
+      else warn("6D dq not computed (unstable fixed point at f(1+-e))")
+      end
+      m.__rfx, m.__rfz = nil, nil
     end
   end
 end
@@ -550,6 +563,11 @@ local function twiss_track (self, mflw0)
   -- nothing to process (no damaps)
   j = j-1 ; if j == 0 then return end
 
+  -- 6D dq: slips first, damaps at f(1+-e) tracked with the one-turn-maps
+  local c56, n = self.chrom == "56D", j
+  local sd = self.chrom == "6D" and chrom_sd4(self, X0, j)
+  if sd then n = chrom_rfdf(X0, j, sd, mflw0.beam, self.sequence.l) end
+
   -- compute one-turn-map(s)
   if info >= 2 then
     io.write("twiss: computing one-turn-map(s)...\n")
@@ -559,26 +577,29 @@ local function twiss_track (self, mflw0)
                         { X0=X0, save=false, taper=false, nstep=-1 }
 
   -- sanity check
-  assert(j == mflw.tpar, "unexpected corrupted mflw")
+  assert(n == mflw.tpar, "unexpected corrupted mflw")
 
   -- restore id, clear nocopy
   for i=1,j do X0[i].id, X0[i].nocopy = Xi[i], nil end
 
   -- momentum compaction with cavities: path length of the 4D (no cavity) one-turn-map
-  local c56, X4, X6, k = self.chrom == "56D", {}, {}, 1
+  local X4, X6, k = {}, {}, 0
   for i=1,j do
     local m = X0[i]
     if m.status ~= 'lost' and m:get1():get(6,5) ~= 0 then
-      X6[k] = m
-      X4[k] = m:copy():clr0() -- map order kept for dq (56D), else sd4 uses get1 only
-      if not c56 then X4[k]:trunc(1) end
-      X4[k].beam, X4[k].nocopy, X4[k].__m6, k = m.beam, k, m, k+1
+      X6[#X6+1] = m
+      if sd then m.__sd4 = sd[i] or nil else
+        k = k+1
+        X4[k] = m:copy():clr0() -- map order kept for dq (56D), else sd4 uses get1 only
+        if not c56 then X4[k]:trunc(1) end
+        X4[k].beam, X4[k].nocopy, X4[k].__m6 = m.beam, k, m
+      end
     end
   end
-  if k > 1 then
+  if k > 0 then
     track { exec=false } :copy_variables(self)
           { X0=X4, save=false, taper=false, nstep=-1, nocavity=true, radiate=false }
-    for i=1,k-1 do
+    for i=1,k do
       local m4, m6 = X4[i], X4[i].__m6
       if m4.status ~= 'lost' then
         m6.__sd4 = sd4(m4:get1())
@@ -591,16 +612,15 @@ local function twiss_track (self, mflw0)
       end
     end
   end
-  if self.chrom == "6D" then
-    assert(k > 1 or j == 0, "chrom='6D': 6D map with RF expected")
-    local X = {} ; for i=1,k-1 do if X6[i].__sd4 then X[#X+1] = X6[i] end end
-    chrom_rf(self, X, mflw0.beam, mflw.T)
+  if sd then
+    assert(#X6 > 0, "chrom='6D': 6D map with RF expected")
+    chrom_dq(self, X6, mflw0.beam, mflw.T)
   end
 
   -- report
-  if mflw.npar ~= mflw.tpar then
-    warn("%d/%d particles lost while computing the one-turn-maps",
-         mflw.tpar - mflw.npar, mflw.tpar)
+  local nl = 0 ; for i=1,j do if X0[i].status == 'lost' then nl = nl+1 end end
+  if nl > 0 then
+    warn("%d/%d particles lost while computing the one-turn-maps", nl, j)
     msort(mflw0)
   end
 end
