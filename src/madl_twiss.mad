@@ -395,25 +395,32 @@ end
 
 -- chrom option ---------------------------------------------------------------o
 
-local function chrom_dps (self)
-  local chrom, deltap = self.chrom, self.deltap or 0
-  local cdp = (chrom == true or chrom == 0) and chromdp or chrom
+local chrmode = { ["5D"]=true, ["56D"]=true }
+
+local function chrom_mode (self) -- true or dp -> "5D", nil -> false, returns dp
+  local chrom, cdp = self.chrom, chromdp
+  if is_number(chrom) then
+    cdp, chrom = chrom ~= 0 and chrom or chromdp, "5D"
+  elseif chrom == true then chrom = "5D"
+  elseif chrom == nil  then chrom = false
+  end
+  assert(chrom == false or chrmode[chrom],
+         "invalid chrom attribute (false, true, dp, '5D' or '56D' expected)")
+  self.chrom = chrom
+  return cdp
+end
+
+local function chrom_dps (self, cdp) -- "5D": deltaps doubled by cdp
+  local deltap = self.deltap or 0
   local dps = is_number(deltap) and {deltap} or deltap
-  assert(is_number  (cdp), "invalid chrom attribute (boolean or number expected)")
   assert(is_iterable(dps), "invalid deltap attribute (iterable expected)")
 
-  if cdp then
-    -- double the list of deltap
-    local ndp  = #dps
-    local cdps = table.new(2*ndp,0)
-    for i,v in ipairs(dps) do
-      cdps[i], cdps[i+ndp] = v, v+cdp
-    end
-
-    -- update self
-    self.chrom  = cdp
-    self.deltap = cdps
+  local ndp  = #dps
+  local cdps = table.new(2*ndp,0)
+  for i,v in ipairs(dps) do
+    cdps[i], cdps[i+ndp] = v, v+cdp
   end
+  self.deltap = cdps
 end
 
 -- closed orbits --------------------------------------------------------------o
@@ -504,11 +511,12 @@ local function twiss_track (self, mflw0)
   for i=1,j do X0[i].id, X0[i].nocopy = Xi[i], nil end
 
   -- momentum compaction with cavities: path length of the 4D (no cavity) one-turn-map
-  local X4, k = {}, 1
+  local c56, X4, k = self.chrom == "56D", {}, 1
   for i=1,j do
     local m = X0[i]
     if m.status ~= 'lost' and m:get1():get(6,5) ~= 0 then
-      X4[k] = m:copy():clr0() -- map order kept for dq (RF off)
+      X4[k] = m:copy():clr0() -- map order kept for dq (56D), else sd4 uses get1 only
+      if not c56 then X4[k]:trunc(1) end
       X4[k].beam, X4[k].nocopy, X4[k].__m6, k = m.beam, k, m, k+1
     end
   end
@@ -519,7 +527,7 @@ local function twiss_track (self, mflw0)
       local m4, m6 = X4[i], X4[i].__m6
       if m4.status ~= 'lost' then
         m6.__sd4 = sd4(m4:get1())
-        if m4:mord() >= 2 then -- 6D dq: 5D map without cavities and radiation
+        if c56 and m4:mord() >= 2 then -- 56D dq: 5D map without cavities and radiation
           local nf = normal(m4)
           if nf.q1_ ~= 0 and nf.q2_ ~= 0 then m6.__dq4 = {nf:dq1{1}, nf:dq2{1}}
           else warn("6D dq not computed (unstable map without cavities and radiation)")
@@ -637,10 +645,10 @@ local function twiss_init (self, mflw)
   local save, chrom, coupling, trkopt, trkrdt, saveanf, beamsize in self
   local npar, beam, mtbl, __twdat in mflw
   local n = mflw.tpar
-  chrom = save and chrom
+  local chrm = save and chrom == "5D"
 
   -- do not save extra rows created by chrom
-  if chrom then
+  if chrm then
     n = n/2
     for i=1,npar do
       local m = mflw[i]
@@ -651,12 +659,12 @@ local function twiss_init (self, mflw)
   -- add twiss data to mflw
   __twdat.npar = n
   __twdat.nrow = 0
-  __twdat.chrm = chrom
+  __twdat.chrm = chrm
   __twdat.opts = trkopt or {}
   __twdat.rdts = trkrdt or {}
   __twdat.omat = matrix(6)
-  __twdat.onam = coupling and (chrom and ofchname or ofcname) or
-                               chrom and ofhname  or ofname
+  __twdat.onam = coupling and (chrm and ofchname or ofcname) or
+                               chrm and ofhname  or ofname
 
   -- tunes and chromaticities
   __twdat.q1, __twdat.dq1 = table.new(n,0), table.new(n,0)
@@ -751,7 +759,7 @@ end
 local twiss_flow -- forward declaration
 
 local function make_mflow (self)
-  local save, chrom, radiate, mapdef in self
+  local save, radiate, mapdef in self
 
   -- wrap actions (see track)
   if save then
@@ -766,8 +774,9 @@ local function make_mflow (self)
   self. atslice  = not atslice and twissact or chain(atslice, twissact)
   self. atexit   = not atexit  and twissact or chain(atexit , twissact)
 
-  -- double the deltaps of self
-  if save and chrom then chrom_dps(self) end
+  -- chrom mode, double the deltaps of self (5D)
+  local cdp = chrom_mode(self)
+  if save and self.chrom == "5D" then chrom_dps(self, cdp) end
 
   -- block quantum radiation and photon tracking
   if radiate then self.radiate = lbool(radiate) end
@@ -797,7 +806,7 @@ function twiss_flow (self)
   if mflw.debug >= 3 then twdump(mflw,'da.') end
 
   local cdpt
-  if self.save and self.chrom then
+  if self.save and self.chrom == "5D" then
     local n = mflw.npar/2
     cdpt = table.new(n,0)
     for i=1,n do
@@ -831,13 +840,13 @@ function twiss_flow (self)
   if cofind then
     -- search for closed orbits (update mflw, set order to 1)
     twiss_cofind(self, mflw)
-    check_chrom(self.save and self.chrom, mflw)
+    check_chrom(self.save and self.chrom == "5D", mflw)
     if mflw.npar == 0 then return mflw, false end -- no more particles...
     if mflw.debug >= 3 then twdump(mflw,'co.') end
 
     -- track one-turn-map (update mflw, keep order)
     twiss_track(self, mflw)
-    check_chrom(self.save and self.chrom, mflw)
+    check_chrom(self.save and self.chrom == "5D", mflw)
     if mflw.npar == 0 then return mflw, false end -- no more particles...
     if mflw.debug >= 3 then twdump(mflw,'tk.') end
   end
@@ -900,7 +909,8 @@ local twiss = command 'twiss' {
   X0=nil,            -- initial X coordinates (or damap, or beta0)        (trck)
   O0=nil,            -- initial O coordinates of reference orbit          (trck)
   deltap=nil,        -- initial deltap(s)                                 (trck)
-  chrom=false,       -- compute chromatic functions by finite difference  (twss)
+  chrom=false,       -- "5D" (true or dp): chromatic functions by fin. diff.(twss)
+                     -- "56D": with cavities, dq of the map without them  (twss)
   coupling=false,    -- compute optical functions for coupling modes      (twss)
   trkopt=false,      -- compute (list of) parametric optical functions    (twss)
   trkrdt=false,      -- compute (list of) RDTs                            (twss)
