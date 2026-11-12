@@ -16,15 +16,16 @@ Reference values (MAD-NG chroma quad converged m2..m8, nslice 1..4; PTC method 6
 | LHC 5D   | 62.3099999991  | 60.3200000015  | 0        | 0         |             |
 | LCC 5D   | 198.2000031800 | 174.3000586012 | 0.221019 | 0.341380  |             |
 | ttbar 5D | 398.1500001944 | 398.2200001616 | 0.032376 | -0.025422 |             |
-| LCC 6D   | 198.2000031800 | 174.3000586012 | n/a      | n/a       | 0.04950925  |
-| ttbar 6D | 398.1500001944 | 398.2200001615 | n/a      | n/a       | 0.12945361  |
+| LCC 6D   | 198.2000031800 | 174.3000586012 | 0.221019 | 0.341380  | 0.04950925  |
+| ttbar 6D | 398.1500001944 | 398.2200001615 | 0.032376 | -0.025422 | 0.12945361  |
 
 PTC agrees to 1e-6 on dQ, 1e-8 on Q (except ttbar Q2 drifting with nst in PTC), QS = q3 to 1e-8.
 1.1.14 m4 (no chroma in the quad): dQ wrong (LHC -0.021, LCC dQ2 0.169, ttbar -0.009/-0.318 = 1.3e-4 of the
 natural chroma -554/-2261), q3 ttbar 0.1318 wrong.
+6D dq (29584d80) = dq of the one-turn map without cavities (RF off, Bmad chrom_calc), 0 with radiation.
 
 Speed (ng/run6.sh, 5 interleaved runs, median s; HEAD 85006215 dev build chroma m2 vs release 1.1.14 m4):
-twiss LHC 0.687/1.126, LCC 5D 1.070/1.399, LCC 6D 2.026/2.665, ttbar 5D 1.180/1.667, ttbar 6D 1.466/1.936,
+twiss LHC 0.687/1.126, LCC 5D 1.070/1.399, LCC 6D 2.026/2.665, ttbar 5D 1.180/1.667, ttbar 6D 1.466/1.936 (29584d80, 6D dq: twiss 6D ttbar 1.564 -> 1.697 s, LCC 2.222 -> 2.352 s),
 track (100 particles, 2 turns, AMP=1e-6) LHC 0.567/0.780, ttbar 6D 0.717/1.010.
 
 Scripts: ng/b8.mad (Q, dQ, optics table: env L, RF, M, NS, RBARC, OUT), ng/b10.mad (timing twiss/track, AMP),
