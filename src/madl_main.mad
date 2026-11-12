@@ -392,30 +392,49 @@ local function help_nav (hlp, key_)
   end
 end
 
--- display all the pages sorted by canonical name, aliases (same page) grouped
-local function help_dump (hlp)
-  local pag, nam = {}, {}
-  for k,v in pairs(hlp) do
-    local c = help_cnam(k)
-    if is_nil(nam[v]) then pag[#pag+1], nam[v] = v, {} end
-    table.insert(nam[v], c)
+-- write the page of key as section num (aliases: name of the page shown in
+-- full), then its own subtopics as subsections
+local function help_sect (hlp, key, num, ref, out)
+  local nam, txt = help_cnam(key), hlp[key]
+  out:write("\n", num, " ", nam, "\n", string.rep(string.find(num, ".", 1, true) and "-" or "=", #num+1+#nam), "\n")
+  if ref[txt] == key then out:write(txt)
+  else out:write("  Same page as help '", help_cnam(ref[txt]), "'.\n")
   end
-  for _,v in ipairs(pag) do table.sort(nam[v], \a,b -> a:lower() < b:lower()) end
-  table.sort(pag, \a,b -> nam[a][1]:lower() < nam[b][1]:lower())
-  for _,v in ipairs(pag) do
-    io.write("\n=== help '", table.concat(nam[v], "' = '"), "' ===\n", v)
+  for i,s in ipairs(help_subt(hlp, key)) do
+    help_sect(hlp, help_find(hlp, nam.." "..s), num.."."..i, ref, out)
   end
 end
 
-function M.help (from, pattern_)
-  if from ~= MAD and is_nil(pattern_) then
-    from, pattern_ = MAD, from  -- right shift
+-- write all the pages as numbered sections (main topics, then subtopics)
+local function help_dump (hlp, file_)
+  local top, ref, nsub = {}, {}, {}
+  for k,v in pairs(hlp) do
+    local c, sub = string.lower(help_cnam(k)), false
+    for j in pairs(hlp) do
+      local p = string.lower(help_cnam(j)).." "
+      if #c > #p and string.sub(c, 1, #p) == p then sub = true ; break end
+    end
+    if not sub then top[#top+1] = k end
+    nsub[k] = #help_subt(hlp, k)  -- page shown under the alias with most subtopics
+    local r = ref[v]
+    if is_nil(r) or nsub[k] > nsub[r] or nsub[k] == nsub[r] and k < r then ref[v] = k end
   end
-  assert(from == MAD, "invalid argument #1 (MAD expected)")
+  table.sort(top, \a,b -> string.lower(help_cnam(a)) < string.lower(help_cnam(b)))
+  local out = file_ and assert(io.open(file_, "w")) or io.output()
+  out:write("MAD-NG help: ", #top, " main topics, subtopics in subsections\n")
+  for i,k in ipairs(top) do help_sect(hlp, k, tostring(i), ref, out) end
+  if file_ then out:close() end
+end
+
+function M.help (from, pattern_, file_)
+  if from ~= MAD then
+    from, pattern_, file_ = MAD, from, pattern_  -- right shift
+  end
   assert(is_nil(pattern_) or is_string(pattern_), "invalid argument #2 (string expected)")
+  assert(is_nil(file_) or is_string(file_), "invalid argument #3 (string expected)")
 
   local hlp = help_grab(MAD[_hlp])
-  if pattern_ == '**' then help_dump(hlp) ; return end
+  if pattern_ == '**' then help_dump(hlp, file_) ; return end
   local key = pattern_ and help_find(hlp, pattern_)
   local nav = is_nil(pattern_)
 
