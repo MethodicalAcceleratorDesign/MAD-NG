@@ -31,7 +31,8 @@ local warn, option, vector, matrix, command, track, cvname, range, _C in MAD
 local has_dpt, par2vec, vec2par, msort                           in MAD.gphys
 local tblcat, tblorder, assertf, printf                          in MAD.utility
 local lbool                                                      in MAD.gfunc
-local eps                                                        in MAD.constant
+local fval, round                                                in MAD.gmath
+local eps, clight                                                in MAD.constant
 local is_positive, is_integer                                    in MAD.typeid
 
 local vn = assert(cvname[6], "unexpected missing 6D canonical variables names")
@@ -59,6 +60,22 @@ local function parcpy (X, Y_) -- copy only coordinates in secondary particles
   return Y
 end
 
+local rfkind = { rfcavity=true, rfmultipole=true, crabcavity=true }
+
+local function rf_period (mflw) -- totalpath: t period of the lowest RF frequency (PTC)
+  if mflw.T ~= 1 then return false end
+  local sequ, beam in mflw
+  local fmin = 0
+  for _,e in sequ:iter() do
+    if rfkind[e.kind] and fval(e.volt) ~= 0 then
+      local f = fval(e.freq)*1e6
+      if f == 0 then f = e.harmon*clight*beam.beta/sequ.l end
+      if f > 0 and (fmin == 0 or f < fmin) then fmin = f end
+    end
+  end
+  return fmin > 0 and clight/fmin
+end
+
 -- Newton algorithm -----------------------------------------------------------o
 
 local I  = matrix(6):eye()
@@ -73,9 +90,11 @@ local function newton (X0, X, R, T, tol)
   -- amplifies the residual when a tune is close to an integer; the last step is applied too
   local dx, rnk, res
 
-  if not T and has_dpt(R) then
-    -- 6D case
-    dx, rnk = X-X0, 6 ; res = dx:maxabs()
+  if has_dpt(R) then
+    -- 6D case, totalpath: t closed modulo the RF period T
+    dx, rnk = X-X0, 6
+    if T then dx[5] = dx[5] - T*round(dx[5]/T) end
+    res = dx:maxabs()
     if res > 0 then
       dx, rnk = (R-I):solve(dx)
       dx:unm(dx)
@@ -127,7 +146,8 @@ end
 -- cofind using jacobian ------------------------------------------------------o
 
 local function cofind_jac (self, mflw)
-  local coitr, cotol, costp, totalpath in self
+  local coitr, cotol, costp in self
+  local T = rf_period(mflw)
   local tbl = mflw.mtbl
   local ids, first = tbl and {}, tbl and #tbl+1
 
@@ -222,7 +242,7 @@ local function cofind_jac (self, mflw)
       end end
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-O1, R, totalpath, cotol)
+      local dx, rnk, typ = newton(X0, X-O1, R, T, cotol)
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.coid, itr, typ or m.status)
@@ -291,7 +311,8 @@ end
 -- cofind using map -----------------------------------------------------------o
 
 local function cofind_map_iter (self, mflw, X0)
-  local coitr, cotol, totalpath in self
+  local coitr, cotol in self
+  local T = rf_period(mflw)
   local n = mflw.npar
 
   -- save final translation, temporaries
@@ -325,7 +346,7 @@ local function cofind_map_iter (self, mflw, X0)
       m:get0(X) ; m:get1(R)
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-O1, R, totalpath, cotol)
+      local dx, rnk, typ = newton(X0, X-O1, R, T, cotol)
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.id, itr, typ or m.status)
