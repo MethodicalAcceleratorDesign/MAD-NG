@@ -17,3 +17,7 @@ f551c50c (nfana per mode normalization of A: RDTs), 398f27cd (ham of damped maps
 - k2scan.mad (CASE=bare|rad): gap linear in sextupole scale; fdown.mad perturbative decomposition
   (bare closes: sext part 0.724/2.954 = exact; rad does not close, open).
 Open: f220000 (non-resonant RDTs) not periodic even without radiation; rad chroma gap decomposition.
+- kern.mad: non-resonant RDTs (f220000, f111100, f002200) at end of turn = kernel (detuning) generator of the
+  one-turn normal form to 10 digits: nfana removes only the linear phase (PTC extract_a2 also removes the kernel).
+- escan.mad (PC=...): gap "6D"-"56D" vs energy, lag matched for pt0=0 at SP.8 (escan.log): gap ~ (E/182.5)^3,
+  i.e. ~ U0/E (radiation), 56D = bare chroma at all energies.
