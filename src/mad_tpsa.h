@@ -206,6 +206,7 @@ void    mad_tpsa_fgrad    (ssz_t na, const tpsa_t *ma[],           const tpsa_t 
 void    mad_tpsa_liebra   (ssz_t na, const tpsa_t *ma[],           const tpsa_t *mb[], tpsa_t *mc[]);
 void    mad_tpsa_exppb    (ssz_t na, const tpsa_t *ma[], ssz_t nb, const tpsa_t *mb[], tpsa_t *mc[]); // exp(:F:) K
 void    mad_tpsa_logpb    (ssz_t na, const tpsa_t *ma[],           const tpsa_t *mb[], tpsa_t *mc[]); // exp(log(:F:))K
+void    mad_tpsa_bchpb    (ssz_t na, const tpsa_t *ma[],           const tpsa_t *mb[], tpsa_t *mc[], int n); // log(exp(:F:)exp(:G:))
 
 ord_t   mad_tpsa_mord     (ssz_t na, const tpsa_t *ma[], log_t hi); // max mo (or max hi)
 num_t   mad_tpsa_mnrm     (ssz_t na, const tpsa_t *ma[]);

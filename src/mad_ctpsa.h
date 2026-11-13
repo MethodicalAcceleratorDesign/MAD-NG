@@ -272,6 +272,7 @@ void     mad_ctpsa_fgrad    (ssz_t na, const ctpsa_t *ma[],           const ctps
 void     mad_ctpsa_liebra   (ssz_t na, const ctpsa_t *ma[],           const ctpsa_t *mb[], ctpsa_t *mc[]);
 void     mad_ctpsa_exppb    (ssz_t na, const ctpsa_t *ma[], ssz_t nb, const ctpsa_t *mb[], ctpsa_t *mc[]); // exp(:F:) K
 void     mad_ctpsa_logpb    (ssz_t na, const ctpsa_t *ma[],           const ctpsa_t *mb[], ctpsa_t *mc[]); // exp(log(:F:)) K
+void     mad_ctpsa_bchpb    (ssz_t na, const ctpsa_t *ma[],           const ctpsa_t *mb[], ctpsa_t *mc[], int n); // log(exp(:F:)exp(:G:))
 
 ord_t    mad_ctpsa_mord     (ssz_t na, const ctpsa_t *ma[], log_t hi); // max mo (or max hi)
 num_t    mad_ctpsa_mnrm     (ssz_t na, const ctpsa_t *ma[]);
