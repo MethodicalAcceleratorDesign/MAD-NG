@@ -1,0 +1,27 @@
+-- gap chrom "6D" - "56D" vs energy (same ttbar lattice, taper per energy, lags fixed): radiation scaling U0/E ~ E^3
+local beam, twiss, taper, cofind, match, option in MAD
+MADX:load("fccee_t.seq", "fccee_t.mad")
+local fcc = MADX.fccee_p_ring
+option.nocharge = true
+fcc:cycle"SP.8"
+MADX.lagca1, MADX.lagca2 = 0.29938310152724, 0.33415233780977
+local pc = tonumber(os.getenv("PC"))
+fcc.beam = beam { particle="positron", pc=pc, ex=1.46e-9, ey=2.9e-12 }
+local dl = MADX.lagca2 - MADX.lagca1
+MADX.lagca2 = \-> MADX.lagca1 + dl -- one variable: keep the lag difference
+local st, fmin, nc = match {
+  command = \ -> do
+    taper { sequence=fcc, taper=true, info=0 }
+    local _, mf = cofind { sequence=fcc, radiate=true, save=false, mapdef=false, info=0 }
+    return mf
+  end,
+  variables = { rtol=1e-10, { name="lagca1", var="MADX.lagca1", min=0.25, max=0.5 } },
+  equalities = { { name="pt", expr=\m -> m[1].pt, tol=1e-10 } },
+  objective = { bisec=5 }, maxcall=60, info=0,
+}
+io.write(string.format("pc=%6.1f match %s ncall=%d lagca1=%.10f lagca2=%.10f\n", pc, st, nc, MADX.lagca1, MADX.lagca2))
+taper { sequence=fcc, taper=true, info=0 }
+local t6 = twiss { sequence=fcc, radiate=true, chrom="6D" , info=0 }
+local t5 = twiss { sequence=fcc, radiate=true, chrom="56D", info=0 }
+io.write(string.format("pc=%6.1f q3=%.6f pt0=% .3e 6D=% .6f % .6f 56D=% .6f % .6f gap=% .6f % .6f\n",
+  pc, t6.q3, t6.pt[1], t6.dq1, t6.dq2, t5.dq1, t5.dq2, t6.dq1-t5.dq1, t6.dq2-t5.dq2))
