@@ -1,0 +1,146 @@
+-- MAD and MADX are global by default
+local beam, track, taper, cofind, twiss, match, damap, option, plot, tostring in MAD
+local third in MAD.gfunc
+local is_nil, is_natural, is_nonzero in MAD.typeid
+local printf in MAD.utility
+local par2vec, mchklost in MAD.gphys
+
+MADX:load("fccee_t.seq", "fccee_t.mad") -- convert on need
+
+local fcc = MADX.fccee_p_ring
+
+option.nocharge = true -- IMPORTANT for electron in MADX lattices
+-- option.dontsymp = true -- IMPORTANT for radiation (for now)
+
+fcc.beam = beam { particle="positron", pc=182.5, ex=1.46e-9, ey=2.9e-12 }
+
+-- cycle in the middle of the RF section
+local observed in MAD.element.flags
+fcc:cycle"SP.8" :deselect(observed) ["SP.8"]:select(observed)
+
+-- phase lag from SAD to MAD-NG
+MADX:open_env()
+lagca1 = lagca1 + 0.5
+lagca2 = lagca2 + 0.5
+MADX:close_env()
+
+local tkcols = {"name","kind","s","l","x","px","y","py","t","pt","ktap","slc"}
+
+local title, tap
+
+-- first track, no tapering ----------------------------------------------------
+
+title = "track with radiate" ; io.write(title, "\n")
+
+local tk, m = track { sequence=fcc, radiate=true, info=2, observe=0 }
+
+tk:write("tk.tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tack.pdf"
+}
+
+ -- taper (track) or track radiate+tapering ------------------------------------
+
+if true then
+
+title = "taper" ; io.write(title, "\n")
+tap   = 0
+
+taper { sequence=fcc, taper=true, info=1 }
+
+else -- no dotaper
+
+title = "track with radiate+taper" ; io.write(title, "\n")
+tap   = 1
+
+cofind { sequence=fcc, radiate=true, taper=true, info=2 }
+
+end
+
+local tk = track { sequence=fcc, radiate=true, observe=0, info=2 }
+
+tk:write("tk_taper"..tap..".tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tk_taper"..tap..".pdf"
+}
+
+-- os.exit()
+
+-- second twiss, after tapering ------------------------------------------------
+
+title = "twiss with radiate after tapering" ; io.write(title, "\n")
+
+local tw = twiss { sequence=fcc, radiate=true, info=2 }
+
+tw:write("tw_taper"..tap..".tfs")
+
+plot {
+  title=title,
+  data=tw,
+  x1y1={s={"beta11","beta22"}},
+  x1y2={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tw_taper"..tap..".pdf"
+}
+
+-- matching the RF lag ---------------------------------------------------------
+
+title = "match with radiate+taper" ; io.write(title, "\n")
+
+io.write("lagca1=", MADX.lagca1, "\n")
+io.write("lagca2=", MADX.lagca2, "\n")
+
+if true then
+
+match {
+  command = \ -> do
+    taper { sequence=fcc, taper=true, info=1 }
+    return mchklost(cofind { sequence=fcc, radiate=true, save=true, info=2 }:print())
+  end,
+
+  variables = { rtol=1e-8,
+    { name="lagca1", var="MADX.lagca1", min=0.25, max=0.5 },
+    { name="lagca2", var="MADX.lagca2", min=0.25, max=0.5 },
+  },
+
+  equalities = {
+    { name="pt", expr=\t -> t.pt[#t], tol = 1e-6 },
+  },
+
+  objective = { bisec=5 },
+  maxcall=100, info=4, debug=4
+}
+else
+  MADX.lagca1 = 0.30001743702547
+  MADX.lagca2 = 0.33440062251272
+end
+
+io.write("matched lagca1=", MADX.lagca1, "\n")
+io.write("matched lagca2=", MADX.lagca2, "\n")
+
+-- local mtbl, mflw = track { sequence=fcc, radiate=true, mapdef=1, info=2 }
+-- mtbl:print()
+-- print(mflw[1],mflw[1].status)
+
+local tw = twiss { sequence=fcc, radiate=true, info=2 } -- , X0=mflw[1]
+
+tw:write("tw_matched_taper"..tap..".tfs")
+
+plot {
+  title=title,
+  data=tw,
+  x1y1={s={"x","pt"}},
+  x1y2={s={"beta11","beta22"}},
+  styles="lines",
+  output="madplot_tw_matched_taper"..tap..".pdf"
+}

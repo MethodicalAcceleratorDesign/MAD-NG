@@ -1,0 +1,215 @@
+-- MAD and MADX are global by default
+local beam, track, taper, cofind, twiss, match, damap, option, plot, tostring in MAD
+local third in MAD.gfunc
+local is_nil, is_natural, is_nonzero in MAD.typeid
+local printf in MAD.utility
+local par2vec in MAD.gphys
+
+MADX:load("fccee_t.seq", "fccee_t.mad") -- convert on need
+
+local fcc = MADX.fccee_p_ring
+
+option.nocharge = true -- IMPORTANT for electron in MADX lattices
+-- option.dontsymp = true -- IMPORTANT for radiation (for now)
+
+fcc.beam = beam { particle="positron", pc=182.5, ex=1.46e-9, ey=2.9e-12 }
+
+-- cycle in the middle of the RF section
+local observed in MAD.element.flags
+fcc:cycle"SP.8" :deselect(observed) ["SP.8"]:select(observed)
+
+-- phase lag from SAD to MAD-NG
+MADX:open_env()
+lagca1 = lagca1 + 0.5
+lagca2 = lagca2 + 0.5
+MADX:close_env()
+
+local tkcols = {"name","kind","s","l","x","px","y","py","t","pt","ktap","slc"}
+
+local title, tap
+
+-- first track, no tapering ----------------------------------------------------
+
+title = "track with radiate" ; io.write(title, "\n")
+
+local tk, m = track { sequence=fcc, radiate=true, info=2, observe=0 }
+
+tk:write("tk.tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tack.pdf"
+}
+
+ -- taper (track) or track radiate+tapering ------------------------------------
+
+if false then
+
+title = "taper" ; io.write(title, "\n")
+tap   = 0
+
+taper { sequence=fcc, taper=true, info=1 }
+
+else -- no dotaper
+
+title = "track with radiate+taper" ; io.write(title, "\n")
+tap   = 1
+
+track { sequence=fcc, radiate=true, taper=true, save=false, info=2 }
+
+end
+
+local tk = track { sequence=fcc, radiate=true, observe=0, info=2 }
+
+tk:write("tk_taper"..tap..".tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tk_taper"..tap..".pdf"
+}
+
+-- scan lag --------------------------------------------------------------------
+
+local lagca1 = MADX.lagca1
+local lagca2 = MADX.lagca2
+
+MADX.lagca2 = 0.3335
+local tk = track { sequence=fcc, radiate=true, info=2 }
+
+if tk.lost == 0 then
+io.write("***lagca1=", MADX.lagca1, ", lagca2=", MADX.lagca2, ", pt=", tk.pt[#tk], "\n")
+end
+
+
+local t0=os.clock()
+for i=0.1,0.5,0.05 do -- 1.5,0.1 do
+
+-- MADX.lagca1 = i
+MADX.lagca2 = i
+
+local tk = cofind { sequence=fcc, radiate=true, save=true, info=2 }
+
+if tk.lost == 0 then
+io.write("i=", i, ", lagca1=", MADX.lagca1, ", lagca2=", MADX.lagca2, ", pt=", tk.pt[#tk], "\n")
+-- tk:print(tkcols)
+end
+
+end
+local t1=os.clock()
+
+io.write("timing: ", t1-t0, "s\n")
+os.exit()
+
+--[[
+both
+i=0, lagca1=0, lagca2=0, pt=-0.062812752381709
+i=0.05, lagca1=0.05, lagca2=0.05, pt=-0.03946379843371
+i=0.1, lagca1=0.1, lagca2=0.1, pt=-0.019360218741513
+
+i=0.15, lagca1=0.15, lagca2=0.15, pt=-0.0043304066999403
+i=0.2, lagca1=0.2, lagca2=0.2, pt=0.0044872518877482
+
+i=0.25, lagca1=0.25, lagca2=0.25, pt=0.0070255704279844
+
+i=0.3, lagca1=0.3, lagca2=0.3, pt=0.0039301314917132
+i=0.35, lagca1=0.35, lagca2=0.35, pt=-0.0038602133353228
+
+i=0.4, lagca1=0.4, lagca2=0.4, pt=-0.015388519692479
+i=0.45, lagca1=0.45, lagca2=0.45, pt=-0.02981063894589
+i=0.5, lagca1=0.5, lagca2=0.5, pt=-0.046773980802397
+
+lagca2 only
+i=0, lagca1=0.30041594411306, lagca2=0, pt=-0.048437086966956
+i=0.05, lagca1=0.30041594411306, lagca2=0.05, pt=-0.030410113190215
+i=0.1, lagca1=0.30041594411306, lagca2=0.1, pt=-0.014553617233794
+
+i=0.15, lagca1=0.30041594411306, lagca2=0.15, pt=-0.002625177322305
+i=0.2, lagca1=0.30041594411306, lagca2=0.2, pt=0.0044208830120458
+
+i=0.25, lagca1=0.30041594411306, lagca2=0.25, pt=0.0064546663372769
+
+i=0.3, lagca1=0.30041594411306, lagca2=0.3, pt=0.0039216138937287
+i=0.35, lagca1=0.30041594411306, lagca2=0.35, pt=-0.0024581852753999
+
+i=0.4, lagca1=0.30041594411306, lagca2=0.4, pt=-0.011902101412828
+i=0.45, lagca1=0.30041594411306, lagca2=0.45, pt=-0.023665313289417
+i=0.5, lagca1=0.30041594411306, lagca2=0.5, pt=-0.037089547796567
+
+
+i=0.3331, lagca1=0.30041594411306, lagca2=0.3331, pt=7.9823328158838e-05
+i=0.3332, lagca1=0.30041594411306, lagca2=0.3332, pt=6.5892823129727e-05
+i=0.3333, lagca1=0.30041594411306, lagca2=0.3333, pt=5.19490232409e-05
+i=0.3334, lagca1=0.30041594411306, lagca2=0.3334, pt=3.7991934856859e-05
+i=0.3335, lagca1=0.30041594411306, lagca2=0.3335, pt=2.4021564818649e-05
+i=0.3336, lagca1=0.30041594411306, lagca2=0.3336, pt=1.0037918808547e-05
+
+i=0.3337, lagca1=0.30041594411306, lagca2=0.3337, pt=-3.9589962062045e-06
+i=0.3338, lagca1=0.30041594411306, lagca2=0.3338, pt=-1.7969175251367e-05
+i=0.3339, lagca1=0.30041594411306, lagca2=0.3339, pt=-3.1992611203694e-05
+i=0.334, lagca1=0.30041594411306, lagca2=0.334, pt=-4.6029296364641e-05
+--]]
+
+-- second twiss, after tapering ------------------------------------------------
+
+title = "twiss with radiate after tapering" ; io.write(title, "\n")
+
+local tw = twiss { sequence=fcc, radiate=true, info=2 }
+
+tw:write("tw_taper"..tap..".tfs")
+
+plot {
+  title=title,
+  data=tw,
+  x1y1={s={"beta11","beta22"}},
+  x1y2={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tw_taper"..tap..".pdf"
+}
+
+-- matching the RF lag ---------------------------------------------------------
+
+title = "match with radiate+taper" ; io.write(title, "\n")
+
+io.write("lagca1=", MADX.lagca1, "\n")
+io.write("lagca2=", MADX.lagca2, "\n")
+
+local second in MAD.gfunc
+local fac = 1.3
+
+match {
+  command := track { sequence=fcc, radiate=true, taper=true, info=2 },
+  variables = {
+    rtol=1e-8,
+--  { name="lagca1", var="MADX.lagca1" }, --, min=MADX.lagca1/fac, max=MADX.lagca1*fac },
+    { name="lagca2", var="MADX.lagca2" }, --, min=MADX.lagca2/fac, max=MADX.lagca2*fac },
+  },
+  equalities = {
+--  { name="x" , expr=\t -> t.x [#t] - 0, tol = 1e-6 },
+--  { name="px", expr=\t -> t.px[#t] - 0, tol = 1e-6 },
+--  { name="y" , expr=\t -> t.y [#t] - 0, tol = 1e-6 },
+--  { name="py", expr=\t -> t.py[#t] - 0, tol = 1e-6 },
+    { name="pt", expr=\t -> t.pt[#t] - 0, tol = 1e-5 },
+  },
+  maxcall=100, info=2, --, debug=2
+}
+
+io.write("matched lagca1=", MADX.lagca1, "\n")
+io.write("matched lagca2=", MADX.lagca2, "\n")
+
+local tw = twiss { sequence=fcc, radiate=true, info=2 }
+
+tw:write("tw_matched_taper"..tap..".tfs")
+
+plot {
+  title=title,
+  data=tw,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tw_matched_taper"..tap..".pdf"
+}
