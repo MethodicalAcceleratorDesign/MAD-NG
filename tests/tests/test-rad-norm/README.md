@@ -21,3 +21,5 @@ Open: f220000 (non-resonant RDTs) not periodic even without radiation; rad chrom
   one-turn normal form to 10 digits: nfana removes only the linear phase (PTC extract_a2 also removes the kernel).
 - escan.mad (PC=...): gap "6D"-"56D" vs energy, lag matched for pt0=0 at SP.8 (escan.log): gap ~ (E/182.5)^3,
   i.e. ~ U0/E (radiation), 56D = bare chroma at all energies.
+- rdt5.mad (MD=4|5, RAD=1): order 5 RDT periodicity; kernel removal (1bb337a9): f410000/f320000 were x19.5/x4.3.
+- rdtcost.mad: LHC trkrdt mapdef=4 13355 rows: 34.9 s before, 42.9 s with BCH (103.5 s with compose+logpb).
