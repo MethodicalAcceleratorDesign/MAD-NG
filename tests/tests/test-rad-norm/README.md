@@ -1,0 +1,19 @@
+# Optics, RDTs and normal form with radiation (2026-11-13)
+
+Scripts run with `src/mad` in a directory holding `fccee_t.seq`/`fccee_t.mad` (tests/tests/test-fccee-synrad).
+Case ttbar: positron pc=182.5, cycle SP.8, lags 0.29938310152724/0.33415233780977, one taper, radiate=true.
+
+Commits: 44833f6c (map2bet per mode normalization), af2aa6ea (normal: damped denominators from diag r1i),
+f551c50c (nfana per mode normalization of A: RDTs), 398f27cd (ham of damped maps per component).
+
+- bratio.mad, bratio2.mad: beta rad/bare, beta*gama-alfa^2 (was 1 -> 0.897 over a turn).
+- cpl.mad: PTC canonize_damping (rows) singular at full coupling (tilt pi/4): kept the column form.
+- rdtper.mad, rdtper2.mad (NORAD=1): RDT periodicity end/start (now 1.000000 with radiation).
+- aend.mad: normalized end A vs A0 per order; N = A0^-1 M A0 order 2 (was 6.3e-2 with radiation).
+- hamchk.mad (D=0|1e-3): order-3 ham vs field of the linearly normalized map.
+- bsper.mad: beam sizes periodic with radiation (bsiz correct by design: damped A + excitation since start).
+- sigchk.mad: sigx^2 vs ex*beta11+(dx*sigpt)^2: [-2.4e-5, 1.4e-3] normalized beta, up to 5.6e-2 raw beta.
+- qscan.mad (bare), qscanr.mad (rad): chrom "6D"-"56D" gap vs fractional q1 (no pole at q1=q3, 2q3).
+- k2scan.mad (CASE=bare|rad): gap linear in sextupole scale; fdown.mad perturbative decomposition
+  (bare closes: sext part 0.724/2.954 = exact; rad does not close, open).
+Open: f220000 (non-resonant RDTs) not periodic even without radiation; rad chroma gap decomposition.

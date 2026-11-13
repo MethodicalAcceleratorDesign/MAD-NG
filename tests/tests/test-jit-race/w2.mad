@@ -1,0 +1,37 @@
+local ju = require 'jit.util'
+local T, O, AB, NA = {}, {}, {}, 0
+local P, VS = os.getenv('P') and require 'jit.profile', {}
+if P then P.start('vi1', function(th, n, vm) VS[vm] = (VS[vm] or 0) + n end) end
+jit.attach(function(what, tr, func, pc, otr)
+  if what == 'start' then
+    T[tr] = {loc=ju.funcinfo(func, pc).loc, par=otr} ; O[#O+1] = tr
+  elseif what == 'abort' then
+    local k = ju.funcinfo(func, pc).loc..' '..tostring(otr) ; AB[k] = (AB[k] or 0) + 1 ; NA = NA+1
+  elseif what == 'stop' then
+    local ti, t = ju.traceinfo(tr), T[tr]
+    if t then t.nins, t.lt, t.link, t.ord = ti.nins, ti.linktype, ti.link, #O end
+  end
+end, 'trace')
+dofile(os.getenv('F'))
+if P then P.stop() end
+local G, ntr, nir, mx = {}, 0, 0, {}
+local function ds(t) return t.lt..'->'..(t.link ~= 0 and T[t.link] and T[t.link].loc or t.link)..'#'..t.ord end
+for tr,t in pairs(T) do
+  if t.nins then
+    ntr, nir = ntr+1, nir+t.nins
+    local key = (t.par and 'S ' or 'R ')..t.loc
+    local g = G[key] or {key=key, n=0, ir=0} ; G[key] = g ; g.n, g.ir = g.n+1, g.ir+t.nins
+    if not t.par and (t.loc:match('^madl_madx%.mad:8[23]%d$') or t.loc == 'madl_object.mad:177') then mx[#mx+1] = t.loc..' '..ds(t) end
+  end
+end
+local L = {} ; for _,g in pairs(G) do L[#L+1] = g end
+table.sort(L, \a,b -> a.ir > b.ir)
+table.sort(mx)
+io.write(string.format('ALL ntr=%d ir=%d\n', ntr, nir))
+for i=1,math.min(10,#L) do io.write(string.format('TOP %s n=%d ir=%d\n', L[i].key, L[i].n, L[i].ir)) end
+local A = {} ; for k,n in pairs(AB) do A[#A+1] = {k,n} end ; table.sort(A, \a,b -> a[2] > b[2])
+io.write('ABORT n=', NA) ; for i=1,math.min(6,#A) do io.write(' | ', A[i][1], ' x', A[i][2]) end ; io.write('\n')
+for tr,t in pairs(T) do if not t.par and t.loc == 'madl_madx.mad:231' then mx[#mx+1] = t.loc..' '..(t.lt and ds(t) or 'nostop') end end
+table.sort(mx)
+if P then io.write('VM') ; for k,n in pairs(VS) do io.write(' ', k, '=', n) end ; io.write('\n') end
+io.write('MX ', table.concat(mx,' | '), '\n') ; io.flush()

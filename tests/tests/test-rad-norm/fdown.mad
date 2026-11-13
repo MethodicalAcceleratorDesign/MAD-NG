@@ -1,0 +1,55 @@
+-- 6D rad ttbar: does the orbit/pt change at f(1+-e) beyond D*dpt explain chrom "6D" - "56D"?
+local beam, twiss, taper, cofind, track, option in MAD
+MADX:load("fccee_t.seq", "fccee_t.mad")
+local fcc = MADX.fccee_p_ring
+option.nocharge = true
+fcc.beam = beam { particle="positron", pc=182.5, ex=1.46e-9, ey=2.9e-12 }
+fcc:cycle"SP.8"
+local RAD = os.getenv("CASE") ~= "bare"
+local KS = tonumber(os.getenv("KS") or 0)
+if KS ~= 0 then
+  for _,k in ipairs(MADX:get_varkeys()) do
+    if k:match('^k2s') and type(MADX[k]) == 'number' then MADX[k] = MADX[k]*(1+KS) end
+  end
+end
+if RAD then
+  MADX.lagca1, MADX.lagca2 = 0.29938310152724, 0.33415233780977
+  taper { sequence=fcc, taper=true, info=0 }
+else MADX.lagca1, MADX.lagca2 = 0.5, 0.5 end
+local DP = tonumber(os.getenv("DP") or 1e-5)
+local t0 = twiss { sequence=fcc, radiate=RAD, observe=0, save="atbound", info=0 }
+local OPT = os.getenv("OPT") == "bare" and twiss { sequence=fcc, nocavity=true, observe=0, save="atbound", info=0 } or t0
+local e = DP*t0.alfap -- dpt ~ DP
+local _, m = cofind { sequence=fcc, radiate=RAD, mapdef=false, info=0,
+                      X0={ {0,0,0,0,0,0, rfdf=e}, {0,0,0,0,0,0, rfdf=-e} } }
+assert(m[1].status == 'stable' and m[2].status == 'stable', "cofind failed")
+local X0 = {}
+for i=1,2 do local p = m[i] ; X0[i] = {p.x, p.px, p.y, p.py, p.t, p.pt, rfdf=i == 1 and e or -e} end
+local tk = track { sequence=fcc, radiate=RAD, X0=X0, observe=0, save="atbound", info=0 }
+local dref = X0[1][6]-X0[2][6]
+-- rows per particle, keyed by element index
+local A, B = {}, {}
+for i=1,#tk do if tk.turn[i] == 1 then (tk.id[i] == 1 and A or B)[tk.eidx[i]..':'..tk.slc[i]] = i end end
+local sx, sy, qx, qy, ns, nq = 0, 0, 0, 0, 0, 0
+for i=1,#t0 do
+  local ei, k = t0.eidx[i], t0.kind[i]
+  local key = ei..':'..t0.slc[i]
+  local sl = t0.slc[i]
+  if (sl == -1 or sl == -2) and (k == 'sextupole' or k == 'quadrupole') and A[key] and B[key] then
+    local el, a, b = fcc[ei], A[key], B[key]
+    local bx, by, D = OPT.beta11[i], OPT.beta22[i], OPT.dx[i]
+    local dk
+    if k == 'sextupole' then
+      dk = 0.5*el.k2*el.l*((tk.x[a]-tk.x[b]) - D*dref) ; ns = ns+1
+      sx, sy = sx + bx*dk, sy - by*dk
+    else
+      dk = -0.5*el.k1*el.l*((tk.pt[a]-tk.pt[b]) - dref) ; nq = nq+1
+      qx, qy = qx + bx*dk, qy - by*dk
+    end
+  end
+end
+local f = 1/(4*math.pi*dref)
+io.write(string.format("KS=%g DP=%g e=%.3e dref=%.4e nsext=%d nquad=%d\n", KS, DP, e, dref, ns, nq))
+io.write(string.format("sext feed-down (dx - D dpt0): dq1=% .6f dq2=% .6f\n", sx*f, sy*f))
+io.write(string.format("quad non-uniform dpt       : dq1=% .6f dq2=% .6f\n", qx*f, qy*f))
+io.write(string.format("total predicted gap        : dq1=% .6f dq2=% .6f  (measured rad +0.167536 -0.208827, bare +0.003037 +0.003243)\n", (sx+qx)*f, (sy+qy)*f))
