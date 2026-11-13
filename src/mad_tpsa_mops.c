@@ -143,7 +143,7 @@ exppb (ssz_t na, const T *ma[], ssz_t nb, const T *mb[], T *mc[], T *t[])
   }
 }
 
-static inline void // see 2nd Etienne's book, ch11
+static inline void // see E. Forest's 2nd book, ch11
 logpb (ssz_t na, const T *ma[], T *mc[], T *t[], num_t eps)
 {
   const int nmax = 100;
