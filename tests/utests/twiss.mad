@@ -1298,6 +1298,53 @@ function TestTwiss:testTwissHamKernel ()
   assertTrue(cabs(tw.h4000[1]-nf:haml('4000')) < 1e-12)
 end
 
+-- backward twiss (dir=-1) with radiation: M^-1 = A R^-1 A^-1, same A, so same optics and
+-- RDTs, h = f (1-1/p) with p = 1-h/f forward, non-resonant h reversed (damping factor)
+function TestTwiss:testTwissRdtBackward ()
+  local sbend, sextupole, octupole, rfcavity in element
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6 , at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2   , at=5*i+0.6  }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50  , at=5*i+0.85 }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq  = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm   = beam { particle='positron', energy=2 }
+  local ms   = {'300000', '210000', '102000', '400000', '310000', '202000'}
+  local rdts = {'h220000', 'h111100'}
+  for _,m in ipairs(ms) do rdts[#rdts+1] = 'f'..m ; rdts[#rdts+1] = 'h'..m end
+  local tf = twiss { sequence=seq, beam=bm, radiate=true, mapdef=4, trkrdt=rdts, implicit=true, info=0 }
+  local tb = twiss { sequence=seq, beam=bm, radiate=true, mapdef=4, trkrdt=rdts, implicit=true, dir=-1, info=0 }
+  local key = \s -> string.format("%.6f", s)
+  local fr, cnt = {}, {}
+  for i=1,#tf do local k = key(tf.s[i]) ; fr[k], cnt[k] = i, (cnt[k] or 0)+1 end
+  local n = 0
+  for i=1,#tb do
+    local k = key(tf.s[#tf]+tb.s[i]) -- backward s = -distance from the end
+    local j = cnt[k] == 1 and fr[k] -- thin elements: side ambiguous
+    if j then n = n+1
+      for _,c in ipairs{'beta11', 'alfa11', 'beta22', 'beta33', 'dx'} do
+        assertTrue(math.abs(tb[c][i]-tf[c][j]) < 1e-10*math.abs(tf[c][j]), c)
+      end
+      for _,m in ipairs(ms) do
+        local ff, hf, fb, hb = tf['f'..m][j], tf['h'..m][j], tb['f'..m][i], tb['h'..m][i]
+        assertTrue(cabs(fb-ff) < 1e-10*cabs(ff), 'f'..m)
+        assertTrue(cabs(hb-fb*(1-1/(1-hf/ff))) < 1e-6*cabs(hb), 'h'..m)
+      end
+      for _,k in ipairs{'h220000', 'h111100'} do
+        local r = tb[k][i]/tf[k][j]
+        assertTrue(cabs(r+1) < 1e-3 and cabs(r+1) > 1e-6, k) -- damped: not exactly -1
+      end
+    end
+  end
+  assertTrue(n > 100)
+end
+
 function TestTwiss:testTwissO1 () -- final translation O1: optics and map without cavities at z0
   local sbend, sextupole, rfcavity in element
   local damap, matrix, range, cofind in MAD
