@@ -214,6 +214,29 @@ logpb (ssz_t na, const T *ma[], T *mc[], T *t[], num_t eps)
     warn("logpb did not converged after %d iterations", nmax);
 }
 
+static inline void // mc = log(exp(ma) exp(mb)) with n <= 3 nested brackets (as in logpb)
+bchpb (ssz_t na, const T *ma[], const T *mb[], T *mc[], T *t[], int n)
+{
+  // temporary damaps
+  T **t1 = &t[3+0*na];
+  T **t2 = &t[3+1*na];
+  T **t3 = &t[3+2*na];
+  T **t4 = &t[3+3*na];
+
+  if (n >= 1) liebra(na, ma, mb   , t1, t); // t1 = <ma, mb>
+  if (n >= 2) liebra(na, ma, TC t1, t2, t), // t2 = <ma, <ma, mb>>
+              liebra(na, mb, TC t1, t3, t); // t3 = <mb, <ma, mb>>
+  if (n >= 3) liebra(na, mb, TC t2, t4, t); // t4 = <mb, <ma, <ma, mb>>>
+
+  FOR(i,na) { // mc = ma + mb + 0.5 t1 + 1/12 (t2-t3) - 1/24 t4 (mc written last)
+    FUN(add)(ma[i], mb[i], mc[i]);
+    if (n >= 1) FUN(axpbypc)(1, mc[i],  1.0/ 2, t1[i], 0, mc[i]);
+    if (n >= 2) FUN(axpbypc)(1, mc[i],  1.0/12, t2[i], 0, mc[i]),
+                FUN(axpbypc)(1, mc[i], -1.0/12, t3[i], 0, mc[i]);
+    if (n >= 3) FUN(axpbypc)(1, mc[i], -1.0/24, t4[i], 0, mc[i]);
+  }
+}
+
 // --- public -----------------------------------------------------------------o
 
 void // compute M x = exp(:f(x;0):) x (eq. 32, 33 & 38 and inverse)
@@ -311,6 +334,27 @@ FUN(liebra) (ssz_t na, const T *ma[], const T *mb[], T *mc[])
     FUN(del )(mc_[i]);
   }
   mad_free_tmp(mc_);
+  DBGFUN(<-);
+}
+
+void // compute exp(:c:) = exp(:a:) exp(:b:) => c (BCH, n <= 3 nested brackets)
+FUN(bchpb) (ssz_t na, const T *ma[], const T *mb[], T *mc[], int n)
+{
+  DBGFUN(->); assert(mb);
+  ensure(0 <= n && n <= 3, "invalid number of nested brackets %d (0..3)", n);
+  check_compat(na, ma, mb, mc);
+  const D *d = ma[0]->d;
+
+  // temporaries: 3 tpsa + 0..4 damap (aliasing safe, mc written last)
+  const ord_t mo = FUN(mord)(na, TC mc, FALSE);
+  const int nt = 3+(n < 2 ? n : n+1)*na;
+  T *t[nt]; FOR(i,nt) t[i] = FUN(newd)(d, mo);
+
+  // main call
+  bchpb(na, ma, mb, mc, t, n);
+
+  // temporaries
+  FOR(i,nt) FUN(del)(t[i]);
   DBGFUN(<-);
 }
 
