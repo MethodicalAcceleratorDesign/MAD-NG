@@ -88,8 +88,8 @@ end
 -- direction and curvature of the particle of momenta px, py, pt at x, y over the
 -- half slice aelw with pole face e (tan): dp1, npx, npy, npz, ex, ey, h2, hlw
 
-local function srad_curv (m, beam, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
-  local  dp1 = sqrt(1 + (2/beam.beta)*pt + pt^2)
+local function srad_curv (m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
+  local  dp1 = sqrt(1 + (2/bet0)*pt + pt^2)
 
   -- PTC-like method to calculate curvature
   local _dp1  = 1/dp1
@@ -97,8 +97,8 @@ local function srad_curv (m, beam, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, 
   local  npy  = py
 
   if bsol ~= 0 then
-    npx = npx + y*(0.5*bsol*beam.charge)
-    npy = npy - x*(0.5*bsol*beam.charge)
+    npx = npx + y*(0.5*bsol*chg)
+    npy = npy - x*(0.5*bsol*chg)
   end
 
   local  npz  = sqrt(dp1^2 - npx^2 - npy^2)
@@ -109,10 +109,52 @@ local function srad_curv (m, beam, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, 
   local  bex  = bx - be*ex
   local  bey  = by - be*ey
   local  bez  = bz - be*ez
-  local  h2   = (bex^2 + bey^2 + bez^2)*beam.charge^2 -- strengths per unit charge
+  local  h2   = (bex^2 + bey^2 + bez^2)*chg^2 -- strengths per unit charge
   local  hlw  = aelw*(1+m.eh*x)/npz - e*x/(npz-es*m.edir*npx*e) -- wedge path along the direction of motion
 
   return dp1, npx, npy, npz, ex, ey, h2, hlw
+end
+
+-- one step of the fixed point on the input momenta of the forward damping kick
+-- (backward tracking): momenta from rfac, then rfac of the new momenta
+
+local function srad_back (m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  local sc   = 0.5*bsol*chg
+  local pt0  = pt1 + rfac
+  local pfac = ndp1/sqrt(1 + (2/bet0)*pt0 + pt0^2)
+  local dpt  = abs(v0(pt0)-v0(pt))
+  local px, py
+  if bsol == 0 then px, py = px1/pfac, py1/pfac
+  else px, py = (px1 - y*sc*(pfac-1))/pfac, (py1 + x*sc*(pfac-1))/pfac
+  end
+  if dpt > 1e-17 then -- order 0 only: no early stop (damaps orders)
+    local _, _, _, _, _, _, h2, hlw =
+      srad_curv(m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt0, aelw, e, es)
+    rfac = crad*(1+pt0)^3 * h2*hlw
+  end
+  return pt0, px, py, rfac, dpt
+end
+
+-- backward damping kick: input momenta of the forward kick by fixed point,
+-- unrolled (a short hot loop is not compiled by the JIT)
+
+local function srad_inv (m, bet0, chg, bx, by, bz, bsol, x, y, pt, px, py, ndp1, crad, rfac, aelw, e, es)
+  local pt1, px1, py1, dpt, n = pt, px, py, 1, 4
+  pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  if dpt > 1e-17 then
+    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  end
+  if dpt > 1e-17 then
+    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  end
+  if dpt > 1e-17 then
+    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  end
+  while dpt > 1e-17 and n < 10 do -- rare (strong radiation)
+    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+    n = n+1
+  end
+  return pt, px, py, rfac
 end
 
 -- radiation kick of particle i over the half slice aelw with pole face e (tan)
@@ -144,8 +186,9 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_)
   local el = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   bx, by = bx/el, by/el
 
+  local chg = beam.charge
   local dp1, npx, npy, npz, ex, ey, h2, hlw =
-    srad_curv(m, beam, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
+    srad_curv(m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
   local ndp1 = dp1
 
 --printf("i=%d, npx=%.16e, npy=%.16e, npz=%.16e, eh=%.4e, h2=%.16e\n",
@@ -161,8 +204,10 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_)
       srad_emit(ems, m[i], beam, pt, dp1, npx, npy, h2, hlw)
     end
 
+    local crad = 0
     if rad == "damping" then
-      rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
+      crad = 2/3 * beam.emrad * beam.gamma^3
+      rfac = crad*(1+pt)^3 * h2*hlw
 
     else -- rad == "quantum" or "photon"
       local  hkck = sqrt(h2)
@@ -184,19 +229,7 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_)
     end
 
     if sdir < 0 and rad == "damping" then -- backward: exact inverse of the forward kick
-      local pt1, px1, py1, sc = pt, px, py, 0.5*bsol*beam.charge
-      for _=1,10 do -- fixed point on the input momenta, contraction ~rfac
-        local pt0  = pt1 + rfac
-        local pfac = ndp1/sqrt(1 + (2/bet0)*pt0 + pt0^2)
-        local dpt  = abs(v0(pt0)-v0(pt))
-        if bsol == 0 then pt, px, py = pt0, px1/pfac, py1/pfac
-        else pt, px, py = pt0, (px1 - y*sc*(pfac-1))/pfac, (py1 + x*sc*(pfac-1))/pfac
-        end
-        if dpt <= 1e-17 then break end -- order 0 only: no early stop (damaps orders)
-        local _, _, _, _, _, _, h2, hlw =
-          srad_curv(m, beam, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
-        rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
-      end
+      pt, px, py, rfac = srad_inv(m, bet0, chg, bx, by, bz, bsol, x, y, pt, px, py, ndp1, crad, rfac, aelw, e, es)
       ndp1 = sqrt(1 + (2/bet0)*pt + pt^2)
 
     else
@@ -213,8 +246,8 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_)
       py = py*pfac
 
       if bsol ~= 0 then
-        px = px + y*(0.5*bsol*beam.charge)*(pfac-1)
-        py = py - x*(0.5*bsol*beam.charge)*(pfac-1)
+        px = px + y*(0.5*bsol*chg)*(pfac-1)
+        py = py - x*(0.5*bsol*chg)*(pfac-1)
       end
     end
 
