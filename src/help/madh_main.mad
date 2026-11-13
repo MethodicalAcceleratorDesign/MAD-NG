@@ -234,6 +234,114 @@ SEE ALSO
   MAD, the main topics listed by help().
 ]=]
 
+__help.guide = [=[
+NAME
+  guide -- workflow of the design of a ring, from the lattice to radiation
+
+DESCRIPTION
+  The example below chains the commands on a small ring of 16 FODO cells:
+  stable lattice, matching of tunes and chromaticities, RDTs up to order 4,
+  RF cavity, radiation (runs as is in about 15 s). The key points:
+  - Families: the strengths are deferred expressions (k1 := v.kqf) of knobs
+    stored in a table, the elements of a family are children of a parent
+    element (qf 'qf' {at=0}), match varies the knobs by name ('v.kqf').
+  - Cells are sequences with refer='entry' (at = entry of the element), a
+    ring repeats them with nc*cell; an element added after the cells (rf)
+    needs at and l of the ring.
+  - Charge: sbend k0 = angle/l is defined for a positive charge. For a ring
+    of electrons use particle='positron' or set option.nocharge=true before
+    creating the beam, otherwise the bends deflect in the wrong direction.
+  - Without RF, twiss is 4D/5D: chrom=true gives dq1, dq2. With RF (6D),
+    dq1 = dq2 = 0 with chrom=true; use chrom="56D" (map without cavities)
+    or chrom="6D" (dQ/df measured by an RF frequency shift).
+  - RDTs: X0 = damap of order >= the degree of the RDTs, trkrdt lists their
+    names, observe=1 analyses only $end (10x faster than all the rows).
+  - match: constraints that cannot vanish (e.g. RDTs) must have a large tol
+    (tol=1, minimized only), otherwise the best point is the one with the
+    most fulfilled constraints; strong weights keep the other constraints.
+  - Radiation: radiate=true gives the equilibrium emittances ex, ey, et,
+    chrom=true the damping partition numbers jx, je, beamsize=true the rms
+    beam sizes; taper compensates the energy sawtooth.
+
+EXAMPLES
+  local beam, sequence, twiss, match, damap, taper in MAD
+  local quadrupole, sbend, sextupole, octupole, rfcavity in MAD.element
+  local printf in MAD.utility
+  local pi in MAD.constant
+  -- 1. lattice: knobs v, families (deferred strengths), cells, ring, beam
+  local v = { kqf=0.29, kqd=-0.29, ksf=0, ksd=0, ksh1=0, ksh2=0, koc=0 }
+  local qf  = quadrupole 'qf'  { l=0.5, k1 := v.kqf  }
+  local qd  = quadrupole 'qd'  { l=0.5, k1 := v.kqd  }
+  local sf  = sextupole  'sf'  { l=0.2, k2 := v.ksf  }
+  local sd  = sextupole  'sd'  { l=0.2, k2 := v.ksd  }
+  local sh1 = sextupole  'sh1' { l=0.2, k2 := v.ksh1 }
+  local sh2 = sextupole  'sh2' { l=0.2, k2 := v.ksh2 }
+  local oc  = octupole   'oc'  { l=0.2, k3 := v.koc  }
+  local nc  = 16                                     -- number of cells
+  local bd  = sbend 'bd' { l=2, angle=2*pi/(2*nc) }
+  local cell = sequence 'cell' { l=10, refer='entry', -- FODO cell of 10 m
+    qf  'qf'  { at=0   }, sf 'sf' { at=0.6 }, bd 'b1' { at=1 },
+    sh1 'sh1' { at=3.5 }, oc 'oc' { at=4.2 }, qd 'qd' { at=5 },
+    sd  'sd'  { at=5.6 }, bd 'b2' { at=6   }, sh2 'sh2' { at=8.5 } }
+  local ring = sequence 'ring' { refer='entry', nc*cell } -- 160 m
+  ring.beam = beam { particle='positron', energy=1 } -- k0 > 0 (see DESCR.)
+  local tw = twiss { sequence=ring, chrom=true }
+  printf("%.6f %.6f %.4f %.4f\n", tw.q1, tw.q2, tw.dq1, tw.dq2)
+                                       -- 2.433494 1.822176 -1.3668 -1.6085
+  -- 2. match tunes (quadrupoles) and chromaticities (sextupoles)
+  local status, fmin, ncall = match {
+    command := twiss { sequence=ring, chrom=true },
+    variables = { rtol=1e-10,
+      { var='v.kqf' }, { var='v.kqd' }, { var='v.ksf' }, { var='v.ksd' } },
+    equalities = { tol=1e-8,
+      { expr=\t -> t.q1 -2.40, name='q1'  },
+      { expr=\t -> t.q2 -1.85, name='q2'  },
+      { expr=\t -> t.dq1-1   , name='dq1' },
+      { expr=\t -> t.dq2-1   , name='dq2' } },
+    objective = { fmin=1e-10 }, maxcall=100,
+  }
+  printf("%s %d %.6f %.6f\n", status, ncall, v.kqf, v.kqd)
+                                       -- XTOL 33 0.286897 -0.290635
+  -- 3. RDTs of order 3 and 4 at $end (observe=1), minimized keeping dq
+  local rdt = { 'f3000', 'f2100', 'f1020', 'f1002', 'f4000', 'f3100',
+                'f2020', 'f2002', 'f0040' }
+  local function twrdt ()
+    return twiss { sequence=ring, X0=damap{nv=6, mo=4}, trkrdt=rdt,
+                   chrom=true, observe=1 }
+  end
+  printf("%.4e\n", twrdt().f2002[1]:cabs())  -- 2.4831e-01
+  local equ = {
+    { expr=\t -> t.dq1-1, name='dq1', weight=100, tol=1e-6 },
+    { expr=\t -> t.dq2-1, name='dq2', weight=100, tol=1e-6 } }
+  for _,k in ipairs(rdt) do -- tol=1: RDTs minimized only
+    equ[#equ+1] = { expr=\t -> t[k][1]:cabs(), name=k, tol=1 }
+  end
+  match {
+    command := twrdt(),
+    variables = { rtol=1e-6, { var='v.ksf' }, { var='v.ksd' },
+      { var='v.ksh1' }, { var='v.ksh2' }, { var='v.koc' } },
+    equalities = equ,
+    objective = { method='LD_LMDIF', fmin=1e-10 }, maxcall=50,
+  }
+  printf("%.4e\n", twrdt().f2002[1]:cabs())  -- 1.7876e-01
+  -- 4. RF cavity: 6D optics, q3, dQ/df chromaticities
+  local rf = rfcavity 'rf' { at=160, l=0.5, volt=1, harmon=300, lag=0.5 }
+  local ring6 = sequence 'ring6' { refer='entry', l=161, nc*cell, rf }
+  ring6.beam = ring.beam
+  local t6 = twiss { sequence=ring6, chrom="6D" }
+  printf("%.6f %.4f %.4f\n", t6.q3, t6.dq1, t6.dq2) -- 0.093371 1.0206 0.9860
+  -- 5. radiation: emittances, damping partitions, beam sizes, tapering
+  local tr = twiss { sequence=ring6, radiate=true, chrom=true, beamsize=true }
+  printf("%.4e %.4e %.4f\n", tr.ex, tr.et, tr.jx)
+                                       -- 5.1140e-07 2.8647e-06 0.5547
+  taper { sequence=ring6, taper=true }
+  local tt = twiss { sequence=ring6, radiate=true }
+  printf("%.6f %.4e\n", tt.q1, tt.ex)        -- 2.410687 5.1139e-07
+
+SEE ALSO
+  sequence, element, beam, twiss, match, taper, normal analyse, synrad.
+]=]
+
 __help.option = [=[
 NAME
   option -- global options of MAD
