@@ -844,6 +844,12 @@ function qrt.turn (get, a, nq, mu1_, mu2_)
   return best[2], best[3], best[4]
 end
 
+local function dmpsq (get, A, j) -- (A^T S A)_{2j-1,2j}: squared damping of mode j (1 if symplectic)
+  local a, b, s = 2*j-1, 2*j, 0
+  for k=1,5,2 do s = s + get(A,k,a)*get(A,k+1,b) - get(A,k+1,a)*get(A,k,b) end
+  return abs(s)
+end
+
 local function nf_cplg (a, mt_, flip_)
   local fun = is_damap(a) -- either damap (functions) or beta0 block (scalars)
   local res = fun and mt_ or a -- mt is required for functions calculation
@@ -862,6 +868,10 @@ local function nf_cplg (a, mt_, flip_)
   -- beta, alfa and A in the planes of the row (exchanged if flip_)
   local sw  = flip_ and qrt.ij or qrt.id
   local get = \a,i,j -> fun and nf_A(a, i..j, mt_) or a.A:get(i, j)
+  if not fun then -- damping per mode removed as in map2bet (in nf_A for functions)
+    local raw, wd = get, {1/sqrt(dmpsq(get, a, 1)), 1/sqrt(dmpsq(get, a, 2))}
+    get = \a,i,j -> raw(a, i, j)*wd[floor((j+1)/2)]
+  end
   local bet = \ij -> fun and nf_bet(a, sw[ij], nil, mt_) or a["beta"..sw[ij]]
   local alf = \ij -> fun and nf_alf(a, sw[ij], nil, mt_) or a["alfa"..sw[ij]]
   local Aij = \i,j -> qrt.elem(flip_, get, a, i, j)
@@ -1012,7 +1022,16 @@ local s2e = { ["1"]="1", ["2"]="2" }
 function nf_A (a, ij, mt)
   local i = assert(s2i[ij:sub(1,1)], "invalid map/matrix row index")
   local j = assert(s2i[ij:sub(2,2)], "invalid map/matrix column index")
-  local aij = mt[ij] or a[i]:deriv(j) ; mt[ij] = aij
+  local aij = mt[ij]
+  if not aij then
+    local wd = mt.__wd
+    if not wd then -- damping per mode removed as in map2bet (1 if symplectic)
+      local get = \a,r,c -> a[r]:deriv(c)
+      wd = {1/sqrt(dmpsq(get, a, 1)), 1/sqrt(dmpsq(get, a, 2)), 1/sqrt(dmpsq(get, a, 3))}
+      mt.__wd = wd
+    end
+    aij = a[i]:deriv(j)*wd[floor((j+1)/2)] ; mt[ij] = aij
+  end
   return aij
 end
 
@@ -1304,11 +1323,6 @@ local nf_knd = {anh=1, gnf=2, ham=3, all=3}
 -- element i,j of the first order of a damap
 local damget = \a,i,j -> a[i]:get(j+1)
 
-local function dmpsq (get, A, j) -- (A^T S A)_{2j-1,2j}: squared damping of mode j (1 if symplectic)
-  local a, b, s = 2*j-1, 2*j, 0
-  for k=1,5,2 do s = s + get(A,k,a)*get(A,k+1,b) - get(A,k+1,a)*get(A,k,b) end
-  return abs(s)
-end
 
 -- kernel (non-resonant terms) of the field f of order o_ (all orders if nil),
 -- cleared in f and returned as a field (nil if none), monomials sorted by order
