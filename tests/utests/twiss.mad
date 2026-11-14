@@ -1496,6 +1496,47 @@ function TestTwiss:testTwissRdtParam ()
   end
 end
 
+-- RDTs with a knob in 6D with RF and damping (radiation): the series in the knob evaluated at
+-- k0 converges to the RDTs at fixed k0 as k0^(ko+1) (all the coefficients up to ko exact),
+-- along the ring (trkrdt); the damping normalization of A depends on the knob
+function TestTwiss:testTwissRdtParamDamp ()
+  local sbend, sextupole, octupole, rfcavity in element
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local function ring (dk)
+    local els = {}
+    for i=0,5 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6+dk*(1+i/10), at=5*i }
+      els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2 , at=5*i+0.6  }
+      els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50, at=5*i+0.85 }
+      els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/3, at=5*i+1 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+      els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+      els[#els+1] = quadrupole('qs'..i) { l=0.2, k1s=0.08, at=5*i+4 }
+    end
+    els[#els+1] = rfcavity 'rf' { volt=5, harmon=10, lag=0.5, at=29.5 }
+    return sequence 'ring' { l=30, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=2 }
+  local ko = 2
+  local tw = \dk,X -> twiss { sequence=ring(dk), beam=bm, X0=X, mapdef=X and nil or 3+ko,
+                              radiate='damping', trkrdt={'f3000'}, saveanf=true, info=0 }
+  local X  = MAD.damap { nv=6, mo=3+ko, np=1, po=ko, pn={'dk'} }
+  local tk = tw(X.dk, X)
+  local ms = {'300000','210000','102000','201000','200001'}
+  local t1, t2 = tw(1e-4), tw(2e-4)
+  for _,i in ipairs{1, 40} do
+    for _,m in ipairs(ms) do
+      local e = {}
+      for j,t in ipairs{t1, t2} do
+        local k0, s = 1e-4*j, tk.__nf[i]:gnfu(m)
+        for n=1,ko do s = s + tk.__nf[i]:gnfu(m, 1, n)*k0^n end
+        e[j] = cabs(s-t.__nf[i]:gnfu(m))/cabs(t.__nf[i]:gnfu(m))
+      end
+      assertTrue(e[2] > 4*e[1] and e[2] < 1e-3, 'f'..m..' row '..i) -- slope 3 (1 if wrong)
+    end
+  end
+end
+
 -- kernel removal by composition when mo-o > 3 (mapdef=6, o=2: J pt in 5D) = BCH at mapdef=5:
 -- RDTs of degree <= 5 do not depend on mapdef, non-resonant terms zero, order 6 periodic
 function TestTwiss:testTwissRdtCompose ()
