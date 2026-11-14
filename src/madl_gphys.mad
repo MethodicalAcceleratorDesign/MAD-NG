@@ -33,7 +33,7 @@ local vector, matrix, tpsa, monomial,
 local assertf, errorf, printf, num2str                           in MAD.utility
 local twopi                                                      in MAD.constant
 local abs, cabs, sqrt, sin, cos, tan, atan2,
-      real, imag, cplx, rangle, hypot, conj, asin,
+      real, imag, cplx, rangle, hypot, conj, asin, exp,
       norm, fval                                                 in MAD.gmath
     
 local is_nil, is_number, is_positive, is_nonzero, is_integer,
@@ -1346,6 +1346,21 @@ local nf_knd = {anh=1, gnf=2, ham=3, all=3}
 local damget = \a,i,j -> a[i]:get(j+1)
 
 
+-- phase advances of the planes at the parameters minus at zero (kernel terms of anh)
+local function nfdmu (nf)
+  local rk, anh, dmu = nf.rk, nf.anh, {}
+  for m=1,rk/2 do
+    local e, r = ('0'):rep(2*m-2)..'1'..('0'):rep(rk-2*m+1), nf.m0.x:same()
+    for _,ms in ipairs(anh) do
+      if ms:sub(1,rk) == e and ms:find('[1-9]', rk+1) then
+        r:set(('0'):rep(rk)..ms:sub(rk+1), 0, anh[ms])
+      end
+    end
+    dmu[m] = (m < 3 and twopi or -twopi)*r -- plane 3 signed as q3
+  end
+  return dmu
+end
+
 -- kernel (non-resonant terms) of the field f of order o_ (all orders if nil),
 -- cleared in f and returned as a field (nil if none), monomials sorted by order
 local function nfkern (f, rk, mono, o_)
@@ -1499,13 +1514,25 @@ local function nfana (nf, k_, a_, nq_)
     if kind >= 3 then
       local r1d = table.new(rk,0) -- diagonal of r1i (see normal)
       for j=1,rk do r1d[j] = lam[j]/cabs(lam[j])^2 end
+      local dmu = par and nfdmu(nf) -- parameters: phases at p for the frame at p (degree > 2)
+      local t, fp = g[1]:same(), {}
       h = g:copy()
       for k=1,rk do
+        if dmu then h[k]:clear() end
         for _,v in g[k]:iter(mono) do
           local mt, p = mono:totable(), 1
           mt[k] = mt[k]-1
           for j=1,rk do p = p * r1d[j]^mt[j] end
-          h[k]:set(mono, 0, v*(1-p))
+          if not dmu or mono:ord(rk) < 2 then h[k]:set(mono, 0, v*(1-p)) -- lambda: phases at 0
+          else -- 1-p e^{i nu.dmu(p)}, cached per phase monomial
+            local ms = table.concat(mt, '', 1, rk)
+            if not fp[ms] then
+              local e = 0
+              for j=1,rk,2 do e = e + (mt[j]-mt[j+1])*dmu[(j+1)/2] end
+              fp[ms] = 1-p*exp(1i*e)
+            end
+            t:clear():set(mono, 0, v) ; h[k] = h[k] + t*fp[ms]
+          end
         end
       end
       h = h:fld2vec(true):cutord(-2)
