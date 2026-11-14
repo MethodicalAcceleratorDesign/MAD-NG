@@ -53,7 +53,7 @@ Additional blocks extend the physical and algebraic checks:
 | `conventions` | Tilt versus normal/skew field rotation, full third-order maps. |
 | `normalform` | Native one-turn reconstruction, truncated B-matrix ORM, focusing RDTs and exact beta identity. |
 | `chromatic-coupling` | B77 direct/F terms, zero-geometric limit, exact TPSA and off-energy controls, perturbation orders. |
-| `chromatic-basis` | Independent B77-to-generator conversion: frame and orbit brackets, four lattices, distributed skew errors, both signs; every lower-order input is checked separately. |
+| `chromatic-basis` | Independent B77-to-generator conversion: frame bracket (the orbit bracket is absorbed by the closed orbit frame of `gnf`), four lattices, distributed skew errors, both signs; every lower-order input is checked separately. |
 | `generators` | Public `normal():analyse()`, `gnfu`, `haml`: chromatic coupling and geometric sextupole lattice sums, using native Twiss optics. |
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
@@ -251,7 +251,7 @@ does not provide a second implementation of that machinery.
 Twiss/track wrappers require one surviving particle and valid map data. BPM
 coverage is checked before entering comparison loops. Sensitivity controls
 remove BPM data, reverse phases/skew signs, corrupt energy conversion, add a
-wrong linear kick, remove sextupoles, and omit the frame/orbit conversion terms. Each must fail its intended numerical
+wrong linear kick, remove sextupoles, and omit the frame/orbit conversion terms (orbit: `chromatic-brackets`). Each must fail its intended numerical
 or coverage check in both engines. A crash or unrelated exception does not
 count as detecting the fault.
 

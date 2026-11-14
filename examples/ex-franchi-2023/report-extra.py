@@ -203,7 +203,7 @@ def main():
               f'plot {quoted(gain)} using ($1==2?$2:1/0):3 with points pt 6 ps 2 lc rgb "#222222" title "Injected", {quoted(gain)} using ($1==2?$2:1/0):4 with points ls 2 title "Native match"']
     render('18-calibration',commands)
 
-    comparison('19-chromatic-basis','B77 to full generator: independent frame and dispersive-orbit conversion',
+    comparison('19-chromatic-basis','B77 to full generator: independent frame conversion at the closed orbit',
                'chromatic-basis',list(enumerate(labels,1)),'Unconverted B77',
                axis='Lattice/sign case',span='0.7:8.3')
     canonical=figures/'canonical-tracking-cpp.tsv';canonical_lua=figures/'canonical-tracking-lua.tsv'
