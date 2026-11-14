@@ -1405,6 +1405,102 @@ local function nflin (x, nv, mono, rk)
   return l
 end
 
+-- linear map l (phase order 1) as rk x rk matrices of tpsa of the parameters only (small
+-- descriptor with the orders of l): M = M0 (I + N), N nilpotent in the parameters
+local function nfmat (l, rk, mono)
+  local nn, nv, po, mo = l.__td.nn, l.__td.nv, l.__td.po, l:mord()
+  local np = nn-nv -- knobs, t,pt (if constant) are parameters of the rk phase variables
+  local ds = nv > rk and MAD.gtpsad(nv-rk, mo-1, np, min(po, mo-1))
+                      or MAD.gtpsad(np, min(po, mo-1))
+  local M, N = {}, {}
+  for i=1,rk do M[i] = {} for j=1,rk do M[i][j] = MAD.ctpsa(ds) end end
+  for i=1,rk do
+    for _,v in l[i]:iter(mono) do
+      if mono:ord(rk) == 1 then
+        local mt, j = mono:totable(), 1
+        while mt[j] == 0 do j = j+1 end
+        M[i][j]:set(table.concat(mt, '', rk+1, nn), 0, v)
+      end
+    end
+  end
+  local Mi = MAD.cmatrix(rk)
+  for i=1,rk do for j=1,rk do Mi:set(i, j, M[i][j]:get(1)) end end
+  Mi = Mi:inv()
+  for i=1,rk do N[i] = {}
+    for j=1,rk do
+      local r = MAD.ctpsa(ds)
+      for k=1,rk do r = r + Mi:get(i,k)*M[k][j] end
+      r:set(1, 0) ; N[i][j] = r
+    end
+  end
+  return N, Mi, mo, ds
+end
+
+local function nfmul (A, B, rk, ds) -- product of matrices of tpsa
+  local C = {}
+  for i=1,rk do C[i] = {}
+    for j=1,rk do
+      local r = MAD.ctpsa(ds)
+      for k=1,rk do r = r + A[i][k]*B[k][j] end
+      C[i][j] = r
+    end
+  end
+  return C
+end
+
+local function nffull (x, s, rk, j) -- tpsa x of the map set to s (of the parameters) * var j
+  local nn, ns = x.d.nn, s.d.nn
+  local ms, e = monomial(ns), {}
+  for k=1,nn do e[k] = 0 end
+  if j then e[j] = 1 end
+  for _,v in s:iter(ms) do
+    local u = ms:totable()
+    for k=1,ns do e[rk+k] = u[k] end
+    x:set(table.concat(e), 0, v)
+  end
+  return x
+end
+
+-- log of the linear map l relative to l at zero parameters: linear field K(p) z, exp(K) = I+N
+local function nflog (l, rk, mono)
+  local N, _, mo, ds = nfmat(l, rk, mono)
+  local P, K = N, {}
+  for i=1,rk do K[i] = {} for j=1,rk do K[i][j] = N[i][j]:copy() end end
+  for n=2,mo-1 do
+    P = nfmul(P, N, rk, ds)
+    local c = (n % 2 == 0 and -1 or 1)/n
+    for i=1,rk do for j=1,rk do K[i][j] = K[i][j] + c*P[i][j] end end
+  end
+  local f = l:same()
+  for i=1,rk do for j=1,rk do nffull(f[i], K[i][j], rk, j) end end
+  return f
+end
+
+-- t = l^-1 o x for the rk phase rows (linear combination, l^-1 = (I+N)^-1 M0^-1), identity
+-- for the other rows (not coupled to the phase rows in the log)
+local function nfdiv (x, l, rk, mono)
+  local N, Mi, mo, ds = nfmat(l, rk, mono)
+  local P, S = N, {}
+  for i=1,rk do S[i] = {}
+    for j=1,rk do S[i][j] = MAD.ctpsa(ds):set(1, i == j and 1 or 0) - N[i][j] end
+  end
+  for n=2,mo-1 do
+    P = nfmul(P, N, rk, ds)
+    local c = n % 2 == 0 and 1 or -1
+    for i=1,rk do for j=1,rk do S[i][j] = S[i][j] + c*P[i][j] end end
+  end
+  local t, u = x:same():eye(), x[1]:same()
+  for i=1,rk do
+    t[i]:clear()
+    for j=1,rk do
+      local c = MAD.ctpsa(ds)
+      for k=1,rk do c = c + S[i][k]*Mi:get(k,j) end
+      t[i] = t[i] + nffull(u:clear(), c, rk)*x[j]
+    end
+  end
+  return t
+end
+
 -- Courant-Snyder phases and normalization of A as functions of the parameters (scalars kept)
 local function nfgauge (nf, a, nq)
   local nv, rk, it = nf.nv, nf.rk, nf.it ; nv = rk
@@ -1479,7 +1575,7 @@ local function nfana (nf, k_, a_, nq_)
     local lp, lu -- parameters: linear part and phases of A depend on them (d/dk of RDTs)
     local par = (nn > nv or rk < nv) and not nf.frame0 -- parameters: knobs, pt if constant
     if par then -- linear part before the gauge (no phase terms) for the linear terms
-      lu = nflin(ci*a*c, nv, mono, rk)
+      lu = ci*nflin(a, nv, mono, rk)*c -- c, ci linear: = nflin(ci*a*c)
       a  = nfgauge(nf, a, nq_ or 0)
     end
     local G = ci*a*c
@@ -1493,7 +1589,7 @@ local function nfana (nf, k_, a_, nq_)
       lp = nflin(G, nv, mono, rk)
     end
     t21 = os.clock()
-    local g, l = G:factor_map(lp, -1)
+    local g = lp and nfdiv(G, lp, rk, mono):logpb() or G:factor_map(-1) -- lp^-1 o G
     -- nonlinear phase removed (kernel of A) order by order: A*exp(-k) by BCH
     -- (or composition if mo-o > 3), then zeroing exact at mo
     local mo = G:mord()
@@ -1505,12 +1601,12 @@ local function nfana (nf, k_, a_, nq_)
           (-k):bchpb(g, mo-o, g) -- log(exp(-k) exp(g)): A*exp(-k) as A*ri
         else
           G = G*G:same():eye():exppb(-k) -- A*exp(-k) as A*ri
-          g, l = G:factor_map(lp, -1)
+          g = lp and nfdiv(G, lp, rk, mono):logpb() or G:factor_map(-1)
         end
       end
     end
     if lu then -- linear terms of the parameters restored (e.g. f1001 dk), exact
-      local f = (lu:getord(1)^-1*lu):logpb()
+      local f = nflog(lu, rk, mono)
       for i=1,#g do g[i]:axpbypc(f[i], 1, 1, 0, g[i]) end
     end
     nfkern(g, rk, mono)
