@@ -83,7 +83,7 @@ controlled load.
 
 The chapter should link to `coverage.md` and distinguish lattice tracking,
 canonical-map controls and algebraic identities. The extended figures cover
-nonlinear chromatic brackets, full B77 frame/orbit conversion, noisy distributed
+nonlinear chromatic brackets, full B77 frame conversion at the closed orbit, noisy distributed
 reconstruction, gain calibration and the frozen LHC reference. In the LHC,
 show the full physical model and magnetic reference control side by side;
 do not present a control-model agreement as validation of omitted curvature terms.

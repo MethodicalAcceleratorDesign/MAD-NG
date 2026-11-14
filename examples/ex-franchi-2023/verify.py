@@ -138,7 +138,7 @@ def main():
                     'energy-scale':'Eq. 24 dispersion x: error','skew-sign':'Eq. 10 f1001: error',
                     'linear-kick':'linear turn map: error','missing-sextupole':'B71/C13 native gnfu 300000: error',
                     'frame-term':'B77 intrinsic generator after frame conversion: error',
-                    'orbit-term':'B77 full generator after frame and orbit conversion: error',
+                    'orbit-term':'B80-B88 nonlinear chromatic generator: error',
                     'time-kick':'6D symplecticity through degree three: error'}
             for fault,expected in faults.items():
                 completed,log=run(fault+'-'+engine,['-q',str(root/'sensitivity.mad'),fault,engine])
