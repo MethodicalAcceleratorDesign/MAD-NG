@@ -1423,6 +1423,79 @@ function TestTwiss:testTwissRdtKnob ()
   end
 end
 
+-- RDTs with parameters = Taylor coefficients of the RDTs at fixed parameters (thin FODO):
+-- exact oracle f3000,f2100 = (1/48,1/16) sum k2 beta^1.5 e^{-i n mu}/(1-e^{-i n 2pi Q}),
+-- beta, mu, Q exact in the parameters (optfun), quad knobs (cross terms, order 3) and pt;
+-- orbit moving knob vs finite differences around the closed orbit (order 1)
+function TestTwiss:testTwissRdtParam ()
+  local hkicker in element
+  local normal, optfun in MAD.gphys
+  local exp in MAD.gmath
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local function ring (dk, dj, kick)
+    local els = {}
+    for i=0,5 do
+      local dq = i == 0 and 0.02*dk or i == 3 and 0.015*dj or 0
+      els[#els+1] = multipole('qf'..i) { knl={0, 0.18+dq}, at=8*i+0.5 }
+      els[#els+1] = multipole('sf'..i) { knl={0, 0, 0.8 }, at=8*i+1.5 }
+      if i == 0 then els[#els+1] = hkicker 'h' { kick=kick, at=3 } end
+      els[#els+1] = multipole('qd'..i) { knl={0,-0.16   }, at=8*i+4.5 }
+      els[#els+1] = multipole('sd'..i) { knl={0, 0,-0.8 }, at=8*i+5.5 }
+    end
+    return sequence 'ring' { l=48, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', energy=1.2 }
+  local function oracle (seq, X0) -- (f3000, f2100) exact in the parameters
+    local t = twiss { sequence=seq, beam=bm, X0=X0, savemap=true, info=0 }
+    local mu0 = optfun(t.__map[1], 'mu1!')
+    local q, s30, s21, tp = optfun(t.__map[#t], 'mu1!')-mu0, 0, 0, 2*pi
+    for i,nm in ipairs(t:getcol'name') do
+      local k2 = nm:sub(1,2) == 'sf' and 0.8 or nm:sub(1,2) == 'sd' and -0.8
+      if k2 then
+        local b, m = optfun(t.__map[i], 'beta11!'), optfun(t.__map[i], 'mu1!')-mu0
+        s30 = s30 + k2*b^1.5*exp(-3i*tp*m)
+        s21 = s21 + k2*b^1.5*exp(-1i*tp*m)
+      end
+    end
+    return s30/(1-exp(-3i*tp*q))/48, s21/(1-exp(-1i*tp*q))/16
+  end
+  local function check (seq, X0, pms)
+    local s30, s21 = oracle(seq, X0)
+    local _, mf = track { sequence=seq, beam=bm, X0=X0, save=false }
+    local nf = normal(mf[1]):analyse()
+    for _,p in ipairs(pms) do
+      for _,c in ipairs{{'3000',s30}, {'2100',s21}} do
+        local o, v = c[2]:get('0000'..p), nf:gnfu(c[1]..p)
+        assertTrue(cabs(v-o) < 1e-11*cabs(o), 'f'..c[1]..' '..p)
+      end
+    end
+  end
+  -- two quad knobs: all monomials up to order 3 (cross terms)
+  local X2 = MAD.damap { nv=6, mo=6, np=2, po=3, pn={'k','j'} }
+  check(ring(X2.k, X2.j, 0), X2, {'0000','0010','0001','0020','0011','0002',
+                                         '0030','0021','0012','0003'})
+  -- pt constant (no cavity): pt^n up to order 3
+  local X1 = MAD.damap { nv=6, mo=6 }
+  check(ring(0, 0, 0), X1, {'00','01','02','03'})
+  -- orbit moving kick knob: order 1 vs central differences of fixed knob normal forms
+  local function nf0 (kick)
+    local seq = ring(0, 0, kick)
+    local t = twiss { sequence=seq, beam=bm, info=0 }
+    local X = MAD.damap { nv=6, mo=3 }
+    X:set0{t.x[1], t.px[1], t.y[1], t.py[1], t.t[1], t.pt[1]}
+    local _, mf = track { sequence=seq, beam=bm, X0=X, save=false }
+    return normal(mf[1]):analyse()
+  end
+  local Xk = MAD.damap { nv=6, mo=4, np=1, po=1, pn={'k'} }
+  local _, mf = track { sequence=ring(0, 0, 2e-3*Xk.k), beam=bm, X0=Xk, save=false }
+  local nfk, h = normal(mf[1]):analyse(), 1e-4
+  local nfp, nfm = nf0(2e-3*h), nf0(-2e-3*h)
+  for _,m in ipairs{'300000', '210000'} do
+    local fd = (nfp:gnfu(m)-nfm:gnfu(m))/(2*h)
+    assertTrue(cabs(nfk:gnfu(m..'1')-fd) < 1e-7*cabs(fd), 'f'..m..' orbit knob')
+  end
+end
+
 -- kernel removal by composition when mo-o > 3 (mapdef=6, o=2: J pt in 5D) = BCH at mapdef=5:
 -- RDTs of degree <= 5 do not depend on mapdef, non-resonant terms zero, order 6 periodic
 function TestTwiss:testTwissRdtCompose ()
