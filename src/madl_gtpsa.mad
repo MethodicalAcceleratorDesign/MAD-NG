@@ -62,6 +62,7 @@ struct desc_ { // warning: must be kept identical to C definition
   const int   id;          // index in list of registered descriptors
   const int   nn, nv, np;  // #variables, #parameters, nn=nv+np <= 100000
   const ord_t mo, po, sh_; // max order of vars & params, shared with id or -1
+  const ord_t vo, ko;      // max order of vars, max order of params cross terms
   const ord_t *const no;   // orders of each vars & params, no[nn]
 };             // end of compatibility with Lua FFI (rest is not visible)
 
@@ -113,10 +114,14 @@ local cval = ffi.new 'cpx_t[1]'
   mo: max vars order         (number)
   np: number of parameters   (number of parameters)
   po: parameters order       (number)
-  no: vars+params orders     (string or array, override nv, mo, np and po)
+  ko: params cross order     (number, monomials with 2+ params, default 1)
+  no: vars+params orders     (array, missing vars orders = mo, params = po)
   vo: max vars order         (number) alias for mo
 
-  default: nv=6, mo=1, np=0, po=0, no=nil
+  default: nv=6, mo=1, np=0, po=0, ko=1, no=nil
+
+  validity of x^a p^b: a <= no[vars], |a| <= mo, b <= no[pars], |b| <= po,
+  and |b| <= ko if p^b has 2+ params; the gtpsa max order is d.mo = mo+po.
 
   gtpsad(nil)                            : 6 vars of order 1.
   gtpsad(3)         -> nv=3              : 3 vars of order 1.
@@ -127,30 +132,32 @@ local cval = ffi.new 'cpx_t[1]'
   gtpsad{nv=4,mo=2,np=2,po=1}            : ..2 parameters of order 1.
   gtpsad{nv=6,mo=2,np=94,po=1}           : 6 vars of order 2 and..
                                          : ..94 parameters of order 1.
-  gtpsad{nv=2,np=2,po=1,no={3,3,1,1}}    : 2 vars + 2 params of orders 3,3,1,1..
-         -> mo=3                         : with x-order limited to 1.
+  gtpsad{nv=6,mo=1,np=4,ko=1,no={1,1,1,1,1,1,3,3,3,3}}
+         -> mo=1,po=3,d.mo=4             : linear in vars, 4 params of order 3..
+                                         : ..without params cross terms.
 --]=]
 
-local function gtpsad (nv_, mo_, np_, po_, no_)
+local function gtpsad (nv_, mo_, np_, po_, no_, ko_)
   local is = is_mappable(nv_)
   local nv = is and  nv_.nv or nv_ or 6             -- number of variables
   local mo = is and (nv_.mo or nv_.vo) or mo_ or 1  -- variables max order
   local np = is and  nv_.np or np_ or 0             -- number of parameters
   local po = is and  nv_.po or po_ or 0             -- parameters max order
+  local ko = is and  nv_.ko or ko_ or 0             -- parameters cross terms max order
   local no = is and  nv_.no or no_ or nil           -- var. and parm. orders
   local d
   if is_nil(no) then
-    d = _C.mad_desc_newvp(nv,mo,np,po)
+    d = _C.mad_desc_newvp(nv,mo,np,po,ko)
   else
     assert(is_natural(nv), "invalid nv (positive integer expected)")
     assert(is_natural(np), "invalid np (positive integer expected)")
     if not is_monomial(no) then
       if #no < nv    then for i=#no+1,nv    do no[i]=mo end end
-      if #no < nv+np then for i=#no+1,nv+np do no[i]=po end end
+      if #no < nv+np then for i=#no+1,nv+np do no[i]=max(po,1) end end
       no = monomial(no)
     end
     assert(#no == nv+np, "invalid number of orders (#no ~= nv+np)")
-    d = _C.mad_desc_newvpo(nv,mo,np,po,no._dat)
+    d = _C.mad_desc_newvpo(nv,mo,np,po,ko,no._dat)
   end
   return assert(d, "unexpected null descriptor")
 end

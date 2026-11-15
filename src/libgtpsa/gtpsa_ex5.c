@@ -31,7 +31,7 @@ int main(void)
 
   // descriptor for TPSA with 6  variables  of order 2 and
   //                          94 parameters of order 1
-  const desc_t *d = mad_desc_newvp(6, 2, 94, 1);
+  const desc_t *d = mad_desc_newvp(6, 2, 94, 1, 0);
   printf("d  length=%4d coefs\n", mad_desc_maxlen(d, mad_tpsa_default));
 
   // two TPSAs, t2 is same as t1
