@@ -25,7 +25,7 @@
 
 local ffi in _G
 
-local max, sqrt in math
+local min, max, sqrt in math
 
 local _C, option, vector, range                                  in MAD
 local printf                                                     in MAD.utility
@@ -150,6 +150,10 @@ local function check_vars (env, xprev)
 
   -- compute scale factor to adjust h
   for i=1,n do
+    if h[i] ~= 0 then -- step to a bound (active set): exactly on it
+          if h[i] == xmin[i]-xprev[i] then x[i] = xmin[i]
+      elseif h[i] == xmax[i]-xprev[i] then x[i] = xmax[i] end
+    end
     if h[i] ~= 0 and h[i]*xslp[i] >= 0 then
       local s, bound = 1
           if x[i] < xmin[i] then bound = xmin[i]
@@ -285,47 +289,46 @@ end
 
 -- Active set: variables at a bound or with bad slope pushed outward are fixed --o
 
--- Primal active set for the tangent cone of bounds and slopes (Lawson-Hanson).
+-- Bounded variables least squares (Stark-Parker BVLS) for the box and slopes:
+-- h_i in [lo_i, hi_i], a variable reaching a bound is fixed on it, released if the
+-- gradient points inward.
 local function solve_bounds (env, A, b, h, rcond, ncond)
   local n, x, xslp, xmin, xmax, jskp in env.__var
-  local dir, free, blocked = {}, {}, {}
+  local lo, hi, free, blocked = {}, {}, {}, {}
+  local z0 = A:ssolve(b,rcond,ncond) -- unconstrained step -z0: at a bound, fixed if pushed outward
   for i=1,n do
-    local lo = xslp[i] > 0 or x[i] <= xmin[i]
-    local hi = xslp[i] < 0 or x[i] >= xmax[i]
-    dir[i] = lo and hi and 2 or lo and 1 or hi and -1 or 0
-    free[i] = dir[i] == 0
+    lo[i] = xslp[i] > 0 and 0 or min(0, xmin[i]-x[i])
+    hi[i] = xslp[i] < 0 and 0 or max(0, xmax[i]-x[i])
+    free[i] = z0[i] > 0 and lo[i] < 0 or z0[i] < 0 and hi[i] > 0 or lo[i] < 0 and hi[i] > 0
     if jskp then jskp[i] = false end
   end
   local rk, sv, tol = 0, vector(1), eps*max(A.nrow,n)*A:norm()
   h:zeros()
   while true do
-    local jf, z = {}, vector(n)
-    for i=1,n do if free[i] then jf[#jf+1] = i end end
-    if #jf > 0 then
-      local dz ; dz, rk, sv = A:getsub(nil,jf):ssolve(b,rcond,ncond)
+    local jf, z = {}, h:copy()
+    for i=1,n do if free[i] then jf[#jf+1] = i ; z[i] = 0 end end
+    if #jf > 0 then -- free variables, fixed ones on their bounds
+      local dz ; dz, rk, sv = A:getsub(nil,jf):ssolve(A*z+b,rcond,ncond)
       for k,i in ipairs(jf) do z[i] = -dz[k] end
     end
     local alpha, hits = 1, {}
     for _,i in ipairs(jf) do
-      if dir[i] ~= 0 and dir[i]*z[i] < 0 then
-        local a = h[i]/(h[i]-z[i])
-        if a < alpha then alpha, hits = a, {[i]=true}
-        elseif a == alpha then hits[i] = true end
-      end
+      local d = z[i]-h[i]
+      local a = d < 0 and (lo[i]-h[i])/d or d > 0 and (hi[i]-h[i])/d or 1
+      if a < alpha then alpha, hits = a, {[i]=true}
+      elseif a == alpha and a < 1 then hits[i] = true end
     end
     local trial = alpha < 1 and h+alpha*(z-h) or z
-    for i in pairs(hits) do trial[i] = 0 end
+    for i in pairs(hits) do trial[i] = z[i] < h[i] and lo[i] or hi[i] end -- exactly on the bound
     if (trial-h):norm() > 0 and (A*trial+b):norm() >= (A*h+b):norm() then
       return h, rk, sv, n-#jf, jf -- singular-value truncation or roundoff
     end
     if alpha < 1 then
       trial:copy(h)
       if alpha > 0 then table.clear(blocked) end
-      for _,i in ipairs(jf) do
-        if hits[i] or dir[i] ~= 0 and dir[i]*h[i] <= 0 then
-          h[i], free[i] = 0, false
-          if alpha == 0 then blocked[i] = true end -- rejected singular direction
-        end
+      for i in pairs(hits) do
+        free[i] = false
+        if alpha == 0 then blocked[i] = true end -- rejected singular direction
       end
     else
       for i=1,n do
@@ -336,8 +339,8 @@ local function solve_bounds (env, A, b, h, rcond, ncond)
       local g = A:tmul(r)
       local j, best = nil, tol*r:norm()
       for i=1,n do
-        if not free[i] and not blocked[i] and abs(dir[i]) == 1 then
-          local v = -dir[i]*g[i]
+        if not free[i] and not blocked[i] and lo[i] < hi[i] then
+          local v = h[i] <= lo[i] and -g[i] or h[i] >= hi[i] and g[i] or 0 -- inward descent
           if v > best then j, best = i, v end
         end
       end
