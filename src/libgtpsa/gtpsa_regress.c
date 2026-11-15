@@ -130,7 +130,7 @@ static void io_checks(void)
 {
   for (int np=0; np<=2; np+=2) for (int limits=0; limits<=1; ++limits) {
     const ord_t no[] = {2,3,1,2};
-    const desc_t *d = mad_desc_newvpo(2,3,np,np,limits ? no : NULL);
+    const desc_t *d = mad_desc_newvpo(2,3,np,np,0,limits ? no : NULL);
     tpsa_t *a = mad_tpsa_newd(d,3);
     ctpsa_t *z = mad_ctpsa_newd(d,3);
     int n = mad_desc_maxlen(d,3);
@@ -236,7 +236,7 @@ static void mad_ctpsa_logpb_checks(void)
 
 static void mad_tpsa_review_checks(void)
 {
-  const desc_t *d=mad_desc_newvp(1,3,1,1);
+  const desc_t *d=mad_desc_newvp(1,3,1,1,0);
   tpsa_t *a=mad_tpsa_newd(d,3), *p=mad_tpsa_newd(d,3),
            *r=mad_tpsa_newd(d,3), *rp=mad_tpsa_newd(d,1);
   mad_tpsa_setvar(a,0,1,1); mad_tpsa_seti(a,2,0,1); mad_tpsa_seti(p,2,0,1);
@@ -272,7 +272,7 @@ static void mad_tpsa_review_checks(void)
 
 static void mad_ctpsa_review_checks(void)
 {
-  const desc_t *d=mad_desc_newvp(1,3,1,1);
+  const desc_t *d=mad_desc_newvp(1,3,1,1,0);
   ctpsa_t *a=mad_ctpsa_newd(d,3), *p=mad_ctpsa_newd(d,3),
            *r=mad_ctpsa_newd(d,3), *rp=mad_ctpsa_newd(d,1);
   mad_ctpsa_setvar(a,0,1,1); mad_ctpsa_seti(a,2,0,1); mad_ctpsa_seti(p,2,0,1);
@@ -353,7 +353,7 @@ static void wf_high_order_checks(void)
 
 static void mad_tpsa_scalar_square_checks(void)
 {
-  const desc_t *d=mad_desc_newvp(6,5,4,1);
+  const desc_t *d=mad_desc_newvp(6,5,4,1,0);
   tpsa_t *a=mad_tpsa_newd(d,5), *b=mad_tpsa_newd(d,5),
          *r=mad_tpsa_newd(d,5), *q=mad_tpsa_newd(d,5), *v=mad_tpsa_newd(d,5);
   int len=mad_desc_maxlen(d,5);
@@ -386,7 +386,7 @@ static void mad_tpsa_scalar_square_checks(void)
 
 static void mad_ctpsa_scalar_square_checks(void)
 {
-  const desc_t *d=mad_desc_newvp(6,5,4,1);
+  const desc_t *d=mad_desc_newvp(6,5,4,1,0);
   ctpsa_t *a=mad_ctpsa_newd(d,5), *b=mad_ctpsa_newd(d,5),
          *r=mad_ctpsa_newd(d,5), *q=mad_ctpsa_newd(d,5), *v=mad_ctpsa_newd(d,5);
   int len=mad_desc_maxlen(d,5);
@@ -426,7 +426,7 @@ int main(void)
   mad_tpsa_review_checks(); mad_ctpsa_review_checks(); complex_wrapper_checks();
   mad_tpsa_logpb_checks(); mad_ctpsa_logpb_checks();
   mad_tpsa_checks(); mad_ctpsa_checks(); io_checks();
-  const desc_t *d=mad_desc_newvp(2,4,2,2);
+  const desc_t *d=mad_desc_newvp(2,4,2,2,2);
   int nc=mad_desc_maxlen(d,4);ord_t m[4];idx_t sm[8];
   for(int i=0;i<nc;++i) {
     mad_desc_mono(d,i,4,m,NULL);int n=0;

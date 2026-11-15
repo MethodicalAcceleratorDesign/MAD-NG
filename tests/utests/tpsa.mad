@@ -458,7 +458,7 @@ end
 
 -- sclord: monomials of weight 0 (parameters only without prm) are cleared, also when inverting
 function TestTPSA:testSclOrdParam ()
-  local d = gtpsad(2,4,2,2)         -- monomials x y p q
+  local d = gtpsad{nv=2,mo=4,np=2,po=2,ko=2} -- monomials x y p q (cross terms)
   local t = tpsa(d):set('2010',6):set('1100',8):set('0011',5):set('0020',3):set('1001',4)
   local s = t:sclord(false, false)  -- coef * (order without parameters)
   assertEquals( s:get('2010'), 12 ) -- order 2 + 1 param
@@ -502,7 +502,7 @@ end
 
 -- integ with respect to a parameter (and in place)
 function TestTPSA:testIntegParam ()
-  local d = gtpsad(2,5,2,3)
+  local d = gtpsad{nv=2,mo=5,np=2,po=3,ko=3} -- cross terms
   local a = tpsa(d):set('1000',1.5):set('0100',2):set('1010',3):set('0201',4):set('2011',5):set('0020',6):set('0111',7):set('0011',8)
   for iv=1,4 do
     local i = a:integ(iv)
@@ -2531,28 +2531,26 @@ local function swap_t(t1,tbl_,pb_)
     end
   end
   local m = t1:desc():get_mono(1)
-  local t2 = t1:same():set(m,t1:get(m))
+  local c = m:tostring()
+  local t2 = { [c]=t1:get(m) } -- swapped monomials (may be invalid in t1 desc)
   while  t1:desc():nxtbyord(m) ~=-1 do
     local sign = sign_pb(m,tbl_.isOdd,check_digit,pb_)
     local m_swap = swap_m(m,tbl_.perm)
-    local coef = sign*t1:get(m)
-    t2:set(m_swap,coef)
+    local s = m_swap:tostring() ; s = s..string.rep('0', #c-#s) -- short monomial padded
+    t2[s] = sign*t1:get(m)
   end
-  t2:set0(t1:get0())
+  t2[c] = t1:get0()
   return t2
 end
 
 local function copy(d2,t1,ctor,tbl,pb)
-  t1 = swap_t(t1,tbl,pb)
+  local c = swap_t(t1,tbl,pb)
   local nv,_,np = d2:nvnp()
-  local m  = t1:desc():get_mono(1)
   local t2 = ctor(d2)
-  repeat
-    local m2  = monomial(sub(m:tostring(),1,nv+np))
-    if d2:isvalid(m2) then
-      t2:set(m2,t1:get(m2))
-    end
-  until t1:desc():nxtbyord(m) == -1
+  for s,v in pairs(c) do -- discarded variables must have zero exponents
+    local m2 = monomial(sub(s,1,nv+np))
+    if sub(s,nv+np+1):match('^0*$') and d2:isvalid(m2) then t2:set(m2,v) end
+  end
   return t2
 end
 
@@ -2727,7 +2725,7 @@ end
 function TestTPSAMaps:testComposeParamSparse ()
   local damap = MAD.damap
   local mo = 5
-  local A, B = damap{nv=2, mo=mo, np=3, po=2}, damap{nv=2, mo=mo, np=3, po=2}
+  local A, B = damap{nv=2, mo=mo, np=3, po=2, ko=2}, damap{nv=2, mo=mo, np=3, po=2, ko=2}
   local d = A[1]:desc()
   local ra = {
     {{ 0.5,'00000'},{ 1.0,'10000'},{ 0.3,'10100'},{-0.2,'01011'},{ 0.1,'30000'},{ 0.05,'21001'},
@@ -2990,7 +2988,7 @@ end
 function TestTPSAMaps:testPTCParameters ()
   for _,ctor in ipairs{MAD.damap,MAD.cdamap} do
     for _,nv in ipairs{2,4,5,6} do
-      local X=ctor{nv=nv,mo=4,np=2,po=2,pn={'k','h'}}
+      local X=ctor{nv=nv,mo=4,np=2,po=2,ko=2,pn={'k','h'}}
       local k,h=X.k+0*X[1],X.h+0*X[1]
       X[1]=X[1]+.3*k+.2*X[2]*h+.1*k*h
       if nv >= 5 then X[5]=X[5]+.4*k end
@@ -3071,13 +3069,146 @@ function TestTPSAMaps:testTruncDefault ()
     assertEquals(cabs(b:get('40')-2),0)
   end
   for _,ctor in ipairs{MAD.damap,MAD.cdamap} do
-    local X=ctor{xy=2,pt=3,np=1,po=2,pn={'k'}}
+    local X=ctor{xy=2,pt=3,np=1,po=2,pn={'k'}} -- vars allocated at d.mo = 3+2
     local k=X.k
-    assertEquals(X:trunc(1),{2,2,2,2,3,3})
+    assertEquals(X:trunc(1),{5,5,5,5,5,5})
     assertEquals(X:trunc(),{1,1,1,1,1,1})
-    assertEquals(X:trunc{1},{2,2,2,2,3,3})
-    assertEquals(X.x:mord(),1) ; assertEquals(X.px:mord(),2)
-    assertEquals(X.pt:mord(),3) ; assertEquals(k:mord(),2)
+    assertEquals(X:trunc{1},{5,5,5,5,5,5})
+    assertEquals(X.x:mord(),1) ; assertEquals(X.px:mord(),5)
+    assertEquals(X.pt:mord(),5) ; assertEquals(k:mord(),2)
     assertTrue(rawequal(k,X.k))
   end
+end
+
+-- descriptors with vars order mo, params order po and params cross order ko --o
+
+TestGTPSADesc = {}
+
+-- counts checked by brute force enumeration of x^a p^b
+function TestGTPSADesc:testCounts ()
+  local cases = { -- arg, mo, vo, po, ko, #monomials
+    { {nv=6, mo=2}                                         , 2, 2, 0, 0,  28 },
+    { {nv=6, mo=2, np=1, po=1}                             , 3, 2, 1, 1,  56 },
+    { {nv=6, mo=3, np=2, po=2}                             , 5, 3, 2, 1, 420 },
+    { {nv=6, mo=3, np=2, po=2, ko=2}                       , 5, 3, 2, 2, 504 },
+    { {nv=6, mo=2, no={1,1,1,1,2,2}}                       , 2, 2, 0, 0,  24 },
+    { {nv=6, mo=1, np=4, po=1, ko=1, no={1,1,1,1,1,1,3,3,3,3}}, 4, 1, 3, 1,  91 },
+    { {nv=6, mo=1, np=4, po=1, ko=3, no={1,1,1,1,1,1,3,3,3,3}}, 4, 1, 3, 3, 245 },
+  }
+  for i,c in ipairs(cases) do
+    local d = gtpsad(c[1])
+    assertEquals({d.mo, d.vo, d.po, d.ko, d:maxlen()}, {c[2], c[3], c[4], c[5], c[6]}, "case "..i)
+  end
+end
+
+-- random descriptors: validity of each monomial vs brute force, index roundtrip
+local function rnd_desc (rnd)
+  local nv, np = rnd(1,5), rnd(0,3)
+  local vo, po = rnd(1,6), np > 0 and rnd(1,4) or 0
+  local ko, no = np > 1 and rnd(1,po) or po, {}
+  for i=1,nv do no[i]    = rnd(1,vo) end
+  for i=1,np do no[nv+i] = rnd(1,po) end
+  return {nv=nv, mo=vo, np=np, po=po, ko=ko, no=no}
+end
+
+local function rnd_gen (seed) -- deterministic generator (Park-Miller)
+  local s = seed
+  return function (a, b) s = 16807*s % 2147483647 ; return a + s % (b-a+1) end
+end
+
+function TestGTPSADesc:testValidity ()
+  local min in math
+  local rnd = rnd_gen(7)
+  for k=1,15 do
+    local a = rnd_desc(rnd)
+    local d = gtpsad(a)
+    local nv, np, no = a.nv, a.np, a.no
+    local nn, cnt, e = nv+np, 0, {}
+    local function rec (i, sa, sb, pn)
+      if i > nn then
+        local ok = sa <= d.vo and sb <= d.po and (pn < 2 or sb <= d.ko)
+        for j=1,nn do ok = ok and e[j] <= no[j] end
+        local sm = {} ; for j=1,nn do if e[j] > 0 then sm[#sm+1], sm[#sm+2] = j, e[j] end end
+        assertEquals(d:isvalid(e), ok)
+        assertEquals(d:isvalid_sparse(sm), ok)
+        if ok then
+          local idx, m = d:get_idx(e), nil ; cnt = cnt+1
+          m = d:get_mono(idx)
+          for j=1,nn do assertEquals(m[j], e[j]) end
+          assertEquals(d:get_idx_sparse(sm), idx)
+        end
+        return
+      end
+      local lim = i <= nv and d.vo+1-sa or d.po+1-sb
+      for o=0,min(lim, no[i]+1) do
+        e[i] = o
+        if i <= nv then rec(i+1, sa+o, sb, pn) else rec(i+1, sa, sb+o, pn+(o>0 and 1 or 0)) end
+      end
+      e[i] = 0
+    end
+    rec(1, 0, 0, 0)
+    assertEquals(cnt, d:maxlen(), "desc "..k)
+  end
+end
+
+-- products and compose vs full descriptor then truncation: bit-identical
+function TestGTPSADesc:testMulCompose ()
+  local damap in MAD
+  local rnd = rnd_gen(11)
+  local function rndt (d)
+    local t = tpsa(d)
+    for i=1,d:maxlen() do t:set(i, rnd(0,2^20)/2^20-0.5) end
+    return t
+  end
+  local function same (t, u)
+    for i=1,t.d:maxlen() do assertEquals(t:get(i), u:get(i)) end
+  end
+  for k=1,10 do
+    local a = rnd_desc(rnd) ; a.nv = math.max(a.nv, 2)
+    local d = gtpsad(a)
+    local f = {nv=a.nv, mo=d.vo, np=a.np, po=d.po, ko=d.po}
+    local fd = gtpsad(f)
+    local x, y = rndt(d), rndt(d)
+    same(x*y, (x:convert(tpsa(fd))*y:convert(tpsa(fd))):convert(tpsa(d)))
+    local X, Y, Xf, Yf = damap(a), damap(a), damap(f), damap(f)
+    for i=1,a.nv do X[i] = rndt(d) ; Y[i] = rndt(d) end
+    for i=1,a.nv do X[i]:convert(Xf[i]) ; Y[i]:convert(Yf[i]) end
+    local Z, Zf = X:compose(Y), Xf:compose(Yf)
+    for i=1,a.nv do same(Z[i], Zf[i]:convert(tpsa(d))) end
+  end
+end
+
+-- I/O roundtrip: MO = vars order, KO written only when ko < po, NO only when no differs
+function TestGTPSADesc:testIO ()
+  local cases = {
+    { {nv=6, mo=1, np=4, po=1, ko=1, no={1,1,1,1,1,1,3,3,3,3}},
+      "NV =   6, MO =  1, NP =   4, PO =  3, KO =  1" },
+    { {nv=6, mo=2, np=4, po=3, ko=2, no={1,1,2,2,1,1,3,2,3,1}},
+      "NV =   6, MO =  2, NP =   4, PO =  3, KO =  2, NO =   1 1  2 2  1 1  8^2  10^1" },
+    { {nv=6, mo=2, np=4, po=2, ko=2},
+      "NV =   6, MO =  2, NP =   4, PO =  2" },
+  }
+  for k,c in ipairs(cases) do
+    local d = gtpsad(c[1])
+    local t = tpsa(d) ; for i=1,d:maxlen() do t:set(i, i/7) end
+    local fn = os.tmpname()
+    t:write(fn, "T")
+    local f = assert(io.open(fn..".dat")) ; f:read("*l") ; local hdr = f:read("*l") ; f:close()
+    assertEquals(hdr:match("NV.*$"), c[2], "case "..k)
+    local r = t:read(fn)
+    assertTrue(r.d == t.d, "case "..k)
+    for i=1,d:maxlen() do assertEquals(r:get(i), t:get(i)) end
+    os.remove(fn..".dat") ; os.remove(fn)
+  end
+end
+
+-- damap: variables allocated at d.mo = mo+po, parameters at their order
+function TestGTPSADesc:testDamapAlloc ()
+  local damap in MAD
+  local X = damap{nv=6, mo=1, np=4, po=1, ko=1, no={1,1,1,1,1,1,3,3,3,3}}
+  for i=1,6  do assertEquals(X[i].mo, 4) end
+  for i=7,10 do assertEquals(X[i].mo, 3) end
+  local Y = damap{nv=6, mo=2, np=1, po=1}
+  for i=1,6  do assertEquals(Y[i].mo, 3) end
+  assertEquals(Y[7].mo, 1)
 end
