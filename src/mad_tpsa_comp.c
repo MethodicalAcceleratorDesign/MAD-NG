@@ -87,6 +87,12 @@ typedef struct {
   const T **ma, **mb;
         T **mc, **ords;
   const D *d;
+  // parameters of mb = identity: parameter nodes as sparse shifts of their father
+  log_t  prm;   // sparse parameter nodes enabled
+  log_t *spa;   // spa[o]: level o is sparse
+  ssz_t *sn;    // sn [o]: number of sparse coefs
+  idx_t **si;   // si [o]: sparse indexes
+  NUM   **sv;   // sv [o]: sparse values
 } cmpctx_t;
 
 static inline void
@@ -98,6 +104,66 @@ compose_ord1 (ssz_t sa, const T *ma[], ssz_t sb, const T *mb[], T *mc[])
       NUM coef = FUN(geti)(ma[ia],ib+1);
       if (coef) FUN(acc)(mb[ib], coef, mc[ia]);
     }
+  }
+}
+
+static inline log_t
+is_prm (const T *t, idx_t ip) // t is exactly the parameter of index ip
+{
+  if (t->coef[0] || t->lo != 1 || t->hi != 1) return FALSE;
+  const idx_t *o2i = t->d->ord2idx;
+  FOR(i,o2i[1],o2i[2]) if (t->coef[i] != (i == ip)) return FALSE;
+  return TRUE;
+}
+
+static inline idx_t
+prm_mul (const D *d, idx_t i, idx_t ip) // index of mono i * param ip from L, -1 if invalid
+{
+  const idx_t *o2i = d->ord2idx;
+  ord_t oa = d->ords[i];
+  if (oa == 0) return ip;
+  ssz_t ho = d->mo/2, na = o2i[oa+1]-o2i[oa];
+  if (oa >  1) return d->L[oa*ho+1][(ip-1)*na + i-o2i[oa]];
+  return i <= ip ? d->L[ho+1][(ip-1)*na + i-1]     // order 1: lower triangle
+                 : d->L[ho+1][( i-1)*na + ip-1];
+}
+
+static inline void
+prm_shift (cmpctx_t *ctx, ord_t o, idx_t ip) // sparse level o = level o-1 * param ip
+{
+  const D *d = ctx->d;
+  const ord_t mo = ctx->mo_ord;
+  idx_t *si = ctx->si[o]; NUM *sv = ctx->sv[o]; ssz_t n = 0;
+
+  if (ctx->spa[o-1]) {
+    const idx_t *fi = ctx->si[o-1]; const NUM *fv = ctx->sv[o-1];
+    FOR(i,ctx->sn[o-1]) if (d->ords[fi[i]] < mo) {
+      idx_t ic = prm_mul(d, fi[i], ip);
+      if (ic >= 0) si[n] = ic, sv[n++] = fv[i];
+    }
+  } else {
+    const T *a = ctx->ords[o-1];
+    if (a->coef[0]) si[n] = ip, sv[n++] = a->coef[0];
+    if (a->hi) FOR(i,d->ord2idx[a->lo],d->ord2idx[MIN(a->hi,mo-1)+1]) if (a->coef[i]) {
+      idx_t ic = prm_mul(d, i, ip);
+      if (ic >= 0) si[n] = ic, sv[n++] = a->coef[i];
+    }
+  }
+  ctx->sn[o] = n, ctx->spa[o] = TRUE;
+}
+
+static inline void
+prm_acc (cmpctx_t *ctx, ord_t o, NUM v, T *c) // dense c += v * level o
+{
+  NUM *cc = c->coef;
+  if (ctx->spa[o]) {
+    const idx_t *si = ctx->si[o]; const NUM *sv = ctx->sv[o];
+    FOR(i,ctx->sn[o]) cc[si[i]] += v*sv[i];
+  } else {
+    const T *a = ctx->ords[o];
+    const idx_t *o2i = ctx->d->ord2idx;
+    cc[0] += v*a->coef[0];
+    if (a->hi) FOR(i,o2i[a->lo],o2i[MIN(a->hi,ctx->mo_ord)+1]) cc[i] += v*a->coef[i];
   }
 }
 
@@ -118,12 +184,21 @@ compose_mono (int ib, idx_t idx, ord_t o, ord_t mono[], cmpctx_t *ctx)
 #endif
 
   // compute monomial tpsa from mb
-  if (o > 0) FUN(mul)(ctx->ords[o-1], ctx->mb[ib], ctx->ords[o]);
+  if (o > 0) {
+    if (ctx->prm && ib >= d->nv) prm_shift(ctx, o, ib+1);
+    else {
+      FUN(mul)(ctx->ords[o-1], ctx->mb[ib], ctx->ords[o]);
+      if (ctx->prm) ctx->spa[o] = FALSE;
+    }
+  }
 
   // compose monomial tpsa with ma
   FOR(ia,ctx->sa) {
     NUM coef = FUN(geti)(ctx->ma[ia],idx);
-    if (coef) FUN(acc)(ctx->ords[o], coef, ctx->mc[ia]);
+    if (coef) {
+      if (ctx->prm) prm_acc(ctx, o, coef, ctx->mc[ia]);
+      else          FUN(acc)(ctx->ords[o], coef, ctx->mc[ia]);
+    }
   }
 
   if (o < ctx->hi_ord)
@@ -194,9 +269,31 @@ compose (ssz_t sa, const T *ma[], ssz_t sb, const T *mb[], T *mc[],
                    .ords=ords, .hi_ord=hi_ord, .mo_ord=mo_ord,
                    .required=required };
 
+  // parameters of mb = identity: sparse parameter nodes, dense accumulation in mc
+  log_t prm = d->np && sb == d->nn;
+  FOR(ib,d->nv,sb) if (prm) prm = is_prm(mb[ib], ib+1);
+  FOR(ia,sa)       if (prm) prm = mc[ia]->mo == mo_ord;
+
+  ssz_t ns = prm ? mad_desc_maxlen(d, mo_ord) : 0, nl = hi_ord+1;
+  mad_alloc_tmp(idx_t, si_, nl*ns);
+  mad_alloc_tmp(NUM  , sv_, nl*ns);
+  log_t spa[nl]; ssz_t sn[nl]; idx_t *si[nl]; NUM *sv[nl];
+  if (prm) {
+    FOR(o,nl) spa[o] = FALSE, sn[o] = 0, si[o] = si_+o*ns, sv[o] = sv_+o*ns;
+    FOR(ia,sa) {
+      memset(mc[ia]->coef, 0, ns*sizeof *mc[ia]->coef);
+      mc[ia]->lo = 1, mc[ia]->hi = mo_ord;
+    }
+    ctx.prm = TRUE, ctx.spa = spa, ctx.sn = sn, ctx.si = si, ctx.sv = sv;
+  }
+
   // compose starting at root of tree: ib 0, idx 0, ord 0, mono 0
   ord_t mono[d->nn]; mad_mono_fill(d->nn, mono, 0);
   compose_mono(0, 0, 0, mono, &ctx);
+
+  if (prm) FOR(ia,sa) FUN(update)(mc[ia]);
+  mad_free_tmp(si_);
+  mad_free_tmp(sv_);
 
   // cleanup
   FOR(o,hi_ord+1) FUN(del)(ords[o]);
