@@ -33,13 +33,6 @@ local eps, inf                                                   in MAD.constant
 local abs                                                        in MAD.gmath
 
 --[[
-  Notes about strategies:
-  -----------------------
-  0: no variable reduction (constraints reduction still active)
-  1: reduce system variables for bad slope and bbox at every step
-  2: idem 1, but bad slopes reinit at x0 instead of cancelling the move
-  3: idem 2, but strategy switches to 0 if jiter is reached (MAD-X compat.)
-
   Notes about info:
   -----------------
   0: no output
@@ -122,15 +115,15 @@ local function adjust_move (env, dx, msg)
 end
 
 local function adjust_vars (env)
-  local var, obj, trc = env.__var, env.objective, env.info >= 4
-  local n, x, x0, h, xslp, xmin, xmax in var
-  local iv, x0f = {n=0}, (obj.jstra or 1) >= 2
+  local var, trc = env.__var, env.info >= 4
+  local n, x, h, xslp, xmin, xmax in var
+  local iv = {n=0}
 
   -- adjust slope and bounding box
   for i=1,n do
     if h[i]*xslp[i] < 0 then
       if trc then printf("nlopt: adjusting variable (slope) no %d\n", i) end
-      iv.n=iv.n+1 ; x[i], h[i], iv[iv.n] = x0f and x0[i] or x[i]-h[i], 0, i
+      iv.n=iv.n+1 ; x[i], h[i], iv[iv.n] = x[i]-h[i], 0, i
     elseif x[i] < xmin[i] then
       if trc then printf("nlopt: adjusting variable (< min) no %d\n", i) end
       iv.n=iv.n+1 ; x[i], h[i], iv[iv.n] = xmin[i], xmin[i]-(x[i]-h[i]), i
@@ -685,16 +678,15 @@ end
 local function ld_jacobian (env)
   local var, obj, vars = env.__var, env.objective, env.variables
   local x, h, c, cjac, xadj, xrej, crej in var
-  local jstra, jiter, bisec, rcond, ncond in obj
+  local jiter, bisec, rcond, ncond in obj
 
   -- default setup
-  jstra, jiter, bisec, rcond, ncond = jstra or 1, max(1, jiter or 10),
-                                      bisec or obj.exec and 0 or 3,
-                                      rcond or 1e-12, ncond or 0
+  jiter, bisec, rcond, ncond = max(1, jiter or 10), bisec or obj.exec and 0 or 3,
+                               rcond or 1e-12, ncond or 0
 
   if env.info >= 3 then
-    printf("nlopt: jstra=%d, jiter=%d, bisec=%d, rcond=%g, ncond=%d\n",
-                   jstra,    jiter,    bisec,    rcond,    ncond)
+    printf("nlopt: jiter=%d, bisec=%d, rcond=%g, ncond=%d\n",
+                   jiter,    bisec,    rcond,    ncond)
   end
 
   -- adjust variables (i.e. adjust x to fit bbox if any)
@@ -757,9 +749,6 @@ local function ld_jacobian (env)
         option.numfmt = fmt
       end
 
-      -- no variable reduction
-      if jstra == 0 then break end
-
       -- blocked at a bound or slope: active set (as LMDIF), fixed variables are rejected
       if itr == 1 and blocked_move(var,rdx) then
         local _, jf ; rdx, rk, sv, _, jf = solve_bounds(env,J,b,rdx,rcond,ncond)
@@ -771,7 +760,7 @@ local function ld_jacobian (env)
         break
       end
 
-      -- reject variables with wrong slope and bbox (see jstra)
+      -- reject variables with wrong slope and bbox
       local _iv = reject_vars(env, J, rx, rdx, iv)
       if _iv.n <= 0 then break end -- none or too many variables rejected
       iv, itr = _iv, itr + 1
@@ -791,14 +780,6 @@ local function ld_jacobian (env)
 
     -- update variables, rejected variables don't move
     h:setvec(range(1,#rdx),rdx):insvec(iv,0) ; x:add(h,x)
-
-    -- change strategy if jiter reached (madx-like)
-    if itr > jiter and jstra >= 3 then
-      if env.info >= 3 then
-        printf("nlopt: max %d reduction attempted, strategy=0\n", itr)
-      end
-      jstra = 0
-    end
 
     -- check variables (and adjust if needed)
     disp_adjrej(env, save_adjrej(xadj, check_vars(env,xprev)), "adjusting variables")
