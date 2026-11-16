@@ -66,9 +66,8 @@ max_nc(ssz_t nn, ssz_t mo)
 // --- monomials --------------------------------------------------------------o
 
 static inline log_t
-prms_isvalid (const D *d, ssz_t n, const ord_t m[])
+prms_isvalid (const D *d, u32_t po, ssz_t n, const ord_t m[])
 {
-  u32_t po = mad_mono_ord(n, m);
   if (po <= d->ko) return TRUE;
   if (po >  d->po) return FALSE;
   int pn = 0;                           // cross terms of order > ko are invalid
@@ -81,9 +80,12 @@ mono_isvalid (const D *d, ssz_t n, const ord_t m[])
 {
   assert(d && m);
   ensure(0 <= n && n <= d->nn, "invalid monomial length, 0<= %d <=%d", n,d->nn);
-  return mad_mono_le (n, m, d->no)
-      && mad_mono_ord(MIN(n,d->nv), m) <= d->vo
-      && (n <= d->nv || prms_isvalid(d, n-d->nv, m+d->nv)); // short monomials are padded with zeros
+  if (!mad_mono_le(n, m, d->no)) return FALSE;
+  u32_t vo = mad_mono_ord(MIN(n,d->nv), m);
+  if (vo > d->vo) return FALSE;
+  if (n <= d->nv) return TRUE;          // short monomials are padded with zeros
+  u32_t po = mad_mono_ord(n-d->nv, m+d->nv);
+  return vo+po <= d->mo && prms_isvalid(d, po, n-d->nv, m+d->nv);
 }
 
 static inline log_t
@@ -114,7 +116,7 @@ mono_isvalidsm (const D *d, ssz_t n, const idx_t m[])
     // backup index
     prev = idx;
   }
-  return po <= d->ko || pn < 2; // cross terms of order > ko are invalid
+  return vo+po <= d->mo && (po <= d->ko || pn < 2); // cross terms of order > ko are invalid
 }
 
 static inline log_t
@@ -376,7 +378,7 @@ tbl_index_H(const D *d, ssz_t n, const ord_t m[])
 
   // eq. 10 from IPAC'15 paper
   RFOR(j,n) {
-    if (j == d->nv-1) s = 0; // vars and params orders are independent
+    if (j == d->nv-1) s = MAX(0, s-(d->mo-d->vo)); // vars order shifted by params order
     idx_t i0 = j*ni + s;
     idx_t i1 = i0 + m[j];
 #if DESC_DEBUG > 0
@@ -406,7 +408,7 @@ tbl_index_Hsm(const D *d, ssz_t n, const idx_t m[])
   // indexes in m expected to be in ascending order
   for (idx_t i=n-1, j=d->nn, s=0; i > 0; i -= 2) {
     assert(m[i-1] <= j); // validated ascending indexes, traversed backwards
-    if (m[i-1] <= d->nv && j >= d->nv) s = 0; // vars and params orders are independent
+    if (m[i-1] <= d->nv && j >= d->nv) s = MAX(0, s-(d->mo-d->vo)); // vars order shifted
     j = m[i-1]-1;
     idx_t i0 = j*ni + s;
     idx_t i1 = i0 + m[i];
@@ -424,13 +426,62 @@ tbl_index_Hsm(const D *d, ssz_t n, const idx_t m[])
   return I;
 }
 
+static inline int
+tbl_column_H(const D *d, int j, const ord_t m[]) // column of H used by m at row j
+{
+  int s = 0;
+  for (int k=d->nn-1; k > j; --k) {
+    if (k == d->nv-1) s = MAX(0, s-(d->mo-d->vo));
+    s += m[k];
+  }
+  if (j == d->nv-1) s = MAX(0, s-(d->mo-d->vo));
+  return s + m[j];
+}
+
+static inline void
+tbl_pack_H(const D *d, ord_t m[], int j0, int j1, int s) // pack s from j1 down to j0
+{
+  for (int j=j1; j >= j0 && s > 0; --j) {
+    int o = MIN(s, d->no[j]);
+    m[j] = o, s -= o;
+  }
+}
+
+static inline log_t
+tbl_mono_H(const D *d, int j, int i, ord_t m[]) // valid m with m[j] > 0 reaching column i in H
+{
+  int nn = d->nn, nv = d->nv, sh = d->mo-d->vo; // shift of vars order by params order
+  FOR(mj,1,d->no[j]+1) {
+    if (mj > i) break;
+    mad_mono_fill(nn, m, 0); m[j] = mj;
+    if (j < nv) {                       // vars above j, then params for the shift
+      int sv = MIN(i-mj, d->vo-mj), cv = 0;
+      FOR(k,j+1,nv) cv += d->no[k];
+      sv = MIN(sv, cv);
+      tbl_pack_H(d, m, j+1, nv-1, sv);
+      int dt = i-mj-sv;
+      if (dt > 0) {
+        int sp = dt+sh;                 // params order giving the shift dt
+        if (sp > d->ko) {               // pure power of one parameter
+          int k = nn-1;
+          while (k >= nv && d->no[k] < sp) --k;
+          if (k < nv) continue;
+          m[k] = sp;
+        } else tbl_pack_H(d, m, nv, nn-1, sp);
+      }
+    } else                              // params above j, vars are zero
+      tbl_pack_H(d, m, j+1, nn-1, i-mj);
+    if (mono_isvalid(d, nn, m) && tbl_column_H(d, j, m) == i) return TRUE;
+  }
+  return FALSE;
+}
+
 static inline void
 tbl_solve_H(D *d)
 {
   DBGFUN(->);
   assert(d);
   const idx_t *o2i = d->ord2idx, *o2v = d->to2tv;
-  const ord_t *ords = d->ords, *prms = d->prms;
   idx_t *H = d->H;
   ord_t **To = d->To;
   ssz_t nj = d->nn, ni = d->mo+2, n = d->nn;
@@ -441,20 +492,13 @@ tbl_solve_H(D *d)
     if (H[(j+1)*ni-2] > 0) continue;      // no unknown for this variable
     for (i=ni-2; i > 0 && H[j*ni+i-1] <= 0; --i) ; // find lowest unknown  // 1.
     for (; i < ni && !H[j*ni+i]; ++i) {   // for each unknown..
-      idx_t k = o2i[i]-1;                 // last monomial of order i-1 with only vars or params
-      while (k >= o2i[i-1] && (j < d->nv ? prms[k] : prms[k] != ords[k])) --k;
-      if (k < o2i[i-1]) {                 // no such monomial
+      if (!tbl_mono_H(d, j, i, m)) {      // monomial blocked by no, vo, po, ko or mo  // 2.
         for (; i < ni && !H[j*ni+i]; ++i) H[j*ni+i] = -1;
         break;
       }
-      mad_mono_copy(n, To[k], m);         // monomial without the unknown
-      m[j]++;                             // add the unknown               // 2.
-      if (!mono_isvalid(d, n, m)) {       // monomial blocked by no, vo, po or ko
-        for (; i < ni && !H[j*ni+i]; ++i) H[j*ni+i] = -1;
-        break;
-      }
+      ord_t o = mad_mono_ord(n, m);
       idx_t i0 = tbl_index_H(d, n, m);                                     // 3.
-      idx_t i1 = o2v[mono_findidx(To, n, m, o2i[i], o2i[i+1])];            // 4.
+      idx_t i1 = o2v[mono_findidx(To, n, m, o2i[o], o2i[o+1])];            // 4.
       H[j*ni+i] = i1 - i0;                                                 // 5.
     }
   }
@@ -475,9 +519,9 @@ tbl_bound_H(D *d)
   idx_t *H = d->H, s = 0;
 
   RFOR(j,nj) {
-    if (j == d->nv-1) s = 0; // vars and params orders are independent
+    if (j == d->nv-1) s = MAX(0, MIN(s,d->po)-(d->mo-d->vo)); // max shift of vars order
     s += d->no[j];           // fill unreacheable orders in H with -1
-    FOR(i,1+MIN(s,j < d->nv ? d->vo : d->po),ni) H[j*ni+i] = -1;
+    FOR(i,1+MIN(s,j < d->nv ? d->vo : d->po,d->mo),ni) H[j*ni+i] = -1;
   }
 
 #if DESC_DEBUG > 1
@@ -970,9 +1014,9 @@ static int desc_max = 0;
 static D *Ds[DESC_MAX_ARR];
 
 static inline log_t
-desc_equiv (const D *d, int nn, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
+desc_equiv (const D *d, int nn, ord_t mo, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
 {
-  int same = d->nn == nn && d->vo == vo && d->np == np &&
+  int same = d->nn == nn && d->mo == mo && d->vo == vo && d->np == np &&
              (!np || (d->po == po && d->ko == ko));
 
   if (same) return no_ ? mad_mono_eq (nn   , d->no      , no_) : !d->uno ||
@@ -990,12 +1034,11 @@ desc_compat (const D *dc, const D *d)
 }
 
 static inline D*
-desc_init (int nn, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
+desc_init (int nn, ord_t mo, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
 {
   DBGFUN(->);
-  ensure(vo+po <= DESC_MAX_ORD, // variables max orders validation
-         "invalid gtpsa order exceeds maximum order, %u < %u", vo+po, DESC_MAX_ORD);
-  ord_t mo = vo+po; // vars and params orders are independent
+  ensure(mo <= DESC_MAX_ORD, // variables max orders validation
+         "invalid gtpsa order exceeds maximum order, %u < %u", mo, DESC_MAX_ORD);
 
 #if DESC_DEBUG > 1
   printf("desc in: nn=%d, mo=%d, vo=%d, np=%d, po=%d, ko=%d\n", nn, mo, vo, np, po, ko);
@@ -1035,10 +1078,10 @@ desc_init (int nn, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
 }
 
 static D*
-desc_build (int nn, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[], log_t share)
+desc_build (int nn, ord_t mo, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[], log_t share)
 {
   DBGFUN(->);
-  D *d = desc_init(nn, vo, np, po, ko, no_);
+  D *d = desc_init(nn, mo, vo, np, po, ko, no_);
   int err = 0, eid=0;
 
   D *dc = NULL; // search for compatible descriptor
@@ -1107,17 +1150,17 @@ error:
 }
 
 static inline const D*
-get_desc (int nn, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
+get_desc (int nn, ord_t mo, ord_t vo, int np, ord_t po, ord_t ko, const ord_t no_[])
 {
   DBGFUN(->);
   FOR(i,desc_max)
-    if (Ds[i] && desc_equiv(Ds[i], nn, vo, np, po, ko, no_)) {
+    if (Ds[i] && desc_equiv(Ds[i], nn, mo, vo, np, po, ko, no_)) {
       DBGFUN(<-); return mad_desc_curr=Ds[i];
     }
 
   FOR(i,DESC_MAX_ARR)
     if (!Ds[i]) {
-      Ds[i] = desc_build(nn, vo, np, po, ko, no_, FALSE);
+      Ds[i] = desc_build(nn, mo, vo, np, po, ko, no_, FALSE);
       Ds[i]->id = i;
       if (i == desc_max) ++desc_max;
       DBGFUN(<-); return mad_desc_curr=Ds[i];
@@ -1298,6 +1341,13 @@ desc_ko (int np, ord_t po, ord_t ko_)
   return np < 2 ? po : ko_ ? MIN(ko_,po) : 1; // default: no params cross terms
 }
 
+static inline ord_t
+desc_to (ord_t vo, ord_t po, ord_t to_)
+{
+  ensure(!to_ || vo <= to_, "invalid total order, %d < %d (vars order)", to_, vo);
+  return to_ ? MIN(to_,vo+po) : vo+po; // default: vars and params orders independent
+}
+
 const D*
 mad_desc_newv (int nv_, ord_t mo_)
 {
@@ -1316,14 +1366,14 @@ mad_desc_newv (int nv_, ord_t mo_)
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnonnull"
-  const desc_t* ret = get_desc(nv, mo, 0, 0, 0, NULL);
+  const desc_t* ret = get_desc(nv, mo, mo, 0, 0, 0, NULL);
 #pragma GCC diagnostic pop
 
   DBGFUN(<-); return ret;
 }
 
 const desc_t*
-mad_desc_newvp(int nv_, ord_t mo_, int np_, ord_t po_, ord_t ko_)
+mad_desc_newvp(int nv_, ord_t mo_, int np_, ord_t po_, ord_t ko_, ord_t to_)
 {
   if (np_ <= 0) return mad_desc_newv(nv_, mo_);
 
@@ -1340,24 +1390,25 @@ mad_desc_newvp(int nv_, ord_t mo_, int np_, ord_t po_, ord_t ko_)
          "invalid maximum order, 0< %d <=%d", vo+po, DESC_MAX_ORD);
 
   ord_t ko = desc_ko(np, po, ko_);
+  ord_t mo = desc_to(vo, po, to_);
 
 #if DESC_DEBUG > 1
-  printf(">> nn=%d, nv=%d, vo=%d[%d], np=%d, po=%d[%d], ko=%d[%d]\n",
-         nn,nv,vo,mo_,np,po,po_,ko,ko_);
+  printf(">> nn=%d, nv=%d, mo=%d[%d], vo=%d[%d], np=%d, po=%d[%d], ko=%d[%d]\n",
+         nn,nv,mo,to_,vo,mo_,np,po,po_,ko,ko_);
 #endif
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnonnull"
-  const desc_t* ret = get_desc(nn, vo, np, po, ko, NULL);
+  const desc_t* ret = get_desc(nn, mo, vo, np, po, ko, NULL);
 #pragma GCC diagnostic pop
 
   DBGFUN(<-); return ret;
 }
 
 const desc_t*
-mad_desc_newvpo(int nv_, ord_t mo_, int np_, ord_t po_, ord_t ko_, const ord_t no_[])
+mad_desc_newvpo(int nv_, ord_t mo_, int np_, ord_t po_, ord_t ko_, ord_t to_, const ord_t no_[])
 {
-  if (!no_) return mad_desc_newvp(nv_, mo_, np_, po_, ko_);
+  if (!no_) return mad_desc_newvp(nv_, mo_, np_, po_, ko_, to_);
 
   DBGFUN(->);
   int nv = MAX(nv_,1); assert(nv == nv_); // sanity check for no_
@@ -1376,13 +1427,14 @@ mad_desc_newvpo(int nv_, ord_t mo_, int np_, ord_t po_, ord_t ko_, const ord_t n
   }
   ensure(vo+po <= DESC_MAX_ORD,
          "invalid maximum order, 0< %d <=%d", vo+po, DESC_MAX_ORD);
+  ord_t mo = desc_to(vo, po, np ? to_ : 0);
 
 #if DESC_DEBUG > 1
-  printf(">> nn=%d, nv=%d, vo=%d[%d], np=%d, po=%d[%d], ko=%d[%d]\n",
-         nn,nv,vo,mo_,np,po,po_,ko,ko_);
+  printf(">> nn=%d, nv=%d, mo=%d[%d], vo=%d[%d], np=%d, po=%d[%d], ko=%d[%d]\n",
+         nn,nv,mo,to_,vo,mo_,np,po,po_,ko,ko_);
 #endif
 
-  const desc_t* ret = get_desc(nn, vo, np, po, ko, no_);
+  const desc_t* ret = get_desc(nn, mo, vo, np, po, ko, no_);
   DBGFUN(<-); return ret;
 }
 

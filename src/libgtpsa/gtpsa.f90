@@ -224,28 +224,28 @@ module GTPSA
       integer(c_ord_t), value, intent(in) :: mo_   ! order of tpsa, mo=max(1,mo_)
     end function mad_desc_newv
 
-    function mad_desc_newvp(nv,mo_,np_,po_,ko_) result(desc) bind(C)
+    function mad_desc_newvp(nv,mo_,np_,po_,ko_,to_) result(desc) bind(C)
       ! if np == 0, same as mad_desc_newv, otherwise
       ! mo = max(1, mo) bounds the vars order
       ! po = max(1, po_) bounds the params order
       ! ko = ko_ ? min(ko_, po) : 1 bounds the params cross terms order (np >= 2)
-      ! max order of the tpsa is mo+po
+      ! to = to_ ? min(to_, mo+po) : mo+po bounds the total order, mo <= to (max order)
       import ; implicit none
-      type(c_ptr) :: desc                                  ! descriptor
-      integer(c_int), value, intent(in) :: nv, np_         ! #vars, #params
-      integer(c_ord_t), value, intent(in) :: mo_, po_, ko_ ! vars, params and cross orders
+      type(c_ptr) :: desc                                       ! descriptor
+      integer(c_int), value, intent(in) :: nv, np_              ! #vars, #params
+      integer(c_ord_t), value, intent(in) :: mo_, po_, ko_, to_ ! vars, params, cross, total
     end function mad_desc_newvp
 
-    function mad_desc_newvpo(nv,mo_,np_,po_,ko_,no_) result(desc) bind(C)
+    function mad_desc_newvpo(nv,mo_,np_,po_,ko_,to_,no_) result(desc) bind(C)
       ! if no == null, same as mad_desc_newvp, otherwise
       ! mo = max(1, mo , no[0 :nv-1]), nn = nv+np
       ! po = max(1, po_, no[nv:nn-1])
-      ! ko as above
+      ! ko, to as above
       import ; implicit none
-      type(c_ptr) :: desc                                  ! descriptor
-      integer(c_int), value, intent(in) :: nv, np_         ! #vars, #params
-      integer(c_ord_t), value, intent(in) :: mo_, po_, ko_ ! vars, params and cross orders
-      integer(c_ord_t), intent(in) :: no_(*)               ! orders of vars & params
+      type(c_ptr) :: desc                                       ! descriptor
+      integer(c_int), value, intent(in) :: nv, np_              ! #vars, #params
+      integer(c_ord_t), value, intent(in) :: mo_, po_, ko_, to_ ! vars, params, cross, total
+      integer(c_ord_t), intent(in) :: no_(*)                    ! orders of vars & params
     end function mad_desc_newvpo
 
     ! -- Destructor -------------------

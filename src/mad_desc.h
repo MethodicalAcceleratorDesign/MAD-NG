@@ -57,14 +57,15 @@ const desc_t* mad_desc_newv(int nv, ord_t mo);
 // mo = max(1, mo) bounds the vars order, no[0 :nv-1] = mo
 // po = max(1, po_) bounds the params order, no[nv:nn-1] = po
 // ko = ko_ ? min(ko_, po) : 1 bounds the params cross terms order (np >= 2)
-// max order of the gtpsa is mo+po
-const desc_t* mad_desc_newvp(int nv, ord_t mo, int np_, ord_t po_, ord_t ko_);
+// to = to_ ? min(to_, mo+po) : mo+po bounds the total order, mo <= to (max order)
+const desc_t* mad_desc_newvp(int nv, ord_t mo, int np_, ord_t po_, ord_t ko_, ord_t to_);
 
 // if no == null, same as mad_desc_newvp, otherwise
 // mo = max(1, mo , no[0 :nv-1]), nn = nv+np
 // po = max(1, po_, no[nv:nn-1])
-// ko as above
-const desc_t* mad_desc_newvpo(int nv, ord_t mo, int np_, ord_t po_, ord_t ko_, const ord_t no_[]);
+// ko, to as above
+const desc_t* mad_desc_newvpo(int nv, ord_t mo, int np_, ord_t po_, ord_t ko_, ord_t to_,
+                              const ord_t no_[]);
 
 // -- dtor (warning: no GTSPA must still be in use!)
 void  mad_desc_del (const desc_t *d_); // delete all registered desc if d_=null

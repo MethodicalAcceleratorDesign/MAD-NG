@@ -256,12 +256,17 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
     ensure(0 <= np && nn <= DESC_MAX_VAR, "invalid NP=%d", np);
     ensure(           po <= DESC_MAX_ORD, "invalid PO=%d", po);
 
-    // read params cross terms order if present (absent: no restriction)
+    // read params cross order and total order if present (absent: no restriction)
     char key[3] = {0};
-    ord_t ko = po;
-    (void)fscanf(stream_, ",%*[ ]%2[KNO]", key);
+    ord_t ko = po, to = 0;
+    (void)fscanf(stream_, ",%*[ ]%2[KNOT]", key);
     if (!strcmp(key, "KO")) {
       ensure(fscanf(stream_, "%*[ ]=%hhu", &ko) == 1, "invalid KO in header");
+      key[0] = 0;
+      (void)fscanf(stream_, ",%*[ ]%2[NOT]", key);
+    }
+    if (!strcmp(key, "TO")) {
+      ensure(fscanf(stream_, "%*[ ]=%hhu", &to) == 1, "invalid TO in header");
       key[0] = 0;
       (void)fscanf(stream_, ",%*[ ]%2[NO]", key);
     }
@@ -275,8 +280,8 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
     ensure(skip_line(stream_) != EOF, "invalid input (file error?)"); // finish NO line
     ensure(skip_line(stream_) != EOF, "invalid input (file error?)"); // discard *****
 
-    const D* ret = cnt == 5 ? mad_desc_newvp (nv, mo, np, po, ko)
-                            : mad_desc_newvpo(nv, mo, np, po, ko, no);
+    const D* ret = cnt == 5 ? mad_desc_newvp (nv, mo, np, po, ko, to)
+                            : mad_desc_newvpo(nv, mo, np, po, ko, to, no);
     DBGFUN(<-);
     return ret;
   }
@@ -430,6 +435,9 @@ FUN(print) (const T *t, str_t name_, num_t eps, int nohdr, FILE *stream_)
 
   if (d->ko < d->po)
     fprintf(stream_, ", KO = %2hhu", d->ko);
+
+  if (d->mo < d->vo+d->po)
+    fprintf(stream_, ", TO = %2hhu", d->mo);
 
   if (d->uno) {
     fprintf(stream_, ", NO = ");
