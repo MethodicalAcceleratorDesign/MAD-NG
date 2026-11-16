@@ -66,12 +66,15 @@ max_nc(ssz_t nn, ssz_t mo)
 // --- monomials --------------------------------------------------------------o
 
 static inline log_t
-prms_isvalid (const D *d, u32_t po, ssz_t n, const ord_t m[])
+prms_isvalid (const D *d, ssz_t n, const ord_t m[]) // n > nv
 {
+  ssz_t nv = d->nv;
+  u32_t po = mad_mono_ord(n-nv, m+nv);
+  if (mad_mono_ord(nv, m)+po > d->mo) return FALSE;
   if (po <= d->ko) return TRUE;
   if (po >  d->po) return FALSE;
   int pn = 0;                           // cross terms of order > ko are invalid
-  FOR(i,n) if (m[i] && ++pn > 1) return FALSE;
+  FOR(i,nv,n) if (m[i] && ++pn > 1) return FALSE;
   return TRUE;
 }
 
@@ -80,12 +83,9 @@ mono_isvalid (const D *d, ssz_t n, const ord_t m[])
 {
   assert(d && m);
   ensure(0 <= n && n <= d->nn, "invalid monomial length, 0<= %d <=%d", n,d->nn);
-  if (!mad_mono_le(n, m, d->no)) return FALSE;
-  u32_t vo = mad_mono_ord(MIN(n,d->nv), m);
-  if (vo > d->vo) return FALSE;
-  if (n <= d->nv) return TRUE;          // short monomials are padded with zeros
-  u32_t po = mad_mono_ord(n-d->nv, m+d->nv);
-  return vo+po <= d->mo && prms_isvalid(d, po, n-d->nv, m+d->nv);
+  return mad_mono_le (n, m, d->no)
+      && mad_mono_ord(MIN(n,d->nv), m) <= d->vo
+      && (n <= d->nv || prms_isvalid(d, n, m)); // short monomials are padded with zeros
 }
 
 static inline log_t
