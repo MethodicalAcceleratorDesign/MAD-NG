@@ -765,7 +765,7 @@ function TestTwiss:testTwissSynchIntegrals ()
     end
     local seq = sequence 'ring' { l=50, refer='entry', dir=edir, table.unpack(els) }
     local bm  = beam { particle=chg > 0 and 'positron' or 'electron', energy=5 }
-    local tw  = twiss { sequence=seq, beam=bm, chrom=true, nslice=nsl, dir=sdir, info=0 }
+    local tw  = twiss { sequence=seq, beam=bm, radint=true, nslice=nsl, dir=sdir, info=0 }
     for i=1,5 do
       assertAlmostEquals(tw['synch_'..i], ref[i], 1e-9*ref[i])
     end
@@ -775,12 +775,36 @@ function TestTwiss:testTwissSynchIntegrals ()
   option.nocharge = nocharge
 end
 
+-- synchrotron integrals with radint, independent of chrom (debug finite differences)
+function TestTwiss:testTwissRadint ()
+  local sbend in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.3, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.3, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=3 }
+  local tr  = twiss { sequence=seq, beam=bm, radint=true, info=0 }
+  local tc  = twiss { sequence=seq, beam=bm, chrom=true , info=0 }
+  local tb  = twiss { sequence=seq, beam=bm, radint=true, chrom=true, info=0 }
+  assertAlmostEquals(tr.synch_2, 2*pi*ang/2, 1e-12)   -- I2 = sum h^2 l = 2pi/rho
+  assertAlmostEquals(tr.jx, 1-tr.synch_4/tr.synch_2, 1e-15)
+  assertAlmostEquals(tr.je, 2+tr.synch_4/tr.synch_2, 1e-15)
+  for _,k in ipairs{'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8','jx','je'} do
+    assertEquals(tc[k], 0, k)                         -- chrom alone: not computed
+    assertAlmostEquals(tb[k], tr[k], 1e-14*math.abs(tr[k]), k) -- same with chrom
+  end
+end
+
 -- thin lattice: no synchrotron integrals, jx = je = 0 (was an error since 891d7404)
 function TestTwiss:testTwissSynchNoBend ()
   local seq = sequence 'ring' { l=10, refer='entry',
     multipole 'qf' { knl={0, 0.2}, at=0 },
     multipole 'qd' { knl={0,-0.2}, at=5 } }
-  local tw = twiss { sequence=seq, beam=beam { particle='positron', energy=5 }, chrom=true, info=0 }
+  local tw = twiss { sequence=seq, beam=beam { particle='positron', energy=5 }, radint=true, info=0 }
   assertEquals(tw.synch_2, 0)
   assertEquals(tw.jx, 0)
   assertEquals(tw.je, 0)
@@ -800,11 +824,11 @@ function TestTwiss:testTwissSynchTilt ()
     return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
   end
   local bm = beam { particle='positron', energy=3 }
-  local t0 = twiss { sequence=ring(0, 1), beam=bm, chrom=true, info=0 }
+  local t0 = twiss { sequence=ring(0, 1), beam=bm, radint=true, info=0 }
   for _,dir in ipairs{1,-1} do
-    local tw = twiss { sequence=ring(0.3, 1), beam=bm, chrom=true, dir=dir, info=0 }
+    local tw = twiss { sequence=ring(0.3, 1), beam=bm, radint=true, dir=dir, info=0 }
     assertAlmostEquals(tw.synch_1/100, tw.alfap, 1e-12)         -- I1/C = path length
-    local tv = twiss { sequence=ring(pi/2, -1), beam=bm, chrom=true, dir=dir, info=0 }
+    local tv = twiss { sequence=ring(pi/2, -1), beam=bm, radint=true, dir=dir, info=0 }
     assertAlmostEquals(tv.synch_1, t0.synch_1, 1e-10*t0.synch_1) -- planes relabelled
     assertAlmostEquals(tv.synch_4, t0.synch_4, 1e-10*t0.synch_4)
     assertAlmostEquals(tv.synch_5, 0, 1e-16)                     -- no dispersion in mode 1
@@ -826,8 +850,8 @@ function TestTwiss:testTwissSynchKnob ()
     return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
   end
   local bm = beam { particle='positron', energy=3 }
-  local tk = twiss { sequence=ring(X0.dk), beam=bm, X0=X0, chrom=true, info=0 }
-  local t0 = twiss { sequence=ring(0), beam=bm, chrom=true, info=0 }
+  local tk = twiss { sequence=ring(X0.dk), beam=bm, X0=X0, radint=true, info=0 }
+  local t0 = twiss { sequence=ring(0), beam=bm, radint=true, info=0 }
   for _,k in ipairs{'synch_1','synch_4','synch_5','synch_6','synch_8'} do
     assertEquals(type(tk[k]), 'number', k)
     assertAlmostEquals(tk[k], t0[k], 1e-12*math.abs(t0[k]), k)
@@ -1058,7 +1082,7 @@ function TestTwiss:testTwissAlfapRF ()
   els[#els+1] = rfcavity 'cav' { at=49, volt=0, harmon=100, lag=0.5 }
   local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
   local bm  = beam { particle='positron', energy=5 }
-  local t0  = twiss { sequence=seq, beam=bm, chrom=true, info=0 }
+  local t0  = twiss { sequence=seq, beam=bm, radint=true, info=0 }
   local ap  = t0.synch_1/t0.length -- I1/L, momentum compaction without RF
   assertAlmostEquals(t0.alfap, ap, 1e-10*ap)
   for _,v in ipairs{1, 10, 100} do
@@ -1614,9 +1638,9 @@ function TestTwiss:testTwissEdirEquivElec ()
   end
   for _,dir in ipairs{1, -1} do
     local ta = twiss { sequence=S2, beam=bm, dir=dir, radiate=true, mapdef=3, beamsize=true,
-                       chrom=true, coupling=true, trkrdt={'f300000'}, info=0 }
+                       chrom=true, radint=true, coupling=true, trkrdt={'f300000'}, info=0 }
     local tb = twiss { sequence=S1, beam=bm, dir=dir, radiate=true, mapdef=3, beamsize=true,
-                       chrom=true, coupling=true, trkrdt={'f300000'}, info=0 }
+                       chrom=true, radint=true, coupling=true, trkrdt={'f300000'}, info=0 }
     cmp(ta, tb, 'twiss')
     for _,k in ipairs(hdr) do assertTrue(ta[k] == tb[k] and (ta[k] ~= 0 or dir < 0), k) end
     local X0 = {{x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=1e-3, pt=2e-4}}
@@ -1641,8 +1665,8 @@ function TestTwiss:testTwissSynchRadDir ()
   els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
   local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
   local bm  = beam { particle='positron', energy=2 }
-  local tf  = twiss { sequence=seq, beam=bm, radiate=true, chrom=true, info=0 }
-  local tb  = twiss { sequence=seq, beam=bm, radiate=true, chrom=true, dir=-1, info=0 }
+  local tf  = twiss { sequence=seq, beam=bm, radiate=true, radint=true, info=0 }
+  local tb  = twiss { sequence=seq, beam=bm, radiate=true, radint=true, dir=-1, info=0 }
   for _,k in ipairs{'synch_1', 'synch_2', 'synch_4', 'synch_5', 'synch_6', 'synch_8'} do
     assertAlmostEquals(tb[k], tf[k], 1e-13*math.abs(tf[k]), k)
   end
