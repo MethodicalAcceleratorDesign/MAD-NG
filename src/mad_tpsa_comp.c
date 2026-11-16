@@ -117,7 +117,7 @@ is_prm (const T *t, idx_t ip) // t is exactly the parameter of index ip
 }
 
 static inline idx_t
-prm_mul (const D *d, idx_t i, idx_t ip) // index of mono i * param ip from L, -1 if invalid
+var_mul (const D *d, idx_t i, idx_t ip) // index of mono i * var or param ip from L, -1 if invalid
 {
   const idx_t *o2i = d->ord2idx;
   ord_t oa = d->ords[i];
@@ -138,14 +138,14 @@ prm_shift (cmpctx_t *ctx, ord_t o, idx_t ip) // sparse level o = level o-1 * par
   if (ctx->spa[o-1]) {
     const idx_t *fi = ctx->si[o-1]; const NUM *fv = ctx->sv[o-1];
     FOR(i,ctx->sn[o-1]) if (d->ords[fi[i]] < mo) {
-      idx_t ic = prm_mul(d, fi[i], ip);
+      idx_t ic = var_mul(d, fi[i], ip);
       if (ic >= 0) si[n] = ic, sv[n++] = fv[i];
     }
   } else {
     const T *a = ctx->ords[o-1];
     if (a->coef[0]) si[n] = ip, sv[n++] = a->coef[0];
     if (a->hi) FOR(i,d->ord2idx[a->lo],d->ord2idx[MIN(a->hi,mo-1)+1]) if (a->coef[i]) {
-      idx_t ic = prm_mul(d, i, ip);
+      idx_t ic = var_mul(d, i, ip);
       if (ic >= 0) si[n] = ic, sv[n++] = a->coef[i];
     }
   }
@@ -205,8 +205,7 @@ compose_mono (int ib, idx_t idx, ord_t o, ord_t mono[], cmpctx_t *ctx)
     // continue for each var & prm in mb
     for(; ib < ctx->sb; ++ib) {
       mono[ib]++;
-      idx = mad_desc_idxm(d, d->nn, mono);
-      compose_mono(ib, idx, o+1, mono, ctx); // recursive call
+      compose_mono(ib, var_mul(d, idx, ib+1), o+1, mono, ctx); // recursive call
       mono[ib]--;
     }
 }
