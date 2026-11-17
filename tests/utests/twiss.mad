@@ -814,7 +814,7 @@ end
 -- synchrotron integrals with a knob (tpsa) in k1: scalars of the summary, values of the knob
 function TestTwiss:testTwissSynchKnob ()
   local sbend in element
-  local X0 = MAD.damap { nv=6, np=1, mo=1, po=1, pn={'dk'} }
+  local X0 = MAD.damap { nv=6, np=1, mo=2, po=1, to=2, pn={'dk'} }
   local function ring (dk)
     local els, ang = {}, 2*pi/20
     for i=0,9 do
@@ -1486,7 +1486,7 @@ function TestTwiss:testTwissRdtParam ()
     local _, mf = track { sequence=seq, beam=bm, X0=X, save=false }
     return normal(mf[1]):analyse()
   end
-  local Xk = MAD.damap { nv=6, mo=3, np=1, po=1, pn={'k'} }
+  local Xk = MAD.damap { nv=6, mo=4, np=1, po=1, to=4, pn={'k'} }
   local _, mf = track { sequence=ring(0, 0, 2e-3*Xk.k), beam=bm, X0=Xk, save=false }
   local nfk, h = normal(mf[1]):analyse(), 1e-4
   local nfp, nfm = nf0(2e-3*h), nf0(-2e-3*h)
@@ -1520,7 +1520,7 @@ function TestTwiss:testTwissRdtParamDamp ()
   local ko = 2
   local tw = \dk,X -> twiss { sequence=ring(dk), beam=bm, X0=X, mapdef=X and nil or 3+ko,
                               radiate='damping', trkrdt={'f3000'}, saveanf=true, info=0 }
-  local X  = MAD.damap { nv=6, mo=3, np=1, po=ko, pn={'dk'} }
+  local X  = MAD.damap { nv=6, mo=3+ko, np=1, po=ko, to=3+ko, pn={'dk'} }
   local tk = tw(X.dk, X)
   local ms = {'300000','210000','102000','201000','200001'}
   local t1, t2 = tw(1e-4), tw(2e-4)
@@ -1710,6 +1710,51 @@ function TestTwiss:testTwissDqVarsOrder ()
     assertAlmostEquals(t2.dq1, tr.dq1, 1e-12*math.abs(tr.dq1), c)
     assertAlmostEquals(t2.dq2, tr.dq2, 1e-12*math.abs(tr.dq2), c)
   end
+end
+
+-- knob dependent closed orbit (kicker): a0^-1*m*a0 is exact up to total order mo only,
+-- to=mo gives dbeta/dk = FD, mo=1 po=1 (to=2) misses x^2*x_k (dbeta/dk=0) and warns
+function TestTwiss:testTwissKnobOrbit ()
+  local src = [[
+    local sextupole, sbend, hkicker, quadrupole in MAD.element
+    local function ring (dk)
+      local els = {}
+      for i=0,11 do
+        els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.60, at=5*i+0.25 }
+        els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 3.0, at=5*i+1 }
+        els[#els+1] = sbend     ('b' ..i) { l=0.8, angle=math.pi/12, at=5*i+1.3 }
+        els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.58, at=5*i+2.75 }
+        els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-5.0, at=5*i+3.5 }
+      end
+      els[#els+1] = hkicker 'kick' { at=59.8, kick=dk }
+      return MAD.sequence 'ring' { l=60, refer='entry', table.unpack(els) }
+    end
+    local bm = MAD.beam { particle='proton', energy=10 }
+    local function dbeta (arg)
+      local X0 = MAD.damap(arg)
+      local tw = MAD.twiss { sequence=ring(X0.k), beam=bm, X0=X0, method=4,
+                             trkopt={'beta11_1'}, info=0 }
+      return tw.beta11_1[1]
+    end
+    local h  = 1e-6
+    local tp = MAD.twiss { sequence=ring( h), beam=bm, method=4, info=0 }
+    local tm = MAD.twiss { sequence=ring(-h), beam=bm, method=4, info=0 }
+    local fd = (tp.beta11[1]-tm.beta11[1])/(2*h)
+    local d2 = dbeta { nv=6, mo=2, np=1, po=1, to=2, pn={'k'} }
+    print(string.format("TO2 %.10e %.10e", d2, fd))
+    local d1 = dbeta { nv=6, mo=1, np=1, po=1, pn={'k'} }
+    print(string.format("MO1 %.10e", d1))
+  ]]
+  local txt = toolbox.runscript(rundir, 'knoborbit.mad', src)
+  local d2, fd = txt:match("TO2 (%S+) (%S+)")
+  local d1     = txt:match("MO1 (%S+)")
+  assertNotNil(d2, txt) ; assertNotNil(d1, txt)
+  d2, fd, d1 = tonumber(d2), tonumber(fd), tonumber(d1)
+  assertAlmostEquals(d2, fd, 1e-7*math.abs(fd))
+  assertTrue(math.abs(d1-fd) > 0.5*math.abs(fd))
+  assertStrContains(txt, "closed orbit depends on parameters: coefficients of total order > 1 \z
+                          are inexact (total order 2)")
+  assertEquals(select(2, txt:gsub('closed orbit depends on parameters', '')), 1)
 end
 
 -- trkopt names need a separator ('_' or '-'), the error names it (was 'separateur')
