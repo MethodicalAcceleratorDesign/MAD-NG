@@ -1,0 +1,32 @@
+-- knob twiss (LHC, 2 tune knobs order 1) and normal form order 4 (LHC one-turn map)
+-- env: T=knob|nf, M method, VER=old (mo total order) | new (mo vars order)
+local beam, twiss, track, damap in MAD
+local normal in MAD.gphys
+local T, M, VER = os.getenv("T"), tonumber(os.getenv("M")), os.getenv("VER")
+MADX:load("lhcb1.seq", "lhcb1.mad") ; MADX:load("lhc_var0.mad")
+local seq = MADX.lhcb1 ; seq.beam = beam { particle="proton", energy=6800 }
+local t, res = math.huge
+if T == 'knob' then
+  for r=1,3 do
+    local X0 = damap { nv=6, mo=VER == 'old' and 2 or 1, np=2, po=1, pn={'dqx','dqy'} }
+    MADX.dqx_b1_op, MADX.dqy_b1_op = X0.dqx, X0.dqy
+    local t0 = os.clock()
+    local tw = twiss { sequence=seq, X0=X0, method=M, info=0 }
+    t = math.min(t, os.clock()-t0)
+    local m = tw.__map and tw.__map[#tw]
+    res = string.format("q1=%.10f q2=%.10f", tw.q1, tw.q2)
+    MADX.dqx_b1_op, MADX.dqy_b1_op = 0, 0
+  end
+else
+  local tw = twiss { sequence=seq, method=M, info=0 }
+  local x0 = {tw.x[1], tw.px[1], tw.y[1], tw.py[1], tw.t[1], tw.pt[1]}
+  for r=1,3 do
+    local X0 = damap { nv=6, mo=4 } ; X0:set0(x0)
+    local t0 = os.clock()
+    local _, mf = track { sequence=seq, X0=X0, method=M, save=false }
+    local nf = normal(mf[1]):analyse('all')
+    t = math.min(t, os.clock()-t0)
+    res = string.format("q1=%.10f q2=%.10f", nf.q1_ or nf.q1, nf.q2_ or nf.q2)
+  end
+end
+io.write(string.format("lhc %s m=%d %s time=%.3f\n", T, M, res, t))

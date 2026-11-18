@@ -32,3 +32,9 @@ Scripts: ng/b8.mad (Q, dQ, optics table: env L, RF, M, NS, RBARC, OUT), ng/b10.m
 ng/b11.mad (cofind/track/twiss breakdown), ng/b14.mad (4D sd4 order 1 vs 2), ng/b15.mad (twiss 6D with a knob),
 ng/kbqm.mad (200 contiguous quads, us/quad: env M, MO, NP), ptc/*.madx (references; *_n10 nst=10, *_q3 summary table).
 Paths in ng/run6.sh are those of the session scratch directory.
+Speed 2026-11-17 (ng/run7.sh, r7.py: standalone binaries, 5 interleaved runs, median s; 1.1.14 m4 / base 1eace281 m2 / 1.2 e52e9205 m2):
+twiss LHC 1.021/0.785/0.727, LCC 5D 1.413/1.200/1.099, LCC 6D 2.212/2.339/2.131 (7 runs: 1.1.14 2.231-2.900, 1.2 2.094-2.155),
+ttbar 5D 1.562/1.361/1.201, ttbar 6D 1.891/1.720/1.513, track LHC 0.772/0.547/0.540, track ttbar 6D 0.956/0.680/0.689,
+twiss LHC 2 knobs order 1 (ng/b20.mad T=knob, old mo=2 / new mo=1) 1.334/0.808/0.757; Q, dQ, q3 identical base = 1.2.
+NF order 4 LHC (b20.mad T=nf, 3 runs) 0.642/0.629/0.667 is JIT warm-up variance: -joff equal (track 0.597/0.599 s),
+15 runs (ng/b24.mad) 1.2 faster (damap track mo=2 best 0.190 -> 0.170 s, mo=4 0.553 -> 0.533 s), normal 200 runs 5.0/5.1 ms.
