@@ -62,18 +62,29 @@ local function dmord (m)
   return m.x.mo, m.px.mo, m.y.mo, m.py.mo, m.t.mo, m.pt.mo
 end
 
--- damaps consistency: x, px, y, py same order, t not above, all the same in 6D
+-- damaps consistency for track (vo: variables order, po: parameters order, no:
+-- exponents, ao: allocated order of the variables, d.mo = to = vo+po by default):
+-- entry: x,px,y,py of exponent vo and allocated at ao, t of exponent <= vo
+-- allocated >= 1+po, pt of exponent <= vo allocated >= max(no[pt],2)+po
+-- exit: t,pt of exponent vo if pt changed or a RF element or radiation was tracked
 local function chk_dmord (mflw)
   local ptin
   for i=1,#mflw do
     local m = mflw[i]
     if is_damap(m) then
+      local td = m.__td
+      local vo, po, no = td.vo, td.po, td.no -- no[0..5]: exponents of x..pt
       local ox, opx, oy, opy, ot, opt = dmord(m)
-      if not (ox == opx and ox == oy and ox == opy and ot <= ox) then
-        warn("damap %d orders {%d,%d,%d,%d,%d,%d}: x, px, y, py must have the "..
-             "same order and t not above it", i, dmord(m))
+      local ao = max(ox, opx, oy, opy, ot, opt) -- maps may be truncated (e.g. cofind)
+      if not (ox == ao and opx == ao and oy == ao and opy == ao and
+              no[0] == vo and no[1] == vo and no[2] == vo and no[3] == vo and
+              no[4] <= vo and ot >= min(1+po, ao) and
+              no[5] <= vo and opt >= min(max(no[5], min(2, vo))+po, ao)) then
+        warn("damap %d orders {%d,%d,%d,%d,%d,%d} exponents {%d,%d,%d,%d,%d,%d} (po=%d): "..
+             "invalid for track", i, ox, opx, oy, opy, ot, opt,
+             no[0], no[1], no[2], no[3], no[4], no[5], po)
       end
-      if ot ~= ox or opt ~= ox then -- heterogeneous orders: pt must not change
+      if no[4] < vo or no[5] < vo then -- 5D exponents: pt must not change
         ptin = ptin or setmetatable({}, {__mode='k'})
         ptin[m] = m.pt:copy()
       end
@@ -88,11 +99,13 @@ local function chk_dmpt (mflw)
   for i=1,mflw.npar do
     local m = mflw[i]
     local p0 = ptin[m]
-    local ox, _, _, _, ot, opt = dmord(m) -- current orders (e.g. cofind truncates to 1)
-    if p0 and (ot ~= ox or opt ~= ox) and m.pt ~= p0 then
-      warn("damap %d orders {%d,%d,%d,%d,%d,%d}: pt changed (6D), all variables "..
-           "must have the same order", m.id or i, dmord(m))
-      ptin[m] = nil
+    if p0 then
+      local no, ao = m.__td.no, max(dmord(m)) -- exponents matter up to ao only
+      if (no[4] < ao or no[5] < ao) and (mflw.__6d or m.pt ~= p0) then
+        warn("damap %d exponents of t,pt {%d,%d}: 6D (RF, radiation or pt changed) "..
+             "needs t,pt of the variables order", m.id or i, no[4], no[5])
+        ptin[m] = nil
+      end
     end
   end
 end
@@ -710,7 +723,7 @@ local function make_mflow (self)
   end
 
   -- sanity check
-  if damo > 0 then chk_dmord(mflw) end
+  if damo > 0 then chk_dmord(mflw) ; mflw.__6d = radiate ~= nil end
   if radiate and radiate:sub(1,4) ~= "damp" and damo > 0 then -- random photons
     error("tracking "..radiate.." radiation with damap is not allowed (damping expected)")
   end

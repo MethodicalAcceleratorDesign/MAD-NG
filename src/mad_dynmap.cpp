@@ -634,7 +634,7 @@ inline void strex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
   FOR (i,m.npar) {
     M p(m,i);
-    T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+    T bx(p.x), by(bx);
     bxby(m, p.x, p.y, bx, by);
 
     p.px -= wchg*(by-dby);
@@ -679,7 +679,7 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
     if (m.sdir == -1) strex_kicks(m, lw, p);
 
     if (m.nmul > 0) {
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
       bool dip = fchk(m.mang, minang) && (fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr)); // thin bend
 
@@ -738,7 +738,7 @@ inline void curex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
   FOR(i,m.npar) {
     M p(m,i);
-    T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+    T bx(p.x), by(bx);
     T r = 1+p.x*R(m.eh)*m.edir;
 
     if (m.snm) bxbyh(m, p.x, p.y, bx, by); else bx = 0., by = R(m.knl[0]);
@@ -903,19 +903,6 @@ inline void rbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
 // --- quadrupole ---
 
-template <typename M>
-inline auto quad_ord (M &p) // component of highest order
-{
-  auto r = &p.pt;
-  for (auto q : {&p.x, &p.px, &p.y, &p.py, &p.t})
-    if (ord(*q) > ord(*r)) r = q;
-  return r;
-}
-
-#define QUAD_PT(p) \
-  auto r_ = quad_ord(p); T pt(*r_); \
-  if (r_ == &p.pt) pt = p.pt; else pt = p.pt+0*(*r_) // no extra order: copy
-
 template <typename T>
 inline void quad_coefficients (const T &rho, const T &a, int mo,
                               T &c0, T &c1, T &s0, T &s1)
@@ -953,7 +940,7 @@ inline void drift_quad_adj (cflw<M> &m, const P &l)
   if (!fchk(l,minlen)) return;
   FOR(i,m.npar) {
     M p(m,i);
-    QUAD_PT(p);
+    const auto &pt = p.pt;
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
     T u = sqrt(1-q);
@@ -975,7 +962,7 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
   P w = k*ws;
   FOR(i,m.npar) {
     M p(m,i);
-    QUAD_PT(p);
+    const auto &pt = p.pt;
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T z = ip*(l*l*w);
     auto [sx_,cx_] = sincosq (z);
@@ -1021,7 +1008,7 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
     FOR (i,m.npar) {
       M p(m,i);
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
 
       p.px -= wchg*(by-dby - R(m.knl[1])*p.x);
@@ -1042,7 +1029,7 @@ inline void quad_thicks (cflw<M> &m, num_t lw, int is)
   P ks = R(m.ksl[1])/R(m.el)*(m.charge*m.edir);
   FOR(i,m.npar) {
     M p(m,i);
-    QUAD_PT(p);
+    const auto &pt = p.pt;
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T a = ip*l*l;
     T an = a*kn, as = a*ks;
@@ -1082,7 +1069,7 @@ inline void quad_kicks (cflw<M> &m, num_t lw, int is)
 
     FOR (i,m.npar) {
       M p(m,i);
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
 
       p.px -= wchg*(by - R(m.knl[1])*p.x + R(m.ksl[1])*p.y);
@@ -1176,7 +1163,7 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
 
     FOR (i,m.npar) {
       M p(m,i);
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta: pure kick (PTC KICKTKT7)
       T rho = 1 + eh*p.x;
 
@@ -1338,7 +1325,7 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
     }
     T ph = lag - w*p.t;
     T sa = sin(ph), ca = cos(ph);
-    T f(ord(p.x) >= ord(p.y) ? p.x : p.y); f = 1.;
+    T f(p.x); f = 1.;
 
     if (fchk(vl, 0)) {
       if (m.nbsl > 0) {
@@ -1360,7 +1347,7 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
     }
 
     if (m.nmul > 0) {
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx), byt(bx);
+      T bx(p.x), by(bx), byt(bx);
       bxby(m, p.x, p.y, bx, by);
 
       p.px += wchg/m.pc*by*ca;
@@ -1794,7 +1781,7 @@ inline void mult_fringe (cflw<M> &m, num_t lw)
 
   FOR (i,m.npar) {
     M p(m,i);
-    T u(ord(p.x) >= ord(p.y) ? p.x : p.y), v(u), du(u), dv(u);
+    T u(p.x), v(u), du(u), dv(u);
     T rx (u), ix (u);         rx = 1., ix =0.;
     T fx (u), fxx(u), fxy(u); fx = 0., fxx=0., fxy=0.;
     T fy (u), fyy(u), fyx(u); fy = 0., fyy=0., fyx=0.;
