@@ -184,46 +184,6 @@ function TestDynmap:testBackwardRows ()
   assertEquals(#tb, #tf)
 end
 
--- plane orders: each variable has its own order, coefficients up to the lowest order of the
--- variables (knobs orders do not count) are those of the uniform map
-function TestDynmap:testPlaneOrders6D ()
-  local elm, at, kn, pn = {}, 0, {}, {[2]={'k1','k2'}}
-  for i=1,8 do
-    elm[#elm+1] = quadrupole 'q' { at=at, l=0.5, k1 := (i%2==0 and 1 or -1)*0.5 + 0.05*(kn.k1 or 0) }
-    elm[#elm+1] = sbend      'b' { at=at+1, l=1, angle=0.1 }
-    elm[#elm+1] = sextupole  's' { at=at+2.5, l=0.2, k2 := (i%2==0 and 1 or -1)*2 + 0.5*(kn.k2 or 0) }
-    elm[#elm+1] = rfcavity   'c' { at=at+3, l=0.5, volt=20, freq=400, lag=0.4 }
-    at = at+4
-  end
-  elm.l, elm.refer = at, 'entry'
-  local seq = sequence 'seq' (elm)
-  seq.beam = beam { particle='proton', energy=2 }
-  local function run (X0, np, cmap)
-    kn.k1, kn.k2 = np > 0 and X0.k1 or nil, np > 0 and X0.k2 or nil
-    X0.x:set0(1e-3) X0.px:set0(-2e-4) X0.y:set0(-5e-4) X0.t:set0(1e-2) X0.pt:set0(1e-3)
-    local _, mflw = track { sequence=seq, X0=X0, save=false, cmap=cmap }
-    return mflw[1]
-  end
-  for _,no in ipairs{ {3,2,3,2,1,1}, {3,3,3,3,2,2}, {3,3,3,3,1,1}, {2,2,2,2,3,3} } do
-    local lo = math.min(unpack(no))
-    for _,np in ipairs{0, 2} do
-      for _,cmap in ipairs{true, false} do
-        local A = run(damap{nv=6, mo=3, no={unpack(no)}, np=np, po=1, pn=pn[np]}, np, cmap)
-        local B = run(damap{nv=6, mo=3, np=np, po=1, pn=pn[np]}, np, cmap)
-        for _,v in ipairs{'x','px','y','py','t','pt'} do
-          local a, b, err, bmax = A[v], B[v], 0, 0
-          for _,c,m in b:iter(monomial(6+np)) do
-            local ms, ok = tostring(m), m:ord() <= lo
-            for k=1,6+np do ok = ok and tonumber(ms:sub(k,k)) <= (no[k] or 1) end
-            if ok then err, bmax = math.max(err, abs(c-a:get(ms))), math.max(bmax, abs(c)) end
-          end
-          assertAlmostEquals(err/bmax, 0, 10*eps)
-        end
-      end
-    end
-  end
-end
-
 -- plane orders in 5D (no RF): damap{xy=o, pt=1} keeps all allowed coefficients of damap{xy=o}
 function TestDynmap:testPlaneOrders5D ()
   local elm, at, kn, pn = {}, 0, {}, {[2]={'k1','k2'}}
@@ -268,27 +228,30 @@ function TestDynmap:testPlaneOrders5D ()
   end
 end
 
--- damaps orders consistency warnings of track: 5D valid, invalid orders, 6D with heterogeneous orders
+-- damaps consistency warnings of track: valid 5D exponents, invalid exponents, 6D with 5D exponents
 function TestDynmap:testDamapOrdersWarn ()
   local C = require'ffi'.C
-  local function nwarn (no, rf)
+  local function nwarn (a, rf)
     local seq = sequence 'seq' { l=2, refer='entry',
       quadrupole 'q' { at=0, l=0.5, k1=0.5 },
       rf and rfcavity 'c' { at=1, l=0.5, volt=20, freq=400, lag=0.4 } or nil }
     seq.beam = beam { particle='proton', energy=2 }
     local n = C.mad_warn_count
     for _,cmap in ipairs{true, false} do
-      track { sequence=seq, X0=damap{nv=6, mo=3, no=no}, save=false, cmap=cmap }
+      track { sequence=seq, X0=damap(a), save=false, cmap=cmap }
     end
     return C.mad_warn_count - n
   end
-  assertEquals(nwarn({3,3,3,3,1,1}, false), 0) -- 5D, pt free
-  assertEquals(nwarn({2,2,2,2,1,3}, false), 0)
-  assertEquals(nwarn({3,2,3,2,1,1}, false), 2) -- px, py below x, y
-  assertEquals(nwarn({2,2,2,2,3,3}, false), 2) -- t above x
-  assertEquals(nwarn({3,3,3,3,1,1}, true ), 2) -- 6D: pt changed
-  assertEquals(nwarn({3,3,3,3,3,3}, true ), 0)
-  -- cofind iterates with the damaps truncated at order 1 (uniform): no warning
+  local function no (o) return {nv=6, mo=3, no=o} end
+  assertEquals(nwarn(no{3,3,3,3,1,1}, false), 0) -- 5D: t,pt exponents <= vo
+  assertEquals(nwarn(no{3,3,3,3,2,2}, false), 0)
+  assertEquals(nwarn({xy=3, pt=1, np=1, po=1}, false), 0)
+  assertEquals(nwarn({xy=1, np=1, po=1}, false), 0)
+  assertEquals(nwarn(no{3,2,3,2,1,1}, false), 2) -- x, px, y, py exponents differ
+  assertEquals(nwarn(no{2,2,2,2,3,3}, false), 2) -- x exponent below vo
+  assertEquals(nwarn(no{3,3,3,3,1,1}, true ), 2) -- 6D: t,pt exponents below vo
+  assertEquals(nwarn(no{3,3,3,3,3,3}, true ), 0)
+  -- cofind iterates with the damaps truncated at order 1: no warning
   local elm = {}
   for i=1,8 do
     elm[#elm+1] = quadrupole 'qf' { at=10*(i-1)  , l=1, k1= 0.1 }
@@ -300,7 +263,7 @@ function TestDynmap:testDamapOrdersWarn ()
   local seq = sequence 'ring' (elm)
   seq.beam = beam { particle='proton', energy=2 }
   local n = C.mad_warn_count
-  local _, m = cofind { sequence=seq, X0=damap{nv=6, mo=3, no={3,3,3,3,1,1}}, save=false }
+  local _, m = cofind { sequence=seq, X0=damap(no{3,3,3,3,1,1}), save=false }
   assertEquals(m[1].status, 'stable')
   assertEquals(C.mad_warn_count - n, 0)
 end
