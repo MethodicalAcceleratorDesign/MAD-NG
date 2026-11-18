@@ -904,13 +904,17 @@ inline void rbend_thick_ds (cflw<M> &m, num_t lw, int is)
 // --- quadrupole ---
 
 template <typename M>
-inline auto quad_pt (M &p)
+inline auto quad_ord (M &p) // component of highest order
 {
   auto r = &p.pt;
   for (auto q : {&p.x, &p.px, &p.y, &p.py, &p.t})
     if (ord(*q) > ord(*r)) r = q;
-  return p.pt+0*(*r);
+  return r;
 }
+
+#define QUAD_PT(p) \
+  auto r_ = quad_ord(p); T pt(*r_); \
+  if (r_ == &p.pt) pt = p.pt; else pt = p.pt+0*(*r_) // no extra order: copy
 
 template <typename T>
 inline void quad_coefficients (const T &rho, const T &a, int mo,
@@ -949,12 +953,12 @@ inline void drift_quad_adj (cflw<M> &m, const P &l)
   if (!fchk(l,minlen)) return;
   FOR(i,m.npar) {
     M p(m,i);
-    T pt = quad_pt(p);
+    QUAD_PT(p);
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
     T u = sqrt(1-q);
     T den = u*(1+u);
-    T dl = l*ip*q/den;
+    T dl = ip*q*l/den;
     p.x += p.px*dl;
     p.y += p.py*dl;
     p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
@@ -971,9 +975,9 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
   P w = k*ws;
   FOR(i,m.npar) {
     M p(m,i);
-    T pt = quad_pt(p);
+    QUAD_PT(p);
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
-    T z = ip*l*l*w;
+    T z = ip*(l*l*w);
     auto [sx_,cx_] = sincosq (z);
     auto [sy_,cy_] = sincoshq(z);
     T sx=sx_, cx=cx_, sy=sy_, cy=cy_;
@@ -1002,6 +1006,12 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
   P ldw = l*dw;
   P dby(R(m.knl[0]));
   if (no_k0l) dby = R(m.knl[0]); else dby = 0.;
+
+  // no field but k1: null kick, adj(l/2) adj(l/2) = adj(l)
+  if (m.nmul <= 2 && !fchk(R(m.knl[0])-dby,0.) && !fchk(R(m.ksl[0]),0.)
+                  && !fchk(R(m.ksl[1]),0.)) {
+    drift_quad_adj<M>(m, l); return;
+  }
 
   if (is >= 0) drift_quad_adj<M>(m, ldw);
 
@@ -1032,7 +1042,7 @@ inline void quad_thicks (cflw<M> &m, num_t lw, int is)
   P ks = R(m.ksl[1])/R(m.el)*(m.charge*m.edir);
   FOR(i,m.npar) {
     M p(m,i);
-    T pt = quad_pt(p);
+    QUAD_PT(p);
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T a = ip*l*l;
     T an = a*kn, as = a*ks;
