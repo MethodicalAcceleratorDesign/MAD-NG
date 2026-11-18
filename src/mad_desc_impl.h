@@ -49,6 +49,7 @@ struct desc_ { // warning: must be identical to LuaJIT def (see mad_gtpsa.mad)
   int   id;          // index in list of registered descriptors
   int   nn, nv, np;  // #variables, #parameters, nn=nv+np <= 100000
   ord_t mo, po, sh;  // max order of vars & params, shared with id or -1
+  ord_t vo, ko;      // max order of vars, max order of params cross terms
   const ord_t *no;   // orders of each vars & params, no[nn]
               // end of compatibility with LuaJIT FFI
 
