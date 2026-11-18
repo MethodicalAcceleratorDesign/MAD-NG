@@ -35,7 +35,7 @@ local io, type, setmetatable, assert, ffi in _G
 
 local min, max in math
 
-local command, element, mtable, damap, tpsa, symint, _C in MAD
+local command, element, mtable, damap, tpsa, symint, warn, _C in MAD
 local is_beam, is_sequence, is_boolean, is_number,
       is_natural, is_nznatural, is_integer, is_string,
       is_beta0, is_tpsa, is_damap, is_nform,
@@ -56,6 +56,45 @@ local slcsel, slcbit, actionat, getslcbit                       in symint
 require 'madl_etrck'
 
 -- helper ---------------------------------------------------------------------o
+
+-- damap orders of the variables (parameters excluded)
+local function dmord (m)
+  return m.x.mo, m.px.mo, m.y.mo, m.py.mo, m.t.mo, m.pt.mo
+end
+
+-- damaps consistency: x, px, y, py same order, t not above, all the same in 6D
+local function chk_dmord (mflw)
+  local ptin
+  for i=1,#mflw do
+    local m = mflw[i]
+    if is_damap(m) then
+      local ox, opx, oy, opy, ot, opt = dmord(m)
+      if not (ox == opx and ox == oy and ox == opy and ot <= ox) then
+        warn("damap %d orders {%d,%d,%d,%d,%d,%d}: x, px, y, py must have the "..
+             "same order and t not above it", i, dmord(m))
+      end
+      if ot ~= ox or opt ~= ox then -- heterogeneous orders: pt must not change
+        ptin = ptin or setmetatable({}, {__mode='k'})
+        ptin[m] = m.pt:copy()
+      end
+    end
+  end
+  mflw.__ptin = ptin
+end
+
+local function chk_dmpt (mflw)
+  local ptin = mflw.__ptin
+  if not ptin then return end
+  for i=1,mflw.npar do
+    local m = mflw[i]
+    local p0 = ptin[m]
+    if p0 and m.pt ~= p0 then
+      warn("damap %d orders {%d,%d,%d,%d,%d,%d}: pt changed (6D), all variables "..
+           "must have the same order", m.id or i, dmord(m))
+      ptin[m] = nil
+    end
+  end
+end
 
 local function mshow (mflw)
   MAD.show(mflw)
@@ -670,6 +709,7 @@ local function make_mflow (self)
   end
 
   -- sanity check
+  if damo > 0 then chk_dmord(mflw) end
   if radiate and radiate:sub(1,4) ~= "damp" and damo > 0 then -- random photons
     error("tracking "..radiate.." radiation with damap is not allowed (damping expected)")
   end
@@ -876,6 +916,7 @@ local function exec (self)
   -- store number of particles/damaps lost
   if mtbl then mtbl.lost = mflw.tpar - mflw.npar end
 
+  chk_dmpt(mflw)
   return mtbl, mflw, ie, el
 end
 
