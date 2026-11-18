@@ -1311,7 +1311,7 @@ inline void rfcav_kick (cflw<M> &m, num_t lw, int is)
 
   FOR (i,m.npar) {
     M p(m,i);
-    P w(w0), lag(R(m.lag));
+    P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
     if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
       lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
     }
@@ -1332,7 +1332,7 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
 
   FOR (i,m.npar) {
     M p(m,i);
-    P w(w0), lag(R(m.lag));
+    P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
     if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
       lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
     }
@@ -1416,7 +1416,7 @@ inline void cav_fringe (cflw<M> &m, num_t lw)
 
   FOR (i,m.npar) {
     M p(m,i);
-    P w(w0), lag(R(m.lag));
+    P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
     if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
       lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
     }
