@@ -183,36 +183,41 @@ function TestDynmap:testBackwardRows ()
   assertEquals(#tb, #tf)
 end
 
--- plane orders: each variable has its own order, coefficients up to min(no) are those of the uniform map
+-- plane orders: each variable has its own order, coefficients up to the lowest order of the
+-- variables (knobs orders do not count) are those of the uniform map
 function TestDynmap:testPlaneOrders6D ()
-  local elm, at = {}, 0
+  local elm, at, kn = {}, 0, {}
   for i=1,8 do
-    elm[#elm+1] = quadrupole 'q' { at=at    , l=0.5, k1=(i%2==0 and 1 or -1)*0.5 }
-    elm[#elm+1] = sbend      'b' { at=at+1  , l=1  , angle=0.1 }
-    elm[#elm+1] = sextupole  's' { at=at+2.5, l=0.2, k2=(i%2==0 and 1 or -1)*2 }
-    elm[#elm+1] = rfcavity   'c' { at=at+3  , l=0.5, volt=20, freq=400, lag=0.4 }
+    elm[#elm+1] = quadrupole 'q' { at=at, l=0.5, k1 := (i%2==0 and 1 or -1)*0.5 + 0.05*(kn[1] or 0) }
+    elm[#elm+1] = sbend      'b' { at=at+1, l=1, angle=0.1 }
+    elm[#elm+1] = sextupole  's' { at=at+2.5, l=0.2, k2 := (i%2==0 and 1 or -1)*2 + 0.5*(kn[2] or 0) }
+    elm[#elm+1] = rfcavity   'c' { at=at+3, l=0.5, volt=20, freq=400, lag=0.4 }
     at = at+4
   end
   elm.l, elm.refer = at, 'entry'
   local seq = sequence 'seq' (elm)
   seq.beam = beam { particle='proton', energy=2 }
-  local function run (X0, cmap)
+  local function run (X0, np, cmap)
+    kn[1], kn[2] = X0[7], X0[8] -- nil without knobs
     X0.x:set0(1e-3) X0.px:set0(-2e-4) X0.y:set0(-5e-4) X0.t:set0(1e-2) X0.pt:set0(1e-3)
     local _, mflw = track { sequence=seq, X0=X0, save=false, cmap=cmap }
     return mflw[1]
   end
   for _,no in ipairs{ {3,2,3,2,1,1}, {3,3,3,3,2,2}, {3,3,3,3,1,1}, {2,2,2,2,3,3} } do
-    for _,cmap in ipairs{true, false} do
-      local A, B = run(damap{nv=6, mo=3, no=no}, cmap), run(damap{nv=6, mo=3}, cmap)
-      local lo = math.min(unpack(no))
-      for _,v in ipairs{'x','px','y','py','t','pt'} do
-        local a, b, err, bmax = A[v], B[v], 0, 0
-        for _,c,m in b:iter(monomial(6)) do
-          local ms, ok = tostring(m), m:ord() <= lo
-          for k=1,6 do ok = ok and tonumber(ms:sub(k,k)) <= no[k] end
-          if ok then err, bmax = math.max(err, abs(c-a:get(ms))), math.max(bmax, abs(c)) end
+    local lo = math.min(unpack(no))
+    for _,np in ipairs{0, 2} do
+      for _,cmap in ipairs{true, false} do
+        local A = run(damap{nv=6, mo=3, no={unpack(no)}, np=np, po=1}, np, cmap)
+        local B = run(damap{nv=6, mo=3, np=np, po=1}, np, cmap)
+        for _,v in ipairs{'x','px','y','py','t','pt'} do
+          local a, b, err, bmax = A[v], B[v], 0, 0
+          for _,c,m in b:iter(monomial(6+np)) do
+            local ms, ok = tostring(m), m:ord() <= lo
+            for k=1,6+np do ok = ok and tonumber(ms:sub(k,k)) <= (no[k] or 1) end
+            if ok then err, bmax = math.max(err, abs(c-a:get(ms))), math.max(bmax, abs(c)) end
+          end
+          assertAlmostEquals(err/bmax, 0, 10*eps)
         end
-        assertAlmostEquals(err/bmax, 0, 10*eps, v..' no={'..table.concat(no,',')..'} cmap='..tostring(cmap))
       end
     end
   end
