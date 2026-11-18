@@ -1042,6 +1042,24 @@ function TestTwiss:testTwissRestartFlipped ()
 end
 
 -- restart from the saved map A of a row of a 6D ring: mu3 was offset by the initial phase of A (A56 ~= 0)
+-- ranged twiss restarted from a saved normal form: no tune check against the one-turn eigentunes
+function TestTwiss:testTwissRangeNfNoTuneWarn ()
+  local C = require'ffi'.C
+  local seq = sequence 'ring' { l=40, refer='entry',
+    quadrupole 'qf1' { at= 0, l=1, k1= 0.2 }, multipole 'm1' { at= 5, knl={0,0,0.1} },
+    quadrupole 'qd1' { at=10, l=1, k1=-0.2 }, marker 'mk' { at=15 },
+    quadrupole 'qf2' { at=20, l=1, k1= 0.2 }, multipole 'm2' { at=25, knl={0,0,-0.1} },
+    quadrupole 'qd2' { at=30, l=1, k1=-0.2 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local tw = twiss { sequence=seq, mapdef=2, saveanf=true, info=0 }
+  local i = tw:index_of('mk')
+  local n = C.mad_warn_count
+  local tr = twiss { sequence=seq, X0=tw[i].__nf, range={'mk', 'qf2'}, s0=tw[i].s, info=0 }
+  assertEquals(C.mad_warn_count - n, 0)
+  assertAlmostEquals(tr.mu1[#tr], tw.mu1[tw:index_of('qf2')] - tw.mu1[i], 1e-12)
+end
+
 function TestTwiss:testTwissRestartMapMu3 ()
   local sbend, rfcavity in element
   local els = {}
@@ -1669,7 +1687,9 @@ function TestTwiss:testTwissEdirEquivElec ()
     local tb = twiss { sequence=S1, beam=bm, dir=dir, radiate=true, mapdef=3, beamsize=true,
                        chrom=true, radint=true, coupling=true, trkrdt={'f300000'}, info=0 }
     cmp(ta, tb, 'twiss')
-    for _,k in ipairs(hdr) do assertTrue(ta[k] == tb[k] and (ta[k] ~= 0 or dir < 0), k) end
+    for _,k in ipairs(hdr) do -- dq: chrom='5D' with cavities, orbits close at the RF fixed point (noise)
+      assertTrue(ta[k] == tb[k] and (ta[k] ~= 0 or dir < 0 or k == 'dq1' or k == 'dq2'), k)
+    end
     local X0 = {{x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=1e-3, pt=2e-4}}
     randseed(4242) ; ta = track { sequence=S2, beam=bm, dir=dir, radiate='quantum', X0=X0, nturn=10 }
     randseed(4242) ; tb = track { sequence=S1, beam=bm, dir=dir, radiate='quantum', X0=X0, nturn=10 }
