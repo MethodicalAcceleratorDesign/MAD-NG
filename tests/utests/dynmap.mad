@@ -266,6 +266,34 @@ function TestDynmap:testDamapOrdersWarn ()
   local _, m = cofind { sequence=seq, X0=damap(no{3,3,3,3,1,1}), save=false }
   assertEquals(m[1].status, 'stable')
   assertEquals(C.mad_warn_count - n, 0)
+  -- 5D twiss: the normalizing map has pt roundoff (1e-65), pt is not changed by the elements
+  local twiss in MAD
+  local qf = quadrupole 'qf' { l=0.5, k1= 0.29 }
+  local qd = quadrupole 'qd' { l=0.5, k1=-0.29 }
+  local sx = sextupole  'sx' { l=0.2 }
+  local bd = sbend      'bd' { l=2, angle=pi/16 }
+  local cell = sequence 'cell' { l=10, refer='entry', qf 'qf' { at=0 }, sx 'sf' { at=0.6 },
+    bd 'b1' { at=1 }, sx 'sh1' { at=3.5 }, octupole 'oc' { at=4.2, l=0.2 }, qd 'qd' { at=5 },
+    sx 'sd' { at=5.6 }, bd 'b2' { at=6 }, sx 'sh2' { at=8.5 } }
+  local ring = sequence 'ring5d' { refer='entry', 16*cell } -- 4D ring of 160 m, no RF
+  ring.beam = beam { particle='positron', energy=1 }
+  n = C.mad_warn_count
+  twiss { sequence=ring, X0=damap{xy=4, pt=1} }
+  assertEquals(C.mad_warn_count - n, 0)
+  -- elements changing pt flag the 6D: changenrj (dnrj ~= 0) and genmap (pt not the identity)
+  local changenrj, genmap in MAD.element
+  local X0 = damap(no{3,3,3,3,1,1})
+  local g1, g0 = X0:copy(), X0:copy() ; g1.pt = g1.pt + 0.1*g1.x -- genmap: same descriptor
+  for _,e in ipairs{ {changenrj 'e' { at=1, dnrj=0.1 }, 2}, {changenrj 'e' { at=1, dnrj=0 }, 0},
+                     {genmap 'g' { at=1, l=0, damap=g1 }, 2}, {genmap 'g' { at=1, l=0, damap=g0 }, 0} } do
+    local s = sequence 'seq' { l=2, refer='entry', quadrupole 'q' { at=0, l=0.5, k1=0.5 }, e[1] }
+    s.beam = beam { particle='proton', energy=2 }
+    n = C.mad_warn_count
+    for _,cmap in ipairs{true, false} do
+      track { sequence=s, X0=X0:copy(), save=false, cmap=cmap }
+    end
+    assertEquals(C.mad_warn_count - n, e[2], e[1].name)
+  end
 end
 
 -- rfcavity with knobs on volt and lag: C++ map (cmap) = Lua map (thick, thin, n_bessel)
