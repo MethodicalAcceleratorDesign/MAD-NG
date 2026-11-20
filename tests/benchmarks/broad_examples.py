@@ -1,6 +1,6 @@
 from pathlib import Path
 import argparse, subprocess, json, os, shutil, time, hashlib, signal
-p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,default=180);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,default=180);p.add_argument('--resume',action='store_true');a=p.parse_args()
 r=a.repo.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 hook=Path(__file__).with_name('example-curvature-run.mad').resolve()
 files=subprocess.check_output(['git','grep','-l','-E',r'match[[:space:]]*\{','--','examples/*.mad','examples/**/*.mad'],cwd=r,text=True).splitlines()
@@ -12,11 +12,18 @@ for f in files:
  else: cases.append({'path':f,'args':[],'source':f})
 manifest={'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip(),'binary':str(a.mad.resolve()),'binary_sha256':hashlib.sha256(a.mad.read_bytes()).hexdigest(),'timeout':a.timeout,'cases':cases,'script_sha256':{f:hashlib.sha256((r/f).read_bytes()).hexdigest() for f in files},'runs':[]}
 result=out/'results.json'
+if a.resume and result.exists():
+ previous=json.loads(result.read_text())
+ for key in ['head','binary_sha256','script_sha256','cases']:
+  if previous[key]!=manifest[key]:raise SystemExit('cannot resume: changed '+key)
+ manifest=previous
+completed={(x['case'],x['mode']) for x in manifest['runs']}
 def save():
  temp=out/'results.tmp';temp.write_text(json.dumps(manifest,indent=2)+'\n');temp.replace(result)
 save()
 for n,case in enumerate(cases):
  for mode in (['plain','interpolated'] if n%2==0 else ['interpolated','plain']):
+  if (case['source'],mode) in completed:continue
   tree=out/mode
   directory=Path(case['path']).parent
   dest=tree/directory
