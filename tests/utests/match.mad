@@ -2478,6 +2478,54 @@ function TestMatch:testLSActiveRelease ()
   end end
 end
 
+local function bounded_model_trial (A, b, x0, vars, method_)
+  local x, eqs = x0:copy(), {}
+  for i=1,#x do
+    vars[i].get = \-> x[i]
+    vars[i].set = \v -> do x[i]=v end
+  end
+  for i=1,#b do eqs[i]={expr=\t -> t[i]} end
+  local status, fval, ncall = match {
+    command=\-> A*(x-x0)+b, variables=vars, equalities=eqs,
+    jacobian=\t,g,J -> do A:copy(J) end,
+    objective={method=method_ or 'LD_JACOBIAN',geodesic=false,bstra=0,fmin=0},maxcall=2,
+  }
+  assertEquals(ncall,2)
+  return status, fval, x
+end
+
+function TestMatch:testMatchBoundInitialRelease ()
+  local A = MAD.matrix{{-2.5,2,0},{0,-0.5,-2},{3,3,3.5},{-1,0,1},{2,-3,-1}}
+  local b = vector{8,-4,1,6,-6}
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  local status, fval, x = bounded_model_trial(A,b,vector(3),{
+    {min=-0.3,max=0.2,slope=-1}, {min=-0.5,max=0.4,slope=1}, {min=-0.7,max=0.1,slope=-1}},method)
+  assertEquals(status,'MAXCALL')
+  assertEquals(x,vector{0,0,-0.7})
+  assertAlmostEquals(fval,sqrt(129.0425/5),1e-13)
+  end
+end
+
+function TestMatch:testMatchBoundRoundoffRelease ()
+  local A, b, x0, vars = MAD.matrix(6,4), vector(6), vector(4), {}
+  for i=1,6 do
+    b[i]=3*math.cos(36*i+0.7)
+    for j=1,4 do A:set(i,j,math.sin(i*j+36*0.3)+(i==j and 0.8 or 0)) end
+  end
+  for i=1,4 do
+    x0[i]=math.sin(36+i)
+    vars[i]={min=x0[i]-0.01-0.3*((36+i)%4),max=x0[i]+0.01+0.2*((36+2*i)%5),
+             slope=i%2==0 and 1 or -1}
+  end
+  -- On the optimal face only x3 is free, hence its scalar least-squares solution.
+  local h = vector{vars[1].min-x0[1],vars[2].max-x0[2],0,0}
+  local a = A:getcol(3) ; h[3]=-a:dot(A*h+b)/a:sumsqr()
+  local status, fval, x = bounded_model_trial(A,b,x0,vars)
+  assertEquals(status,'MAXCALL')
+  assertAlmostEquals(fval,(A*h+b):norm()/sqrt(6),1e-13)
+  assertTrue((x-x0-h):norm()<1e-12)
+end
+
 function TestMatch:testNLoptConfigCleanup ()
   local ffi=require'ffi'
   local _C in MAD

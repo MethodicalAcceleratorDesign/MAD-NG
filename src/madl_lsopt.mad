@@ -296,6 +296,7 @@ local function solve_bounds (env, A, b, h, rcond, ncond)
     if jskp then jskp[i] = false end
   end
   local rk, sv, tol = 0, vector(1), eps*max(A.nrow,n)*A:norm()
+  local released
   h:zeros()
   while true do
     local jf, z = {}, h:copy()
@@ -314,18 +315,19 @@ local function solve_bounds (env, A, b, h, rcond, ncond)
     local trial = alpha < 1 and h+alpha*(z-h) or z
     for i in pairs(hits) do trial[i] = z[i] < h[i] and lo[i] or hi[i] end -- exactly on the bound
     if (trial-h):norm() > 0 and (A*trial+b):norm() >= (A*h+b):norm() then
-      return h, rk, sv, n-#jf, jf -- singular-value truncation or roundoff
+      if alpha < 1 then return h, rk, sv, n-#jf, jf end
+      h:copy(z) -- keep the point, but still check the active-bound gradients
     end
     if alpha < 1 then
       trial:copy(h)
-      if alpha > 0 then table.clear(blocked) end
+      if alpha > 0 then table.clear(blocked) ; released = nil end
       for i in pairs(hits) do
         free[i] = false
-        if alpha == 0 then blocked[i] = true end -- rejected singular direction
+        if alpha == 0 and i == released then blocked[i] = true end -- rejected singular direction
       end
     else
       for i=1,n do
-        if z[i] ~= h[i] then table.clear(blocked) ; break end
+        if z[i] ~= h[i] then table.clear(blocked) ; released = nil ; break end
       end
       z:copy(h)
       local r = A*h+b
@@ -338,7 +340,7 @@ local function solve_bounds (env, A, b, h, rcond, ncond)
         end
       end
       if not j then return h, rk, sv, n-#jf, jf end
-      free[j] = true
+      free[j], released = true, j
     end
   end
 end
