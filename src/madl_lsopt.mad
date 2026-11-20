@@ -354,6 +354,18 @@ local function blocked_move (var, h)
   return false
 end
 
+local function clipped_move (var, h) -- step not feasible after its scaling (see check_vars)
+  local n, x, xslp, xmin, xmax in var
+  local scl = 1
+  for i=1,n do
+    local hi = h[i]
+    if hi*xslp[i] < 0 then return true end
+    if hi < 0 and x[i]+hi < xmin[i] then scl = min(scl, (xmin[i]-x[i])/hi)
+    elseif hi > 0 and x[i]+hi > xmax[i] then scl = min(scl, (xmax[i]-x[i])/hi) end
+  end
+  return scl <= 0.1
+end
+
 local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on free variables
   local var = env.__var
   local n, x, jskp in var
@@ -368,7 +380,7 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
     for k=1,#jf do h[jf[k]] = -rdx[k] end
 
     local changed = false
-    if blocked_move(var,h) then
+    if blocked_move(var,h) or clipped_move(var,h) then
       return solve_bounds(env,A,b,h,rcond,ncond)
     elseif jskp then
       for i=1,n do
@@ -764,6 +776,18 @@ local function ld_jacobian (env)
       local _iv = reject_vars(env, J, rx, rdx, iv)
       if _iv.n <= 0 then break end -- none or too many variables rejected
       iv, itr = _iv, itr + 1
+    end
+
+    -- step clipped on the box (check_vars, can increase the cost): blocked move, active set
+    h:setvec(range(1,#rdx),rdx):insvec(iv,0)
+    if not bounded and clipped_move(var,h) then
+      J, b = cjac:copy(), c:copy() ; if ic.n > 0 then J:remrow(ic) ; b:remrow(ic) end
+      local _, jf ; rdx, rk, sv, _, jf = solve_bounds(env,J,b,vector(var.n),rcond,ncond)
+      adjust_move(env,rdx)
+      local k ; bounded, iv, rx, k = {n=0}, {n=0}, x:copy(), 1
+      for i=1,#rdx do
+        if i == jf[k] then k = k+1 else bounded.n = bounded.n+1 ; bounded[bounded.n] = i end
+      end
     end
 
     disp_adjrej(env, save_adjrej(xrej, bounded or iv), "rejecting variables")
