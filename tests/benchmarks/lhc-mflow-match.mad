@@ -1,11 +1,12 @@
 -- LHC tune trims, B1/B2: direct residual TPSA and optional one-pass curvature.
 -- Run from examples/ex-lhc-match. No derivative columns or curvature Twiss.
--- CURV_DATA=plain|reserved|onepass; CURV_METHOD=LD_JACOBIAN|LD_LMDIF.
+-- CURV_DATA=plain|reserved|onepass|interpolated; CURV_METHOD=LD_JACOBIAN|LD_LMDIF.
 local beam, twiss, damap, match, vector in MAD
 local optics = dofile((arg[0]:match('^.*/') or '')..'mflow-optics.mad')
+local hermite = dofile((arg[0]:match('^.*/') or '')..'residual-hermite.mad')
 local mode = os.getenv('CURV_DATA') or 'onepass'
 local method = os.getenv('CURV_METHOD') or 'LD_JACOBIAN'
-assert(mode == 'plain' or mode == 'reserved' or mode == 'onepass', 'invalid CURV_DATA')
+assert(mode == 'plain' or mode == 'reserved' or mode == 'onepass' or mode == 'interpolated', 'invalid CURV_DATA')
 MADX:load('lhc_as-built.seq','lhc_as-built.mad')
 MADX:load('opt_400_10000_400_3000.madx','opt_400_10000_400_3000.mad')
 MADX:load('lhc_unset_vars.mad')
@@ -17,7 +18,7 @@ for ib,seq in ipairs{MADX.lhcb1,MADX.lhcb2} do
   local initial = {MADX[keys[1]],MADX[keys[2]]}
   local reference = twiss{sequence=seq,method=4,mapdef=3,observe=1}
   local target = {reference.q1+.003,reference.q2-.002}
-  local reserved = mode ~= 'plain'
+  local reserved = mode == 'reserved' or mode == 'onepass'
   local pn = reserved and {'kf','kd','probe'} or {'kf','kd'}
   -- The orbit depends on the knobs: cover total order 2 for J, 3 for curvature.
   local order = reserved and 3 or 2
@@ -30,6 +31,7 @@ for ib,seq in ipairs{MADX.lhcb1,MADX.lhcb2} do
   end
   local umon,u2mon = '000000001','000000002'
   local residuals, previous, direction, offset = {}, nil, nil, nil
+  local oldr,oldJ
   local variables, equalities = {rtol=1e-6},{}
   for j,k in ipairs(keys) do variables[j]={var='MADX.'..k} end
   for i=1,2 do equalities[i]={expr=\r -> r[i]} end
@@ -68,6 +70,14 @@ for ib,seq in ipairs{MADX.lhcb1,MADX.lhcb2} do
         if previous then
           env.__var.endpoint={s=direction,dd=vector{2*residuals[1]:get(u2mon),2*residuals[2]:get(u2mon)}}
         end
+      elseif mode == 'interpolated' then
+        local r=vector{residuals[1]:get0(),residuals[2]:get0()}
+        env.__var.endpoint={}
+        if previous then
+          local s=env.__var.x-previous
+          env.__var.endpoint={s=s,dd=hermite(oldr,r,oldJ,J,s)}
+        end
+        oldr,oldJ=r,J:copy(oldJ)
       end
       previous=env.__var.x:copy(previous)
     end,

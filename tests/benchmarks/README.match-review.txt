@@ -79,3 +79,29 @@ automatic user path based on existing damap metadata, variable accessors and
 mflw observables. No descriptor extension, derivative MTable, extra curvature
 Twiss or required user-written physical callback. The general binding and
 multi-point collection are not yet implemented by these benchmark adapters.
+
+No-u alternative (phase 7)
+--------------------------
+CURV_DATA=interpolated in clic-mflow-match.mad and lhc-mflow-match.mad uses
+exactly the plain descriptor and orders. With s=x1-x0, raw residuals r0,r1
+and Jacobians J0,J1, cubic Hermite interpolation gives endpoint curvature
+  q1 = 6*(r0-r1) + 2*J0*s + 4*J1*s.
+This is exact for cubic residuals along s; otherwise it is an estimate, with
+cancellation possible for small steps. It needs no reserved knob or extra Twiss.
+residual-hermite-check.mad checks both endpoints against analytic Hessians.
+match-tpsa.mad also compares TPSA-Hermite against TPSA-secant on FODO.
+
+Three separate CLIC runs per mode give the same calls each time: Jacobian
+23 -> 13; LMDIF 19 -> 16. CPU medians are recorded in match-review.json.
+FODO stays at 5 calls, LHC tune trims at 3 calls for both methods/beams.
+The numerical corpus now includes plain/interpolated modes. At the default
+500-call budget Jacobian finds 28/30 roots vs 29/30. ENDPOINT_MAXCALL=2000
+shows the missing case converges at 634 calls vs 474 for plain. With that budget
+both find 29/30, aggregate calls 1386 -> 1276. LMDIF finds 29/30 in both modes
+but aggregate calls increase 805 -> 958. These results do not justify a default
+change. The earlier reserved-parameter experiments above remain controls.
+
+No automatic production binding was added. The endpoint input remains internal
+benchmark metadata; users are not asked to implement a physical callback.
+Two additional solver guards were evaluated without sufficient benefit and
+reverted; negative results and limitations are in phase7 of match-review.json.

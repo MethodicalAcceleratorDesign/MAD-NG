@@ -1,21 +1,23 @@
 -- Direct parametric residuals, reusing the case expressions and optfun on mflw.
 -- Run from examples/ex-clic-ffs-match. No additional Twiss or derivative columns.
 local match in MAD
+local hermite = dofile((arg[0]:match('^.*/') or '')..'residual-hermite.mad')
 local method = os.getenv('CURV_METHOD') or 'LD_JACOBIAN'
 local target = tonumber(os.getenv('CURV_FMIN') or '1e-12')
 local data = os.getenv('CURV_DATA') or 'plain'
 assert(data == 'plain' or data == 'history2' or data == 'endpoint' or
        data == 'reserved' or data == 'onepass' or data == 'compact' or
-       data == 'compact-base', 'invalid CURV_DATA')
+       data == 'compact-base' or data == 'interpolated', 'invalid CURV_DATA')
 -- Order 2 is an oracle for the algorithm experiment, not a timing claim.
 local compact = data == 'compact' or data == 'compact-base'
 local onepass = data == 'onepass' or data == 'compact'
 local reserved = data == 'reserved' or data == 'onepass' or compact
 local case = dofile((arg[0]:match('^.*/') or '')..'clic-curvature-case.mad')
-                   (compact and 'compact' or reserved and 'reserved' or data == 'plain' and 1 or 2)
+                   (compact and 'compact' or reserved and 'reserved' or
+                    (data == 'plain' or data == 'interpolated') and 1 or 2)
 local prefix = string.rep('0',case.mdef.nv)
 local residuals, calls, n8, n12 = {}, 0
-local previous, direction
+local previous, direction, oldr, oldJ
 local equalities = {}
 for i,e in ipairs(case.equalities) do equalities[i] = {name=e.name,expr=\r -> r[i]} end
 case.install(case.initial)
@@ -58,6 +60,15 @@ local status, F, ncall = match {
         env.__var.endpoint = {s=onepass and direction or s,dd=dd}
       end
       previous = x:copy(previous)
+    elseif data == 'interpolated' then
+      local x, r = env.__var.x, MAD.vector(#residuals)
+      for i,f in ipairs(residuals) do r[i] = f:get0() end
+      env.__var.endpoint = {}
+      if previous then
+        local s = x-previous
+        env.__var.endpoint = {s=s,dd=hermite(oldr,r,oldJ,J,s)}
+      end
+      previous, oldr, oldJ = x:copy(previous), r, J:copy(oldJ)
     end
   end,
   variables=case.variables, equalities=equalities,
