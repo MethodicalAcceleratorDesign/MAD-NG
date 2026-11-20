@@ -1,0 +1,69 @@
+-- Direct parametric residuals, reusing the case expressions and optfun on mflw.
+-- Run from examples/ex-clic-ffs-match. No additional Twiss or derivative columns.
+local match in MAD
+local method = os.getenv('CURV_METHOD') or 'LD_JACOBIAN'
+local target = tonumber(os.getenv('CURV_FMIN') or '1e-12')
+local data = os.getenv('CURV_DATA') or 'plain'
+assert(data == 'plain' or data == 'history2' or data == 'endpoint' or
+       data == 'reserved' or data == 'onepass' or data == 'compact' or
+       data == 'compact-base', 'invalid CURV_DATA')
+-- Order 2 is an oracle for the algorithm experiment, not a timing claim.
+local compact = data == 'compact' or data == 'compact-base'
+local onepass = data == 'onepass' or data == 'compact'
+local reserved = data == 'reserved' or data == 'onepass' or compact
+local case = dofile((arg[0]:match('^.*/') or '')..'clic-curvature-case.mad')
+                   (compact and 'compact' or reserved and 'reserved' or data == 'plain' and 1 or 2)
+local prefix = string.rep('0',case.mdef.nv)
+local residuals, calls, n8, n12 = {}, 0
+local previous, direction
+local equalities = {}
+for i,e in ipairs(case.equalities) do equalities[i] = {name=e.name,expr=\r -> r[i]} end
+case.install(case.initial)
+local start = os.clock()
+local status, F, ncall = match {
+  command=function(env)
+    if reserved then
+      direction = onepass and previous and env.__var.x-previous or MAD.vector(case.np)
+      case.set_direction(direction)
+    end
+    local t = case.evaluate_direct()
+    local r, p = {}, 0
+    calls = calls+1
+    for i,e in ipairs(case.equalities) do
+      residuals[i] = e.expr(t)
+      r[i] = residuals[i]:get0() ; p = p+r[i]^2
+    end
+    p = math.sqrt(p/#equalities)
+    if not n8 and p <= 1e-8 then n8 = calls end
+    if not n12 and p <= 1e-12 then n12 = calls end
+    return r
+  end,
+  jacobian=function(_,g,J,env)
+    for i,f in ipairs(residuals) do for j=1,case.np do
+      J:set(i,j,f:get(prefix..case.mons[j]))
+    end end
+    if data == 'endpoint' or onepass then
+      local x = env.__var.x
+      env.__var.endpoint = {}
+      if previous then
+        local s, dd = x-previous, MAD.vector(#residuals)
+        for i,f in ipairs(residuals) do
+          local q = 0
+          if onepass then q = 2*f:get(case.u2mon)
+          else for j=1,case.np do for l=j,case.np do
+              q = q+2*f:get(prefix..case.hmons[j][l])*s[j]*s[l]
+          end end end
+          dd[i] = q
+        end
+        env.__var.endpoint = {s=onepass and direction or s,dd=dd}
+      end
+      previous = x:copy(previous)
+    end
+  end,
+  variables=case.variables, equalities=equalities,
+  objective={method=method,fmin=target},maxcall=500,info=0,
+}
+local cpu = os.clock()-start
+print('DIRECT MFLOW',method,data,status,F,ncall,n8 or '-',n12 or '-',cpu)
+case.validate()
+assert(calls == ncall and F < 1e-10, 'invalid CLIC direct match result')

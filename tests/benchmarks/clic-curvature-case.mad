@@ -2,8 +2,11 @@
 -- examples/ex-clic-ffs-match, using the lattice of ex-clic-ffs-match.mad.
 local beam, beta0, twiss, damap, matrix in MAD
 local abs in math
+local optics = dofile((arg[0]:match('^.*/') or '')..'mflow-optics.mad')
 
 return function (order)
+  local compact = order == 'compact'
+  local reserved = order == 'reserved' or compact
   MAD.option.nocharge = true
   MADX:load('clic_bds_ffs.seq', 'clic_bds_ffs.mad')
   MADX.boctf, MADX.boctd, MADX.koct0, MADX.kod1 = 0, 0, 0, 0
@@ -23,7 +26,20 @@ return function (order)
     c.mons[j] = string.rep('0',j-1)..'1'
     c.variables[j] = {name=k,get := MADX[k]:get0(),set=\x -> MADX[k]:set0(x)}
   end
-  c.mdef = {nv=6,mo=1,np=c.np,po=order,ko=order,pn=c.pn}
+  if reserved then
+    c.curvature_name = os.getenv('CURV_KNOB') or 'curve'
+    for _,k in ipairs(c.pn) do assert(k ~= c.curvature_name, 'curvature name already used') end
+    c.pn[#c.pn+1] = c.curvature_name
+    c.umon = string.rep('0',6+c.np)..'1'
+    c.u2mon = string.rep('0',6+c.np)..'2'
+  end
+  c.mdef = {nv=6,mo=1,np=#c.pn,po=reserved and 2 or order,
+            ko=reserved and 1 or order,pn=c.pn}
+  if compact then
+    c.mdef.no = {}
+    for i=1,6+#c.pn do c.mdef.no[i] = 1 end
+    c.mdef.no[#c.mdef.no] = 2
+  end
   c.D = damap(c.mdef)
   if order == 2 then
     for j=1,c.np do
@@ -44,13 +60,36 @@ return function (order)
   end
 
   function c.install (x)
-    for j,k in ipairs(c.knobs) do MADX[k] = x[j]+c.D[c.pn[j]] end
+    for j,k in ipairs(c.knobs) do
+      local v = x[j]+c.D[c.pn[j]]
+      if compact then v = v+0*c.D[c.curvature_name] end -- field buffer must carry u^2
+      MADX[k] = v
+    end
+  end
+
+  function c.set_direction (v)
+    assert(reserved, 'no reserved curvature parameter')
+    for j,k in ipairs(c.knobs) do MADX[k]:set(c.umon,v[j]) end
   end
 
   function c.evaluate (x)
     if x then c.install(x) end
     return twiss {sequence=c.sequence,beam=c.beam,X0=c.X0,method=6,
                   mapdef=c.mdef,trkopt=c.opts}
+  end
+
+  function c.evaluate_direct (x)
+    if x then c.install(x) end
+    local result
+    local _, flow = twiss {sequence=c.sequence,beam=c.beam,X0=c.X0,method=6,
+      mapdef=c.mdef,save=false,
+      atexit=function(elm,mflw)
+        if elm.name ~= 'IP' or not mflw.__twdat then return end
+        result = {IP=optics(mflw,c.cols)}
+      end,
+    }
+    assert(flow and flow.npar == 1 and result, 'CLIC optics at IP not available')
+    return result
   end
 
   function c.jacobian (t, _, J)

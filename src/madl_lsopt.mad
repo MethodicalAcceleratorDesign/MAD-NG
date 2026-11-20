@@ -463,7 +463,7 @@ local function bisection (env, bisec, ccnt0) -- dichotomic line search of the st
 end
 
 -- Limited-memory Powell symmetric Broyden updates of residual Hessians.
--- Each term is z*u' + u*z' - (u'*z)*u*u', with a shared unit step u.
+-- Each term is z*u' + u*z' - k*u*u', with k=u'*z for the ordinary update.
 -- Only existing supplied Jacobians are used; no command call is added.
 -- Default with a supplied Jacobian (geodesic=false disables it); keep the original
 -- path for inequalities and overdetermined problems, where it regressed in benchmarks.
@@ -477,11 +477,17 @@ local function secant_curvature (env, hist)
     return
   end
   local s, dJ = var.x-hist.x, var.cjac-hist.J
+  local ep = var.endpoint -- optional exact curvature along the last evaluated step
   local ss = s:sumsqr()
   var.x:copy(hist.x) ; var.cjac:copy(hist.J)
   if not (ss > eps^2*max(1,var.x:sumsqr())) then return end
   local pairs = hist.pairs
-  pairs[#pairs+1] = {u=s/sqrt(ss), Y=dJ/sqrt(ss)}
+  local p = {u=s/sqrt(ss), Y=dJ/sqrt(ss)}
+  if ep and ep.s == s then
+    local q = ep.dd:copy():emul(var.cwgt):div(ss)
+    if q:norm() < inf then p.q = q end
+  end
+  pairs[#pairs+1] = p
   if #pairs > 5 then table.remove(pairs,1) end -- bounded storage O(5*m*n)
   local terms = {}
   for _,p in ipairs(pairs) do
@@ -490,7 +496,16 @@ local function secant_curvature (env, hist)
       local sp = t.u:dot(p.u)
       Z:sub(t.Z*sp+(t.Z*p.u)*t.u:t()-sp*t.k*t.u:t(), Z)
     end
-    terms[#terms+1] = {u=p.u, Z=Z, k=Z*p.u}
+    local t = {u=p.u, Z=Z, k=Z*p.u}
+    terms[#terms+1] = t
+    if p.q then -- minimum symmetric rank-one change imposing the endpoint curvature
+      local q = vector(var.m)
+      for _,v in ipairs(terms) do
+        local sp = v.u:dot(p.u)
+        q:add(2*sp*(v.Z*p.u)-sp^2*v.k,q)
+      end
+      t.k:sub(p.q-q,t.k)
+    end
   end
   return function (v)
     local dd = vector(var.m)
