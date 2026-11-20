@@ -1,0 +1,39 @@
+from pathlib import Path
+import argparse, subprocess, json, os, shutil, time, hashlib, signal
+p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,default=180);a=p.parse_args()
+r=a.repo.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
+hook=Path(__file__).with_name('example-curvature-run.mad').resolve()
+files=subprocess.check_output(['git','grep','-l','-E',r'match[[:space:]]*\{','--','examples/*.mad','examples/**/*.mad'],cwd=r,text=True).splitlines()
+cases=[]
+for f in files:
+ path=Path(f)
+ if path.parent.name=='ex-franchi-2023':
+  cases.append({'path':str(path.parent/'ex-franchi-2023.mad'),'args':[path.stem,'both'],'source':f})
+ else: cases.append({'path':f,'args':[],'source':f})
+manifest={'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip(),'binary':str(a.mad.resolve()),'binary_sha256':hashlib.sha256(a.mad.read_bytes()).hexdigest(),'timeout':a.timeout,'cases':cases,'script_sha256':{f:hashlib.sha256((r/f).read_bytes()).hexdigest() for f in files},'runs':[]}
+result=out/'results.json'
+def save():
+ temp=out/'results.tmp';temp.write_text(json.dumps(manifest,indent=2)+'\n');temp.replace(result)
+save()
+for n,case in enumerate(cases):
+ for mode in (['plain','interpolated'] if n%2==0 else ['interpolated','plain']):
+  tree=out/mode
+  directory=Path(case['path']).parent
+  dest=tree/directory
+  if not dest.exists():
+   shutil.copytree(r/directory,dest,ignore=shutil.ignore_patterns('__pycache__','__tmp','.git'))
+  if directory.name=='ex-lhc-omc-rdts' and not (tree/'examples/ex-lhc').exists():shutil.copytree(r/'examples/ex-lhc',tree/'examples/ex-lhc')
+  log=out/(str(n).zfill(2)+'-'+Path(case['source']).stem+'-'+mode+'.log')
+  env=os.environ.copy();env.update(EXAMPLE_CURVATURE=mode,PATH='/opt/local/bin:'+env.get('PATH',''))
+  start=time.monotonic();timedout=False
+  with log.open('w') as f:
+   proc=subprocess.Popen([str(a.mad.resolve()),'-q',str(hook),Path(case['path']).name,*case['args']],cwd=dest,stdout=f,stderr=subprocess.STDOUT,env=env,start_new_session=True)
+   try:code=proc.wait(timeout=a.timeout)
+   except subprocess.TimeoutExpired:
+    timedout=True;os.killpg(proc.pid,signal.SIGTERM)
+    try:code=proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);code=proc.wait()
+  text=log.read_text(errors='replace');rows=[x.split('\t') for x in text.splitlines() if x.startswith('EXAMPLE MATCH\t')]
+  run={'case':case['source'],'mode':mode,'returncode':code,'timeout':timedout,'wall':time.monotonic()-start,'matches':rows,'complete':'EXAMPLE DONE\t' in text,'log':str(log),'tail':text.splitlines()[-8:]}
+  manifest['runs'].append(run);save()
+  print(n+1,len(cases),case['source'],mode,code,'timeout' if timedout else '',len(rows),round(run['wall'],2),flush=True)

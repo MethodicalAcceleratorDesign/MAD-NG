@@ -105,3 +105,21 @@ No automatic production binding was added. The endpoint input remains internal
 benchmark metadata; users are not asked to implement a physical callback.
 Two additional solver guards were evaluated without sufficient benefit and
 reverted; negative results and limitations are in phase7 of match-review.json.
+
+Important correction (phase 8, 2026-11-21)
+-----------------------------------------
+Previous phase6/7 corpus and direct-mflw optimization figures must be rechecked.
+The benchmark callbacks captured the latest TPSA residuals even when match
+restored an earlier result after a rejected step. They now read point.tpsa
+and point.direction from their own command result. Production src is unchanged.
+At budget2000 the corrected corpus gives Jacobian plain/Hermite 29/30 roots,
+1710/993 calls; LMDIF 29/30 roots, 921/2051 calls. This supersedes the old totals.
+
+Whole-example comparison (writes only into --out, use a private executable):
+  python3 tests/benchmarks/broad_examples.py --repo /absolute/repo \
+    --mad /absolute/private/mad --out /absolute/private/results --timeout 180
+The runner copies example input directories, preserves original assertions and
+settings, alternates variant order, and saves logs/results.json after each run.
+The benchmark adapter wraps the existing supplied Jacobian using debug hooks;
+no production source is replaced. A timeout is incomplete, not solver failure.
+Passing an example without physical assertions is execution coverage only.
