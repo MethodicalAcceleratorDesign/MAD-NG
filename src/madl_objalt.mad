@@ -105,11 +105,53 @@ local function is_object (a) -- exported
   return mt ~= nil and mt.__obj == _id
 end
 
+-- methods tables are shared with the children and cloned on the first write.
+-- mtbl[m] holds the keys set in m (own) and the copies of m (weak), such that
+-- a method set to a cloned class is propagated to the copies not overriding it.
+local mtbl = setmetatable({}, {__mode='k'})
+
+local function mtbl_of (m)
+  local t = mtbl[m]
+  if not t then
+    t = { own={}, cpy=setmetatable({}, {__mode='k'}) } ; mtbl[m] = t
+  end
+  return t
+end
+
 local function copy_methods (a, m)
   local c = table.new(0,32)
   for k,v in pairs(m) do c[k] = v end
+  mtbl_of(m).cpy[c] = true -- register the copy for propagation
   a.__index = c -- set new methods
   return c
+end
+
+-- children of objects (weak), to move those sharing the methods table of their
+-- parent to the copy made when the parent sets its first method.
+local chld = setmetatable({}, {__mode='k'})
+
+local function add_child (p, c)
+  local t = chld[p]
+  if not t then t = setmetatable({}, {__mode='k'}) ; chld[p] = t end
+  t[c] = true
+  return c
+end
+
+local function move_children (p, old, new)
+  local ocpy = mtbl[old] and mtbl[old].cpy
+  for c in pairs(chld[p] or {}) do
+    if c.__index == old then -- shared: follow the new copy
+      c.__index = new ; move_children(c, old, new)
+    elseif ocpy and ocpy[c.__index] then -- own copy: now a copy of the new one
+      ocpy[c.__index] = nil ; mtbl_of(new).cpy[c.__index] = true
+    end
+  end
+end
+
+local function prop_method (m, k, v)
+  for c in pairs(mtbl_of(m).cpy) do
+    if not mtbl_of(c).own[k] then c[k] = v ; prop_method(c, k, v) end
+  end
 end
 
 local function copy_metamethods (a, m)
@@ -139,11 +181,12 @@ function MT:__call (a, b)  -- object constructor (define the object-model)
     a = a or self.__id
     if type(b) == 'nil' then
       local obj = {__id=a, __flg=0, __var=var0, __par=self, __index=self.__index}
+      add_child(self, obj)
       return setmetatable(obj, getmetatable(self))      -- incomplete object
     elseif is_rawtable(b) then
       local var = tblmrg(self.__var, b)
       local obj = {__id=a, __flg=0, __var=var, __par=self, __index=self.__index}
-      setmetatable(var, obj) ; set_fclass(self)         -- set method lookup
+      setmetatable(var, obj) ; set_fclass(self) ; add_child(self, obj) -- set method lookup
       return init(setmetatable(obj, getmetatable(self)))-- complete object
     end
   elseif is_rawtable(a) then
@@ -156,7 +199,7 @@ function MT:__call (a, b)  -- object constructor (define the object-model)
     else                                                -- unnamed object
       local var = tblmrg(self.__var, a)
       local obj = {__id=self.__id, __flg=0, __var=var, __par=self, __index=self.__index}
-      setmetatable(var, obj) ; set_fclass(self)         -- set method lookup
+      setmetatable(var, obj) ; set_fclass(self) ; add_child(self, obj) -- set method lookup
       return init(setmetatable(obj, getmetatable(self)))-- complete object
     end
   end
@@ -420,12 +463,10 @@ function MF:set_methods (set, ovrd_)
   if freadonly(self) then
     errorf("forbidden write access to readonly object '%s'", name(self))
   end
-  if fclass(self) then
-    errorf("cannot set methods to class '%s' (already cloned)", name(self))
-  end
   local par, ovrd = parent(self), ovrd_ ~= false
-  if par and self.__index == par.__index then
-    self.__index = copy_methods(self, par.__index)
+  if par and self.__index == par.__index then -- 1st write: clone shared methods
+    local old = self.__index
+    move_children(self, old, copy_methods(self, old))
   end
   local mth = self.__index
   for k,m in pairs(set) do
@@ -433,7 +474,9 @@ function MF:set_methods (set, ovrd_)
     assertf(is_callable(m), "invalid value for key '%s' (callable expected)", k)
     assertf(ovrd or string.sub(k,1,2) ~= '__' or is_nil(mth[k]),
             "cannot override method '%s'",k)
-    mth[k] = is_function(m) and functor(m) or m
+    local v = is_function(m) and functor(m) or m
+    mth[k], mtbl_of(mth).own[k] = v, true
+    prop_method(mth, k, v)
   end
   return self
 end
