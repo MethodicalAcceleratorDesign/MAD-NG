@@ -1,8 +1,11 @@
 -- Numerical reference problems for the one-pass curvature/history experiment.
 -- Run from any directory. One residual evaluation per command, no curvature probes.
--- Both variants use the same descriptor: ordinary knobs order 1, reserved knob 2.
+-- Plain/interpolated use order 1; history/endpoint reserve an order-2 knob.
 local damap, vector, match in MAD
 local exp, sin, cos, sqrt in MAD.gmath
+local hermite = dofile((arg[0]:match('^.*/') or '')..'residual-hermite.mad')
+local maxcall = tonumber(os.getenv('ENDPOINT_MAXCALL') or '500')
+assert(maxcall and maxcall > 0 and maxcall%1 == 0, 'invalid ENDPOINT_MAXCALL')
 local problems = {
   {name='quadratic',starts={{.2},{.7},{2}},fun=\x -> {x[1]^2-1}},
   {name='cubic',starts={{.2},{.7},{2},{10}},fun=\x -> {x[1]^3-1}},
@@ -33,29 +36,35 @@ local total = {}
 for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
 for _,problem in ipairs(problems) do
 for seed,initial in ipairs(problem.starts) do
-for _,mode in ipairs{'history','endpoint'} do
+for _,mode in ipairs{'history','endpoint','plain','interpolated'} do
   local n,m = #initial,problem.m or #initial
   local names,no = {},{}
   for i=1,n do names[i]='p'..i end
-  names[n+1]='probe'
-  for i=1,6+n+1 do no[i]=1 end ; no[#no]=2
-  local D = damap{nv=6,mo=1,np=n+1,po=2,ko=1,no=no,pn=names}
+  local reserved = mode == 'history' or mode == 'endpoint'
+  if reserved then names[n+1]='probe' end
+  for i=1,6+#names do no[i]=1 end
+  if reserved then no[#no]=2 end
+  local D = damap{nv=6,mo=1,np=#names,po=reserved and 2 or 1,ko=1,no=no,pn=names}
   local x,variables,equalities,mons = {},{rtol=1e-12},{},{}
   local umon = string.rep('0',6+n)..'1'
   local u2mon = string.rep('0',6+n)..'2'
   for j=1,n do
-    x[j]=initial[j]+D[names[j]]+0*D.probe
+    x[j]=initial[j]+D[names[j]]
+    if reserved then x[j]=x[j]+0*D.probe end
     variables[j]={name=names[j],get=\ -> x[j]:get0(),set=\v -> x[j]:set0(v)}
     mons[j]=string.rep('0',6+j-1)..'1'
   end
   for i=1,m do equalities[i]={expr=\r -> r[i]} end
   local residuals,previous,direction,calls = {},nil,nil,0
+  local oldr,oldJ
   local start = os.clock()
   local status,F,ncall = match {
     command=function(env)
       calls=calls+1
-      direction=mode == 'endpoint' and previous and env.__var.x-previous or vector(n)
-      for j=1,n do x[j]:set(umon,direction[j]) end
+      if reserved then
+        direction=mode == 'endpoint' and previous and env.__var.x-previous or vector(n)
+        for j=1,n do x[j]:set(umon,direction[j]) end
+      end
       residuals=problem.fun(x)
       local r={}
       for i=1,m do r[i]=residuals[i]:get0() end
@@ -70,11 +79,20 @@ for _,mode in ipairs{'history','endpoint'} do
           for i=1,m do dd[i]=2*residuals[i]:get(u2mon) end
           env.__var.endpoint={s=direction,dd=dd}
         end
+      elseif mode == 'interpolated' and m <= n then
+        local r=vector(m)
+        for i=1,m do r[i]=residuals[i]:get0() end
+        env.__var.endpoint={}
+        if previous then
+          local s=env.__var.x-previous
+          env.__var.endpoint={s=s,dd=hermite(oldr,r,oldJ,J,s)}
+        end
+        oldr,oldJ=r,J:copy(oldJ)
       end
       previous=env.__var.x:copy(previous)
     end,
     variables=variables,equalities=equalities,
-    objective={method=method,bstra=0,fmin=1e-10},maxcall=500,info=0,
+    objective={method=method,bstra=0,fmin=1e-10},maxcall=maxcall,info=0,
   }
   local cpu=os.clock()-start
   assert(calls == ncall, 'unreported residual evaluation')
@@ -94,7 +112,7 @@ for _,mode in ipairs{'history','endpoint'} do
   print('ENDPOINT CASE',method,problem.name,seed,mode,status,ncall,F,err,cpu)
 end end end end
 for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
-for _,mode in ipairs{'history','endpoint'} do
+for _,mode in ipairs{'history','endpoint','plain','interpolated'} do
   local s=total[method..':'..mode]
   print('ENDPOINT TOTAL',method,mode,s.solved,s.cases,s.calls,s.cpu)
 end end
