@@ -1,0 +1,34 @@
+-- One order-2 parameter x+u*v must give the same H_i[v,v] as the full Hessians.
+-- Run from examples/ex-clic-ffs-match. Timings include each Twiss evaluation.
+local matrix, vector in MAD
+local abs, max, sin in math
+local case = dofile((arg[0]:match('^.*/') or '')..'clic-curvature-case.mad')(2)
+local worst, calls = 0, 0
+for point=1,2 do
+  local x = {}
+  for j=1,case.np do x[j] = case.initial[j]+(point-1)*1e-4*sin(j) end
+  local start = os.clock()
+  local t = case.evaluate(x) ; calls = calls+1
+  local J = matrix(5,case.np)
+  local hs = case.jacobian(t,nil,J).hessian
+  print('FULL HESSIAN CPU',point,os.clock()-start)
+  local r = vector(5)
+  for i,e in ipairs(case.equalities) do r[i] = e.expr(t) end
+  for direction=1,3 do
+    local v = direction == 1 and -J:ssolve(r,1e-12) or vector(case.np)
+    if direction > 1 then for j=1,case.np do
+      v[j] = sin(j*direction)*max(.001,abs(x[j]))
+    end end
+    start = os.clock()
+    local dd = case.directional(x,v) ; calls = calls+1
+    print('DIRECTIONAL CPU',point,direction,os.clock()-start)
+    for i=1,5 do
+      local expected = v:dot(hs[i]*v)
+      local err = abs(dd[i]-expected)/max(1,abs(dd[i]),abs(expected))
+      print('DIRECTIONAL CHECK',point,direction,i,dd[i],expected,err)
+      assert(err < 1e-6, 'directional/full Hessian disagreement')
+      worst = max(worst,err)
+    end
+  end
+end
+print('DIRECTIONAL SUMMARY',worst,'TWISS CALLS',calls)
