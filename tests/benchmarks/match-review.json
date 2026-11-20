@@ -1,0 +1,598 @@
+{
+  "subject": "MAD-NG match and lsopt review",
+  "date": "2026-11-20",
+  "repository": "/Users/ldeniau/Projects/madng",
+  "baseline_head": "b4f2913d62589bef45e26c0892a4128d2350f849",
+  "work_directory": "/Users/ldeniau/Documents/Codex/2026-10-20/j/work/match-lsopt-review-2026-11-20",
+  "rules": [
+    "Read code before declaring bugs; reproduce through supported API",
+    "Preserve author style and performance; exact TPSA priority",
+    "Private binary only; never rebuild owner binary",
+    "Commit validated corrections locally; never push",
+    "Update these notes after each finding/check so Claude can resume"
+  ],
+  "current_step": "Validated CLIC curvature comparison and Hessian check moved into repository. Next: prototype1parameter order2 directionalevaluation; firstvalidatevsfullH[h,h], then addoptincallbackonlyifuseful. No change ofdefaults or ofsolvepolicy isauthorizedbybenchmarkwinsalone.",
+  "findings": [
+    {
+      "id": "HESS-JAC",
+      "status": "corrected and committed 81861ff5",
+      "context": "geodesic=true + supplied residual Hessians + LD_JACOBIAN, equality least squares",
+      "source": "src/madl_match.mad:625-627",
+      "observation": "Hessians accepted only for LD_LMDIF; true also disables secant path, so Jacobian silently has no acceleration",
+      "next": "Compare false/secant/true callback paths on analytic nonlinear models; then fix and regression if intent confirmed by help.",
+      "evidence": {
+        "before": "hessian-fresh-before.log",
+        "after": "hessian-after.log",
+        "first_trial_before": 1.064285714285714,
+        "first_trial_after": 0.9694970845481049,
+        "analytic_trial": 0.9694970845481049,
+        "calls_both": 2,
+        "scope": "geodesic=true only; false/secant default unaffected"
+      }
+    },
+    {
+      "id": "BVLS-DISPATCH",
+      "status": "partially addressed upstream before this review",
+      "commit": "eab90fbc",
+      "observation": "Steps clipped by check_vars at <=10% crossing now use BVLS. Scaled-to-bound moves >10% keep original path. Do not report previous finding as unmodified.",
+      "scope_note": "eab90fbc fixes clipping only; scaling to a bound for crossing fraction >0.1 still uses the old path. Any broader BVLS suggestion must be compared against updated baseline."
+    },
+    {
+      "id": "BENCH-KO",
+      "status": "corrected and committed 520c555c",
+      "source": "tests/benchmarks/match-tpsa.mad:53",
+      "context": "TPSA2 requests mixed parameter Hessians, but ko defaults to 1 in new descriptor semantics",
+      "evidence": "benchmark-tpsa-before.log: invalid monomial in TPSA2, first Jacobian iteration, FAILURE",
+      "correction": "Explicit ko=2 only for TPSA2; no optimizer behavior change",
+      "validation": "benchmark-tpsa-fixed-before.log running on baseline solver"
+    },
+    {
+      "id": "BVLS-KKT-PLATEAU",
+      "status": "corrected and committed a64f305a",
+      "source": "src/madl_lsopt.mad:318 cost nondecrease guard",
+      "case": "n=4, m=6, deterministic box oracle case 36",
+      "evidence": [
+        "bvls-box-oracle.log",
+        "bvls-box-case-4-36.log",
+        "bvls-box-trace.log"
+      ],
+      "proof": "After active-face change, free x3 refit moves only 2.7755575615628914e-16 and costs compare equal. Guard returns before testing x2 at lower bound, gradient=-0.4795157799 admits positive feasible descent. Cost 26.064450886829 vs convex optimum 26.055285789499.",
+      "next": "At alpha=1 nondecrease, retain h and still test KKT multipliers; retain existing guarded return for alpha<1. Reproduce through match, rerun face oracle and rank truncation guards."
+    },
+    {
+      "id": "BVLS-INITIAL-BLOCK",
+      "status": "corrected and committed a64f305a",
+      "source": "src/madl_lsopt.mad: alpha==0 blocked[i]=true",
+      "context": "Initially free variables fixed simultaneously at zero interpolation were marked permanently blocked before any KKT release. A feasible descent variable could then never be reconsidered.",
+      "model": {
+        "A": [
+          [
+            -2.5,
+            2,
+            0
+          ],
+          [
+            0,
+            -0.5,
+            -2
+          ],
+          [
+            3,
+            3,
+            3.5
+          ],
+          [
+            -1,
+            0,
+            1
+          ],
+          [
+            2,
+            -3,
+            -1
+          ]
+        ],
+        "b": [
+          8,
+          -4,
+          1,
+          6,
+          -6
+        ],
+        "initial": [
+          0,
+          0,
+          0
+        ],
+        "slope": [
+          -1,
+          1,
+          -1
+        ],
+        "min": [
+          -0.3,
+          -0.5,
+          -0.7
+        ],
+        "max": [
+          0.2,
+          0.4,
+          0.1
+        ]
+      },
+      "before": "FTOL after 2 calls at (0,0,0), F=sqrt(153/5)=5.5317266743757; constrained optimum (0,0,-.7), F=sqrt(129.0425/5)=5.0802066887086",
+      "correction": "Only mark a zero-interpolation rejected variable as blocked when it was explicitly released by the KKT test; initial free-set changes must allow gradient reconsideration.",
+      "evidence": [
+        "bvls-kkt-simple-before.log",
+        "bvls-release-simple-after.log"
+      ]
+    },
+    {
+      "id": "MGH-HELICAL-BRANCH",
+      "status": "corrected and committed edaa65e6",
+      "source": "tests/benchmarks/lsopt-mgh.mad:12",
+      "observation": "atan2 principal branch is discontinuous at the negative x1 axis, where all helical starts lie. Original MINPACK uses atan(x2/x1)/(2*pi)+.5 for x1<0, continuous there, with different branch cut. Current benchmark is not the stated MGH problem in lower-left quadrant.",
+      "references": [
+        "https://netlib.org/minpack/ex/file17 lines 839-849",
+        "lib/levmar-2.6/lmdemo.c:195-213"
+      ],
+      "example": "x=(-1,-1,0): standard theta=.625, current atan2 theta=-.375; first residual differs by 100.",
+      "next": "Implement original piecewise theta in benchmark only; compare fixed functions at hand-evaluable points and rerun all 39 starts.",
+      "evidence": [
+        "helical-definition-check.log",
+        "mgh-corrected-function.log"
+      ]
+    }
+  ],
+  "checks": [
+    {
+      "name": "full match suite first run",
+      "result": "98 success, 7 errors exclusively missing gnuplot on PATH",
+      "log": "hessian-match-suite.log",
+      "resolution": "gnuplot exists /opt/local/bin; rerun PATH=/opt/local/bin:$PATH, no test weakening"
+    },
+    {
+      "name": "match suite after HESS-JAC",
+      "result": "105 tests, 0 failures, 4.835s",
+      "log": "hessian-match-suite-with-gnuplot.log"
+    },
+    {
+      "name": "TPSA benchmark descriptor correction",
+      "result": "20 runs pass with MATCH_REPEATS=1 on both baseline and corrected solver; independent scalar Twiss validation passes; not timing evidence (only one measured repeat)",
+      "logs": [
+        "benchmark-tpsa-fixed-before.log",
+        "benchmark-tpsa-fixed-after.log"
+      ],
+      "calls_after": {
+        "Jacobian": {
+          "FD": 16,
+          "FD-Broyden": 12,
+          "TPSA": 4,
+          "TPSA-secant": 5,
+          "TPSA2": 3
+        },
+        "LMDIF": {
+          "FD": 21,
+          "FD-Broyden": 12,
+          "TPSA": 5,
+          "TPSA-secant": 5,
+          "TPSA2": 4
+        }
+      }
+    },
+    {
+      "name": "full-BVLS private candidate match suite",
+      "result": "105 tests pass, 4.295s",
+      "log": "full-bvls-match-suite.log"
+    },
+    {
+      "name": "bounded physical FODO cases",
+      "result": "12 models with scalar Twiss revalidation and strict feasibility/count checks",
+      "comparison": "bounded-fodo-comparison.json"
+    },
+    {
+      "name": "current LHC tune/chroma example",
+      "result": "baseline and candidate identical FMIN tune 6 calls/chroma 5 calls and final strengths",
+      "logs": [
+        "lhc-match-base.log",
+        "lhc-match-full.log"
+      ]
+    },
+    {
+      "name": "MGH after Hessian correction",
+      "result": "28/39 Jacobian, 27/39 LMDIF, same call totals 2982/2955",
+      "log": "mgh-after-hessian.log"
+    },
+    {
+      "name": "convex bounded model oracles",
+      "result": "240 tall + 600 small integer + 240 underdetermined cases: exact constrained optimal costs vs exhaustive face enumeration, max relative error <=2.2e-16",
+      "logs": [
+        "bvls-release-oracle.log",
+        "bvls-release-simple-oracle.log",
+        "bvls-box-underdetermined.log"
+      ]
+    },
+    {
+      "name": "rank-truncated cone safeguards",
+      "result": "200 finite feasible terminating solves with rcond=.1,ncond=1; does NOT assert optimum of untruncated problem",
+      "log": "bvls-release-truncated.log"
+    },
+    {
+      "name": "PS sextupole RDT-move example",
+      "result": "FTOL,16 calls,F=2.31809, strengths 68.454462783544/-68.561616516548; matches committed example",
+      "log": "ps-after-kkt.log"
+    },
+    {
+      "name": "final BVLS match suite",
+      "result": "107/107, no failures, 4.360s",
+      "log": "bvls-final-match-suite.log"
+    },
+    {
+      "name": "new BVLS regressions, both methods for initial-free-set bug",
+      "log": "bvls-final-regressions.log"
+    },
+    {
+      "name": "small initial-free-set example through LMDIF",
+      "result": "before FTOL at zero; after optimum (0,0,-.7) after first step, 2 calls",
+      "logs": [
+        "bvls-lmd-before.log",
+        "bvls-lmd-after.log"
+      ]
+    },
+    {
+      "name": "final committed source checks",
+      "source": "edaa65e6 (final-source.json)",
+      "binary_sha256": "3e74012d049a755ccb6830c8f511d2790ee6a025de3e13995b7df3de66baf816",
+      "match_suite": "107 tests / 0 failures, 4.700s, final-match-suite.log",
+      "TPSA_benchmark": "20 runs, all target/cost/count assertions pass, final-tpsa-benchmark.log; MATCH_REPEATS=1 is functional validation, not stable timing evidence",
+      "MGH_benchmark": "All 78 solves executed; reference minimum reached 28/39 Jacobian,27/39 LMDIF. No claim all benchmarks solved. Final-mgh-benchmark.log; corrected helical definition changes LMDIF call total from 2955 to2941 without solver tuning."
+    }
+  ],
+  "commits": [
+    "81861ff5 Use supplied residual Hessians in Jacobian geodesic steps",
+    "520c555c Enable mixed parameter terms in the second-order TPSA benchmark",
+    "a64f305a Recheck bound gradients before stopping BVLS",
+    "edaa65e6 Use the MINPACK angle branch in the helical valley benchmark"
+  ],
+  "open_questions": [],
+  "build": {
+    "binary": "snapshot/src/mad",
+    "baseline_binary": "mad-baseline-embedded",
+    "command": "make -j4 -C src -f Makefile.macosx mad CC=gcc-16 CXX=g++-16 FC=gfortran-16 LIB=/Users/ldeniau/Projects/madng/lib BIN=/Users/ldeniau/Projects/madng/bin/macosx LJ=/Users/ldeniau/Projects/madng/src/mad",
+    "note": "Owner src/mad copy is non-embedded and requires source cwd; use fresh embedded binaries for diagnostics outside src. No owner binary rebuilt."
+  },
+  "suggestions": [
+    {
+      "id": "BVLS-ALL-CROSSINGS",
+      "basis": "A constrained least-squares model minimizes predicted residual over the entire box, unlike radial scaling of an unconstrained step. Full-rank convex local model has no worse predicted cost. Nonlinear actual progress is not guaranteed.",
+      "candidate": "clipped_move returns scl<1 rather than scl<=0.1, so any crossing uses shared BVLS",
+      "acceptance": "Existing contracts and analytic box models first; compare real examples and calls. Do not assume fewer calls or globally better minima; reject if practical regressions dominate.",
+      "status": "Private comparison only, not adopted in production",
+      "evidence": "bounded-fodo-reviewed.log vs bounded-fodo-reviewed-full.log: three bound widths x two methods x FD/TPSA, 8/12 save one iteration, 4/12 unchanged, independent scalar costs agree; no broad bounded LHC f2002 validation",
+      "next": "If pursued, compare on bounded LHC f2002 B1/B2 and other studies. Current baseline already shows different basins after eab90fbc; do not infer global benefit from one FODO family."
+    }
+  ],
+  "test_fixture_note": "First new unit fixtures accidentally returned J from expression lambda; changed to do/end (nil return) per callback contract. No production change for matrix callback returns.",
+  "production_scope": "Only supplied-Hessian Jacobian support, TPSA2 benchmark ko=2, and two BVLS premature-stop fixes. No full-crossing dispatch change.",
+  "final_committed_head": "edaa65e6d93bf5589a5c0fe8492002a20db9963c",
+  "final_source_manifest": "final-source.json",
+  "owner_working_changes_excluded": [
+    " M src/madl_dynmap.mad",
+    " M src/madl_track.mad",
+    " M tests/utests/dynmap.mad"
+  ],
+  "remaining": [
+    {
+      "priority": 1,
+      "task": "Evaluate all-crossing BVLS dispatch on multiple bounded real studies before adopting",
+      "candidate_change": "clipped_move: return scl<1 instead of scl<=0.1, no other change",
+      "candidate_artifacts": [
+        "full-bvls-final-comparison.json",
+        "bounded-fodo-reviewed.log",
+        "bounded-fodo-reviewed-full.log"
+      ],
+      "evidence": "8 of12 physical FODO variants save one full iteration (FD5 calls or exact1), remaining4 unchanged, costs agree within1.3e-15. LHC tune/chroma and CLIC examples unchanged (unbounded cases). One FODO family is insufficient to establish general superiority.",
+      "runtime_note": "Full ex-lhc-f2002 B1/B2 comments report1483/2369s; budget long physics evaluations carefully. Do not substitute fast surrogate physics for the declared study."
+    },
+    {
+      "priority": 2,
+      "task": "Optional reuse of already-computed SVD/unconstrained step in solve_bounds",
+      "status": "source-level opportunity only, NOT implemented or benchmarked",
+      "cautions": "solve_actset can arrive after PCA reduction; Jacobian adjusts step with rmov before calling. Preserve the true unconstrained direction and index mapping; do not blindly reuse a reduced/scaled step."
+    }
+  ],
+  "commands": {
+    "unit_match": "cd snapshot/tests/utests && PATH=/opt/local/bin:$PATH ../mad all.mad --only match",
+    "box_oracle": "./snapshot/src/mad -q bvls-box-oracle.mad ; ./snapshot/src/mad -q bvls-simple-search.mad ; ./snapshot/src/mad -q bvls-box-underdetermined.mad",
+    "TPSA_benchmark": "MATCH_REPEATS=1 OMP_NUM_THREADS=1 ./snapshot/src/mad snapshot/tests/benchmarks/match-tpsa.mad",
+    "MGH_benchmark": "OMP_NUM_THREADS=1 ./snapshot/src/mad snapshot/tests/benchmarks/lsopt-mgh.mad",
+    "root_note": "Root owner src/mad was NEVER rebuilt. Owner uncommitted dynmap/track/test edits were excluded from the final snapshot, not overwritten. No push."
+  },
+  "phase2": {
+    "requested": "Theory -> controlled references -> no degradation of physical examples; minimize user tuning; audit physical and computational setup",
+    "baseline_head": "0f76d14fd1cc0ab05f45be57b0f5e24deeffaebf",
+    "work_in_progress": [
+      "Compare full box step with current default on real bounded studies",
+      "Audit per-call physics cost, saving and observation choices",
+      "Evaluate equivalent residual representations and dimensional scaling without adding public tuning options"
+    ],
+    "hypotheses": [
+      {
+        "id": "PS-OBSERVE",
+        "source": "examples/ex-ps-rdt-move/ex-ps-rdt-move.mad:94",
+        "observation": "All-location trkrdt during match; objective reads only first saved f1002 modulus and header dq1/dq2",
+        "next": "Verify observe=1 returns same periodic-end modulus as periodic-start value (and Jacobian); compare calls and wall/CPU, keep full final output."
+      },
+      {
+        "id": "LHC-RDT-COMMAND",
+        "source": "examples/ex-lhc-f2002/ex-lhc-f2002.mad:get_nf",
+        "observation": "cycle strategy repeats full tracking+normalization for IP1/IP5 and writes A maps every call. Alternative propagated-normal-form strategy exists but is not current default.",
+        "next": "Compare values and all32 derivatives before using it to accelerate comparisons; preserve method4, lattice, weights and tolerances."
+      }
+    ],
+    "do_not_claim": [
+      "No globally optimal local solver for all nonlinear studies",
+      "Model-cost improvement is not a proof of lower actual cost or fewer calls",
+      "Raw call counts are not total time, especially with higher-order knobs"
+    ],
+    "new_public_optimizer_parameters": false,
+    "inventory": "matching-examples-inventory.json",
+    "number_of_scripts": 29,
+    "current_step": "PS selective observation validation; LHC cycle/propagated RDT values+all32 derivatives being compared on B1/B2. No new optimizer parameter.",
+    "notes": [
+      "PS phase derivative columns must be compared at the final row (accumulated phase); RDTs at periodic start/end are compared directly. Complex comparisons use cabs, not componentwise abs.",
+      "Any full-BVLS implementation decision follows corrected baseline a64f305a and latest source snapshot, not old November8 binaries."
+    ],
+    "new_ideas": [
+      {
+        "id": "NO-MOVE-REEVALUATION",
+        "theory": "For deterministic physics, identical variable vectors yield no new information on reevaluation. If the existing stopping criteria are satisfied with a zero objective change at an unchanged point, the duplicate model call can be omitted without changing tolerances or adding a parameter.",
+        "scope": "Conservative first implementation after at least two actual calls; retains initial-evaluation stopping contract. Use existing xprev/bak.x and chkstp, no surrogate physics or approximate-equality test.",
+        "status": "private implementation pending"
+      }
+    ],
+    "results": [
+      {
+        "id": "PS-OBSERVE",
+        "same_physics": "RDT values and two knob derivatives at periodic start/end agree; dq knob derivatives compared at accumulated-phase end, not start",
+        "probe": "ps-observe-probe-final.log",
+        "baseline": {
+          "calls": 16,
+          "CPU_s": 26.388244,
+          "F": 2.3180879427558
+        },
+        "selective": {
+          "calls": 19,
+          "CPU_s": 6.207465,
+          "F": 2.3180879427559
+        },
+        "limitation": "Single preliminary timing comparison, concurrent CPU work. Repeat before claiming stable speed ratio. Optimum strengths differ about1.2e-5 on flat minimum; compare independent physical residuals too."
+      },
+      {
+        "id": "NO-MOVE",
+        "status": "validated and committed f1fe334c",
+        "change": "Exact vector equality after feasibility adjustment; existing stop test with fstp=0, no new parameter. Only after ncall>1.",
+        "evidence": [
+          "no-move-unit2.log:108/108",
+          "no-move-tpsa.log:20 physical runs assertions pass",
+          "no-move-mgh.log:28/39,27/39 unchanged, JAC solved-calls2982->2981",
+          "no-move-clic.log:all4methods same outputs and counts",
+          "no-move-lhc.log:tune/chroma same6/5calls"
+        ],
+        "regression": "analytic upper/lower bound minima, bothmethods:3->2modelcalls, identical FTOL point/cost"
+      },
+      {
+        "id": "FULL-BVLS-IR8",
+        "decision": "DO NOT INTEGRATE all-crossing dispatch",
+        "theory": "Box least squares no worse linear predicted cost does not imply better nonlinear trajectory",
+        "baseline": {
+          "calls": [
+            149,
+            118
+          ],
+          "status": [
+            "FMIN",
+            "FMIN"
+          ],
+          "F": [
+            1.61921e-11,
+            7.42801e-12
+          ]
+        },
+        "candidate": {
+          "calls": [
+            458,
+            122
+          ],
+          "status": [
+            "XTOL",
+            "XTOL"
+          ],
+          "F": [
+            1.52298e-10,
+            1.00844e-10
+          ]
+        },
+        "setup": "Exact unmodified tracked ex-lhc-match-ip, two-step IP8 squeeze20variables14constraints sign=true and hardware-style bounds. Both use same no-move optimization. Privatecopies only.",
+        "logs": [
+          "ir8-baseline.log",
+          "ir8-full.log"
+        ],
+        "scope": "This is FD+Broyden historical example; TPSA bounded LHC f2002 comparison still pending, but already enough counterevidence to reject global change.",
+        "repetitions": "Two additional sequential repetitions reproduce exact calls/status/cost for bothsteps, independently of first concurrentpair. ir8-repeated.json",
+        "median_sequential_CPU_s": {
+          "baseline": 3.95,
+          "candidate": 7.6
+        },
+        "physical_acceptance_detail": "All-crossing candidate final table has one failingbeta22 exitconstraint in eachstep:2.17701e-8 and1.42236e-8 versus requested1e-8. Therefore notonlyfminmiss. Whetherthis toleranceisoperationallynecessary isaseparatephysicsquestion; do notsilentlyloosen."
+      },
+      {
+        "id": "PS-JACOBIAN",
+        "status": "validated physical raw J atinitial and final TPSApoints",
+        "evidence": "ps-jacobian-check.log: independent scalar centralFD h3e-5;12entries maxnormalizederror7.6e-8; scalar finalF2.3180879427558",
+        "note": "Early h1e-3 was too large for modulusnear initialRDT. Do not label a bug."
+      },
+      {
+        "id": "PS-ADOPTED",
+        "commit": "d4526dea",
+        "setup": "Same PSinitialization, knobs, bounds\u00b1100, weights10/5, originalabsRDT objective, tolerances, method8, default solver. Only observation=1 and raw exactJ via2TPSAknobs; stripknobs before final scalar table, preserve initial plotsandfinalfull-tableoutput.",
+        "validation": [
+          "ps-jacobian-check.log",
+          "ps-improved-full.log:fulltrackedscript completes includingPDF and finalscalaroutput",
+          "ps-repeated-timing.json:3rotatingrepetitions"
+        ],
+        "timings": {
+          "0": {
+            "calls": 16,
+            "F": 2.3180879427558,
+            "CPU_s": [
+              25.897809,
+              26.341941,
+              26.116537
+            ],
+            "median_CPU_s": 26.116537
+          },
+          "1": {
+            "calls": 19,
+            "F": 2.3180879427559,
+            "CPU_s": [
+              5.88555,
+              6.186209,
+              6.025083
+            ],
+            "median_CPU_s": 6.025083
+          },
+          "tpsa": {
+            "calls": 6,
+            "F": 2.3180879427558,
+            "CPU_s": [
+              3.76265,
+              3.775474,
+              3.929403
+            ],
+            "median_CPU_s": 3.775474
+          }
+        },
+        "warning": "Timers cover match only; initial/final diagnostic calculations excluded equally. CPU ratio6.92x is exampleworkreduction, not generic solver speedup. Absolute times depend laptopload."
+      },
+      {
+        "id": "PS-COMPLEX-RESIDUAL",
+        "status": "private validated candidate, not adopted",
+        "script": "examples/ex-ps-rdt-move/observe-complex.mad",
+        "theory": "|f|\u00b2=Re(f)\u00b2+Im(f)\u00b2. Keeps numerator exactly and removes spurious nonlinear modulus representation. m3->4 changes normalization150->250, so Fnew=Fold*sqrt150/250; individualcomponenttolerances are not identical to modulusbound. Do not silently substitute for physicalacceptance.",
+        "result": "3calls, CPU2.982797, originalscalarcost2.3180879427558, newF1.7955831994675. Optimum reached atcall2.",
+        "next": "Confirm complex residual affine over feasible strengths with scalarTwiss and TPSAJ before generalizing theory; currentevidence enough for proposalonly."
+      },
+      {
+        "id": "HELP-JSTRA",
+        "commit": "9619d60a",
+        "change": "Removed nonexistentjstra fromsynopsis and clarifiedjiter maximumreductionattempts; no newoptions"
+      }
+    ],
+    "remaining": [
+      "Inventory29matchingexamples only partially audited. Need a per-example statusmatrix, physical setup review and reproducible validation. Do not blanket claim no regression.",
+      "FullTPSA bounded LHCB1/B2 f2002 convergence still untested against generalBVLS; IR8counterexample alreadyblocksglobaladoption.",
+      "Physics tolerances and hardwarelimits in historicalexamples not operationally certified. PS intentionally overdetermined compromise has all3constraints unsatisfied.",
+      "CLIC strictfmin1e-12 is regressionprecision, not claimofnecessaryphysicalprecision.",
+      "No mathematical proof of globally fewestcalls or fastestallinstances; compare to fixedcost/feasibilitytarget."
+    ],
+    "global_answer": "No demonstrated universalwinner: CLIC atF<=1e-8 uses19LMD-TPSA calls vs20JAC-TPSA, while at1e-12target JAC22 vsLMD24. Matchdefault remains useful startingpoint; physical target, feasiblelimits and per-call modelwork matter.29examplevalidation is incomplete."
+  },
+  "phase3": {
+    "user_priority": [
+      "Solution robustness first",
+      "Compare global behavior, not require every case wins",
+      "No new user tuningparameters",
+      "Exact residualHessians vs historyJacobians: count physicalmodelcalls and totalCPU"
+    ],
+    "setup": "Unmodified CLIC initial lattice/beam/17knobs/5constraints/method6/fmin1e-12 and currentcommittedsolver. Variableorder mo1 allmodes. TPSA1 po1ko1 none/history; TPSA2 po2ko2 exact. Raw H extracted via trkopt, already factorialscaled. Same geodesic algorithm with eitherexact or PSB limitedhistory source. Independent scalarTwiss physical acceptancechecks reused from example.",
+    "scripts": [
+      "examples/ex-clic-ffs-match/curvature-comparison.mad",
+      "examples/ex-clic-ffs-match/check-curvature.mad"
+    ],
+    "results": [
+      {
+        "method": "LD_JACOBIAN",
+        "mode": "none",
+        "status": "FMIN",
+        "F": 4.4200183840089e-13,
+        "calls_to_1e12": 61,
+        "calls_to_1e8": 53,
+        "median_CPU_s": 5.043735,
+        "runs": 3
+      },
+      {
+        "method": "LD_JACOBIAN",
+        "mode": "secant",
+        "status": "FMIN",
+        "F": 3.800783953398e-13,
+        "calls_to_1e12": 22,
+        "calls_to_1e8": 20,
+        "median_CPU_s": 2.248195,
+        "runs": 3
+      },
+      {
+        "method": "LD_JACOBIAN",
+        "mode": "exact",
+        "status": "FMIN",
+        "F": 6.6405816648499e-13,
+        "calls_to_1e12": 9,
+        "calls_to_1e8": 8,
+        "median_CPU_s": 5.023808,
+        "runs": 3
+      },
+      {
+        "method": "LD_LMDIF",
+        "mode": "secant",
+        "status": "FMIN",
+        "F": 7.1530201637764e-13,
+        "calls_to_1e12": 24,
+        "calls_to_1e8": 19,
+        "median_CPU_s": 2.325401,
+        "runs": 3
+      },
+      {
+        "method": "LD_LMDIF",
+        "mode": "exact",
+        "status": "FMIN",
+        "F": 9.8407265075176e-13,
+        "calls_to_1e12": 19,
+        "calls_to_1e8": 9,
+        "median_CPU_s": 10.311734,
+        "runs": 3
+      }
+    ],
+    "validation": {
+      "initial_J_order1_vs_order2": "fullprecisionfiles identical, max relative error0",
+      "hessian_vector_products": "5residual Hessians x17components x2directions, centered differences ofTPSA Jacobians with3probe steps. Row2norm best relative maximum8.6896045488242e-8. Log clic-hessian-check.log. Early entrywiseFD assertions suffered truncation/cancellation; no MAD-NGbugclaimed.",
+      "scalar_final": "original example show() checks betas, alfas, dispersion and cost; all15runs pass",
+      "scope": "Singlephysicalstudy for thiscomparison, notglobalproof. CPUmedians match-only; independentfinalTwiss excluded equally."
+    },
+    "historical_11": "Notfound in gitcommitmessages or localoldreviewCLIC logs; do not assert it was Hessianexact without evidence. 20quotedpreviously refers toTPSA1+secant up to1e-8, currentexact uses8up to1e-8 and9up to1e-12.",
+    "private_history_dimension_trial": {
+      "change": "Private history capacity max(5,n) instead5; no useroption",
+      "results": "CLIC JAC34callsROUNDOFF F1.88e-12 vs22FMIN, LM33ROUNDOFF F1.37e-12 vs24FMIN; no improvement at1e-8 (20/19 unchanged). Notadopted; does not justify lengthyglobaltests.",
+      "binary": "mad-history-dimension",
+      "logs": [
+        "clic-history-dimension-LD_JACOBIAN.log",
+        "clic-history-dimension-LD_LMDIF.log"
+      ]
+    },
+    "next": [
+      "Extend controlled exact/history comparison to representative bounded and overdetermined physicsstudies; history currentlydisabledm>n, recordthis rather thanpretend comparison active.",
+      "Evaluate robustness basedphysicalresiduals/bounds in addition tostatus andFmin; minorpercasecostpenalty allowed ifgloballybetter.",
+      "Newtheoreticalpossibility: geodesic step needs directional residualcurvature H[h,h], not full17x17matrices; a1parameter order2TPSA evaluation alongh could provide exactdirectionalcurvature atcostof additionalphysicscall. Requires API/countingprototype andtiming; neverclaimfreecurvature.",
+      "No universaloptimizer or publictuningoption introduced."
+    ]
+  },
+  "repository_assets": {
+    "source_of_truth": "Committed MAD-NG repository; private snapshots are build artifacts only. No private experimental source should be required to resume.",
+    "benchmarks": [
+      "tests/benchmarks/clic-curvature-case.mad",
+      "tests/benchmarks/clic-curvature.mad",
+      "tests/benchmarks/clic-curvature-check.mad"
+    ],
+    "notes": "tests/benchmarks/match-review.json",
+    "instructions": "Run from examples/ex-clic-ffs-match, with a separate embedded MAD binary. CURV_MODE=none|secant|exact CURV_METHOD=LD_JACOBIAN|LD_LMDIF. Same variableorder1 allmodes, exactpo2ko2. No factorialadjustment aftertrkopt. Eachbenchvalidates finalscalarTwiss. Use3rotatingprocessrepetitions; do not time concurrentprocesses."
+  }
+}
