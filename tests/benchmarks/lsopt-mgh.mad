@@ -1,0 +1,48 @@
+-- frozen benchmark: More-Garbow-Hillstrom problems, starts x0, 10x0, 100x0 (fixed before tuning)
+local match, vector in MAD
+local printf in MAD.utility
+local sqrt, exp, atan2, pi = math.sqrt, math.exp, math.atan2, math.pi
+local P = {}
+P[#P+1] = { n='rosenbrock', x0={-1.2,1}, f2=0, r=function(x) return {10*(x[2]-x[1]^2), 1-x[1]} end }
+P[#P+1] = { n='freud-roth', x0={0.5,-2}, f2=48.9842536792, alt=0, r=function(x) return {-13+x[1]+((5-x[2])*x[2]-2)*x[2], -29+x[1]+((x[2]+1)*x[2]-14)*x[2]} end }
+P[#P+1] = { n='powell-bs',  x0={0,1}, f2=0, r=function(x) return {1e4*x[1]*x[2]-1, exp(-x[1])+exp(-x[2])-1.0001} end }
+P[#P+1] = { n='brown-bs',   x0={1,1}, f2=0, r=function(x) return {x[1]-1e6, x[2]-2e-6, x[1]*x[2]-2} end }
+P[#P+1] = { n='beale',      x0={1,1}, f2=0, r=function(x) local y={1.5,2.25,2.625} local t={} for i=1,3 do t[i]=y[i]-x[1]*(1-x[2]^i) end return t end }
+P[#P+1] = { n='jennrich',   x0={0.3,0.4}, f2=124.362182, r=function(x) local t={} for i=1,10 do t[i]=2+2*i-(exp(i*x[1])+exp(i*x[2])) end return t end }
+P[#P+1] = { n='helical',    x0={-1,0,0}, f2=0, r=function(x) return {10*(x[3]-10*atan2(x[2],x[1])/(2*pi)), 10*(sqrt(x[1]^2+x[2]^2)-1), x[3]} end }
+P[#P+1] = { n='bard',       x0={1,1,1}, f2=8.21487730e-3, r=function(x) local y={0.14,0.18,0.22,0.25,0.29,0.32,0.35,0.39,0.37,0.58,0.73,0.96,1.34,2.10,4.39} local t={} for i=1,15 do local u,v=i,16-i local w=math.min(u,v) t[i]=y[i]-(x[1]+u/(v*x[2]+w*x[3])) end return t end }
+P[#P+1] = { n='box3d',      x0={0,10,20}, f2=0, r=function(x) local t={} for i=1,10 do local ti=0.1*i t[i]=exp(-ti*x[1])-exp(-ti*x[2])-x[3]*(exp(-ti)-exp(-10*ti)) end return t end }
+P[#P+1] = { n='powell-sg',  x0={3,-1,0,1}, f2=0, r=function(x) return {x[1]+10*x[2], sqrt(5)*(x[3]-x[4]), (x[2]-2*x[3])^2, sqrt(10)*(x[1]-x[4])^2} end }
+P[#P+1] = { n='wood',       x0={-3,-1,-3,-1}, f2=0, r=function(x) return {10*(x[2]-x[1]^2), 1-x[1], sqrt(90)*(x[4]-x[3]^2), 1-x[3], sqrt(10)*(x[2]+x[4]-2), (x[2]-x[4])/sqrt(10)} end }
+P[#P+1] = { n='kowalik',    x0={0.25,0.39,0.415,0.39}, f2=3.07505e-4, r=function(x) local y={0.1957,0.1947,0.1735,0.1600,0.0844,0.0627,0.0456,0.0342,0.0323,0.0235,0.0246} local u={4,2,1,0.5,0.25,0.167,0.125,0.1,0.0833,0.0714,0.0625} local t={} for i=1,11 do t[i]=y[i]-x[1]*(u[i]^2+u[i]*x[2])/(u[i]^2+u[i]*x[3]+x[4]) end return t end }
+P[#P+1] = { n='brown-dn',   x0={25,5,-5,-1}, f2=85822.2016, r=function(x) local t={} for i=1,20 do local ti=i/5 t[i]=(x[1]+ti*x[2]-exp(ti))^2+(x[3]+x[4]*math.sin(ti)-math.cos(ti))^2 end return t end }
+
+local mths = {'LD_JACOBIAN', 'LD_LMDIF'}
+local tot = { }
+for _,m in ipairs(mths) do tot[m] = {ok=0, calls=0, n=0} end
+for _,p in ipairs(P) do
+  for _,sc in ipairs{1,10,100} do
+    local line = string.format("%-11s x%-4d", p.n, sc)
+    for _,mth in ipairs(mths) do
+      local x = vector(p.x0):mul(sc)
+      local m = #p.r(x)
+      local vars, eqs = { nowarn=true }, {}
+      for i=1,#x do vars[i] = { name='x'..i, get=\-> x[i], set=\v -> do x[i] = v end } end
+      local cache = {}
+      for i=1,m do eqs[i] = { expr = \t -> t[i] } end
+      local ok, st, fm, nc = pcall(match, { command := p.r(x), variables=vars, equalities=eqs,
+               objective={method=mth, fmin=1e-10, rtol=1e-10, bstra=0}, maxcall=3000, info=0 })
+      local f2 = 0 ; if ok then for _,v in ipairs(p.r(x)) do f2 = f2 + v^2 end end
+      local good = ok and (math.abs(f2-p.f2) <= 1e-6*math.max(1,p.f2) or p.alt and math.abs(f2-p.alt) <= 1e-6)
+      tot[mth].n = tot[mth].n+1
+      if good then tot[mth].ok = tot[mth].ok+1 ; tot[mth].calls = tot[mth].calls+nc end
+      line = line..string.format(" | %s %-8s %5s F=%-11.4e", mth:sub(4,6), ok and st or 'ERROR', ok and nc or '-', f2)..(good and ' ok' or ' --')
+    end
+    print(line)
+  end
+end
+for _,m in ipairs(mths) do printf("TOTAL %s: %d/%d solved, calls on solved %d\n", m, tot[m].ok, tot[m].n, tot[m].calls) end
+
+-- 1.1.15 (8010a5e1, 2026-11-20), 1.3s
+-- TOTAL LD_JACOBIAN: 28/39 solved, calls on solved 2982
+-- TOTAL LD_LMDIF: 27/39 solved, calls on solved 2955
