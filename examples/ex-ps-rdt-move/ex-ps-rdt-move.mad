@@ -4,7 +4,7 @@ local beam, track, twiss, damap, match, mtable in MAD
 local marker                                   in MAD.element
 local printf,tblcat, fprintf                   in MAD.utility
 local mchklost, normal   					   in MAD.gphys
-local sin, cos, abs, cabs, conj                in MAD.gmath
+local sin, cos, abs, cabs, conj, real                in MAD.gmath
 local multipole 							   in MAD.element
 					 
 MADX:load("PS_full_uncommented_chromamatched.seq","PS_full_uncommented_chromamatched.mad")
@@ -88,12 +88,26 @@ plot_rdt(tw,rdts)
 
 --os.exit()
 
-local X0 = damap {nv=6, mo=3}
+local X0 = damap {nv=6, mo=3, np=#prms, pn=prms}
+MADX.ksext1 = MADX.ksext1 + X0.ksext1
+MADX.ksext2 = MADX.ksext2 + X0.ksext2
 
 match {
-	command := mchklost(twiss {sequence=ps, X0=X0, method=8, trkrdt={"f1002"}}),
+  command := mchklost(twiss {sequence=ps, X0=X0, method=8, observe=1,
+    trkrdt={"f1002","f10020010","f10020001"},
+    trkopt={"dmu1_10","dmu1_01","dmu2_10","dmu2_01"}}),
 
-  variables = { rtol=1e-10, --1 ppm
+  jacobian = \t,_,J -> do
+    local f = t.f1002[1]
+    local a = cabs(f)
+    for j,k in ipairs{"10","01"} do
+      J:set(1,j,a > 0 and real(conj(f)*t["f100200"..k][1])/a or 0)
+      J:set(2,j,t["dmu1_"..k][#t])
+      J:set(3,j,t["dmu2_"..k][#t])
+    end
+  end,
+
+  variables = { rtol=1e-10, -- strict numerical convergence
 		--{ var = "MADX.kprxno39" , name="kXNO39", min = -5.3547, max = 5.3547  },
 		{ var = "MADX.ksext1" , name="kSext1", min = -100, max = 100 },
 		{ var = "MADX.ksext2" , name="kSext2", min = -100, max = 100 },
@@ -113,6 +127,10 @@ match {
   maxcall=50, info= 2,
 }
 
+MADX.ksext1 = MADX.ksext1:get0()
+MADX.ksext2 = MADX.ksext2:get0()
+X0 = damap {nv=6, mo=3}
+
 local output_dir = "."
 local cols = tblcat({"name", "kind", "s", "l"}, rdts)
 local hdrs = {"name", "type", "origin", "date", "q1", "q2", "dq1", "dq2"} -- Data to write at the head of the file
@@ -126,7 +144,6 @@ print('kSext1', MADX.ksext1)
 print('kSext2', MADX.ksext2)
 tw:write(output_dir .. "/twiss_final_RDTabs.tfs", cols, hdrs)
 
--- 1.1.15 (eab90fbc, 2026-11-20), bstra=0 (was MAXCALL 50 at the same minimum fbst 2.31809)
--- ncall=16 [25.1s], fbst[15]=2.31809e+00, fstp=-2.61480e-12, status=FTOL.
--- dqx = -0.11023120654937, dqy = -4.4713463594689
--- kSext1 = 68.454462783544, kSext2 = -68.561616516548
+-- TPSA Jacobian, endpoint observation: 6 calls, FTOL, fbst=2.3180879427558.
+-- dqx = -0.11023066930736, dqy = -4.4713471185042
+-- kSext1 = 68.454463139210, kSext2 = -68.561616685214
