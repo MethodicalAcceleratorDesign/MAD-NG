@@ -1,35 +1,46 @@
 -- Run from examples/ex-clic-ffs-match:
 -- ../../src/mad ../../tests/benchmarks/clic-curvature.mad
--- CURV_MODE=none|secant|exact, CURV_METHOD=LD_JACOBIAN|LD_LMDIF.
+-- CURV_MODE=none|secant|exact|directional, CURV_METHOD=LD_JACOBIAN|LD_LMDIF.
 -- CPU covers match, TPSA evaluation and derivative extraction; scalar validation
 -- and lattice loading are excluded. Repeat in separate processes, rotating modes.
 local match in MAD
 local mode = os.getenv('CURV_MODE') or 'secant'
 local method = os.getenv('CURV_METHOD') or 'LD_JACOBIAN'
-assert(mode == 'none' or mode == 'secant' or mode == 'exact', 'invalid CURV_MODE')
+local fmin = tonumber(os.getenv('CURV_FMIN') or '1e-12')
+assert(fmin and fmin > 0, 'invalid CURV_FMIN')
+assert(mode == 'none' or mode == 'secant' or mode == 'exact' or mode == 'directional', 'invalid CURV_MODE')
 assert(method == 'LD_JACOBIAN' or method == 'LD_LMDIF', 'invalid CURV_METHOD')
 local case = dofile((arg[0]:match('^.*/') or '')..'clic-curvature-case.mad')(mode == 'exact' and 2 or 1)
 case.install(case.initial)
-local calls, n8, n12 = 0
+local calls, probes, n8, n12 = 0, 0
 local start = os.clock()
 local status, F, ncall = match {
-  command = function ()
+  command = function (env)
     local t = case.evaluate()
     calls = calls+1
     local p = 0
     for _,e in ipairs(case.equalities) do p = p+e.expr(t)^2 end
     p = math.sqrt(p/#case.equalities)
-    if not n8  and p <= 1e-8  then n8  = calls end
-    if not n12 and p <= 1e-12 then n12 = calls end
+    if not n8  and p <= 1e-8  then n8  = env.ncall end
+    if not n12 and p <= 1e-12 then n12 = env.ncall end
     return t
   end,
-  jacobian = case.jacobian,
+  jacobian = function (t,g,J)
+    local ret = case.jacobian(t,g,J)
+    if mode ~= 'directional' then return ret end
+    local x = {}
+    for j,k in ipairs(case.knobs) do x[j] = MADX[k]:get0() end
+    return {curvature=function(h)
+      probes = probes+1
+      return case.directional(x,h)
+    end}
+  end,
   variables = case.variables, equalities = case.equalities,
-  objective = {method=method,fmin=1e-12,
-               geodesic=mode == 'exact' and true or mode == 'secant' and 'secant' or false},
+  objective = {method=method,fmin=fmin,
+               geodesic=mode == 'secant' and 'secant' or mode == 'exact' or mode == 'directional'},
   maxcall=500, info=0,
 }
 local cpu = os.clock()-start
 case.validate()
-assert(calls == ncall and F < 1e-10, 'invalid CLIC match result')
-print('CURVATURE',method,mode,status,F,ncall,n8 or '-',n12 or '-',cpu,calls)
+assert(calls+probes == ncall and F < 1e-10, 'invalid CLIC match result')
+print('CURVATURE',method,mode,status,F,ncall,n8 or '-',n12 or '-',cpu,calls,probes)
