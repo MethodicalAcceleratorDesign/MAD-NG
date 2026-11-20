@@ -2152,6 +2152,31 @@ function TestMatch:testMatchBoundStepOrigin ()
 end
 
 
+-- a bound reached within 10% of the step: the step clipped on the box can increase the
+-- cost (here at every step, stuck at the start), a blocked move solved by the active set
+function TestMatch:testMatchClippedStep ()
+  local s = sqrt(0.19) -- J'J = {{1,0.9},{0.9,1}}, unbounded step (1,-2)
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q, f = { x=0, y=0 }, {}
+    local status, fmin, ncall = match {
+      command    = \ -> do
+        local r = { q.x+0.9*q.y+0.8, s*q.y+0.38/s } ; f[#f+1] = r[1]^2+r[2]^2 ; return r
+      end,
+      jacobian   = \_,_,J -> do J:fill{{1,0.9},{0,s}} end,
+      variables  = { { var='q.x' }, { var='q.y', min=-0.05 } },
+      equalities = { { expr=\t -> t[1] }, { expr=\t -> t[2] } },
+      objective  = { method=method, bstra=0 }, maxcall=100, info=0,
+    }
+    assertEquals(status, 'FTOL')
+    assertEquals(ncall, method == 'LD_JACOBIAN' and 3 or 4)
+    assertTrue(f[2] < f[1])
+    assertAlmostEquals(q.x, -0.755, 1e-10)
+    assertEquals(q.y, -0.05)
+    assertAlmostEquals(fmin, sqrt(0.3705^2/0.19/2), 1e-12)
+  end
+end
+
+
 -- Rejected domain trials still obey hard limits and explicit stops.
 function TestMatch:testMatchInvalidTrialLimits ()
   for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
