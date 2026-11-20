@@ -2183,6 +2183,41 @@ function TestMatch:testMatchDirectionalBounds ()
   end
 end
 
+-- An endpoint measurement replaces the longitudinal secant average, not the Jacobian.
+function TestMatch:testMatchEndpointCurvature ()
+  for _,power in ipairs{2,3} do
+  for _,weight in ipairs{1e-3,1,1e3} do
+  for _,aligned in ipairs{false,true} do
+    local q, points, previous = {x=2}, {}
+    local status, _, ncall = match {
+      command=function() points[#points+1]=q.x ; return q.x end,
+      variables={{var='q.x'}}, equalities={{expr=\x -> x^power-1,weight=weight}},
+      jacobian=function(x,_,J,env)
+        J:set(1,1,power*x^(power-1))
+        env.__var.endpoint = {}
+        if previous then
+          local s = x-previous
+          local H = power*(power-1)*x^(power-2)
+          env.__var.endpoint = {s=MAD.vector{aligned and s or -s},dd=MAD.vector{H*s*s}}
+        end
+        previous = x
+      end,
+      objective={method='LD_JACOBIAN',geodesic='secant',fmin=0,bstra=0},maxcall=3,info=0,
+    }
+    local J0 = power*2^(power-1)
+    local x = 2-(2^power-1)/J0
+    local J = power*x^(power-1)
+    local h = -(x^power-1)/J
+    local H = aligned and power*(power-1)*x^(power-2) or (J-J0)/(x-2)
+    local trial = x+h-H*h*h/(2*J)
+    assertEquals(status,'MAXCALL')
+    assertEquals(ncall,3)
+    assertEquals(#points,3)
+    assertAlmostEquals(points[2],x,1e-14)
+    assertAlmostEquals(points[3],trial,1e-14)
+  end end end
+end
+
 -- Mixed second derivatives are coefficients without the diagonal factor 2.
 function TestMatch:testMatchTPSAExactMixedCurvature ()
   local dm=MAD.damap{nv=6,mo=1,np=2,po=2,ko=2,to=2,pn={'u','v'}}

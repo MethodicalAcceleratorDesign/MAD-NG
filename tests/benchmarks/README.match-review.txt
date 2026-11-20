@@ -1,0 +1,81 @@
+Match review: direct mflw and one-pass curvature experiments
+==========================================================
+
+Status
+------
+These are research benchmarks, not the final user interface. In particular,
+env.__var.endpoint is an internal data protocol used by the benchmark adapter.
+Users must not have to write a physical curvature callback. The normal match
+defaults do not enable this experiment. No Git push is part of this work.
+
+The authoritative code and measurements are in this repository. Full history,
+rejected ideas, measurements, limitations and remaining work are recorded in
+match-review.json. Private source snapshots are build artifacts only.
+
+Validated building blocks
+-------------------------
+1. Evaluate optical functions as TPSA directly from mflw using optfun, with the
+   same frame and normalization reference as Twiss. MTable is not used to
+   transport derivatives. clic-mflow-check compares values and first derivatives
+   with the previous MTable/trkopt route at two physical states.
+2. The model initially contains a user-owned reserved parameter. Its name is not
+   imposed; CURV_KNOB changes the example name. Original knobs may remain order 1;
+   the reserved parameter is order 2. The descriptor never changes during match.
+   The physical field buffers must also support order 2; the compact example
+   creates them with an explicit zero term in the reserved parameter.
+3. Before the usual evaluation, the adapter puts the known previous-step
+   direction into the reserved parameter coefficients. The same evaluation
+   returns residuals, their Jacobian and their second derivative along that step.
+   No additional Twiss is performed for curvature.
+4. A minimum Frobenius norm rank-one update imposes this measured endpoint
+   curvature on the existing symmetric Broyden history. Curvature along the NEXT
+   search direction is still estimated, not measured exactly.
+
+Reproducing the experiments
+--------------------------
+Build an independent MAD executable from the current committed sources; do not
+replace the owner's executable. Set private_mad to its absolute path below.
+
+From examples/ex-clic-ffs-match:
+  "$private_mad" ../../tests/benchmarks/clic-mflow-check.mad
+  CURV_COMPACT=1 CURV_KNOB=probe "$private_mad" ../../tests/benchmarks/clic-onepass-check.mad
+  CURV_DATA=compact CURV_FMIN=1e-10 "$private_mad" ../../tests/benchmarks/clic-mflow-match.mad
+
+Compare CURV_DATA=plain (first derivatives), compact-base (reserved parameter
+present but unused) and compact (one-pass curvature). CURV_METHOD selects
+LD_JACOBIAN or LD_LMDIF. Rotate the order of three independent process runs.
+CPU includes match, physics and extraction, excluding lattice loading, target
+construction and independent scalar validation. Every regular evaluation is
+counted. Dense modes history2/endpoint are algorithm oracles, not timing claims.
+
+From examples/ex-lhc-match:
+  CURV_DATA=onepass "$private_mad" ../../tests/benchmarks/lhc-mflow-match.mad
+
+Compare plain/reserved/onepass, both methods and both beams. Because the orbit
+depends on the knobs, these references cover total order 2 for the Jacobian and
+3 for second derivatives. Do not restore the discarded mo=1 comparison or ignore
+its order warnings. The added physical order is part of the computational cost.
+
+From the repository root:
+  "$private_mad" tests/benchmarks/match-endpoint.mad
+
+This numerical corpus has 30 starts from ten residual families. Its root count
+uses max(abs(residual)) < 1e-7, evaluated independently with scalars. It is not a
+comparison against the MINPACK solver or a certification of global minima. Its
+CPU timings are not suitable for cross-variant claims because warm-up is shared.
+
+Current decision
+----------------
+The CLIC Jacobian experiment saves calls and time. Simple LHC tune trims still
+take three calls, so extra curvature costs time without improving convergence.
+The numerical corpus also exposes a lost LMDIF convergence. Therefore keep the
+existing defaults. A cubic Hermite acceptance check was evaluated and rejected;
+its formula and negative results remain in match-review.json, not in src.
+
+Next work
+---------
+Validate broader physical problems and robustness. Then integrate a simple
+automatic user path based on existing damap metadata, variable accessors and
+mflw observables. No descriptor extension, derivative MTable, extra curvature
+Twiss or required user-written physical callback. The general binding and
+multi-point collection are not yet implemented by these benchmark adapters.

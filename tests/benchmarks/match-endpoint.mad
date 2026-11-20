@@ -1,0 +1,100 @@
+-- Numerical reference problems for the one-pass curvature/history experiment.
+-- Run from any directory. One residual evaluation per command, no curvature probes.
+-- Both variants use the same descriptor: ordinary knobs order 1, reserved knob 2.
+local damap, vector, match in MAD
+local exp, sin, cos, sqrt in MAD.gmath
+local problems = {
+  {name='quadratic',starts={{.2},{.7},{2}},fun=\x -> {x[1]^2-1}},
+  {name='cubic',starts={{.2},{.7},{2},{10}},fun=\x -> {x[1]^3-1}},
+  {name='exponential',starts={{-2},{0},{2}},fun=\x -> {exp(x[1])-2}},
+  {name='rosenbrock',starts={{-1.2,1},{-12,10},{-120,100}},
+   fun=\x -> {10*(x[2]-x[1]^2),1-x[1]}},
+  {name='powell-singular',starts={{3,-1,0,1},{30,-10,0,10},{300,-100,0,100}},
+   fun=\x -> {x[1]+10*x[2],sqrt(5)*(x[3]-x[4]),(x[2]-2*x[3])^2,sqrt(10)*(x[1]-x[4])^2}},
+  {name='brown',starts={{.5,.5,.5,.5},{5,5,5,5},{50,50,50,50}},fun=function(x)
+    local s,p=0,1
+    for i=1,4 do s,p=s+x[i],p*x[i] end
+    return {x[1]+s-5,x[2]+s-5,x[3]+s-5,p-1}
+  end},
+  {name='trigonometric',starts={{.25,.25,.25,.25},{2.5,2.5,2.5,2.5}},fun=function(x)
+    local s,r=0,{}
+    for i=1,4 do s=s+cos(x[i]) end
+    for i=1,4 do r[i]=4-s+i*(1-cos(x[i]))-sin(x[i]) end
+    return r
+  end},
+  {name='freudenstein-roth',starts={{.5,-2},{5,-20},{50,-200}},
+   fun=\x -> {-13+x[1]+((5-x[2])*x[2]-2)*x[2],-29+x[1]+((x[2]+1)*x[2]-14)*x[2]}},
+  {name='beale',m=3,starts={{1,1},{10,10},{100,100}},
+   fun=\x -> {1.5-x[1]*(1-x[2]),2.25-x[1]*(1-x[2]^2),2.625-x[1]*(1-x[2]^3)}},
+  {name='powell-scaled',starts={{0,1},{0,10},{0,100}},
+   fun=\x -> {1e4*x[1]*x[2]-1,exp(-x[1])+exp(-x[2])-1.0001}},
+}
+local total = {}
+for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+for _,problem in ipairs(problems) do
+for seed,initial in ipairs(problem.starts) do
+for _,mode in ipairs{'history','endpoint'} do
+  local n,m = #initial,problem.m or #initial
+  local names,no = {},{}
+  for i=1,n do names[i]='p'..i end
+  names[n+1]='probe'
+  for i=1,6+n+1 do no[i]=1 end ; no[#no]=2
+  local D = damap{nv=6,mo=1,np=n+1,po=2,ko=1,no=no,pn=names}
+  local x,variables,equalities,mons = {},{rtol=1e-12},{},{}
+  local umon = string.rep('0',6+n)..'1'
+  local u2mon = string.rep('0',6+n)..'2'
+  for j=1,n do
+    x[j]=initial[j]+D[names[j]]+0*D.probe
+    variables[j]={name=names[j],get=\ -> x[j]:get0(),set=\v -> x[j]:set0(v)}
+    mons[j]=string.rep('0',6+j-1)..'1'
+  end
+  for i=1,m do equalities[i]={expr=\r -> r[i]} end
+  local residuals,previous,direction,calls = {},nil,nil,0
+  local start = os.clock()
+  local status,F,ncall = match {
+    command=function(env)
+      calls=calls+1
+      direction=mode == 'endpoint' and previous and env.__var.x-previous or vector(n)
+      for j=1,n do x[j]:set(umon,direction[j]) end
+      residuals=problem.fun(x)
+      local r={}
+      for i=1,m do r[i]=residuals[i]:get0() end
+      return r
+    end,
+    jacobian=function(_,g,J,env)
+      for i=1,m do for j=1,n do J:set(i,j,residuals[i]:get(mons[j])) end end
+      if mode == 'endpoint' then
+        env.__var.endpoint={}
+        if previous then
+          local dd=vector(m)
+          for i=1,m do dd[i]=2*residuals[i]:get(u2mon) end
+          env.__var.endpoint={s=direction,dd=dd}
+        end
+      end
+      previous=env.__var.x:copy(previous)
+    end,
+    variables=variables,equalities=equalities,
+    objective={method=method,bstra=0,fmin=1e-10},maxcall=500,info=0,
+  }
+  local cpu=os.clock()-start
+  assert(calls == ncall, 'unreported residual evaluation')
+  local point={}
+  for j=1,n do point[j]=x[j]:get0() end
+  local residual=problem.fun(point)
+  local err=0
+  for i=1,m do
+    local v=math.abs(residual[i])
+    if not (v < math.huge) then err=math.huge ; break end
+    err=math.max(err,v)
+  end
+  local key=method..':'..mode
+  local s=total[key] or {solved=0,calls=0,cpu=0,cases=0};total[key]=s
+  s.cases,s.calls,s.cpu=s.cases+1,s.calls+ncall,s.cpu+cpu
+  if err < 1e-7 then s.solved=s.solved+1 end
+  print('ENDPOINT CASE',method,problem.name,seed,mode,status,ncall,F,err,cpu)
+end end end end
+for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+for _,mode in ipairs{'history','endpoint'} do
+  local s=total[method..':'..mode]
+  print('ENDPOINT TOTAL',method,mode,s.solved,s.cases,s.calls,s.cpu)
+end end

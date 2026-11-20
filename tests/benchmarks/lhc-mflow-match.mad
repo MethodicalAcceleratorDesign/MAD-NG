@@ -1,0 +1,84 @@
+-- LHC tune trims, B1/B2: direct residual TPSA and optional one-pass curvature.
+-- Run from examples/ex-lhc-match. No derivative columns or curvature Twiss.
+-- CURV_DATA=plain|reserved|onepass; CURV_METHOD=LD_JACOBIAN|LD_LMDIF.
+local beam, twiss, damap, match, vector in MAD
+local optics = dofile((arg[0]:match('^.*/') or '')..'mflow-optics.mad')
+local mode = os.getenv('CURV_DATA') or 'onepass'
+local method = os.getenv('CURV_METHOD') or 'LD_JACOBIAN'
+assert(mode == 'plain' or mode == 'reserved' or mode == 'onepass', 'invalid CURV_DATA')
+MADX:load('lhc_as-built.seq','lhc_as-built.mad')
+MADX:load('opt_400_10000_400_3000.madx','opt_400_10000_400_3000.mad')
+MADX:load('lhc_unset_vars.mad')
+local names = {'mu1','mu2'}
+for ib,seq in ipairs{MADX.lhcb1,MADX.lhcb2} do
+  seq.dir = ib == 1 and 1 or -1
+  seq.beam = beam{particle='proton',energy=MADX.nrj}
+  local keys = {'kqtf_b'..ib,'kqtd_b'..ib}
+  local initial = {MADX[keys[1]],MADX[keys[2]]}
+  local reference = twiss{sequence=seq,method=4,mapdef=3,observe=1}
+  local target = {reference.q1+.003,reference.q2-.002}
+  local reserved = mode ~= 'plain'
+  local pn = reserved and {'kf','kd','probe'} or {'kf','kd'}
+  -- The orbit depends on the knobs: cover total order 2 for J, 3 for curvature.
+  local order = reserved and 3 or 2
+  local def = {nv=6,mo=order,to=order,np=#pn,po=reserved and 2 or 1,ko=1,pn=pn}
+  if reserved then def.no={order,order,order,order,order,order,1,1,2} end
+  local D = damap(def)
+  for j,k in ipairs(keys) do
+    MADX[k] = initial[j]+D[pn[j]]
+    if reserved then MADX[k]=MADX[k]+0*D.probe end
+  end
+  local umon,u2mon = '000000001','000000002'
+  local residuals, previous, direction, offset = {}, nil, nil, nil
+  local variables, equalities = {rtol=1e-6},{}
+  for j,k in ipairs(keys) do variables[j]={var='MADX.'..k} end
+  for i=1,2 do equalities[i]={expr=\r -> r[i]} end
+  local calls, start = 0,os.clock()
+  local status,F,ncall = match {
+    command=function(env)
+      calls=calls+1
+      if reserved then
+        direction=mode == 'onepass' and previous and env.__var.x-previous or vector(2)
+        for j,k in ipairs(keys) do MADX[k]:set(umon,direction[j]) end
+      end
+      local _,flow=twiss{sequence=seq,method=4,mapdef=def,save=false}
+      assert(flow and flow.npar == 1,'LHC Twiss failed')
+      local o=optics(flow,names)
+      if not offset then
+        offset={}
+        local q={reference.q1,reference.q2}
+        for i,k in ipairs(names) do
+          offset[i]=math.floor(q[i]-o[k]:get0()+.5)
+          assert(math.abs(o[k]:get0()+offset[i]-q[i])<1e-8,'LHC phase convention differs')
+        end
+      end
+      local r={}
+      for i,k in ipairs(names) do
+        residuals[i]=o[k]+offset[i]-target[i]
+        r[i]=residuals[i]:get0()
+      end
+      return r
+    end,
+    jacobian=function(_,g,J,env)
+      for i,f in ipairs(residuals) do
+        J:set(i,1,f:get('00000010')):set(i,2,f:get('00000001'))
+      end
+      if mode == 'onepass' then
+        env.__var.endpoint={}
+        if previous then
+          env.__var.endpoint={s=direction,dd=vector{2*residuals[1]:get(u2mon),2*residuals[2]:get(u2mon)}}
+        end
+      end
+      previous=env.__var.x:copy(previous)
+    end,
+    variables=variables,equalities=equalities,
+    objective={method=method,fmin=1e-10},maxcall=100,info=0,
+  }
+  local cpu=os.clock()-start
+  for _,k in ipairs(keys) do MADX[k]=MADX[k]:get0() end
+  local check=twiss{sequence=seq,method=4,mapdef=3,observe=1}
+  local err=math.max(math.abs(check.q1-target[1]),math.abs(check.q2-target[2]))
+  print('LHC MFLOW',ib,method,mode,status,F,ncall,calls,cpu,err)
+  assert(ncall==calls and err<1e-8,'LHC tune match validation failed')
+  for j,k in ipairs(keys) do MADX[k]=initial[j] end
+end
