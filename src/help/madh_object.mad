@@ -56,11 +56,11 @@ DESCRIPTION
     + the list of all variables keys, including inherited ones, use get_varkeys.
     + getvar is an alias for get_variables.
   - To change behaviors:
-    + to add new behaviors, use set_metamethods.
-    + to change default behaviors, use set_metamethods with override=true (use
-      with care).
+    + to add or change behaviors, use set_metamethods (override=false forbids
+      to change the existing ones).
     + behaviors must be changed before object become a class.
   - Root 'object' defines the following variables:
+    + 'self'   points to 'self' unless overridden
     + 'name'   points to 'self' name unless overridden (alias to __id)
     + 'parent' points to 'self' parent unless overridden
     + '__id'  holds 'self' name (provided or inherited)
@@ -68,12 +68,13 @@ DESCRIPTION
 
 RETURN VALUE
   object, the root constructor of objects. This module also extends the typeid
-  with is_object and the methods is_class, is_instanceOf and is_readonly.
+  with is_object.
 
 ERRORS
   Objects constructors trigger an error if the argument #1 is not a string
-  (name) or a raw table (variables). Using an object incompletely initialized
-  (e.g. with a name but no value) triggers also an error.
+  (name) or a raw table (variables), or if the parent is final. Using an object
+  incompletely initialized (e.g. with a name but no value) triggers also an
+  error.
 
 EXAMPLES
   local Point = MAD.object {}    -- point is an instance of object
@@ -188,12 +189,12 @@ DESCRIPTION
 RETURN VALUES
   is_object returns true for the root object and its descendants.
   obj:is_instanceOf(class) returns true for descendants of class, excluding class
-  itself. is_readonly and is_class return true if obj is read only or was
-  already used as a constructor respectively.
+  itself, and false if class is not an object already used as a constructor.
+  is_readonly and is_class return true if obj is read only or was already used
+  as a constructor respectively.
 
 ERRORS
-  is_instanceOf triggers an error if the argument #2 (class) is not a valid
-  object.
+  The methods trigger an error if obj is not an object.
 
 EXAMPLES
   local object in MAD
@@ -230,8 +231,8 @@ RETURN VALUES
   The object itself.
 
 ERRORS
-  set_readonly triggers an error if the argument is not a boolean or nil or if
-  obj is object itself. Writing a read only object triggers an error.
+  set_readonly triggers an error if obj is not an object. Writing a read only
+  object triggers an error.
 
 EXAMPLES
   local object in MAD
@@ -296,9 +297,9 @@ DESCRIPTION
   The length operator is equivalent to the table length operator applied to the
   object variables but taking care of inheritance (i.e. returns first non-zero
   length). The pairs and ipairs functions return iterators that run respectively
-  over all the keys (and indexes) and over all the indexes of the object
-  variables, but not over the inherited variables. The function value semantic
-  is _not_ preserved to ease object copy.
+  over the string and number keys and over the indexes of the object variables,
+  but not over the inherited variables. The function value semantic is _not_
+  preserved to ease object copy.
 
 RETURN VALUES
   The length operator returns the number of items in the object or the first
@@ -328,30 +329,32 @@ NAME
   getvar, setvar.
 
 SYNOPSIS
-  obj:get_variables  (lst [, noeval])
-  obj:get_varkeys    ([class])
+  obj:get_variables  (lst [, set] [, noeval])
+  obj:get_varkeys    ([class] [, nofun])
   obj:set_variables  (tbl [, override])
 
 DESCRIPTION
   The get_variables method gets values from a list of strings used as keys,
-  following the value semantic of functions unless noeval is 'true'. The
-  get_varkeys method collects all the variables names of an object iterating
-  through inheritance up to class (excluded). The set_variables method sets or
-  updates values from a mappable. The methods getvar and setvar are aliases
-  for get_variables and set_variables respectively. The default values are
-  'true' for override, 'false' for noeval and object for class.
+  following the value semantic of functions unless noeval is 'true', and stores
+  them in set if provided. The get_varkeys method collects the variables names
+  of an object (string keys not starting by '__') iterating through inheritance
+  up to class (included), excluding the methods (functors) unless nofun is
+  'false'. The set_variables method sets or updates values from a mappable. The
+  methods getvar and setvar are aliases for get_variables and set_variables
+  respectively. The default values are 'false' for override and noeval, and obj
+  for class.
 
 RETURN VALUES
   A table containing the key-value pairs for the specified keys for the method
-  get_variables, a table containing all the variables names with inheritance up
-  to class for the method get_varkeys, and the object itself for the other
-  methods.
+  get_variables, the list of the variables names and the set of their keys
+  (pairs key-key) for the method get_varkeys, and the object itself for
+  set_variables.
 
 ERRORS
   Errors are triggered if lst is not iterable, tbl not mappable and class not an
   object. get_varkeys triggers an error if class is not a parent of obj.
-  set_variables triggers an error if keys in tbl already exist and overriding is
-  not allowed by argument #2.
+  set_variables triggers an error if obj is read only or if keys of tbl
+  starting by '__' already exist in obj and override is not 'true'.
 
 EXAMPLES
   local object in MAD
@@ -378,31 +381,32 @@ NAME
   wrap_variables
 
 SYNOPSIS
-  obj:wrap_variables (tbl)
+  obj:wrap_variables (tbl [, override])
 
 DESCRIPTION
-  wrap_variables encapsulate values from obj with functions from tbl matching
-  the same keys. It allows to compose the previous function with the one
-  given in argument, encapsulating the expression.
+  wrap_variables replaces the values of obj (with inheritance) by the results
+  of the callables of tbl with the same keys, called with the value (as a
+  function if it is not callable). It allows to compose the previous function
+  with the one given in argument, encapsulating the expression. A functor stays
+  a functor. The default value for override is 'false'.
 
 RETURN VALUES
   It returns the object itself.
 
 ERRORS
-  Errors are triggered if tbl is not a mappable, if values in tbl are not
-  callable and if no values in obj match a key of tbl. obj must not be readonly.
+  Errors are triggered if obj is read only, if tbl is not a mappable, if values
+  in tbl are not callable, if a key of tbl has no value in obj, and if a key of
+  tbl starts by '__' and override is not 'true'.
 
 EXAMPLES
-  -- concrete example: change angle
   local rbend in MAD.element
   local sinc in MAD.gmath
   local ksb = 0.85
-  local r1 = rbend 'r1' { angle := ksb, h=3, length=\s 2*s.h }
-
-  r1:wrap_variables { length = \l\s l(s)/sinc(s.angle) }
-
-  -- Here the new expression of length will be of the from:
-  --           \s (2*s.h)/sinc(s.angle)
+  local r1 = rbend 'r1' { angle := ksb, h=3, l=\s 2*s.h }
+  r1:wrap_variables { l = \l -> \s -> l(s)/sinc(s.angle) }
+  print(r1.l, 6/sinc(0.85))           -- 6.7884107785929 (twice)
+  ksb = 0.5
+  print(r1.l, 6/sinc(0.5))            -- 6.2574889288005 (twice)
 
 SEE ALSO
   None.
@@ -413,22 +417,22 @@ NAME
   set_methods
 
 SYNOPSIS
-  obj:set_methods  (tbl [, override [, strict]])
+  obj:set_methods  (tbl [, override])
 
 DESCRIPTION
   The set_methods method sets or updates functions from a mappable (tbl) in a
   special way that bypasses the value semantic of functions in the object model
-  and enforces the call semantic. The default value for override and strict is
-  'true'.
+  and enforces the call semantic (functions are stored as functors). The
+  default value for override is 'false'.
 
 RETURN VALUES
   It returns the object itself.
 
 ERRORS
-  set_methods triggers an error, if argument #1 is not a mappable, if tbl
-  contains an array part or if keys of tbl already exist in obj and overriding
-  is not allowed by argument #2. The values in tbl must be callable, unless
-  strict is 'false'. obj must not be readonly.
+  set_methods triggers an error, if obj is read only, if tbl is not a mappable,
+  if a key of tbl is not a string (e.g. tbl contains an array part), if a value
+  of tbl is not callable, or if keys of tbl starting by '__' already exist in obj
+  and override is not 'true'.
 
 EXAMPLES
   local object in MAD
@@ -446,22 +450,22 @@ NAME
   set_metamethods
 
 SYNOPSIS
-  obj:set_metamethods(tbl [, override [, strict]])
+  obj:set_metamethods(tbl [, override])
 
 DESCRIPTION
-  The set_metamethods method sets metamethods from a mappable (tbl). Those new
+  The set_metamethods method sets metamethods from a mappable (tbl) in the
+  metatable of obj, copied from its parent on the first call. Those new
   metamethods will be shared with children (see the object model scheme).
-  The default values are 'false' for override and 'true' for strict.
+  The default value for override is 'true'.
 
 RETURN VALUES
   It returns the object itself.
 
 ERRORS
-  set_metamethods triggers an error, if argument #1 is not a mappable, if obj
-  already has children (is a class) or if keys of tbl already exist in the
-  metatable of obj and overriding is not allowed by argument #2. The metamethods
-  names must be one of the supported ones (i.e. is_metaname returns
-  true) unless strict is 'false'. obj must not be readonly.
+  set_metamethods triggers an error, if obj is read only, if tbl is not a
+  mappable, if obj already has children (is a class), if a key of tbl is not a
+  string starting by '__', or if keys of tbl already exist in the metatable of
+  obj and override is 'false'.
 
 EXAMPLES
   local object in MAD
@@ -481,8 +485,8 @@ NAME
   clear_array, clear_variables, clear_all.
 
 SYNOPSIS
-  obj:insert          (pos, val)
-  obj:remove          (pos)
+  obj:insert          ([pos,] val)
+  obj:remove          ([pos])
   obj:move            (pos1, pos2, tpos [, obj2])
   obj:sort            ([cmp_])
   obj:bsearch         (val [, cmp_ [, low_ [, high_]]])
@@ -492,13 +496,17 @@ SYNOPSIS
   obj:clear_all       ()
 
 DESCRIPTION
-  insert method inserts the value 'val' at the position 'pos' of obj. remove
-  method removes the value at the position 'pos' of obj. bsearch method does a
-  binary search of 'val' in the (supposedly sorted) array part of obj using a
-  default '<' or 'cmp_' if provided. sort method sorts the array part of obj
-  using a default '<' or 'cmp_' if provided. clear_array and clear_variables
-  methods remove all values from the array and dictionary parts respectively,
-  but it does not affect its parent variables nor its metamethods.
+  These methods apply to the variables of obj only, not to its parents nor to
+  its metamethods. insert and remove insert and remove the value at the
+  position 'pos' of the array part of obj (default: at the end) as table.insert
+  and table.remove. move moves the values at positions pos1..pos2 to the
+  positions tpos.. of obj2 (default obj) as table.move. sort sorts the array
+  part of obj using '<' or 'cmp_' if provided (a callable or the name of an
+  operator or a gfunc function). bsearch does a binary search of 'val' in the
+  (supposedly sorted) array part of obj, and lsearch a linear search, see
+  utility.bsearch and utility.lsearch. clear_array removes the values of the
+  array part, clear_variables the variables with string and non-index number
+  keys not starting by '__', and clear_all both.
 
 RETURN VALUES
   They all return the object itself except remove, move, bsearch and lsearch
@@ -506,9 +514,9 @@ RETURN VALUES
   and the index found.
 
 ERRORS
-  sort, bsearch and lsearch return an error if cmp_ is not callable.
-  insert, remove and move return an error if pos is not a number.
-  obj must not be readonly.
+  sort triggers an error if cmp_ is not callable. move triggers an error if
+  obj2 is not an object. All the methods except bsearch and lsearch trigger an
+  error if obj (or obj2) is read only.
 
 SEE ALSO
   None.
@@ -595,16 +603,18 @@ SYNOPSIS
 DESCRIPTION
   open_env and close_env create and close respectively an environment attached
   to obj. is_open_env test if an open environment is attached to obj. ctx
-  could be the function to change the context of or a
-  number giving the context level. Its default value is 2 (calling context).
+  could be the function to change the context of or a number giving the call
+  level as for setfenv. Its default value is 1 (the function calling open_env).
+  While the environment is open, obj holds a reference to itself under its
+  name.
 
 RETURN VALUE
   They all return the object itself except is_open_env which returns a boolean.
 
 ERROR
-  open_env triggers an error if ctx is not a function or a number greater than
-  one. It also fails if an environment is already open. close_env triggers an
-  error if no environment is open.
+  open_env triggers an error if ctx is not a function or a number greater or
+  equal to one. It also fails if an environment is already open. Closing an
+  environment that is not open does nothing.
 
 EXAMPLES
   local object in MAD
@@ -661,18 +671,20 @@ SYNOPSIS
 DESCRIPTION
   same returns a new object with the same parent (and metamethods) as obj and
   no variables, copy returns the same with a copy of the variables of obj
-  (deferred expressions and functions copied as is). copy_variables (alias
-  cpyvar) copies into obj the values of the keys (default obj.__attr, the
-  list of attributes of the commands) read from set with inheritance and
-  evaluation, except the keys listed in keys.noeval copied without
-  evaluation. override=true allows to override the private variables.
+  (deferred expressions and functions copied as is, private variables starting
+  by '__' and flags not copied). copy_variables (alias cpyvar) copies into obj
+  the values of the keys (default obj.__attr, the list of attributes of the
+  commands) read from set with inheritance and evaluation; if set is an object,
+  the keys listed in keys.noeval are also copied but without evaluation.
+  override=true allows to override the private variables.
 
 RETURN VALUES
   The new object, or obj itself for copy_variables.
 
 ERRORS
-  copy_variables triggers an error if obj is read only or if set is not
-  mappable.
+  copy_variables triggers an error if obj is read only, if set is not mappable,
+  if keys is not iterable, or if a key starting by '__' already exists in obj
+  and override is not 'true'.
 
 EXAMPLES
   local object in MAD
@@ -732,12 +744,19 @@ SYNOPSIS
 DESCRIPTION
   load_env runs the file (or the function) with obj as environment, i.e. the
   global variables defined by the file become variables of obj (see
-  open_env). dumpobj prints the variables of obj and of its parents up to
-  class (default obj) matching pattern, with deferred expressions evaluated
-  (:=) unless noeval is true.
+  open_env). dumpobj writes to file (default stdout) the variables of obj and
+  of its parents up to class (default obj) matching pattern, with deferred
+  expressions evaluated (:=) unless noeval is true; the overridden variables
+  are marked by as many '*' as overrides. If file is '-', the dump is returned
+  as a string.
 
 RETURN VALUES
-  obj itself.
+  obj itself, or the dump as a string for dumpobj('-').
+
+ERRORS
+  load_env triggers an error if the file cannot be loaded, if func is not
+  callable, or if an error occurs while running it (the environment is closed
+  first). dumpobj triggers an error if class is not a parent of obj.
 
 EXAMPLES
   local object in MAD
