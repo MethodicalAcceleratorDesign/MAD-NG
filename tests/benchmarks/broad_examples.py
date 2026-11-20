@@ -14,13 +14,22 @@ manifest={'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=T
 result=out/'results.json'
 if a.resume and result.exists():
  previous=json.loads(result.read_text())
- for key in ['head','binary_sha256','script_sha256','cases']:
+ for key in ['binary_sha256','script_sha256','cases']:
   if previous[key]!=manifest[key]:raise SystemExit('cannot resume: changed '+key)
+ previous.setdefault('resume_heads',[]).append(manifest['head'])
  manifest=previous
 completed={(x['case'],x['mode']) for x in manifest['runs']}
 def save():
  temp=out/'results.tmp';temp.write_text(json.dumps(manifest,indent=2)+'\n');temp.replace(result)
 save()
+def ignored(directory,names):
+ omitted=set(shutil.ignore_patterns('__pycache__','__tmp','.git')(directory,names))
+ for name in names:
+  path=Path(directory)/name
+  if path.is_symlink() and not path.exists():
+   omitted.add(name)
+   manifest.setdefault('dangling_input_links',[]).append(str(path))
+ return omitted
 for n,case in enumerate(cases):
  for mode in (['plain','interpolated'] if n%2==0 else ['interpolated','plain']):
   if (case['source'],mode) in completed:continue
@@ -28,8 +37,8 @@ for n,case in enumerate(cases):
   directory=Path(case['path']).parent
   dest=tree/directory
   if not dest.exists():
-   shutil.copytree(r/directory,dest,ignore=shutil.ignore_patterns('__pycache__','__tmp','.git'))
-  if directory.name=='ex-lhc-omc-rdts' and not (tree/'examples/ex-lhc').exists():shutil.copytree(r/'examples/ex-lhc',tree/'examples/ex-lhc')
+   shutil.copytree(r/directory,dest,ignore=ignored)
+  if directory.name=='ex-lhc-omc-rdts' and not (tree/'examples/ex-lhc').exists():shutil.copytree(r/'examples/ex-lhc',tree/'examples/ex-lhc',ignore=ignored)
   log=out/(str(n).zfill(2)+'-'+Path(case['source']).stem+'-'+mode+'.log')
   env=os.environ.copy();env.update(EXAMPLE_CURVATURE=mode,PATH='/opt/local/bin:'+env.get('PATH',''))
   start=time.monotonic();timedout=False
