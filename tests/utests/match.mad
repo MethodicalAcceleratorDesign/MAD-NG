@@ -2045,6 +2045,144 @@ function TestMatch:testMatchExactCurvatureOptional ()
   assertEquals(a.fval,b.fval)
 end
 
+-- A directional probe gives the same step as full Hessians, at one extra call.
+function TestMatch:testMatchDirectionalCurvature ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,weight in ipairs{1e-3,1,1e3} do
+    local results = {}
+    for _,directional in ipairs{false,true} do
+      local q, points, probes = {x=0.7}, {}, 0
+      local H, raw = MAD.matrix(1,1):fill(2), MAD.vector(1)
+      local rawvalue
+      local status, fval, ncall = match {
+        command=function() points[#points+1]=q.x ; return q.x end,
+        variables={{var='q.x'}}, equalities={{expr=\x -> x*x-1,weight=weight}},
+        jacobian=function(x,_,J)
+          J:set(1,1,2*x)
+          if not directional then return {hessian={H}} end
+          return {curvature=function(h)
+            probes=probes+1 ; rawvalue=2*h[1]^2 ; raw[1]=rawvalue ; return raw
+          end}
+        end,
+        objective={method=method,geodesic=true,bstra=0,fmin=0},
+        maxcall=directional and 3 or 2, info=0,
+      }
+      assertEquals(status,'MAXCALL')
+      assertEquals(ncall,#points+probes)
+      assertEquals(#points,2)
+      assertEquals(probes,directional and 1 or 0)
+      assertEquals(H:get(1,1),2)
+      if directional then assertEquals(raw[1],rawvalue) end
+      results[#results+1]={x=points[2],F=fval}
+    end
+    assertAlmostEquals(results[1].x,results[2].x,1e-14)
+    assertAlmostEquals(results[1].F,results[2].F,1e-14)
+  end end
+end
+
+-- Budgets and explicit stops during a probe must prevent the next trial.
+function TestMatch:testMatchDirectionalLimits ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,reason in ipairs{'MAXCALL','STOPPED','MAXTIME'} do
+  for _,budget in ipairs{1,2} do
+    local q, calls, probes = {x=0.7}, 0, 0
+    local status, _, ncall = match {
+      command=function() calls=calls+1 ; return q.x end,
+      variables={{var='q.x'}}, equalities={{expr=\x -> x*x-1}},
+      jacobian=\x,_,J -> do
+        J:set(1,1,2*x)
+        return {curvature=function(h,env)
+          probes=probes+1
+          if reason == 'STOPPED' then env.stop=true end
+          if reason == 'MAXTIME' then env.__var.time0=os.clock()-1 end
+          return MAD.vector{2*h[1]^2}
+        end}
+      end,
+      objective={method=method,geodesic=true,bstra=0,fmin=0},
+      maxcall=reason == 'MAXTIME' and budget == 2 and 100 or budget, info=0,
+      maxtime=reason == 'MAXTIME' and 0.5 or 0,
+    }
+    assertEquals(status,budget == 1 and 'MAXCALL' or reason)
+    assertEquals(ncall,budget)
+    assertEquals(calls,1)
+    assertEquals(probes,budget-1)
+    assertEquals(q.x,0.7)
+  end end end
+end
+
+function TestMatch:testMatchDirectionalFallback ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,mode in ipairs{'none','secant','nil','nan','hessian'} do
+    local q, calls, probes = {x=0.7}, 0, 0
+    local status, _, ncall = match {
+      command=function() calls=calls+1 ; return q.x end,
+      variables={{var='q.x'}}, equalities={{expr=\x -> x*x-1}},
+      jacobian=\x,_,J -> do
+        J:set(1,1,2*x)
+        return {hessian=mode == 'hessian' and {MAD.matrix(1,1):fill(2)} or nil,
+                curvature=function()
+                  probes=probes+1
+                  return mode == 'nan' and MAD.vector{0/0} or nil
+                end}
+      end,
+      objective={method=method,bstra=0,fmin=0,
+                 geodesic=mode == 'secant' and 'secant' or mode ~= 'none'},
+      maxcall=(mode == 'nil' or mode == 'nan') and 3 or 2, info=0,
+    }
+    assertEquals(status,'MAXCALL')
+    assertEquals(calls,2)
+    assertEquals(probes,(mode == 'nil' or mode == 'nan') and 1 or 0)
+    assertEquals(ncall,calls+probes)
+  end end
+end
+
+function TestMatch:testMatchDirectionalLeastSquares ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q, calls, probes = {x=0.2}, 0, 0
+    local status, F, ncall = match {
+      command=function() calls=calls+1 ; return q.x end,
+      variables={{var='q.x'}},
+      equalities={{expr=\x -> x*x-1,weight=2},{expr=\x -> x*x-2,weight=3}},
+      jacobian=\x,_,J -> do
+        J:set(1,1,2*x):set(2,1,2*x)
+        return {curvature=function(h)
+          probes=probes+1 ; return MAD.vector{2*h[1]^2,2*h[1]^2}
+        end}
+      end,
+      objective={method=method,geodesic=true,bstra=0,fmin=0,tol=1e-14},maxcall=100,info=0,
+    }
+    assertStop(status,'FTOL','XTOL')
+    assertAlmostEquals(q.x,sqrt(22/13),1e-6)
+    assertAlmostEquals(F,sqrt((4*(22/13-1)^2+9*(22/13-2)^2)/13),1e-12)
+    assertEquals(ncall,calls+probes)
+    assertTrue(probes>0)
+  end
+end
+
+function TestMatch:testMatchDirectionalBounds ()
+  for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+    local q, calls, probes = {x=0.7,y=0}, 0, 0
+    local status, F, ncall = match {
+      command=function() calls=calls+1 ; return {q.x*q.x+q.y-2,q.y-1} end,
+      variables={{var='q.x',min=0,max=2},{var='q.y',max=0}},
+      equalities={{expr=\t -> t[1],weight=2},{expr=\t -> t[2],weight=3}},
+      jacobian=\t,_,J -> do
+        J:fill{{2*q.x,1},{0,1}}
+        return {curvature=function(h)
+          probes=probes+1 ; return MAD.vector{2*h[1]^2,0}
+        end}
+      end,
+      objective={method=method,geodesic=true,bstra=0,fmin=0,tol=1e-14},maxcall=100,info=0,
+    }
+    assertStop(status,'FTOL','XTOL')
+    assertAlmostEquals(q.x,sqrt(2),1e-6)
+    assertEquals(q.y,0)
+    assertAlmostEquals(F,3/sqrt(13),1e-12)
+    assertEquals(ncall,calls+probes)
+    if method == 'LD_LMDIF' then assertTrue(probes>0) end
+  end
+end
+
 -- Mixed second derivatives are coefficients without the diagonal factor 2.
 function TestMatch:testMatchTPSAExactMixedCurvature ()
   local dm=MAD.damap{nv=6,mo=1,np=2,po=2,ko=2,to=2,pn={'u','v'}}

@@ -30,7 +30,8 @@ local abs, sqrt, min, max in math
 local _C, command, vector, matrix, warn, option                  in MAD
 local fnil, ident                                                in MAD.gfunc
 local assertf, errorf, printf, strsplit, log2num                 in MAD.utility
-local is_nil, is_string, is_mappable, is_callable, is_matrix     in MAD.typeid
+local is_nil, is_string, is_mappable, is_callable               in MAD.typeid
+local is_matrix, is_vector                                       in MAD.typeid
 local eps, inf, nan                                              in MAD.constant
 
 local strfmt = string.format
@@ -606,6 +607,17 @@ local function compute_fval (env)
   return fval
 end
 
+-- compute directional residual curvature, counted as an additional evaluation
+local function compute_curvature (env, fun, h)
+  local var = env.__var
+  if chkstp(env, true) then return end
+  env.ncall = env.ncall+1
+  local dd = fun(h:copy(), env)
+  if chkstp(env, true) or dd == nil then return end
+  assert(is_vector(dd) and #dd == var.m, "invalid directional curvature dimensions")
+  return dd:copy():emul(var.cwgt)
+end
+
 -- compute gradient and (in)equalities jacobian
 local function compute_fgrd (env)
   local var, trc = env.__var, env.info >= 3
@@ -613,7 +625,7 @@ local function compute_fgrd (env)
   if env.jacobian then
     local cres, fval, fgrd, cjac in var
     if is_nil(cres) then return nil end   -- invalid domain
-    var.chess = nil -- curvature belongs to this Jacobian and this point only
+    var.chess, var.curvature = nil, nil -- curvature belongs to this point only
     local jret = env.jacobian(cres, fgrd, cjac, env)
     local m, n, p, c, cwgt, optf in var   -- rows weighted as c, satisfied inequalities removed as c
     for i=1,m do
@@ -622,16 +634,22 @@ local function compute_fgrd (env)
     end
     -- Optional raw residual Hessians, in the same row/variable order as J.
     -- Copy before weighting: callbacks may reuse these matrices on later calls.
-    local hs = type(jret) == 'table' and jret.hessian
-    if hs and env.objective.geodesic == true and var.q == 0 and
+    local ret = type(jret) == 'table' and jret
+    if ret and env.objective.geodesic == true and var.q == 0 and
        var.method.id >= _C.NLOPT_NUM_ALGORITHMS and env.objective.exec == nil then
-      assertf(#hs == m, "invalid residual Hessian count (expected %d)", m)
-      var.chess = {}
-      for i=1,m do
-        local H = hs[i]
-        assert(is_matrix(H) and H.nrow == n and H.ncol == n,
-               "invalid residual Hessian dimensions")
-        var.chess[i] = H:copy():mul(cwgt[i])
+      local hs, fun = ret.hessian, ret.curvature
+      if hs then
+        assertf(#hs == m, "invalid residual Hessian count (expected %d)", m)
+        var.chess = {}
+        for i=1,m do
+          local H = hs[i]
+          assert(is_matrix(H) and H.nrow == n and H.ncol == n,
+                 "invalid residual Hessian dimensions")
+          var.chess[i] = H:copy():mul(cwgt[i])
+        end
+      elseif fun then
+        assert(is_callable(fun), "invalid directional curvature callback")
+        var.curvature = \h -> compute_curvature(env, fun, h)
       end
     end
     if env.objective.exec == nil then penalty_gradient(var) end

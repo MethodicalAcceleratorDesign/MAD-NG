@@ -513,13 +513,17 @@ local function residual_curvature (env, hist)
       return dd
     end
   end
+  if obj.geodesic == true and var.curvature then return var.curvature, true end
   return secant_curvature(env, hist)
 end
 
-local function geodesic_step (env, A, ic, free, h, D2, curve)
+local function geodesic_step (env, A, ic, free, h, D2, curve, external)
   if not curve then return false end
   local var = env.__var
+  if external and h:sumsqr() == 0 then return false end
   local dd = curve(h)
+  if var.status ~= _C.NLOPT_RUNNING then return end
+  if not dd then return false end
   local nonzero = false
   for i=1,#dd do
     if not (abs(dd[i]) < inf) then return false end
@@ -542,8 +546,10 @@ local function geodesic_step (env, A, ic, free, h, D2, curve)
     local xj = var.x[j]+hg[j]
     if xj < var.xmin[j] or xj > var.xmax[j] or hg[j]*var.xslp[j] < 0 then return false end
   end
-  local dg = curve(hg)
-  for i=1,#dg do if not (abs(dg[i]) < inf) then return false end end
+  if not external then -- an external probe is evaluated once; eval_fun checks the trial
+    local dg = curve(hg)
+    for i=1,#dg do if not (abs(dg[i]) < inf) then return false end end
+  end
   hg:copy(h)
   return true
 end
@@ -582,7 +588,7 @@ local function ld_lmdif (env)
     if eval_jac(env) == nil then return nil end
     if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
     analyse_vars(env) -- variables without effect (PCA)
-    local curve = residual_curvature(env,hist)
+    local curve, external = residual_curvature(env,hist)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -625,7 +631,8 @@ local function ld_lmdif (env)
     -- solve damped system on free variables (active set)
     -- one Gauss-Newton step using SVD to find min_h ||Jmu h + b0||
     local _, rk, sv, nfx, free = solve_actset(env, Jmu, b0, h, rcond, ncond)
-    local accelerated = #free > 0 and geodesic_step(env,Jmu,ic,free,h,D2,curve)
+    local accelerated = #free > 0 and geodesic_step(env,Jmu,ic,free,h,D2,curve,external)
+    if accelerated == nil then return true end
     adjust_move(env, h)
 
     -- info
@@ -728,7 +735,7 @@ local function ld_jacobian (env)
     if eval_jac(env) == nil then return nil end
     if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
     analyse_vars(env) -- variables without effect (PCA)
-    local curve = residual_curvature(env,hist)
+    local curve, external = residual_curvature(env,hist)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -808,7 +815,8 @@ local function ld_jacobian (env)
     local accelerated = false
     if curve and not bounded and iv.n == 0 then
       local free = {} ; for j=1,#rdx do free[j] = j end
-      accelerated = geodesic_step(env, J, ic, free, rdx, J:sumsqr'col', curve)
+      accelerated = geodesic_step(env, J, ic, free, rdx, J:sumsqr'col', curve, external)
+      if accelerated == nil then return true end
     end
 
     -- Keep the original point for the intersection with the bounds.
