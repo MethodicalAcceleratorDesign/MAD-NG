@@ -105,15 +105,10 @@ local function is_object (a) -- exported
   return mt ~= nil and mt.__obj == _id
 end
 
--- each object has its own methods table inheriting from its parent's one, so
--- methods set to a class after its cloning are visible from its children.
-local function new_methods (m)
-  return setmetatable(table.new(0,4), {__index=m})
-end
-
-local function copy_methods (a, m) -- copy own methods of m into a (see same)
-  local c = a.__index
-  for k,v in next,m do c[k] = v end
+local function copy_methods (a, m)
+  local c = table.new(0,32)
+  for k,v in pairs(m) do c[k] = v end
+  a.__index = c -- set new methods
   return c
 end
 
@@ -143,11 +138,11 @@ function MT:__call (a, b)  -- object constructor (define the object-model)
   if type(a) == 'string' or type(a) == 'nil' then       -- [un]named object
     a = a or self.__id
     if type(b) == 'nil' then
-      local obj = {__id=a, __flg=0, __var=var0, __par=self, __index=new_methods(self.__index)}
+      local obj = {__id=a, __flg=0, __var=var0, __par=self, __index=self.__index}
       return setmetatable(obj, getmetatable(self))      -- incomplete object
     elseif is_rawtable(b) then
       local var = tblmrg(self.__var, b)
-      local obj = {__id=a, __flg=0, __var=var, __par=self, __index=new_methods(self.__index)}
+      local obj = {__id=a, __flg=0, __var=var, __par=self, __index=self.__index}
       setmetatable(var, obj) ; set_fclass(self)         -- set method lookup
       return init(setmetatable(obj, getmetatable(self)))-- complete object
     end
@@ -160,7 +155,7 @@ function MT:__call (a, b)  -- object constructor (define the object-model)
       return init(self)
     else                                                -- unnamed object
       local var = tblmrg(self.__var, a)
-      local obj = {__id=self.__id, __flg=0, __var=var, __par=self, __index=new_methods(self.__index)}
+      local obj = {__id=self.__id, __flg=0, __var=var, __par=self, __index=self.__index}
       setmetatable(var, obj) ; set_fclass(self)         -- set method lookup
       return init(setmetatable(obj, getmetatable(self)))-- complete object
     end
@@ -425,7 +420,13 @@ function MF:set_methods (set, ovrd_)
   if freadonly(self) then
     errorf("forbidden write access to readonly object '%s'", name(self))
   end
-  local ovrd = ovrd_ ~= false
+  if fclass(self) then
+    errorf("cannot set methods to class '%s' (already cloned)", name(self))
+  end
+  local par, ovrd = parent(self), ovrd_ ~= false
+  if par and self.__index == par.__index then
+    self.__index = copy_methods(self, par.__index)
+  end
   local mth = self.__index
   for k,m in pairs(set) do
     assertf(is_string(k)  , "invalid key '%s' (string expected)", k)
@@ -519,7 +520,8 @@ function MF:same (name_)
   local sm, pm = getmetatable(self), getmetatable(par)
   if sm ~= pm then copy_metamethods(sam, sm) end
   -- methods
-  copy_methods(sam, self.__index)
+  local sm, pm = self.__index, par.__index
+  if sm ~= pm then copy_methods(sam, sm) end
   return sam
 end
 
@@ -701,7 +703,7 @@ function MF:rawdump()
   print(self.__id.." variables:", self.__var, "par:", par.__var)
   for k,v in pairs(self.__var) do print('',k,v) end
   print(self.__id.." methods:", self.__index, "par:", par.__index)
-  for k,v in next,self.__index do print('',k,v) end
+  for k,v in pairs(self.__index) do print('',k,v) end
   print(self.__id.." metamethods:", getmetatable(self), "par:", getmetatable(par))
   for k,v in pairs(getmetatable(self)) do print('',k,v) end
 end
