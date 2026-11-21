@@ -1,0 +1,51 @@
+local matrix,vector,match in MAD
+local abs,min,max,sin,cos in math
+local function oracle(A,b,lo,hi)
+ local n,best,bx=#lo,math.huge
+ for face=0,3^n-1 do
+  local code,z,jf=face,vector(n),{}
+  for j=1,n do
+   local digit=code%3;code=math.floor(code/3)
+   if digit==0 then jf[#jf+1]=j else z[j]=digit==1 and lo[j] or hi[j] end
+  end
+  if #jf>0 then
+   local y=A:getsub(nil,jf):ssolve(A*z+b,1e-12)
+   for k,j in ipairs(jf) do z[j]=-y[k] end
+  end
+  local valid=true
+  for j=1,n do if z[j]<lo[j]-1e-10 or z[j]>hi[j]+1e-10 then valid=false end end
+  if valid then
+   local F=(A*z+b):norm()
+   if F<best then best,bx=F,z end
+  end
+ end
+ assert(bx,'no reference face')
+ return best,bx
+end
+local failures=0
+for seed=1,60 do
+ local n,m=2+seed%3,2+seed%5
+ local A,b,lo,hi=matrix(m,n),vector(m),vector(n),vector(n)
+ for i=1,m do
+  b[i]=3*cos(0.7*seed+2*i)
+  for j=1,n do A:set(i,j,sin(i*j+seed*0.3)+(i==j and 0.8 or 0)) end
+ end
+ for j=1,n do lo[j]=-0.05-0.2*((seed+j)%4);hi[j]=0.05+0.3*((seed+2*j)%5) end
+ if seed%4==0 then A:setcol(n,A:getcol(1)*0.5) end
+ local ref=oracle(A,b,lo,hi)
+ for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do for _,exact in ipairs{false,true} do
+  local x,vars,eqs=vector(n),{},{}
+  for j=1,n do vars[j]={get=function()return x[j]end,set=function(v)x[j]=v end,min=lo[j],max=hi[j]} end
+  for i=1,m do eqs[i]={expr=function(t)return t[i]end} end
+  local st,F,nc=match{command=function()return A*x+b end,variables=vars,equalities=eqs,
+   jacobian=exact and function(t,g,J)A:copy(J)end or nil,
+   objective={method=method,bstra=0,geodesic=false,fmin=0},maxcall=200,info=0}
+  local gap=((A*x+b):norm()-ref)/max(1,ref)
+  local valid=gap<1e-7
+  for j=1,n do valid=valid and x[j]>=lo[j] and x[j]<=hi[j] end
+  print('BOX',seed,n,m,method,exact,st,nc,gap,valid)
+  if not valid then failures=failures+1 end
+ end end
+end
+print('BOX TOTAL',240,failures)
+assert(failures==0,'bounded convex failures')
