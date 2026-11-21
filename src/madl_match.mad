@@ -659,9 +659,6 @@ local function compute_fgrd (env)
 
   local n, x, h, c, xstp, xslp, xmin, xmax, xtra, fval, fgrd, cjac, prv, bak in var
 
-  -- backup states
-  backup(var, bak)
-
   local cn = c:norm()
   if trc then printf("nlopt: computing derivatives\n") end
 
@@ -683,6 +680,11 @@ local function compute_fgrd (env)
       return fval
     end
   end
+
+  -- Isolate FD accumulation only when callbacks can write the derivatives.
+  local fd = (env.objective.exec or env.equalities.exec or env.inequalities.exec) and bak or var
+  backup(var, bak, fd == bak)
+  local grad, jac = fd.fgrd, fd.cjac
 
   -- compute jacobian by finite difference, reuse columns of variables without effect (PCA)
   local jskp, jrec = var.jskp, 5 -- full recheck period
@@ -715,7 +717,7 @@ local function compute_fgrd (env)
       xp = xi+ih
     end
     if ih*xslp[iv] < 0 or xp == xi then
-      fgrd[iv] = 0 ; cjac:setcol(iv, 0)
+      grad[iv] = 0 ; jac:setcol(iv, 0)
       goto continue
     end
     x[iv] = xp ; var.fval = fval
@@ -727,15 +729,15 @@ local function compute_fgrd (env)
     -- obey hard budgets without finishing an expensive, now unnecessary Jacobian.
     if var.method.id >= _C.NLOPT_NUM_ALGORITHMS and chkstp(env, true) then break end
 
-    fgrd[iv] = (dfval-fval)/ih
-    cjac:setcol(iv, (c - bak.c)/ih)
+    grad[iv] = (dfval-fval)/ih
+    jac:setcol(iv, (c - bak.c)/ih)
 
     x[iv] = bak.x[iv]
   ::continue::
   end
 
   -- restore states
-  backup(bak, var)
+  backup(bak, var, fd == bak)
   update_vars(env)
 
   -- save current state for next call
