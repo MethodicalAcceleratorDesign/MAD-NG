@@ -146,3 +146,21 @@ Preserve FCC-ee booster and second-order chromaticity as named future references
 both use 6 evaluations in each variant; Hermite gives smaller final penalties.
 Rerun after parametric TPSA optimization with unchanged physical setup and
 tolerances; repeat timing before deciding whether the tradeoff has changed.
+
+f2002-nopar: resolved diagnostic (phase 9)
+----------------------------------------
+The original XTOL result is the bounded least-squares optimum, not a solver bug.
+With the original +/-60 bounds, the residual tolerances are incompatible.
+On the centered orbit, the degree-four octupole response is affine by order
+counting; native midpoint/basis/optimum evaluations validate this model.
+The original penalty 226.10579436526 matches the certified affine minimum
+226.10579436527 and a new native evaluation 226.10579436529.
+The normalized KKT violation is 1.3e-13. A separating functional has minimum
+1.0838e7 over the magnet box, above its maximum4.2570e6 over the tolerance box.
+
+Reproduce from a PRIVATE copy of examples/ex-lhc-f2002 (writes A_IP* there):
+  AFFINE_DUMP=/absolute/private/model.txt /absolute/private/mad -q \
+    /absolute/repo/tests/benchmarks/match-f2002-affine.mad ex-lhc-f2002-nopar.mad
+This is a twenty-evaluation diagnostic. It deliberately stops the original
+optimizer after constructing/verifying the model; it does not change the source
+example, its bounds or target tolerances.
