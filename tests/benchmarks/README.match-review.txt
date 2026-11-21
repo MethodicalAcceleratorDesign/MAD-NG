@@ -275,3 +275,11 @@ was nevertheless rejected even when no command was supplied. Residual matching
 returned FAILURE; LBFGS could report SUCCESS at the unoptimized initial point.
 Require cres only with an actual command. Jacobian/LBFGS controls now reach
 FMIN in2/3calls.131help+match tests pass(123match tests),including LMDIF.
+
+Non-finite custom scalar costs
+-----------------------------
+NaN from objective.exec was rejected by eval_fun, but not converted to the
+ordinary invalid-domain path in opt_fun. With maxcall2, Jacobian retried18calls
+and LMDIF16. Reject NaN/Inf costs before residual evaluation; the existing
+budget and rollback handling now applies. Both methods return MAXCALL at2,
+keep the valid initial point and cost.132help+match tests pass(124match).
