@@ -29,6 +29,8 @@ local M = {}
 
 -- locals ---------------------------------------------------------------------o
 
+local max                                in math
+
 local _C, warn, vector, matrix            in MAD
 local abs, sqrt, tan, rand, randp, fchk   in MAD.gmath
 local is_damap, is_number                 in MAD.typeid
@@ -122,36 +124,39 @@ local function srad_back (m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, p
   local sc   = 0.5*bsol*chg
   local pt0  = pt1 + rfac
   local pfac = ndp1/sqrt(1 + (2/bet0)*pt0 + pt0^2)
-  local dpt  = abs(v0(pt0)-v0(pt))
+  local more
+  if is_number(pt0) then more = abs(pt0-pt) > 1e-17
+  else more = not pt0:eq(pt,1e-17) end
   local px, py
   if bsol == 0 then px, py = px1/pfac, py1/pfac
   else px, py = (px1 - y*sc*(pfac-1))/pfac, (py1 + x*sc*(pfac-1))/pfac
   end
-  if dpt > 1e-17 then -- order 0 only: no early stop (damaps orders)
+  if more then
     local _, _, _, _, _, _, h2, hlw =
       srad_curv(m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt0, aelw, e, es)
     rfac = crad*(1+pt0)^3 * h2*hlw
   end
-  return pt0, px, py, rfac, dpt
+  return pt0, px, py, rfac, more
 end
 
 -- backward damping kick: input momenta of the forward kick by fixed point,
 -- unrolled (a short hot loop is not compiled by the JIT)
 
 local function srad_inv (m, bet0, chg, bx, by, bz, bsol, x, y, pt, px, py, ndp1, crad, rfac, aelw, e, es)
-  local pt1, px1, py1, dpt, n = pt, px, py, 1, 4
-  pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
-  if dpt > 1e-17 then
-    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  local pt1, px1, py1, more, n = pt, px, py, true, 4
+  local nmax = is_number(pt) and 10 or max(10,pt.mo+1)
+  pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  if more then
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
   end
-  if dpt > 1e-17 then
-    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  if more then
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
   end
-  if dpt > 1e-17 then
-    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  if more then
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
   end
-  while dpt > 1e-17 and n < 10 do -- rare (strong radiation)
-    pt, px, py, rfac, dpt = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  while more and n < nmax do -- strong radiation or higher map orders
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
     n = n+1
   end
   return pt, px, py, rfac
