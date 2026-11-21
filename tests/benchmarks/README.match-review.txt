@@ -233,3 +233,15 @@ previous PCA skips can hide its new columns. Invalidate on the mask change
 already used to reject Broyden updates. No new threshold or stable-mask calls.
 Mixed-group regression now passes with Jacobian too:7/13/6calls for
 Jacobian/LMDIF/SLSQP. All120 match tests pass.
+
+Confirm a non-root stop with a complete Jacobian
+------------------------------------------------
+Residuals x-1 and x*y-1 from(0,0) exposed a false stationarity: y initially
+has no effect, but becomes essential at x=1. Cached FD columns or Broyden
+updates could retain its zero derivative until after XTOL/ROUNDOFF stopped.
+Require a complete Jacobian before accepting a non-root step/cost/roundoff
+stop based on such a model. No new thresholds or user options; reached targets
+and hard budgets are unchanged. Exact supplied Jacobians need no extra call.
+Without/with Broyden: Jacobian8/7calls, LMDIF16/12calls, all FMIN. Previously
+Jacobian/LMDIF without Broyden stopped at F~.707 after5/10calls. Budget6 is
+respected in all four variants. All121match tests pass.

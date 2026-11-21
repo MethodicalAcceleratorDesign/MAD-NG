@@ -395,6 +395,14 @@ local function out_ubnd (var, x_) -- out of user bounds (rxtr extends the search
   return false
 end
 
+local function confirm_stop (var)
+  if var.ccnt > 0 and not var.jfresh then
+    var.jrecheck = true
+    return false
+  end
+  return true
+end
+
 local function chkstp (env, target_only_)
   local var, obj = env.__var, env.objective
 
@@ -413,7 +421,8 @@ local function chkstp (env, target_only_)
     elseif fval <= fmin then
       var.status = _C.NLOPT_STOPVAL_REACHED  ; return true
 
-    elseif not target_only_ and (abs(fstp)-ftol <= 0 or abs(fstp)-frtol*(abs(fval)+eps) <= 0) then
+    elseif not target_only_ and (abs(fstp)-ftol <= 0 or abs(fstp)-frtol*(abs(fval)+eps) <= 0) and
+           confirm_stop(var) then
       var.status = _C.NLOPT_FTOL_REACHED     ; return true
     end
   end
@@ -422,17 +431,18 @@ local function chkstp (env, target_only_)
     local x, h, xtol, xrtol, xtolf in var
     local ax, adx = x:abs(), h:abs()
 
-    if xtolf and ((adx-xtol):max() <= 0 or (adx-xrtol*(ax+eps)):max() <= 0) then
+    if xtolf and ((adx-xtol):max() <= 0 or (adx-xrtol*(ax+eps)):max() <= 0) and
+       confirm_stop(var) then
       var.status = _C.NLOPT_XTOL_REACHED     ; return true
 
-    elseif xrtol < eps and (adx-eps*(ax+eps)):max() <= 0 then
+    elseif xrtol < eps and (adx-eps*(ax+eps)):max() <= 0 and confirm_stop(var) then
       var.status = _C.NLOPT_ROUNDOFF_LIMITED ; return true
     end
 
     -- noise level: 3 checks of steps <= sqrt(eps) without a better case
     local small = (adx-sqrt(eps)*(ax+eps)):max() <= 0
     var.nstg = small and var.bst.ncall ~= env.ncall and (var.nstg or 0)+1 or 0
-    if var.nstg >= 3 then
+    if var.nstg >= 3 and confirm_stop(var) then
       var.status = _C.NLOPT_ROUNDOFF_LIMITED ; return true
     end
   end
@@ -621,6 +631,8 @@ end
 -- compute gradient and (in)equalities jacobian
 local function compute_fgrd (env)
   local var, trc = env.__var, env.info >= 3
+  local recheck = var.jrecheck
+  var.jfresh, var.jrecheck = true, false
 
   if env.jacobian then
     local cres, fval, fgrd, cjac in var
@@ -671,7 +683,7 @@ local function compute_fgrd (env)
       if (c[i] == 0) ~= (prv.c[i] == 0) then same = false ; break end
     end
   end
-  if env.objective.broyden and prv.x and m <= n and not var.optf then
+  if not recheck and env.objective.broyden and prv.x and m <= n and not var.optf then
     local hb = x - prv.x
     local cp, hn2 = prv.c + cjac*hb, hb:sumsqr()      -- predicted constraints
     local dp = prv.c:sumsqr() - cp:sumsqr()
@@ -681,6 +693,7 @@ local function compute_fgrd (env)
       if trc then printf("nlopt: Broyden's update with rho=%-.5e\n", rho) end
       cjac:add((c - cp)*hb:t()/hn2, cjac)
       backup(var, prv)
+      var.jfresh = false
       return fval
     end
   end
@@ -693,9 +706,9 @@ local function compute_fgrd (env)
   -- compute jacobian by finite difference, reuse columns of variables without effect (PCA)
   local jskp, jrec = var.jskp, 5 -- full recheck period
   var.jcnt = var.jcnt + 1
-  if jskp and (var.jcnt % jrec == 0 or var.fstp > 0 or not same) then jskp = nil end
+  if jskp and (recheck or var.jcnt % jrec == 0 or var.fstp > 0 or not same) then jskp = nil end
   for iv=1,n do
-    if jskp and jskp[iv] then goto continue end
+    if jskp and jskp[iv] then var.jfresh = false ; goto continue end
     local ih = x[iv]*xstp[iv]
     -- estimate dh from the last move or the value of this variable
     local dh = max(1e-4*abs(h[iv]), 1e-8*abs(x[iv]))
@@ -925,6 +938,8 @@ local function exec (self)
       cwgt  = vector(mc),                 -- constraints weights
       ctol  = vector(mc),                 -- constraints tolerances
       cjac  = grdm and matrix(mc,n) or nil,-- constraints jacobian
+      jfresh = true,                     -- no reused columns or Broyden update
+      jrecheck = false,                  -- confirm a non-root stop with a full Jacobian
       jcnt  = 0,                          -- jacobian count (finite difference)
       jskp  = nil,                        -- jacobian columns reused (variables without effect)
       ccnt  = inf,                        -- constraints violated count
