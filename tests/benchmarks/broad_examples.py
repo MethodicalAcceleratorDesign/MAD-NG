@@ -1,6 +1,7 @@
 from pathlib import Path
 import argparse, subprocess, json, os, shutil, time, hashlib, signal
-p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,default=180);p.add_argument('--resume',action='store_true');p.add_argument('--retry-timeouts',action='store_true');p.add_argument('--select');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,help='optional wall-clock limit; disabled by default');p.add_argument('--maxcall',type=int,default=100,help='evaluation cap per solve; 0 preserves the script budget');p.add_argument('--resume',action='store_true');p.add_argument('--retry-timeouts',action='store_true');p.add_argument('--select');a=p.parse_args()
+if a.maxcall<0 or a.timeout is not None and a.timeout<=0:p.error('maxcall must be nonnegative and timeout positive')
 r=a.repo.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 hook=Path(__file__).with_name('example-curvature-run.mad').resolve()
 files=subprocess.check_output(['git','grep','-l','-E',r'match[[:space:]]*\{','--','examples/*.mad','examples/**/*.mad'],cwd=r,text=True).splitlines()
@@ -10,10 +11,11 @@ for f in files:
  if path.parent.name=='ex-franchi-2023':
   cases.append({'path':str(path.parent/'ex-franchi-2023.mad'),'args':[path.stem,'both'],'source':f})
  else: cases.append({'path':f,'args':[],'source':f})
-manifest={'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip(),'binary':str(a.mad.resolve()),'binary_sha256':hashlib.sha256(a.mad.read_bytes()).hexdigest(),'timeout':a.timeout,'cases':cases,'script_sha256':{f:hashlib.sha256((r/f).read_bytes()).hexdigest() for f in files},'runs':[]}
+manifest={'head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=r,text=True).strip(),'binary':str(a.mad.resolve()),'binary_sha256':hashlib.sha256(a.mad.read_bytes()).hexdigest(),'timeout':a.timeout,'maxcall':a.maxcall,'cases':cases,'script_sha256':{f:hashlib.sha256((r/f).read_bytes()).hexdigest() for f in files},'runs':[]}
 result=out/'results.json'
 if a.resume and result.exists():
  previous=json.loads(result.read_text())
+ if previous.get('maxcall',0)!=a.maxcall:raise SystemExit('cannot resume: changed maxcall')
  for key in ['binary_sha256','script_sha256','cases']:
   if previous[key]!=manifest[key]:raise SystemExit('cannot resume: changed '+key)
  previous.setdefault('resume_heads',[]).append(manifest['head'])
@@ -43,7 +45,7 @@ for n,case in enumerate(cases):
   attempt=sum(x['case']==case['source'] and x['mode']==mode for x in manifest['runs'])
   suffix='-retry-'+str(attempt) if attempt else ''
   log=out/(str(n).zfill(2)+'-'+Path(case['source']).stem+'-'+mode+suffix+'.log')
-  env=os.environ.copy();env.update(EXAMPLE_CURVATURE=mode,PATH='/opt/local/bin:'+env.get('PATH',''))
+  env=os.environ.copy();env.update(EXAMPLE_CURVATURE=mode,EXAMPLE_MAXCALL=str(a.maxcall),PATH='/opt/local/bin:'+env.get('PATH',''))
   start=time.monotonic();timedout=False
   with log.open('w') as f:
    proc=subprocess.Popen([str(a.mad.resolve()),'-q',str(hook),Path(case['path']).name,*case['args']],cwd=dest,stdout=f,stderr=subprocess.STDOUT,env=env,start_new_session=True)
