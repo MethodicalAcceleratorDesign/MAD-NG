@@ -1,0 +1,34 @@
+-- Algebra-only cost control; physical examples remain the acceptance criteria.
+local matrix,vector,match in MAD
+local dispatch
+for i=1,20 do
+  local key,value=debug.getupvalue(require 'madl_lsopt',i)
+  if key=='dispatch' then dispatch=value;break end
+end
+local count=0
+for i=1,30 do
+  local key,f=debug.getupvalue(dispatch[MAD._C.NLOPT_LD_JACOBIAN],i)
+  if key=='analyse_vars' then
+    debug.setupvalue(dispatch[MAD._C.NLOPT_LD_JACOBIAN],i,function(e) count=count+1;return f(e) end)
+    break
+  end
+end
+local m,n=32,64
+local A,b=matrix(m,n),vector(m)
+for i=1,m do
+  b[i]=math.sin(.7*i)
+  for j=1,n do A:set(i,j,j==i and 1 or j>m and .01*math.cos(i*j) or 0) end
+end
+local x,vars,eq=vector(n),{},{}
+for j=1,n do vars[j]={get=function()return x[j] end,set=function(v)x[j]=v end} end
+for i=1,m do eq[i]={expr=function(r)return r[i] end} end
+local cpu,calls
+for rep=1,1020 do
+  x:zeros()
+  if rep==21 then cpu,calls,count=os.clock(),0,0 end
+  local status,F,ncall=match{command=function()return A*x-b end,jacobian=function(_,_,J)A:copy(J)end,
+    variables=vars,equalities=eq,objective={fmin=1e-10},maxcall=5,info=0}
+  assert(status=='FMIN' and F<1e-10 and (A*x-b):norm()<1e-9,'linear solve failed')
+  if rep>20 then calls=calls+ncall end
+end
+print('PCA COST',calls,count,os.clock()-cpu)
