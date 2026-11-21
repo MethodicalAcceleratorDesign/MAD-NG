@@ -2435,6 +2435,42 @@ function TestMatch:testMatchInvalidTrialLimits ()
   end end end
 end
 
+-- A supplied Jacobian is also used with a custom cost and grad=false.
+function TestMatch:testMatchCustomCostJacobian ()
+  for _,grad in ipairs{'default',false,true} do
+    local q, calls = {x=0}, 0
+    local obj = {method='LD_SLSQP',exec=\x,g -> do
+      g[1]=2*(x[1]-2) ; return (x[1]-2)^2
+    end}
+    if grad ~= 'default' then obj.grad=grad end
+    local status, fval, ncall = match {
+      command := q.x, variables={{var='q.x'}},
+      equalities={{expr=\t -> t-1}},
+      jacobian=\t,g,J -> do calls=calls+1 ; J:set(1,1,1) end,
+      objective=obj, maxcall=20, info=0,
+    }
+    assertStop(status,'FTOL','XTOL','ROUNDOFF')
+    assertAlmostEquals(q.x,1,1e-12) ; assertAlmostEquals(fval,1,1e-12)
+    assertTrue(calls>0) ; assertTrue(ncall<=5)
+  end
+end
+
+-- A supplied callback can provide the gradient of a custom scalar cost alone.
+function TestMatch:testMatchCustomGradientCallback ()
+  for _,method in ipairs{'LD_LBFGS','LD_SLSQP'} do
+    local q,calls = {x=2},0
+    local status,fval,ncall = match {
+      command := q.x, variables={{var='q.x'}},
+      jacobian=\t,g,J -> do calls=calls+1 ; g[1]=2*(t-1) end,
+      objective={method=method,grad=false,fmin=1e-12,
+        exec=\x -> do return (x[1]-1)^2 end},maxcall=20,info=0,
+    }
+    assertEquals(status,'FMIN',method) ; assertTrue(fval<=1e-12,method)
+    assertAlmostEquals(q.x,1,1e-12,method) ; assertTrue(calls>0)
+    assertTrue(ncall<=5,method)
+  end
+end
+
 -- grad=false means the callbacks supply the derivatives: no FD model calls.
 function TestMatch:testMatchNLoptAnalyticGradient ()
   for _,method in ipairs{'LD_LBFGS','LD_SLSQP'} do

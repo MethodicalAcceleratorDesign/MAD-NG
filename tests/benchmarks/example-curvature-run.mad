@@ -11,6 +11,10 @@ local function upvalue (f,key)
   error('missing benchmark hook: '..key)
 end
 local dispatch=upvalue(require 'madl_lsopt','dispatch')
+local forced=os.getenv('EXAMPLE_METHOD')
+assert(not forced or forced=='LD_JACOBIAN' or forced=='LD_LMDIF','invalid EXAMPLE_METHOD')
+local solvers={}
+for id,f in pairs(dispatch) do solvers[id]=f end
 local used,matched=0,0
 for id,f in pairs(dispatch) do
   dispatch[id]=function(env)
@@ -19,6 +23,14 @@ for id,f in pairs(dispatch) do
     local jac=env.jacobian
     local previous,oldr,oldJ
     local v,obj=env.__var,env.objective
+    local solve,method=f,id
+    if forced then
+      method=MAD._C['NLOPT_'..forced]
+      local spec={}
+      for k,value in pairs(v.method) do spec[k]=value end
+      spec.id, v.method, obj.method=method,spec,forced
+      solve=solvers[method]
+    end
     if mode=='interpolated' and jac and not obj.exec and
        (obj.geodesic==nil or obj.geodesic=='secant') and v.q==0 and v.m<=v.n then
       env.jacobian=function(t,g,J,e)
@@ -36,10 +48,10 @@ for id,f in pairs(dispatch) do
         return ret
       end
     end
-    local ret=f(env)
+    local ret=solve(env)
     env.jacobian=jac
     local v=env.__var
-    print('EXAMPLE MATCH',serial,mode,id,v.n,v.m,v.q,env.ncall,v.status,
+    print('EXAMPLE MATCH',serial,mode,method,v.n,v.m,v.q,env.ncall,v.status,
           v.bst.fval,v.fval,used-count,os.clock()-start)
     return ret
   end
