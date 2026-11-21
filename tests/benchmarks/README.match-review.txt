@@ -194,3 +194,15 @@ Constrained control: x1.4,F.36,infeasible -> x1,F1,feasible constrained minimum.
 Unconstrained control: x2,F1,false SUCCESS -> x1,F0,FMIN. All117 match tests pass.
 EXAMPLE_METHOD=LD_JACOBIAN|LD_LMDIF lets the benchmark driver select an existing
 method without rewriting physical scripts; it adds no production match option.
+
+Confirmed FD callback-buffer corruption
+--------------------------------------
+Explicit exec callbacks can overwrite the Jacobian while FD columns are being
+accumulated. This broke even a linear mixed-callback problem for all three
+methods (MAXCALL30). Accumulate into the existing backup buffers only for such
+callbacks, then restore; ordinary FD avoids the extra matrix copies.
+The same constraints now solve in4/7/6calls (Jacobian/LMDIF/SLSQP);118tests pass.
+The MMA1 unit now requests1e-8 rather than1e-4 variable precision for its
+near-exact reference. Its feasibility and objective bound include the declared
+constraint tolerance. The old mixed analytic/FD path had accidentally exceeded
+the requested precision; no physical example was retuned.
