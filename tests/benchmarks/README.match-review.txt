@@ -225,3 +225,11 @@ it before rejecting a variable. Use existing rcond and machine roundoff only.
 Linear exact-J controls: false ROUNDOFF after7calls -> FMIN after3calls.
 All120 match tests pass, including rcond0/1e-12, previous weak-variable and
 bound controls. Original CLIC and FCC-ee solenoid results/calls unchanged.
+
+Inequality mask invalidates skipped FD columns
+---------------------------------------------
+An inactive inequality has a zero derivative row. When it becomes active,
+previous PCA skips can hide its new columns. Invalidate on the mask change
+already used to reject Broyden updates. No new threshold or stable-mask calls.
+Mixed-group regression now passes with Jacobian too:7/13/6calls for
+Jacobian/LMDIF/SLSQP. All120 match tests pass.
