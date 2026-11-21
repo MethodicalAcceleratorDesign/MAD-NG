@@ -135,3 +135,14 @@ See matching-examples-results.txt for the complete table and decision, and the
 JSON companion for per-solve residuals, statuses, times and source hashes.
 --resume --retry-timeouts --select f2002_paper --timeout 600 retries that study
 without rerunning completed controls; old logs are preserved.
+
+User decision (2026-11-21)
+-------------------------
+Priority: reach an acceptable physical solution, then reduce evaluations and/or
+time at comparable quality. Keep both cost metrics for future TPSA changes.
+Validated fixes and measured prototypes are committed; no further production
+curvature default has demonstrated a practical improvement in this sweep.
+Preserve FCC-ee booster and second-order chromaticity as named future references:
+both use 6 evaluations in each variant; Hermite gives smaller final penalties.
+Rerun after parametric TPSA optimization with unchanged physical setup and
+tolerances; repeat timing before deciding whether the tradeoff has changed.
