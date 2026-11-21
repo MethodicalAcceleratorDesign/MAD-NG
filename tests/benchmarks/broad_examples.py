@@ -1,6 +1,6 @@
 from pathlib import Path
 import argparse, subprocess, json, os, shutil, time, hashlib, signal
-p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,default=180);p.add_argument('--resume',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--repo',type=Path,required=True);p.add_argument('--mad',type=Path,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--timeout',type=float,default=180);p.add_argument('--resume',action='store_true');p.add_argument('--retry-timeouts',action='store_true');p.add_argument('--select');a=p.parse_args()
 r=a.repo.resolve();out=a.out.resolve();out.mkdir(parents=True,exist_ok=True)
 hook=Path(__file__).with_name('example-curvature-run.mad').resolve()
 files=subprocess.check_output(['git','grep','-l','-E',r'match[[:space:]]*\{','--','examples/*.mad','examples/**/*.mad'],cwd=r,text=True).splitlines()
@@ -18,7 +18,7 @@ if a.resume and result.exists():
   if previous[key]!=manifest[key]:raise SystemExit('cannot resume: changed '+key)
  previous.setdefault('resume_heads',[]).append(manifest['head'])
  manifest=previous
-completed={(x['case'],x['mode']) for x in manifest['runs']}
+completed={(x['case'],x['mode']) for x in manifest['runs'] if not (a.retry_timeouts and x['timeout'])}
 def save():
  temp=out/'results.tmp';temp.write_text(json.dumps(manifest,indent=2)+'\n');temp.replace(result)
 save()
@@ -31,6 +31,7 @@ def ignored(directory,names):
    manifest.setdefault('dangling_input_links',[]).append(str(path))
  return omitted
 for n,case in enumerate(cases):
+ if a.select and a.select not in case['source']:continue
  for mode in (['plain','interpolated'] if n%2==0 else ['interpolated','plain']):
   if (case['source'],mode) in completed:continue
   tree=out/mode
@@ -39,7 +40,9 @@ for n,case in enumerate(cases):
   if not dest.exists():
    shutil.copytree(r/directory,dest,ignore=ignored)
   if directory.name=='ex-lhc-omc-rdts' and not (tree/'examples/ex-lhc').exists():shutil.copytree(r/'examples/ex-lhc',tree/'examples/ex-lhc',ignore=ignored)
-  log=out/(str(n).zfill(2)+'-'+Path(case['source']).stem+'-'+mode+'.log')
+  attempt=sum(x['case']==case['source'] and x['mode']==mode for x in manifest['runs'])
+  suffix='-retry-'+str(attempt) if attempt else ''
+  log=out/(str(n).zfill(2)+'-'+Path(case['source']).stem+'-'+mode+suffix+'.log')
   env=os.environ.copy();env.update(EXAMPLE_CURVATURE=mode,PATH='/opt/local/bin:'+env.get('PATH',''))
   start=time.monotonic();timedout=False
   with log.open('w') as f:
@@ -50,6 +53,6 @@ for n,case in enumerate(cases):
     try:code=proc.wait(timeout=3)
     except subprocess.TimeoutExpired:os.killpg(proc.pid,signal.SIGKILL);code=proc.wait()
   text=log.read_text(errors='replace');rows=[x.split('\t') for x in text.splitlines() if x.startswith('EXAMPLE MATCH\t')]
-  run={'case':case['source'],'mode':mode,'returncode':code,'timeout':timedout,'wall':time.monotonic()-start,'matches':rows,'complete':'EXAMPLE DONE\t' in text,'log':str(log),'tail':text.splitlines()[-8:]}
+  run={'case':case['source'],'mode':mode,'returncode':code,'timeout':timedout,'time_limit':a.timeout,'wall':time.monotonic()-start,'matches':rows,'complete':'EXAMPLE DONE\t' in text,'log':str(log),'tail':text.splitlines()[-8:]}
   manifest['runs'].append(run);save()
   print(n+1,len(cases),case['source'],mode,code,'timeout' if timedout else '',len(rows),round(run['wall'],2),flush=True)
