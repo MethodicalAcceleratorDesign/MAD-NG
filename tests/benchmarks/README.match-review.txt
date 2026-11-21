@@ -183,3 +183,14 @@ used as an NLopt initial-step vector, whose entries must all be nonzero.
 Lua now leaves initial steps automatic for a partial vector, while preserving
 the original FD settings and fully specified vectors. No C or new user option.
 The supported SLSQP regression now solves in6calls; all115 match tests pass.
+
+Confirmed custom-cost derivative-dispatch bug
+--------------------------------------------
+With objective.exec, the auto/false grad setting suppressed a separate supplied
+jacobian callback. SLSQP could return an infeasible point; LBFGS could report
+SUCCESS at the initial point because its supplied gradient was never invoked.
+Supplied callbacks now enable derivative requests without extra FD calls.
+Constrained control: x1.4,F.36,infeasible -> x1,F1,feasible constrained minimum.
+Unconstrained control: x2,F1,false SUCCESS -> x1,F0,FMIN. All117 match tests pass.
+EXAMPLE_METHOD=LD_JACOBIAN|LD_LMDIF lets the benchmark driver select an existing
+method without rewriting physical scripts; it adds no production match option.
