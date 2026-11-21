@@ -255,3 +255,15 @@ SLSQP/LBFGS budgets1through4 now stop at exactly the requested count.
 All122match tests pass. The60convex-box references also passed240/240
 solver/derivative variants, including dependent columns.
 The two executable help examples reproduce their documented10/4calls.
+
+Final closure of this matching pass
+----------------------------------
+All122match tests and18532general tests pass(3Massertions).27of29original
+physical scripts complete after corrections; all27retain exact calls,status
+and best penalty. matching-final-results.json includes each reference/retry.
+The two600s-incomplete cases remain explicitly open,not counted as passes.
+Source review continues; see release-review-1.2.json for actual coverage.
+The installed gnuplot lacks Qt; script-generation checks do not validate
+Qt windows. Final numerical tests pass,closing Qt diagnostics remain logged.
+Private source/binary manifests and the six-page French PDF are in:
+/Users/ldeniau/Documents/Codex/2026-10-20/j/work/release-review-1.2-2026-11-21
