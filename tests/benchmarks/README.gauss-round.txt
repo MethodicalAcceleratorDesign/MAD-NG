@@ -58,3 +58,17 @@ independent widths     11.33(wrong)     51.29(correct)
 These isolated controls are not Twiss timings. The necessary independent
 width derivatives cost more; ordinary TPSA paths differ by~1-1.5microseconds
 in this control. Scalar-particle path is faster. No blanket no-slowdown claim.
+
+Exact first-order specialization
+--------------------------------
+When delta^2 is zero and G is not requested, C1 gives directly
+ Ex=K*x/(2*S)*(I0+delta*(A-B)*I2-delta*I1),
+ Ey=K*y/(2*S)*(I0+delta*(A-B)*I2+delta*I1).
+Use this identity instead of building the generic polynomial tables.
+The shared field/G reference now also checks every plain-field coefficient,
+so this fast case is covered independently. The unit covers po1andpo3.
+Latest three-process medians: scalar .200->.163microseconds; nonlinear
+map8.94->9.23;tied knobs10.91->11.28;independent widths11.20(wrong)
+->41.20(correct). The corrected special case is~20%cheaper than the initial
+51.29microsecond implementation. Process/JIT variation remains visible;
+these are local field costs, not an end-to-end Twiss speed claim.
