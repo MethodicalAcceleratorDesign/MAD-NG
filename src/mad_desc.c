@@ -883,7 +883,7 @@ get_ops(D *d, long long int ops[])
     for (ord_t j = 1; j <= (o-1)/2; ++j) {
       ord_t oa = o-j, ob = j;            // oa > ob >= 1
       idx_t na = o2i[oa+1] - o2i[oa], nb = o2i[ob+1] - o2i[ob];
-      ops[o] += 2 * na * nb;
+      ops[o] += 2LL * na * nb;
     }
     if (!(o & 1)) {
       ord_t ho = o/2;
