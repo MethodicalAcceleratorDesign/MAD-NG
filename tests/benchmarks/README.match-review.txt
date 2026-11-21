@@ -267,3 +267,11 @@ The installed gnuplot lacks Qt; script-generation checks do not validate
 Qt windows. Final numerical tests pass,closing Qt diagnostics remain logged.
 Private source/binary manifests and the six-page French PDF are in:
 /Users/ldeniau/Documents/Codex/2026-10-20/j/work/release-review-1.2-2026-11-21
+
+Provided Jacobian without command
+---------------------------------
+command is optional: callbacks may read the variables directly. A nil cres
+was nevertheless rejected even when no command was supplied. Residual matching
+returned FAILURE; LBFGS could report SUCCESS at the unoptimized initial point.
+Require cres only with an actual command. Jacobian/LBFGS controls now reach
+FMIN in2/3calls.131help+match tests pass(123match tests),including LMDIF.
