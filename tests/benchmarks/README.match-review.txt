@@ -245,3 +245,13 @@ and hard budgets are unchanged. Exact supplied Jacobians need no extra call.
 Without/with Broyden: Jacobian8/7calls, LMDIF16/12calls, all FMIN. Previously
 Jacobian/LMDIF without Broyden stopped at F~.707 after5/10calls. Budget6 is
 respected in all four variants. All121match tests pass.
+
+NLopt FD respects the command budget
+-----------------------------------
+A native NLopt gradient request could finish all FD probes after maxcall was
+already reached: budgets1/2 used3commands, budget4 used6(two variables).
+Check the budget before each probe; the existing wrapper stops NLopt.
+SLSQP/LBFGS budgets1through4 now stop at exactly the requested count.
+All122match tests pass. The60convex-box references also passed240/240
+solver/derivative variants, including dependent columns.
+The two executable help examples reproduce their documented10/4calls.
