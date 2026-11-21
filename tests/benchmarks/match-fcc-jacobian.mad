@@ -1,0 +1,53 @@
+-- Validate the original eight-family FCC chromaticity callback against native FD.
+local module=require 'madl_lsopt'
+local dispatch
+for i=1,20 do
+  local key,value=debug.getupvalue(module,i)
+  if key=='dispatch' then dispatch=value;break end
+end
+assert(dispatch,'missing diagnostic hook')
+for id in pairs(dispatch) do dispatch[id]=function(env)
+  local v=env.__var
+  assert(v.n==8 and v.m==6 and v.q==0 and env.jacobian,'expected FCC chromaticity setup')
+  local function evaluate(x)
+    x:copy(v.x);v.funf,v.grdf=true,false
+    v.fun()
+    assert(math.abs(v.fval)<math.huge,'invalid physical probe')
+    return v.c:copy()
+  end
+  local a=v.x:copy()
+  evaluate(a)
+  v.funf,v.grdf=false,true;v.fun()
+  local A=v.cjac:copy()
+  local s=a:same()
+  for j=1,v.n do s[j]=math.sin(j)*math.max(1,math.abs(a[j])) end
+  local exact=A*s
+  local differences={}
+  for _,h in ipairs{1e-2,2e-2} do
+    local plus,minus=evaluate(a+h*s),evaluate(a-h*s)
+    local fd=(plus-minus)/(2*h)
+    differences[#differences+1]=fd
+    local worst=0
+    for i=1,v.m do
+      local err=math.abs(fd[i]-exact[i])/math.max(1,math.abs(fd[i]),math.abs(exact[i]))
+      worst=math.max(worst,err)
+      print('FCC JAC ROW',h,i,exact[i],fd[i],err)
+    end
+    print('FCC JAC CHECK',h,worst)
+  end
+  -- The third chromaticity is cubic in sextupole strengths on the centered orbit.
+  local refined=(4*differences[1]-differences[2])/3
+  local worst=0
+  for i=1,v.m do
+    local err=math.abs(refined[i]-exact[i])/math.max(1,math.abs(refined[i]),math.abs(exact[i]))
+    worst=math.max(worst,err)
+    print('FCC JAC REFINED ROW',i,exact[i],refined[i],err)
+  end
+  assert(worst<1e-5,'FCC Jacobian differs from refined native FD')
+  print('FCC JAC REFINED',worst)
+  print('FCC JAC PASS',env.ncall)
+  os.exit(0) -- derivative diagnostic, not an optimizer run
+end end
+local target=assert(arg[1]);arg[0]=target;arg[1]=nil
+io.stdout:setvbuf('line')
+dofile(target)
