@@ -304,8 +304,13 @@ bstra=2. Jacobian satisfies2moreconstraints; LMDIF reaches a smaller cost,
 but neither finishes. Globalization is not a global-minimum guarantee.
 
 Private binary/source snapshot: work/release-review-1.2-2026-11-21/audit
-All220tracked source files and249tracked unit-test input files matched the
-private copies before the last aperture fix; refresh manifests at closure.
+All220tracked source files and249tracked unit-test input files match the
+final private copies; final-source-manifest.json records the hashes.
 PDF generator/report: work/release-review-1.2-2026-11-21/make-report.py and
-output/pdf/madng-1.2-revue-matching.pdf (nine pages,rendered/visuallychecked).
+output/pdf/madng-1.2-revue-matching.pdf (ten pages,rendered/visuallychecked).
 The report is a scoped audit: it does not claim all src has been reviewed.
+
+Final closure of this validation pass
+-------------------------------------
+18541/18541generaltests,3Massertions,346.655CPU seconds pass on private audit binary, including new survey and beam tests. All220source files and249trackedunitinputs match the validation copies. Frozen29matching scripts:27complete,all27samecalls/status/best penalty;FCC3rdchroma andLHCmulti-IP timeout600s. All data and manifests are retained. Newsourcefixes1e43d9d6(surveybackwardturns) andbe257af0(singlefunctionalparticleevaluation), documentation453fdd17. Independent photon quantiles validation782426db.
+The PDF now has ten pages (layout checked after final rendering). Release-review JSON records the expanded full reads of sequence,geometry,track,beam,beta0,correct and helps. General gphys/nativeelement/TPSA/core audit and external-currentPyMADNG integration remain open; do not claim allsrc validated. No push.
