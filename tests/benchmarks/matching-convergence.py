@@ -16,6 +16,9 @@ for line in a.log.read_text(errors='replace').splitlines():
   run['final']=dict(calls=int(m[1]),CPU_seconds=float(m[2]),best_call=int(m[3]),best_cost=float(m[4]),status=m[6])
 for run in runs:
  values=run['evaluations'];run['minimum_observed_cost']=min(v['cost'] for v in values);run['minimum_observed_violations']=min(v['violations'] for v in values)
+ if run['final'] is not None:
+  best=next((v for v in values if v['call']==run['final']['best_call']),None)
+  run['final']['best_violations']=best['violations'] if best else None
 result={'log':str(a.log.resolve()),'qualification':'Native summaries only. Observed minima need not be the point selected by bstra; final contains the optimizer-reported best point/status. Calls include line-search trials, not outer iterations.','runs':runs}
 text=json.dumps(result,indent=2)+'\n'
 if a.output:a.output.write_text(text)
