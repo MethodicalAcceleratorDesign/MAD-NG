@@ -4,8 +4,9 @@ Match review: direct mflw and one-pass curvature experiments
 Status
 ------
 Latest decision (2026-11-21): keep current defaults. See matching-examples-results.txt
-and matching-examples-results.json for the 29-script sweep. Phase8 supersedes
-earlier performance claims below; four heavy scripts remain incomplete.
+and matching-final-results.json for the completed 29-script production sweep.
+All scripts now finish; the former wall-time cutoffs were premature. Phase8
+supersedes earlier Hermite performance claims below, which remain historical.
 
 These are research benchmarks, not the final user interface. In particular,
 env.__var.endpoint is an internal data protocol used by the benchmark adapter.
@@ -322,3 +323,11 @@ No10minute cutoff: follow convergence summaries; default budget100 rather than25
 Completed convergence-led reprises
 ---------------------------------
 LHCmulti-IP: LHCB131calls/1147.021947CPU s,F15.429255444748;LHCB259calls/2197.982058CPU s,F13.987605743635. BothFMIN,all16constraints satisfied,matching source-comment references. FCC3rdchroma:42calls/857.946998CPU s,F8.7722350729277e-6,FMIN,all6constraints satisfied. Bothscripts exit0 andcomplete;no physics/solver change. Thusall29scripts nowcomplete,with27exact paired before/after references. The old600s cutoffs were premature,not failures. Rawconvergence100.json/logs andmatching-convergence.py preserve complete traces. Updated10page PDF plus2page madng-convergence-100.pdf show the costs and constraint counts for allthree solves. No nativejob left running; no push.
+
+Sign and basin follow-up
+------------------------
+See matching-sign-basin-results.json and README.match-sign-basin.txt. Native B2
+FD directions and equivalent input-sign convention checks pass. FCC local
+perturbations reconverge in 4 calls each; access to its local basin uses a
+nonmonotone full step after failed bisection. This is useful here but does not
+provide a global convergence guarantee. No production changes or push.
