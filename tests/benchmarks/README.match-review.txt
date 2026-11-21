@@ -283,3 +283,29 @@ ordinary invalid-domain path in opt_fun. With maxcall2, Jacobian retried18calls
 and LMDIF16. Reject NaN/Inf costs before residual evaluation; the existing
 budget and rollback handling now applies. Both methods return MAXCALL at2,
 keep the valid initial point and cost.132help+match tests pass(124match).
+
+Source audit after matching closure (21 November)
+------------------------------------------------
+All matching fixes are local commits; no push. The precise next-work inventory
+is release-review-1.2.json. Further confirmed fixes: mixed knob buffer capacity
+(f48e04b9), in-place map division (d955054c), 64-bit descriptor workload count
+(dc48d3ac), RF chromatic tune unwrap (f1c0e504), inverse radiation coefficient
+convergence (99785d2f), zero-cut octagonal aperture (67c44ebd).
+
+The last radiation fix checks coefficients with existing TPSA eq, no difference
+allocation. Only backward damping needs this inverse. On the final benchmark
+batch (50m radiating ring,3processes each,30Twiss/process), medians forward
+28.40->29.25ms,backward24.00->28.72ms. Do not claim a speed gain or hide the
+backward cost. Raw batches, hashes and logs are in the workspace below;
+tests/benchmarks/radiation-back-cost.mad reproduces the physical workload.
+
+matching-iteration-observations.json records interrupted FCC logs, including
+bstra=2. Jacobian satisfies2moreconstraints; LMDIF reaches a smaller cost,
+but neither finishes. Globalization is not a global-minimum guarantee.
+
+Private binary/source snapshot: work/release-review-1.2-2026-11-21/audit
+All220tracked source files and249tracked unit-test input files matched the
+private copies before the last aperture fix; refresh manifests at closure.
+PDF generator/report: work/release-review-1.2-2026-11-21/make-report.py and
+output/pdf/madng-1.2-revue-matching.pdf (nine pages,rendered/visuallychecked).
+The report is a scoped audit: it does not claim all src has been reviewed.
