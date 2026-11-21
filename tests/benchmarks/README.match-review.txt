@@ -206,3 +206,12 @@ The MMA1 unit now requests1e-8 rather than1e-4 variable precision for its
 near-exact reference. Its feasibility and objective bound include the declared
 constraint tolerance. The old mixed analytic/FD path had accidentally exceeded
 the requested precision; no physical example was retuned.
+
+Automatic derivative selection for mixed groups
+-----------------------------------------------
+One exec callback no longer suppresses FD needed by another expression-only
+constraint group. Infer availability per nonempty group; supplied global
+Jacobians remain preferred. Explicit grad=false requires complete callbacks.
+Previously infeasible LMDIF/SLSQP controls now solve at(2,-1) in16/6calls.
+All119 match tests pass. A separate Jacobian FD/PCA stale-column issue remains
+under investigation; do not conflate it with this dispatch correction.
