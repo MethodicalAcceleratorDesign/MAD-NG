@@ -174,3 +174,12 @@ have identical calls/status/residuals and pass their original physical checks.
 match-pca-cost.mad is an algebra-only control:1000 linear32x64 solves still
 use2000 commands, but unused PCA analyses drop1000->0. Three-run CPU medians
 0.916->0.455s do NOT imply a2x speedup for physical matching or Twiss.
+
+Confirmed NLopt interface bug: partial rstp
+-----------------------------------------
+Setting rstp on one variable and leaving another automatic failed before any
+physics call: INVALID_ARGS, zero step size. The relative FD vector was also
+used as an NLopt initial-step vector, whose entries must all be nonzero.
+Lua now leaves initial steps automatic for a partial vector, while preserving
+the original FD settings and fully specified vectors. No C or new user option.
+The supported SLSQP regression now solves in6calls; all115 match tests pass.
