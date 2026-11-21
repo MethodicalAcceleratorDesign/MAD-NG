@@ -164,3 +164,13 @@ Reproduce from a PRIVATE copy of examples/ex-lhc-f2002 (writes A_IP* there):
 This is a twenty-evaluation diagnostic. It deliberately stops the original
 optimizer after constructing/verifying the model; it does not change the source
 example, its bounds or target tolerances.
+
+Unused PCA work in supplied-J Jacobian
+---------------------------------------
+LD_JACOBIAN does not consume the PCA projection when its Jacobian is supplied.
+Skip only that analysis; retain it for FD (including debug FD) and LMDIF.
+Both builds pass114 match unit tests. Unchanged CLIC and FODO-trkopt examples
+have identical calls/status/residuals and pass their original physical checks.
+match-pca-cost.mad is an algebra-only control:1000 linear32x64 solves still
+use2000 commands, but unused PCA analyses drop1000->0. Three-run CPU medians
+0.916->0.455s do NOT imply a2x speedup for physical matching or Twiss.
