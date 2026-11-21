@@ -3,6 +3,10 @@ Match review: direct mflw and one-pass curvature experiments
 
 Status
 ------
+Latest decision (2026-11-21): keep current defaults. See matching-examples-results.txt
+and matching-examples-results.json for the 29-script sweep. Phase8 supersedes
+earlier performance claims below; four heavy scripts remain incomplete.
+
 These are research benchmarks, not the final user interface. In particular,
 env.__var.endpoint is an internal data protocol used by the benchmark adapter.
 Users must not have to write a physical curvature callback. The normal match
@@ -66,11 +70,12 @@ CPU timings are not suitable for cross-variant claims because warm-up is shared.
 
 Current decision
 ----------------
-The CLIC Jacobian experiment saves calls and time. Simple LHC tune trims still
-take three calls, so extra curvature costs time without improving convergence.
-The numerical corpus also exposes a lost LMDIF convergence. Therefore keep the
-existing defaults. A cubic Hermite acceptance check was evaluated and rejected;
-its formula and negative results remain in match-review.json, not in src.
+Keep existing defaults. The unchanged-example sweep does not confirm a call gain
+for Hermite: five completed active solves use 63 -> 67 evaluations. Of 29 scripts,
+25 finish on both variants, four exceed the initial 180-second budget. FD and
+unsupported paths are controls, not positive evidence for the new curvature.
+The earlier direct/corpus timings below are historical: captured residual state
+was fixed in phase8. Pointwise analytic/direct-mflw checks remain separate.
 
 Next work
 ---------
@@ -123,3 +128,10 @@ settings, alternates variant order, and saves logs/results.json after each run.
 The benchmark adapter wraps the existing supplied Jacobian using debug hooks;
 no production source is replaced. A timeout is incomplete, not solver failure.
 Passing an example without physical assertions is execution coverage only.
+
+Latest whole-example results
+----------------------------
+See matching-examples-results.txt for the complete table and decision, and the
+JSON companion for per-solve residuals, statuses, times and source hashes.
+--resume --retry-timeouts --select f2002_paper --timeout 600 retries that study
+without rerunning completed controls; old logs are preserved.
