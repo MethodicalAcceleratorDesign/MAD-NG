@@ -24,8 +24,10 @@ changes, that expected-limitation assertion must be reviewed.
 Other controls cover the exact drift, canonical relative-time translation,
 nominal/parametric sextupoles, identical DKD Lie compositions versus tracking,
 continuous-flow convergence, ten independent second-order sextupole coefficients,
-and off-axis working-order convergence. Parameters retain order-1 identity
-buffers even when `po=2` is requested.
+and off-axis working-order convergence. The parameter order `po` and its
+mixed-monomial limit `ko` are both set explicitly in the second-order knob
+control. The sextupole method is set on the element so that its automatic
+minimum integration order does not override the method-2 convergence control.
 
 
 Render the three-page illustrated report without rerunning physics:
