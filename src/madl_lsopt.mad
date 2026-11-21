@@ -264,7 +264,7 @@ local function analyse_vars (env)
   -- PCA is optional: a zero tolerance (including a disabled, zero-weight row)
   -- cannot normalize the rows. Keep all FD columns in that case.
   for i=1,cjac.nrow do
-    if ctol[i] <= 0 then var.jskp = nil ; return end
+    if ctol[i] <= 0 then var.jskp, var.jspan, var.jrank = nil, nil, nil ; return end
   end
   local A = cjac:copy()
   for i=1,A.nrow do
@@ -286,7 +286,17 @@ local function analyse_vars (env)
     jskp[j], ns = true, ns+1
   end
   var.jskp = jskp
+  var.jspan, var.jrank = ns > 0 and V:getsub(nil,range(1,nk)) or nil, nk
   if env.info >= 3 and ns > 0 then printf("nlopt: %d variables without effect (PCA)\n", ns) end
+end
+
+-- A weak variable can be fixed only if the other columns keep the row space.
+local function pca_redundant (var, fix, j, rcond)
+  local jf, nk = {}, var.jrank
+  for i=1,var.n do if i ~= j and not fix[i] then jf[#jf+1] = i end end
+  if #jf < nk then return false end
+  local s = var.jspan:getsub(jf):svd()
+  return s[nk] > max(rcond, eps*var.n)
 end
 
 -- Active set: variables at a bound or with bad slope pushed outward are fixed --o
@@ -395,7 +405,8 @@ local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on 
       return solve_bounds(env,A,b,h,rcond,ncond)
     elseif jskp then
       for i=1,n do
-        if jskp[i] and abs(h[i]) > abs(x[i]) and x[i] ~= 0 then -- moved >100%
+        if jskp[i] and abs(h[i]) > abs(x[i]) and x[i] ~= 0 and
+           pca_redundant(var,fix,i,rcond) then -- moved >100%, redundant column
           fix[i], nfx, changed = 'pca', nfx+1, true
         end
       end

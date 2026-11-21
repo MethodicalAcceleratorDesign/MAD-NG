@@ -215,3 +215,13 @@ Jacobians remain preferred. Explicit grad=false requires complete callbacks.
 Previously infeasible LMDIF/SLSQP controls now solve at(2,-1) in16/6calls.
 All119 match tests pass. A separate Jacobian FD/PCA stale-column issue remains
 under investigation; do not conflate it with this dispatch correction.
+
+Confirmed PCA rank-loss bug (including exact supplied Jacobians)
+--------------------------------------------------------------
+Weak projection does not imply redundancy. LMDIF could freeze the only column
+carrying a constraint, or freeze both columns jointly carrying it.
+Retain the thin SVD row-space basis and check that remaining free columns span
+it before rejecting a variable. Use existing rcond and machine roundoff only.
+Linear exact-J controls: false ROUNDOFF after7calls -> FMIN after3calls.
+All120 match tests pass, including rcond0/1e-12, previous weak-variable and
+bound controls. Original CLIC and FCC-ee solenoid results/calls unchanged.
