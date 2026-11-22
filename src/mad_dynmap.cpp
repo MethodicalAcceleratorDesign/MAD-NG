@@ -668,7 +668,10 @@ inline void strex_kicks (cflw<M> &m, num_t lw, M &p)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
 {                                             (void)is;
-  if (!m.charge) return;
+  if (!m.charge || (!m.nmul && !fchk(m.ks, 0.))) {
+    if (fchk(m.mang, minang)) yrotation<M>(m, lw, -R(m.mang));
+    return;
+  }
 
   mdump(0);
   num_t wchg = lw*m.edir*m.charge;

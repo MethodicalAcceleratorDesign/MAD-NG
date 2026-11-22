@@ -63,7 +63,7 @@ local marker, drift, kicker, multipole, sbend, rbend,
       changeref                                                 in element
 local fringe                                                    in element.flags
 
-local abs, ceil, max in math
+local abs, ceil, max, sqrt in math
 
 local toolbox = require 'toolbox'
 local dat = toolbox.data('track.dat')
@@ -897,6 +897,65 @@ function TestTrackCmap:testNeutralBendFaces ()
         end
       end
     end
+  end
+end
+
+-- A neutral ray remains straight in the survey's global frame, including its time.
+function TestTrackCmap:testNeutralThinBend ()
+  local survey, vector in MAD
+  local coords = {'x', 'px', 'y', 'py', 't', 'pt'}
+  local origin = {0.003, 0.002, 0.001, -0.001, 0.005, 0.01}
+  for _,edir in ipairs{1, -1} do
+    for _,name in ipairs{'photon', 'neutron', 'proton'} do
+      local pb = beam {particle=name, pc=3}
+      local charged = name == 'proton' -- zero field: also a pure frame change
+      local seq = sequence {l=1, refer='entry', dir=edir,
+        multipole {at=0, angle=0.01, lrad=1, ksi=charged and 0 or 0.03,
+          knl=charged and {} or {0.01, 0.003}, ksl=charged and {} or {0.002}},
+        drift {at=0, l=1}}
+      local _,geo = survey {sequence=seq, save=false}
+      local pz = sqrt(1+2/pb.beta*origin[6]+origin[6]^2-origin[2]^2-origin[4]^2)
+      for _,own in ipairs{false, true} do
+        local bm = own and beam {particle='proton', pc=3} or pb
+        for _,cmap in ipairs{false, true} do
+          for _,mo in ipairs{false, 2} do
+            local _,m = track {sequence=seq, beam=bm, cmap=cmap, mapdef=mo or nil,
+              totalpath=true, save=false, X0={x=origin[1], px=origin[2], y=origin[3],
+                py=origin[4], t=origin[5], pt=origin[6], beam=own and pb or nil}}
+            local p = m[1]
+            local q = geo.V+geo.W*vector{fval(p.x), fval(p.y), 0}
+            assertAlmostEquals(q[1]-origin[1]-origin[2]/pz*q[3], 0, 1e-13)
+            assertAlmostEquals(q[2]-origin[3]-origin[4]/pz*q[3], 0, 1e-13)
+            assertAlmostEquals(fval(p.t)-origin[5]+(1/pb.beta+origin[6])/pz*q[3], 0, 1e-13)
+            local _,back = track {sequence=seq, beam=bm, cmap=cmap, X0=p, dir=-1,
+                                   totalpath=true, save=false}
+            for i,v in ipairs(coords) do
+              local d = back[1][v]-origin[i]
+              if not is_number(d) then d = d-d:same():setvar(0,i) end
+              assertAlmostEquals(is_number(d) and d or d:norm(), 0, 1e-12)
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+function TestTrackCmap:testThinBendAngleKnob ()
+  local damap in MAD
+  for _,particle in ipairs{'photon', 'proton'} do
+    local function run (cmap)
+      local X = damap {nv=6, mo=2, np=1, po=2, pn={'k'}}
+      local seq = sequence {l=1, refer='entry',
+        multipole {at=0, angle=0.01+X.k, lrad=1, knl=particle == 'photon' and {0.01} or {}},
+        drift {at=0, l=1}}
+      return select(2, track {sequence=seq, beam=beam {particle=particle, pc=3},
+                              X0=X, cmap=cmap, save=false})[1]
+    end
+    local a, b = run(false), run(true)
+    for i=1,6 do assertAlmostEquals((a[i]-b[i]):norm(), 0, 1e-14) end
+    assertAlmostEquals(b.px:get('0000001'), math.cos(0.01), 1e-14)
+    assertAlmostEquals(b.px:get('0000002'), -math.sin(0.01)/2, 1e-14)
   end
 end
 
