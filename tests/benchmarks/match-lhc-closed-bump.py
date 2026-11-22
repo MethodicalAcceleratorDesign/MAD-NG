@@ -49,8 +49,9 @@ parser.add_argument('--output',type=Path,required=True)
 args=parser.parse_args()
 s=args.source.read_text()
 s=once(s,"for _,bn in ipairs{'b1','b2'} do", "for _,bn in ipairs{'b2'} do")
-s,n=re.subn(r'\bmaxcall\s*=\s*(?:250|100)\b','maxcall=100',s)
+s,n=re.subn(r'\bmaxcall\s*=\s*(?:250|100)\b(?=\s*,\s*info\s*=\s*4\b)','maxcall=100',s)
 assert n==1,'expected one matching call budget'
-s=once(s,'-- Phase change',CAPTURE+'-- Phase change')
-s=once(s,'-- knobs families and sectors names',CLOSE+'-- knobs families and sectors names')
+if 'B2 phase bump tune closure failed' not in s:
+    s=once(s,'-- Phase change',CAPTURE+'-- Phase change')
+    s=once(s,'-- knobs families and sectors names',CLOSE+'-- knobs families and sectors names')
 args.output.write_text(s)

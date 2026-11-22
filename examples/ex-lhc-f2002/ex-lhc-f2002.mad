@@ -81,6 +81,10 @@ dQy_b2_op=-0.025;
 dQpx_b2_op=15;
 dQpy_b2_op=15;
 
+-- reference tunes before changing the phase advances
+local tw0 = twiss {sequence=lhcb2, method=4, save=true, observe=1}
+local q1b2, q2b2 = tw0.q1%1, tw0.q2%1
+
 -- Phase change
 
 a1 = -1.22598e-05;
@@ -284,6 +288,43 @@ dq2 = 15.23680003
 -- match                                                                     --o
 -------------------------------------------------------------------------------o
 
+-- close the B2 phase bump with its two A81 trim families
+-- B1 has only four active A81 F trims; B2 has eight.
+do
+  local X = damap {nv=6, np=2, mo=1, po=1,
+                  vn={'x','px','y','py','t','pt','kf','kd'}}
+  MADX.kqtf_a81b2 = MADX.kqtf_a81b2 + X.kf
+  MADX.kqtd_a81b2 = MADX.kqtd_a81b2 + X.kd
+  lhcb2:cycle('IP1')
+
+  local function get_tunes ()
+    local _, mflw = track {sequence=lhcb2, method=4, save=false, X0=X}
+    return normal(mflw[1])
+  end
+
+  local status = match {
+    command = get_tunes,
+    jacobian = \nf,_,jac -> do
+      for k=1,2 do
+        jac:set(1,k, nf:q1{1,k} or 0)
+        jac:set(2,k, nf:q2{1,k} or 0)
+      end
+    end,
+    variables = {
+      {name='kf', var='MADX.kqtf_a81b2', min=-0.01, max=0.01},
+      {name='kd', var='MADX.kqtd_a81b2', min=-0.01, max=0.01},
+    },
+    equalities = {
+      {name='q1', expr=\nf -> nf:q1{1}-q1b2, tol=1e-10},
+      {name='q2', expr=\nf -> nf:q2{1}-q2b2, tol=1e-10},
+    },
+    maxcall=100, info=1,
+  }
+  assert(status == 'FMIN', "B2 phase bump tune closure failed")
+  MADX.kqtf_a81b2 = MADX.kqtf_a81b2:get0()
+  MADX.kqtd_a81b2 = MADX.kqtd_a81b2:get0()
+end
+
 -- knobs families and sectors names
 local knam = {'kqtf', 'kqtd', 'kof', 'kod'}
 local snam = {'a12', 'a23', 'a34', 'a45', 'a56', 'a67', 'a78', 'a81'}
@@ -476,7 +517,7 @@ match {
   variables  = vars,
   equalities = equs,
   objective  = { bisec=3, rcond=1e-10 },
-  maxcall=250, info=4, -- debug=4
+  maxcall=100, info=4, -- debug=4
 }
 
 -- restore output format

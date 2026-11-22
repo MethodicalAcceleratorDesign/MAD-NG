@@ -34,6 +34,15 @@ Closure adjusts only A81F/D through existing match/track/normal APIs and the sup
 TPSA Jacobian. It recovers the pre-phase tunes to~3e-13 while changing IP1/IP5 phases
 by less than3e-6turn. No new optimizer option or solver code; the preparation uses an ordinary two-tune matching command.
 
+Integration on the recent source snapshot
+-----------------------------------------
+The original example now closes B2 automatically before its RDT reference.
+Both beams completed on a private binary from58cef7f9:
+B1:31calls,FMIN,F=15.4293,1275.1sCPU; B2:16calls,FMIN,F=4.56286,693.9sCPU.
+Closure:3linear calls,0.8sCPU. All final constraints satisfied; B1 keeps its
+reference trajectory. See matching-lhc-integrated-results.json for the native
+trajectories, source/binary hashes and scope.
+
 Reproduce
 ---------
 Work in a PRIVATE copy of examples/ex-lhc-f2002 containing the original lattice
@@ -44,8 +53,8 @@ ex-lhc-f2002.mad, and private_mad the frozen/private executable.
   python3 "$bench/match-lhc-closed-bump.py" "$source" --output review-b2-closed-bump.mad
   "$private_mad" "$bench/match-lhc-cycle-invariants.mad" review-b2-closed-bump.mad
 
-The generator requires the original two-beam example and changes only the beam loop,
-maxcall100 and tune closure. No wall timeout. It captures the pre-phase tunes using
+The generator accepts the two-beam example and changes the beam loop and main
+maxcall budget to100. It adds closure only for legacy unclosed versions. No wall timeout. It captures the pre-phase tunes using
 a scalar Twiss and performs a two-knob,order 1 TPSA match before the original RDT
 reference. It also checks the closed tunes and prints IP5 phases. The test hook leaves
 the two-knob match alone and compares normal-form invariants and all32 derivatives
@@ -53,10 +62,11 @@ betweenIP1/IP5 in the RDT match. Maximum normalized discrepancy4.08249e-10.
 
 Limits and handoff
 ------------------
-No production source or original example was modified. This validates the explicit
-closure as a diagnostic preparation. It does not establish that the historical
-factor 2 was unintended; choose the intended physical working point before changing
-the released example. It does not establish a universal optimizer improvement.
+The original example integration uses only existing APIs; no optimizer or tracking
+formula is changed. The historical factor2 is retained in the phase setup, then
+the explicit two-tune closure corrects the bump according to its intended targets.
+This does not establish that the old factor was unintended or a universal solver
+improvement. The earlier diagnostic records remain as measured.
 See matching-lhc-bump-results.json for call trajectories, closure output, summaries,
 hashes and scope. Earlier direction tests are in README.match-sign-basin.txt.
 Raw scripts/logs and the frozen executable remain under the private workspace
