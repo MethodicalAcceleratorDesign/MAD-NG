@@ -2065,6 +2065,138 @@ function TestTwiss:testTwissDpder6D ()
                          nslice=2, mapdef=3, trkopt={'dx_', 'dx-000001'}, dpder=true, info=0 })
 end
 
+-- FODO of 4 cells, proton beta0=0.5 (see chrom of PTC): dpder=true vs PTC time=false
+-- (ptc_create_layout model=2, method=6, nst=10, exact, time=false; ptc_twiss icase=5, no=3)
+local function fodo4 (sx)
+  local sbend, sextupole in element
+  local els = { quadrupole 'qf' { at=0, l=1, k1= 0.3 }, sbend 'b1' { at=2, l=2, angle=pi/8 },
+                quadrupole 'qd' { at=5, l=1, k1=-0.3 }, sbend 'b2' { at=7, l=2, angle=pi/8 } }
+  if sx then
+    table.insert(els, 2, sextupole 'sf' { at=1.2, l=0.5, k2 := sx.ksf })
+    table.insert(els, 5, sextupole 'sd' { at=6.2, l=0.5, k2 := sx.ksd })
+  end
+  local cell = sequence 'cell' { l=10, refer='entry', table.unpack(els) }
+  local seq = sequence 'ring' { refer='entry', 4*cell }
+  seq.beam = beam { particle='proton', pc=0.93827208943/sqrt(3) }
+  return seq
+end
+
+function TestTwiss:testTwissDpderPTC ()
+  local tw = twiss { sequence=fodo4(), dpder=true, info=0 }
+  local mx = \k -> (tw[k]:max())
+  assertAlmostEquals(tw.dq1    , -0.9908767518, 1e-9)
+  assertAlmostEquals(tw.dq2    , -0.985706797 , 1e-9)
+  assertAlmostEquals(mx'dx'    ,  2.996800545 , 1e-8)
+  assertAlmostEquals(mx'dpx'   ,  0.4611057793, 1e-9)
+  assertAlmostEquals(tw.alfap  ,  0.1685233857, 1e-9)
+  assertAlmostEquals(tw.etap   , -0.5814766138, 1e-9)
+  assertAlmostEquals(tw.gammatr,  2.435958651 , 1e-8)
+end
+
+-- deltap list: each damap (rows interleaved, header lists) == twiss with its single deltap
+function TestTwiss:testTwissDpderList ()
+  local seq, dps = fodo4(), {0, 1e-3, -2e-3}
+  local opt = { 'dx_', 'dmu1_', 'beta11-000001' }
+  local tw = twiss { sequence=seq, deltap=dps, mapdef=2, trkopt=opt, beamsize=true,
+                     dpder=true, info=0 }
+  for j,d in ipairs(dps) do
+    local t1 = twiss { sequence=seq, deltap=d, mapdef=2, trkopt=opt, beamsize=true,
+                       dpder=true, info=0 }
+    assertAlmostEquals(tw.dq1[j], t1.dq1, 1e-12*math.abs(t1.dq1))
+    assertAlmostEquals(tw.dq2[j], t1.dq2, 1e-12*math.abs(t1.dq2))
+    local i = 0
+    for r=1,#tw do
+      if tw.id[r] == j then
+        i = i+1
+        for _,k in ipairs{'x', 'dx', 'dpx', 'beta11', 'sigpt', 'dx_', 'dmu1_', 'beta11-000001'} do
+          assertAlmostEquals(tw[k][r], t1[k][i], 1e-12*math.max(1, math.abs(t1[k][i])),
+                             k..' row '..i..' deltap '..d)
+        end
+      end
+    end
+    assertEquals(i, #t1)
+  end
+end
+
+-- match of the chromaticities d/ddelta (dpder=true) with two sextupole families
+function TestTwiss:testTwissDpderMatch ()
+  local match in MAD
+  local sx  = { ksf=0, ksd=0 }
+  local seq = fodo4(sx)
+  local status = match {
+    command := twiss { sequence=seq, dpder=true, observe=1, info=0 },
+    variables = { { var='sx.ksf' }, { var='sx.ksd' } },
+    equalities = {
+      { expr = \t -> t.dq1-0.5, name='dq1' },
+      { expr = \t -> t.dq2-0.5, name='dq2' },
+    },
+    objective = { fmin=1e-10 }, maxcall=50, info=0,
+  }
+  assertEquals(status, 'FMIN')
+  local t, b0 = twiss { sequence=seq, dpder=true, info=0 }, seq.beam.beta
+  assertAlmostEquals(t.dq1, 0.5, 1e-9)
+  assertAlmostEquals(t.dq2, 0.5, 1e-9)
+  t = twiss { sequence=seq, info=0 } -- d/dpt: dq/beta0 at deltap=0
+  assertAlmostEquals(t.dq1, 0.5/b0, 1e-9)
+  assertAlmostEquals(t.dq2, 0.5/b0, 1e-9)
+end
+
+-- dpder=true at the start == optics of the one-turn matrix in (l,delta): J R J^-1, J =
+-- diag(1,1,1,1,beta,1/beta), 5D and 6D (RF, Qs=5.5e-3), beta, alfa, dispersions, plane 3,
+-- rms beam sizes sig_r^2 = sum_k e_k (A_r,2k-1^2 + A_r,2k^2) with A of J R J^-1
+function TestTwiss:testTwissDpderJRJ ()
+  local sbend, rfcavity in element
+  local damap, cofind in MAD
+  local normal, map2bet in MAD.gphys
+  local function ring (cav)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    if cav then els[#els+1] = rfcavity 'rf' { volt=0.005, harmon=20, lag=0, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3), ex=1e-6, ey=2e-6,
+                    et=3e-6, sigt=1e-2, sige=1e-3 }
+  for _,cav in ipairs{false, true} do
+    local seq = ring(cav)
+    local tw  = twiss { sequence=seq, beam=bm, method=4, nslice=2, beamsize=true, dpder=true,
+                        info=0 }
+    local _,mf = cofind { sequence=seq, beam=bm, method=4, nslice=2, X0={0,0,0,0,0,0}, info=0 }
+    local X = damap { nv=6, mo=1 } ; X:set0(mf[1]:get0())
+    local _,m = track { sequence=seq, beam=bm, method=4, nslice=2, X0={X}, info=0 }
+    local b = MAD.gphys.pt2beta(tw.pt[1], bm.beta)
+    local J = matrix(6):eye() ; J:set(5,5,b) ; J:set(6,6,1/b)
+    local R = m[1]:get1()
+    local M = m[1]:copy():set1(J*R*J:inv())
+    local A = normal(M).a ; A.status = 'Aset'
+    local bb = map2bet(A, nil, false, bm.beta)
+    local cols = {'beta11', 'alfa11', 'beta22', 'dx', 'dpx'}
+    if cav then table.insert(cols, 'beta33') ; table.insert(cols, 'alfa33') ;
+                table.insert(cols, 'gama33') end
+    for _,k in ipairs(cols) do
+      assertAlmostEquals(tw[k][1], bb[k], 1e-9*math.max(1, math.abs(bb[k])), k..' cav '..tostring(cav))
+    end
+    -- rms beam sizes of t and delta (4D: sigt and sige/beta0 of the beam as weights of mode 3)
+    local a, w = A:get1(), cav and {bm.ex, bm.ey, bm.et} or nil
+    local function sig (r)
+      local s = 0
+      for k=1,(cav and 3 or 2) do s = s + w[k]*(a:get(r,2*k-1)^2 + a:get(r,2*k)^2) end
+      return sqrt(s)
+    end
+    if cav then
+      assertAlmostEquals(tw.sigt [1], sig(5), 1e-9*sig(5), 'sigt' )
+      assertAlmostEquals(tw.sigpt[1], sig(6), 1e-9*sig(6), 'sigpt')
+    else
+      assertAlmostEquals(tw.sigt [1], bm.sigt*b       , 1e-12*bm.sigt*b       , 'sigt' )
+      assertAlmostEquals(tw.sigpt[1], bm.sige/bm.beta/b, 1e-12*bm.sige/bm.beta/b, 'sigpt')
+    end
+  end
+end
+
 -- Chromatic pairs must survive both preparation and normal-form tracking.
 function TestTwiss:testChromLost ()
   local sbend, collimator in element
