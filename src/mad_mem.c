@@ -197,8 +197,9 @@ void
 void*
 (mad_calloc) (size_t ecount, size_t esize)
 {
+  ensure(!esize || ecount <= SIZE_MAX/esize, "invalid calloc size (overflow)");
   size_t size = ecount * esize;
-  void  *ptr  = (mad_malloc)(size);
+  void  *ptr  = mad_malloc(size);
   return ptr ? memset(ptr, 0, size) : NULL;
 }
 
