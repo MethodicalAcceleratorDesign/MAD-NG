@@ -93,7 +93,8 @@ num_t mad_num_binom (int n, int k)
   if (k > n-k) k = n-k;
 
   num_t r = 1; // exact while r*(n-k+i) < 2^53 (divisible by i), no overflow of n!
-  for (int i=1; i <= k; i++) r = r*(n-k+i)/i;
+  for (int i=1; i <= k; i++)
+    r = r > DBL_MAX/(n-k+i) ? (r/i)*(n-k+i) : r*(n-k+i)/i;
   return r;
 }
 
@@ -159,7 +160,8 @@ num_t mad_num_sincrt (num_t x) // sinc(sqrt(x)), analytic in x
 
 num_t mad_num_cosmrt (num_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x
 {
-  if (x == 0) return -0.5;
+  if (fabs(x) < 1e-4)
+    return -1./2 + x*(1./24 - x*(1./720 - x/40320));
 
   if (x > 0) {
     num_t s = sin(0.5*sqrt(x));
@@ -337,7 +339,8 @@ cpx_t mad_cpx_sincrt (cpx_t x) // sinc(sqrt(x)), analytic in x
 
 cpx_t mad_cpx_cosmrt (cpx_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x (cancellation-free)
 {
-  if (x == 0) return -0.5;
+  if (cabs(x) < 1e-4)
+    return -1./2 + x*(1./24 - x*(1./720 - x/40320));
 
   cpx_t s = sin(0.5*sqrt(x));
   return -2*s*s/x;
