@@ -2197,6 +2197,76 @@ function TestTwiss:testTwissDpderJRJ ()
   end
 end
 
+-- dpder=true at all rows == optics of A_delta(s) = J A(s) (6D) or J A(s) J^-1 (5D, pt parameter)
+-- with A(s) the normalizing map saved by twiss (savemap), J = diag(1,1,1,1,beta,1/beta) of the
+-- row; rms beam sizes from the rows of J A(s) with the weights of the modes (J W J in 5D)
+function TestTwiss:testTwissDpderJA ()
+  local sbend, rfcavity in element
+  local map2bet in MAD.gphys
+  local function ring (cav)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, k1s=i==3 and 0.02 or 0, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    if cav then els[#els+1] = rfcavity 'rf' { volt=0.005, harmon=20, lag=0, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3), ex=1e-6, ey=2e-6,
+                    et=3e-6, sigt=1e-2, sige=1e-3 }
+  for _,cav in ipairs{false, true} do
+    local seq = ring(cav)
+    local tw  = twiss { sequence=seq, beam=bm, method=4, nslice=2, coupling=true,
+                        beamsize=true, dpder=true, info=0 }
+    local tu  = twiss { sequence=seq, beam=bm, method=4, nslice=2, coupling=true,
+                        savemap=true, info=0 }
+    local w = cav and {bm.ex, bm.ey, bm.et, bm.et} or {bm.ex, bm.ey, bm.sigt^2, (bm.sige/bm.beta)^2}
+    local cols = {'beta11', 'alfa11', 'beta22', 'beta12', 'dx', 'dpx', 'dy', 'dpy'}
+    if cav then for _,k in ipairs{'beta31', 'beta33', 'alfa33', 'gama33', 'gama31'} do
+      cols[#cols+1] = k end end
+    assertEquals(#tw, #tu)
+    for r=1,#tw do
+      local b = MAD.gphys.pt2beta(tu.pt[r], bm.beta)
+      local J = matrix(6):eye() ; J:set(5,5,b) ; J:set(6,6,1/b)
+      local A = tu.__map[r]:get1()
+      local JA = J*A
+      local bb = map2bet(tu.__map[r]:copy():set1(cav and JA or JA*J:inv()), nil, true, bm.beta)
+      for _,k in ipairs(cols) do
+        assertAlmostEquals(tw[k][r], bb[k], 1e-9*math.max(1, math.abs(bb[k])),
+                           k..' row '..r..' cav '..tostring(cav))
+      end
+      for k,i in pairs{sigt=5, sigpt=6} do
+        local s = sqrt(w[1]*(JA:get(i,1)^2 + JA:get(i,2)^2) + w[2]*(JA:get(i,3)^2 + JA:get(i,4)^2)
+                     + w[3]*JA:get(i,5)^2 + w[4]*JA:get(i,6)^2)
+        assertAlmostEquals(tw[k][r], s, 1e-9*s, k..' row '..r..' cav '..tostring(cav))
+      end
+    end
+  end
+end
+
+-- dpder=true for the third derivatives in pt of trkopt (Faa di Bruno), 5D, vs the differences
+-- D(h) = (f(2h) - 2f(h) + 2f(-h) - f(-2h))/(2h^3) of twiss at deltap = d0+-h, d0+-2h, d0+-4h,
+-- Richardson (4D(h) - D(2h))/3 (the error of D(h) decreases as h^2, 6e-5 at h=1e-3)
+function TestTwiss:testTwissDpderOrder3 ()
+  local seq = fodo4()
+  local opt = { 'beta11_', 'beta11-000001', 'beta11-000002', 'beta11-000003',
+                'dx_', 'dx-000001', 'dx-000002' }
+  local tws = \d,f -> twiss { sequence=seq, mapdef=4, deltap=d, trkopt=opt, dpder=f, info=0 }
+  local d0, h = 1e-2, 1e-3
+  local tw, t = tws(d0, true), {}
+  for _,j in ipairs{-4, -2, -1, 1, 2, 4} do t[j] = tws(d0+j*h) end
+  local D  = \k,i,n -> ((t[2*n][k][i] - 2*t[n][k][i] + 2*t[-n][k][i] - t[-2*n][k][i])/(2*(n*h)^3))
+  local d3 = \k,i -> ((4*D(k,i,1) - D(k,i,2))/3)
+  for k,f in pairs{['beta11-000003']='beta11', ['dx-000002']='x'} do
+    local mx = 0
+    for i=1,#tw do mx = math.max(mx, math.abs(d3(f,i))) end
+    assertTrue(mx > 1, k..' is too small')
+    for i=1,#tw do assertAlmostEquals(tw[k][i], d3(f,i), 1e-5*mx, k..' row '..i) end
+  end
+end
+
 -- Chromatic pairs must survive both preparation and normal-form tracking.
 function TestTwiss:testChromLost ()
   local sbend, collimator in element
