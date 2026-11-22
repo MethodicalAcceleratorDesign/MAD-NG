@@ -1553,7 +1553,8 @@ inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
     T  cu = pz*ca - p.px*sa;
     T  su = p.px*ca + pz*sa;
     T  da = cu*pzs + su*npx;
-    T dxs = atan2(b1*p.x*sa*(da+pzy), da*(pzs+cu))/b1;   // stable e+asin(px/pt)-asin(npx/pt)
+    T dxs = !m.charge ? p.x*sa/cu // field-free plane intersection
+                     : atan2(b1*p.x*sa*(da+pzy), da*(pzs+cu))/b1;
 
     p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + cu);
     p.px  = npx;
