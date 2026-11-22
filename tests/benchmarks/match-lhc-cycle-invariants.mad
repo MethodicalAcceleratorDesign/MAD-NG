@@ -1,0 +1,34 @@
+local dispatch
+for i=1,40 do local k,v=debug.getupvalue(require'madl_lsopt',i);if k=='dispatch' then dispatch=v;break end end
+assert(dispatch)
+local id=MAD._C.NLOPT_LD_JACOBIAN
+local solve=dispatch[id]
+dispatch[id]=function(env)
+ if env.__var.n~=32 then return solve(env) end
+ local jac=env.jacobian
+ env.jacobian=function(nf,...)
+  local worst,where=0,''
+  local function check(label,a,b)
+   local err=math.abs(a-b)/math.max(1,math.abs(a),math.abs(b))
+   if err>worst then worst,where=err,label end
+  end
+  for k=0,32 do
+   if k==0 then
+    check('q1',nf[1]:q1{1},nf[2]:q1{1})
+    check('q2',nf[1]:q2{1},nf[2]:q2{1})
+    check('anhx',nf[1]:anhx{1,0},nf[2]:anhx{1,0})
+    check('anhy',nf[1]:anhy{0,1},nf[2]:anhy{0,1})
+   else
+    check('q1/'..k,nf[1]:q1{1,k} or 0,nf[2]:q1{1,k} or 0)
+    check('q2/'..k,nf[1]:q2{1,k} or 0,nf[2]:q2{1,k} or 0)
+    check('anhx/'..k,nf[1]:anhx{1,0,0,k},nf[2]:anhx{1,0,0,k})
+    check('anhy/'..k,nf[1]:anhy{0,1,0,k},nf[2]:anhy{0,1,0,k})
+   end
+  end
+  print('CYCLE INVARIANTS',env.ncall,worst,where)
+  return jac(nf,...)
+ end
+ return solve(env)
+end
+local target=assert(arg[1]);arg[0]=target;arg[1]=nil
+io.stdout:setvbuf('line');dofile(target)
