@@ -126,7 +126,7 @@ read_ords(int nv, int np, ord_t po, ord_t ords[], FILE *stream, int ci, str_t na
            ci, i, nv+np, cnt, idx, ord, chr);
 #endif
 
-         if (cnt == 0) break;
+         if (cnt <= 0 && !ferror(stream)) break;
     else if (cnt == 2) ;
     else error("invalid monomial input at index %d of '%s'", ci, name);
 
@@ -336,7 +336,8 @@ FUN(scan_coef) (T *t, FILE *stream_)
     #if DEBUG > 2
       printf("coef: 'ALL COMP...' parsed\n");
     #endif
-    ensure(skip_line(stream_) != EOF, "invalid input (file error?)");
+    skip_line(stream_);
+    ensure(!ferror(stream_), "invalid input (file error?)");
     DBGTPSA(t); DBGFUN(<-); return;
   }
 
