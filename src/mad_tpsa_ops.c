@@ -546,8 +546,12 @@ FUN(powi) (const T *a, int n, T *c)
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
 
+  if (n == -1) { FUN(inv)(a,1,c); DBGFUN(<-); return; }
+
   int inv = n < 0;
   unsigned int m = inv ? 0u - (unsigned int)n : (unsigned int)n;
+  T *t0 = inv ? GET_TMPX(c) : NULL;
+  if (t0) { FUN(inv)(a,1,t0); a = t0; }
 
   T *t1 = m > 2 ? GET_TMPX(c) : NULL;
 
@@ -573,7 +577,7 @@ FUN(powi) (const T *a, int n, T *c)
   }
   if (t1) REL_TMPX(t1);
 
-  if (inv) FUN(inv)(c,1,c);
+  if (t0) REL_TMPX(t0);
   DBGFUN(<-);
 }
 
