@@ -30,7 +30,7 @@ local min, max, floor in math
 
 local vector, matrix, tpsa, monomial,
       trace, warn, option, typeid, range                         in MAD
-local assertf, errorf, printf, num2str                           in MAD.utility
+local assertf, errorf, printf, num2str, tblcat                   in MAD.utility
 local twopi, eps                                                 in MAD.constant
 local abs, cabs, sqrt, sin, cos, tan, atan2,
       real, imag, cplx, rangle, hypot, conj, asin, exp,
@@ -1321,6 +1321,152 @@ local function nfopt (nf, of, ki_, ko_, mt_, a0_, mt0_)
 end
 
 gphys.optfun = nfopt
+
+-- twiss mtable from d/dpt to d/ddelta (twiss dpder) --
+
+local dpd1 = { 'dx', 'dpx', 'dy', 'dpy', 'dmu1', 'dmu2', 'dmu3', 'Dx', 'Dpx', 'Dy', 'Dpy',
+               'wx', 'wy', 'sigt' }                          -- columns d/dpt: times dpt/ddelta
+local dpd2 = { ddx='dx', ddpx='dpx', ddy='dy', ddpy='dpy' } -- columns 1/2 d^2/dpt^2
+local dpdf = { disp=true, dx=true, dpx=true, dy=true, dpy=true, -- OPTs d/dpt (others invariant,
+               dmu=true, wx=true, wy=true }                     -- except planes 3j in 6D)
+
+local function binom (n, k)
+  local r = 1
+  for i=1,k do r = r*(n-k+i)/i end
+  return r
+end
+
+function gphys.tw2dp (tbl)
+  assert(typeid.is_mtable(tbl) and tbl.type == 'twiss',
+         "invalid argument #1 (twiss mtable expected)")
+  assert(not tbl.dpder, "invalid argument #1 (twiss mtable already converted to d/ddelta)")
+  assert(not (tbl.trkrdt or tbl.__nf or tbl.__map),
+         "invalid argument #1 (trkrdt, saveanf and savemap are not convertible to d/ddelta)")
+  local bm = tbl.__beam
+  assert(bm and bm.particle == tbl.particle and bm.energy == tbl.energy,
+         "invalid argument #1 (beam of the twiss mtable missing or changed)")
+
+  local n, b0, pt, id, q3 = #tbl, bm.beta, tbl.pt, tbl.id, tbl.q3
+  local col = \k -> (is_vector(tbl[k]) and tbl[k] or nil)
+
+  -- p[k] = d^k pt/ddelta^k of the rows from E*E' = 1+delta, E = 1/beta0+pt; rows of rank 6
+  local E, p, r6 = vector(n), { vector(n), vector(n) }, {}
+  for i=1,n do
+    local b, e = pt2beta(pt[i], b0), 1/b0+pt[i]
+    E[i], p[1][i], p[2][i] = e, b, (1-b^2)/e
+    r6[i] = (is_number(q3) and q3 or q3[id[i]]) ~= 0 -- longitudinal mode
+  end
+  local function pk (k)
+    for m=#p+1,k do
+      local v = vector(n)
+      for j=1,m-1 do v = v + binom(m-1,j)*p[j]:emul(p[m-j]) end
+      p[m] = -v:ediv(E)
+    end
+    return p[k]
+  end
+
+  -- Bell polynomials B(m,k) of p (Faa di Bruno)
+  local B = {}
+  local function bell (m, k)
+    B[m] = B[m] or {}
+    local b = B[m][k]
+    if not b then
+      b = vector(n)
+      if m == 0 and k == 0 then b:fill(1)
+      elseif m > 0 and k > 0 then
+        for i=1,m-k+1 do b = b + binom(m-1,i-1)*pk(i):emul(bell(m-i,k-1)) end
+      end
+      B[m][k] = b
+    end
+    return b
+  end
+
+  -- header: chromaticities of each damap at its initial pt
+  local pt0 = {}
+  for i=n,1,-1 do pt0[id[i]] = pt[i] end
+  for _,k in ipairs{'dq1', 'dq2', 'dq3'} do
+    local v = tbl[k]
+    if is_number(v) then tbl[k] = v*pt2beta(pt[1] or 0, b0)
+    elseif is_table(v) then for i=1,#v do v[i] = v[i]*pt2beta(pt0[i] or 0, b0) end
+    end
+  end
+
+  -- OPTs (from the original columns): d^o/ddelta^o of f(pt) or of p1*f(pt) (d/dpt), 4D/5D
+  local opt, new = tbl.trkopt, {}
+  if is_table(opt) then
+    local key = {}
+    local function okey (k) -- function, plane, key without the order in pt, order, exponents
+      local f, pl, ms = nf_pk(k)
+      assertf(ms, "invalid optical function '%s' for d/ddelta (monomial expected)", k)
+      local m = monomial(ms)
+      local s = tostring(m) ; s = s .. string.rep('0', 6-#s)
+      return f, pl, f..pl..'|'..s:sub(1,5)..'*'..s:sub(7), m[6] or 0, s
+    end
+    for _,k in ipairs(opt) do
+      local _,_,ky,o = okey(k) ; key[ky] = key[ky] or {} ; key[ky][o] = k
+    end
+    for _,k in ipairs(opt) do
+      local f, pl, ky, o, s = okey(k)
+      local fd, p3 = dpdf[f], (f == 'beta' or f == 'gama') and s2p[pl:sub(1,1)] == 3
+      local function V (j)
+        local c = key[ky][j]
+        assertf(c, "missing optical function of order %d in pt for '%s' (d/ddelta)", j, k)
+        return tbl[c]
+      end
+      local c, v = tbl[k], tbl[k]:same()
+      for i=1,n do
+        if not (fd or p3 or o > 0) then v[i] = c[i] -- invariant
+        elseif r6[i] then -- rows 5,6 of A or d/dpt with exponents: composition required
+          assertf(not ((fd or p3) and s:find('[^0]')),
+                  "optical function '%s' of a 6D map not convertible to d/ddelta", k)
+          v[i] = fd and c[i]*p[1][i] or p3 and (f == 'beta' and c[i]*p[1][i]^2
+                                                  or c[i]/p[1][i]^2) or c[i]
+        elseif o == 0 then
+          v[i] = fd and c[i]*p[1][i] or c[i]
+        else
+          local function W (m) -- d^m/ddelta^m f(pt(delta))
+            if m == 0 then return V(0)[i] end
+            local w = 0
+            for j=1,m do w = w + V(j)[i]*bell(m,j)[i] end
+            return w
+          end
+          if fd then -- Leibniz on p1*f(pt(delta)), d^j p1/ddelta^j = p[1+j]
+            local w = 0
+            for j=0,o do w = w + binom(o,j)*pk(1+j)[i]*W(o-j) end
+            v[i] = w
+          else
+            v[i] = W(o)
+          end
+        end
+      end
+      new[k] = v
+    end
+  end
+
+  -- columns: 1/2 d^2/ddelta^2 = p1^2 dd + 1/2 p2 d (before d), d/ddelta = p1 d/dpt
+  for k,d in pairs(dpd2) do
+    local c, v = col(k), col(d)
+    if c then for i=1,n do c[i] = p[1][i]^2*c[i] + 0.5*p[2][i]*v[i] end end
+  end
+  for _,k in ipairs(dpd1) do local c = col(k) ; if c then c:emul(p[1], c) end end
+  local c = col('sigpt') ; if c then c:ediv(p[1], c) end -- sigma of delta
+
+  -- planes 3j of rank 6 (rows 5,6 of A times p1, 1/p1): beta*p1^2, gama/p1^2
+  local b2 = vector(n)
+  for i=1,n do b2[i] = r6[i] and p[1][i]^2 or 1 end
+  for j=1,3 do
+    local c = col('beta3'..j) ; if c then c:emul(b2, c) end
+          c = col('gama3'..j) ; if c then c:ediv(b2, c) end
+  end
+
+  -- OPTs columns
+  for k,v in pairs(new) do local c = tbl[k] ; for i=1,n do c[i] = v[i] end end
+
+  -- mark the conversion
+  tbl.dpder  = true
+  tbl.header = tblcat(tbl.header, {'dpder'})
+  return tbl
+end
 
 -- analyse anh, gnf, ham --
 
