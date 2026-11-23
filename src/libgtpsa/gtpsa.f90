@@ -95,12 +95,6 @@ module GTPSA
       integer(c_ord_t) :: mono_r(*) !           ! dst
     end subroutine mad_mono_copy
 
-    subroutine mad_mono_rcopy(n,mono_a,mono_r) bind(C)
-      import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: n  ! monomials lengths
-      integer(c_ord_t), intent(in) :: mono_a(*) ! src
-      integer(c_ord_t) :: mono_r(*) !           ! dst
-    end subroutine mad_mono_rcopy
 
     function mad_mono_min(n,mono_a) result(min) bind(C)
       import ; implicit none
@@ -137,12 +131,6 @@ module GTPSA
       integer(c_ord_t), intent(in) :: mono_a(*), mono_b(*) ! monomials
     end function mad_mono_lt
 
-    function mad_mono_gt(n,mono_a,mono_b) result(ret) bind(C)
-      import ; implicit none
-      logical(c_bool) :: ret                               ! true or false
-      integer(c_ssz_t), value, intent(in) :: n             ! monomials lengths
-      integer(c_ord_t), intent(in) :: mono_a(*), mono_b(*) ! monomials
-    end function mad_mono_gt
 
     function mad_mono_le(n,mono_a,mono_b) result(ret) bind(C)
       import ; implicit none
@@ -151,12 +139,6 @@ module GTPSA
       integer(c_ord_t), intent(in) :: mono_a(*), mono_b(*) ! monomials
     end function mad_mono_le
 
-    function mad_mono_ge(n,mono_a,mono_b) result(ret) bind(C)
-      import ; implicit none
-      logical(c_bool) :: ret                               ! true or false
-      integer(c_ssz_t), value, intent(in) :: n             ! monomials lengths
-      integer(c_ord_t), intent(in) :: mono_a(*), mono_b(*) ! monomials
-    end function mad_mono_ge
 
     function mad_mono_cmp(n,mono_a,mono_b) result(ret) bind(C)
       import ; implicit none
@@ -193,17 +175,13 @@ module GTPSA
       integer(c_ord_t) :: mono_r(*)                        ! dst[na+nb]
     end subroutine mad_mono_cat
 
-    subroutine mad_mono_sort(n,mono_a,idxs) bind(C)
+
+    subroutine mad_mono_print(n,mono_a,sep_,fp_) bind(C)
       import ; implicit none
       integer(c_ssz_t), value, intent(in) :: n   ! monomial length
       integer(c_ord_t), intent(in) :: mono_a(*)  ! src
-      integer(c_idx_t) :: idxs(*)  ! index lookup: a[idxs[i]] is sorted by order
-    end subroutine mad_mono_sort
-
-    subroutine mad_mono_print(n,mono_a) bind(C)
-      import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: n   ! monomial length
-      integer(c_ord_t), intent(in) :: mono_a(*)  ! src -> stdout
+      type(c_ptr), value, intent(in) :: sep_     ! separator (nul term. C str) or c_null
+      type(c_ptr), value :: fp_                  ! dst=c_null => stdout
     end subroutine mad_mono_print
 
   end interface
@@ -280,12 +258,6 @@ module GTPSA
       integer(c_ord_t), value, intent(in) :: mo ! ordlen(maxord) == maxlen
     end function mad_desc_maxlen
 
-    function mad_desc_gtrunc(desc,to) result(oldto) bind(C)
-      import ; implicit none
-      integer(c_ord_t) :: oldto                 ! prev. global truncation order
-      type(c_ptr), value, intent(in) :: desc    ! descriptor
-      integer(c_ord_t), value, intent(in) :: to ! new global truncation order
-    end function mad_desc_gtrunc
 
     ! -- indexes / monomials (return idx_t = -1 if invalid)
 
@@ -353,13 +325,14 @@ module GTPSA
       integer(c_ord_t), intent(out) :: m(*)    ! monomial
     end function mad_desc_nxtbyord
 
-    function mad_desc_mono(desc,i,n,m_) result(ord) bind(C)
+    function mad_desc_mono(desc,i,n,m_,p_) result(ord) bind(C)
       import ; implicit none
       integer(c_ord_t) :: ord                  ! monomial order
       type(c_ptr), value, intent(in) :: desc   !
       integer(c_idx_t), value, intent(in) :: i ! slot index (must be valid)
       integer(c_ssz_t), value, intent(in) :: n ! monomial length
       integer(c_ord_t) :: m_(*)                ! monomial to fill (if provided)
+      type(c_ptr), value :: p_                 ! parameters order (if not c_null)
     end function mad_desc_mono
 
   end interface
@@ -408,32 +381,36 @@ module GTPSA
       integer(c_int32_t), value, intent(in) :: uid_ ! tpsa new uid if != 0
     end function mad_tpsa_uid
 
-    function mad_tpsa_len(tpsa) result(len) bind(C)
+    function mad_tpsa_len(tpsa,hi_) result(len) bind(C)
       import ; implicit none
       integer(c_ssz_t) :: len                   ! #monomials in tpsa
       type(c_ptr), value, intent(in) :: tpsa
+      logical(c_bool), value, intent(in) :: hi_ ! up to hi instead of mo
     end function mad_tpsa_len
 
-    function mad_tpsa_nam(tpsa) result(nam) bind(C)
+    function mad_tpsa_nam(tpsa,nam_) result(nam) bind(C)
       import ; implicit none
       type(c_ptr) :: nam                        ! tpsa name (nul term. C str)
-      type(c_ptr), value, intent(in) :: tpsa
+      type(c_ptr), value :: tpsa
+      type(c_ptr), value, intent(in) :: nam_    ! new name (nul term. C str) or c_null
     end function mad_tpsa_nam
 
-    function mad_tpsa_ord(tpsa) result(ord) bind(C)
+    function mad_tpsa_ord(tpsa,hi_) result(ord) bind(C)
       import ; implicit none
       integer(c_ord_t) :: ord                   ! tpsa order
       type(c_ptr), value, intent(in) :: tpsa
+      logical(c_bool), value, intent(in) :: hi_ ! hi instead of mo
     end function mad_tpsa_ord
 
     ! mad_tpsa_ordv not supported by fortran
 
-    function mad_tpsa_ordn(n,tpsa) result(ord) bind(C)
+    function mad_tpsa_mord(n,tpsa,hi) result(ord) bind(C)
       import ; implicit none
-      integer(c_ord_t) :: ord                   ! max of all tpsas order
+      integer(c_ord_t) :: ord                   ! max of all tpsas mo (or hi)
       integer(c_ssz_t), value, intent(in) :: n  ! #tpsa
       type(c_ptr), intent(in) :: tpsa(*)
-    end function mad_tpsa_ordn
+      logical(c_bool), value, intent(in) :: hi  ! hi instead of mo
+    end function mad_tpsa_mord
 
     function mad_tpsa_isvalid(tpsa) result(ret) bind(C)
       import ; implicit none
@@ -449,11 +426,11 @@ module GTPSA
       type(c_ptr), value :: tpsa_r              ! dst
     end subroutine mad_tpsa_copy
 
-    subroutine mad_tpsa_sclord(tpsa,tpsa_r,inv) bind(C)
+    subroutine mad_tpsa_sclord(tpsa,tpsa_r,inv,prm) bind(C)
       import ; implicit none
-      type(c_ptr), value, intent(in) :: tpsa     ! src
-      type(c_ptr), value :: tpsa_r               ! dst
-      logical(c_bool), value, intent(in) :: inv  ! scl by inverse
+      type(c_ptr), value, intent(in) :: tpsa          ! src
+      type(c_ptr), value :: tpsa_r                    ! dst
+      logical(c_bool), value, intent(in) :: inv, prm ! scl by inverse, include params
     end subroutine mad_tpsa_sclord
 
     subroutine mad_tpsa_getord(tpsa,tpsa_r,ord) bind(C)
@@ -477,11 +454,6 @@ module GTPSA
       integer(c_idx_t), value, intent(in) :: iv_  ! variable index
     end subroutine mad_tpsa_setvar                ! equiv. to set0 if iv=0
 
-    subroutine mad_tpsa_setnam(tpsa,nam) bind(C)
-      import ; implicit none
-      type(c_ptr), value :: tpsa
-      character(c_char), intent(in) :: nam(*)   ! tpsa name (nul term. C str)
-    end subroutine mad_tpsa_setnam
 
     subroutine mad_tpsa_clear(tpsa) bind(C)
       import ; implicit none
@@ -505,13 +477,14 @@ module GTPSA
 
     ! -- Indexing / monomials (return idx_t = -1 if invalid)
 
-    function mad_tpsa_mono(tpsa,n,m_,i) result(ord) bind(C)
+    function mad_tpsa_mono(tpsa,i,n,m_,p_) result(ord) bind(C)
       import ; implicit none
       integer(c_ord_t) :: ord                  ! monomial order
       type(c_ptr), value, intent(in) :: tpsa   !
       integer(c_idx_t), value, intent(in) :: i ! slot index (must be valid)
       integer(c_ssz_t), value, intent(in) :: n ! monomial length
       integer(c_ord_t) :: m_(*)                ! monomial to fill (if provided)
+      type(c_ptr), value :: p_                 ! parameters order (if not c_null)
     end function mad_tpsa_mono
 
     function mad_tpsa_idxs(tpsa,n,s) result(idx) bind(C)
@@ -550,11 +523,6 @@ module GTPSA
 
     ! -- Getters ----------------------
 
-    function mad_tpsa_get0(tpsa) result(val) bind(C)
-      import ; implicit none
-      real(c_num_t) :: val                     ! value at order 0 (index 0)
-      type(c_ptr), value, intent(in) :: tpsa   !
-    end function mad_tpsa_get0
 
     function mad_tpsa_geti(tpsa,i) result(val) bind(C)
       import ; implicit none
@@ -597,11 +565,6 @@ module GTPSA
 
     ! -- Setters ----------------------
 
-    subroutine mad_tpsa_set0(tpsa,a,b) bind(C)
-      import ; implicit none
-      type(c_ptr), value :: tpsa
-      real(c_num_t), value, intent(in) :: a, b   ! t[0] = a*t[0]+b
-    end subroutine mad_tpsa_set0
 
     subroutine mad_tpsa_seti(tpsa,i,a,b) bind(C)
       import ; implicit none
@@ -709,10 +672,10 @@ module GTPSA
       type(c_ptr), value :: tpsa_r               ! dst=|src|
     end subroutine mad_tpsa_abs
 
-    function mad_tpsa_nrm(tpsa_a,tpsa_b_) result(nrm) bind(C)
+    function mad_tpsa_nrm(tpsa_a) result(nrm) bind(C)
       import ; implicit none
-      type(c_ptr), value, intent(in) :: tpsa_a, tpsa_b_
-      real(c_num_t) :: nrm                       ! sum_i |a[i]-b_[i]|
+      type(c_ptr), value, intent(in) :: tpsa_a
+      real(c_num_t) :: nrm                       ! sum_i |a[i]|
     end function mad_tpsa_nrm
 
     subroutine mad_tpsa_integ(tpsa_a,tpsa_r,iv) bind(C)
@@ -1003,16 +966,16 @@ module GTPSA
       real(c_num_t) :: mnrm                         ! nrm
     end function mad_tpsa_mnrm
 
-    subroutine mad_tpsa_minv(na,tpsa_a,tpsa_r) bind(C)
+    subroutine mad_tpsa_minv(na,tpsa_a,nb,tpsa_r) bind(C)
       import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: na     ! vectors lengths
+      integer(c_ssz_t), value, intent(in) :: na, nb ! vectors lengths
       type(c_ptr), intent(in) :: tpsa_a(*)          ! src
       type(c_ptr) :: tpsa_r(*)                      ! dst
     end subroutine mad_tpsa_minv
 
-    subroutine mad_tpsa_pminv(na,tpsa_a,tpsa_r,select) bind(C)
+    subroutine mad_tpsa_pminv(na,tpsa_a,nb,tpsa_r,select) bind(C)
       import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: na     ! vectors lengths
+      integer(c_ssz_t), value, intent(in) :: na, nb ! vectors lengths
       type(c_ptr), intent(in) :: tpsa_a(*)          ! src
       type(c_ptr) :: tpsa_r(*)                      ! dst
       integer(c_idx_t), intent(in) :: select(*)     ! slots to selected
@@ -1082,9 +1045,9 @@ module GTPSA
       type(c_ptr), intent(out) :: tpsa_r(*)           ! dst[na]
     end subroutine mad_tpsa_liebra
 
-    subroutine mad_tpsa_exppb(na,tpsa_a,tpsa_b,tpsa_r) bind(C)
+    subroutine mad_tpsa_exppb(na,tpsa_a,nb,tpsa_b,tpsa_r) bind(C)
       import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: na       ! vectors length
+      integer(c_ssz_t), value, intent(in) :: na, nb     ! vectors length
       type(c_ptr), intent(in) :: tpsa_a(*), tpsa_b(*) ! src
       type(c_ptr), intent(out) :: tpsa_r(*)           ! dst[na]
     end subroutine mad_tpsa_exppb
@@ -1176,32 +1139,36 @@ module GTPSA
       type(c_ptr), value, intent(in) :: ctpsa
     end function mad_ctpsa_desc
 
-    function mad_ctpsa_len(ctpsa) result(len) bind(C)
+    function mad_ctpsa_len(ctpsa,hi_) result(len) bind(C)
       import ; implicit none
-      integer(c_ssz_t) :: len                   ! #monomials in tpsa
+      integer(c_ssz_t) :: len                   ! #monomials in ctpsa
       type(c_ptr), value, intent(in) :: ctpsa
+      logical(c_bool), value, intent(in) :: hi_ ! up to hi instead of mo
     end function mad_ctpsa_len
 
-    function mad_ctpsa_nam(ctpsa) result(nam) bind(C)
+    function mad_ctpsa_nam(ctpsa,nam_) result(nam) bind(C)
       import ; implicit none
-      type(c_ptr) :: nam                        ! tpsa name (nul term. C str)
-      type(c_ptr), value, intent(in) :: ctpsa
+      type(c_ptr) :: nam                        ! ctpsa name (nul term. C str)
+      type(c_ptr), value :: ctpsa
+      type(c_ptr), value, intent(in) :: nam_    ! new name (nul term. C str) or c_null
     end function mad_ctpsa_nam
 
-    function mad_ctpsa_ord(ctpsa) result(ord) bind(C)
+    function mad_ctpsa_ord(ctpsa,hi_) result(ord) bind(C)
       import ; implicit none
-      integer(c_ord_t) :: ord                   ! tpsa order
+      integer(c_ord_t) :: ord                   ! ctpsa order
       type(c_ptr), value, intent(in) :: ctpsa
+      logical(c_bool), value, intent(in) :: hi_ ! hi instead of mo
     end function mad_ctpsa_ord
 
     ! mad_ctpsa_ordv not supported by fortran
 
-    function mad_ctpsa_ordn(n,ctpsa) result(ord) bind(C)
+    function mad_ctpsa_mord(n,ctpsa,hi) result(ord) bind(C)
       import ; implicit none
-      integer(c_ord_t) :: ord                   ! max of all tpsas order
+      integer(c_ord_t) :: ord                   ! max of all ctpsas mo (or hi)
       integer(c_ssz_t), value, intent(in) :: n  ! #ctpsa
       type(c_ptr), intent(in) :: ctpsa(*)
-    end function mad_ctpsa_ordn
+      logical(c_bool), value, intent(in) :: hi  ! hi instead of mo
+    end function mad_ctpsa_mord
 
     function mad_ctpsa_isvalid(ctpsa) result(ret) bind(C)
       import ; implicit none
@@ -1217,11 +1184,11 @@ module GTPSA
       type(c_ptr), value :: ctpsa_r              ! dst
     end subroutine mad_ctpsa_copy
 
-    subroutine mad_ctpsa_sclord(ctpsa,ctpsa_r,inv) bind(C)
+    subroutine mad_ctpsa_sclord(ctpsa,ctpsa_r,inv,prm) bind(C)
       import ; implicit none
-      type(c_ptr), value, intent(in) :: ctpsa    ! src
-      type(c_ptr), value :: ctpsa_r              ! dst
-      logical(c_bool), value, intent(in) :: inv  ! scl by inverse
+      type(c_ptr), value, intent(in) :: ctpsa          ! src
+      type(c_ptr), value :: ctpsa_r                    ! dst
+      logical(c_bool), value, intent(in) :: inv, prm ! scl by inverse, include params
     end subroutine mad_ctpsa_sclord
 
     subroutine mad_ctpsa_getord(ctpsa,ctpsa_r,ord) bind(C)
@@ -1245,11 +1212,6 @@ module GTPSA
       integer(c_idx_t), value, intent(in) :: iv_      ! variable index (1st order)
     end subroutine mad_ctpsa_setvar                   ! equiv. to set0 if iv=0
 
-    subroutine mad_ctpsa_setnam(ctpsa,nam) bind(C)
-      import ; implicit none
-      type(c_ptr), value :: ctpsa
-      character(c_char), intent(in) :: nam(*)    ! tpsa name (nul term. C str)
-    end subroutine mad_ctpsa_setnam
 
     subroutine mad_ctpsa_clear(ctpsa) bind(C)
       import ; implicit none
@@ -1293,13 +1255,14 @@ module GTPSA
 
     ! -- Indexing / monomials (return idx_t = -1 if invalid)
 
-    function mad_ctpsa_mono(ctpsa,n,m_,i) result(ord) bind(C)
+    function mad_ctpsa_mono(ctpsa,i,n,m_,p_) result(ord) bind(C)
       import ; implicit none
       integer(c_ord_t) :: ord                  ! monomial order
-      type(c_ptr), value, intent(in) :: ctpsa  !
+      type(c_ptr), value, intent(in) :: ctpsa   !
       integer(c_idx_t), value, intent(in) :: i ! slot index (must be valid)
       integer(c_ssz_t), value, intent(in) :: n ! monomial length
       integer(c_ord_t) :: m_(*)                ! monomial to fill (if provided)
+      type(c_ptr), value :: p_                 ! parameters order (if not c_null)
     end function mad_ctpsa_mono
 
     function mad_ctpsa_idxs(ctpsa,n,s) result(idx) bind(C)
@@ -1338,11 +1301,6 @@ module GTPSA
 
     ! -- Getters ----------------------
 
-    function mad_ctpsa_get0(ctpsa) result(val) bind(C)
-      import ; implicit none
-      complex(c_cpx_t) :: val                   ! value at order 0 (index 0)
-      type(c_ptr), value, intent(in) :: ctpsa
-    end function mad_ctpsa_get0
 
     function mad_ctpsa_geti(ctpsa,i) result(val) bind(C)
       import ; implicit none
@@ -1385,11 +1343,6 @@ module GTPSA
 
     ! -- Setters ----------------------
 
-    subroutine mad_ctpsa_set0(ctpsa,a,b) bind(C)
-      import ; implicit none
-      type(c_ptr), value :: ctpsa
-      complex(c_cpx_t), value, intent(in) :: a, b ! ct[0] = a*ct[0]+b
-    end subroutine mad_ctpsa_set0
 
     subroutine mad_ctpsa_seti(ctpsa,i,a,b) bind(C)
       import ; implicit none
@@ -1574,17 +1527,17 @@ module GTPSA
 
     ! -- Functions --------------------
 
-    subroutine mad_ctpsa_abs(ctpsa_a,ctpsa_r) bind(C)
+    subroutine mad_ctpsa_cabs(ctpsa_a,tpsa_r) bind(C)
       import ; implicit none
       type(c_ptr), value, intent(in) :: ctpsa_a  ! src
-      type(c_ptr), value :: ctpsa_r              ! dst
-    end subroutine mad_ctpsa_abs
+      type(c_ptr), value :: tpsa_r               ! dst (real)
+    end subroutine mad_ctpsa_cabs
 
-    subroutine mad_ctpsa_arg(ctpsa_a,ctpsa_r) bind(C)
+    subroutine mad_ctpsa_carg(ctpsa_a,tpsa_r) bind(C)
       import ; implicit none
       type(c_ptr), value, intent(in) :: ctpsa_a  ! src
-      type(c_ptr), value :: ctpsa_r              ! dst
-    end subroutine mad_ctpsa_arg
+      type(c_ptr), value :: tpsa_r               ! dst (real)
+    end subroutine mad_ctpsa_carg
 
     subroutine mad_ctpsa_conj(ctpsa_a,ctpsa_r) bind(C)
       import ; implicit none
@@ -1592,17 +1545,12 @@ module GTPSA
       type(c_ptr), value :: ctpsa_r              ! dst
     end subroutine mad_ctpsa_conj
 
-    function mad_ctpsa_nrm1(ctpsa_a,ctpsa_b_) result(nrm1) bind(C)
+    function mad_ctpsa_nrm(ctpsa_a) result(nrm) bind(C)
       import ; implicit none
-      complex(c_cpx_t) :: nrm1                     ! sum_i |a[i]-b_[i]|
-      type(c_ptr), value, intent(in) :: ctpsa_a, ctpsa_b_
-    end function mad_ctpsa_nrm1
+      type(c_ptr), value, intent(in) :: ctpsa_a
+      real(c_num_t) :: nrm                       ! sum_i |a[i]|
+    end function mad_ctpsa_nrm
 
-    function mad_ctpsa_nrm2(ctpsa_a,ctpsa_b_) result(nrm2) bind(C)
-      import ; implicit none
-      complex(c_cpx_t) :: nrm2                     ! sqrt(sum_i (a[i]-b_[i])^2)
-      type(c_ptr), value, intent(in) :: ctpsa_a, ctpsa_b_
-    end function mad_ctpsa_nrm2
 
     subroutine mad_ctpsa_integ(ctpsa_a,ctpsa_r,iv) bind(C)
       import ; implicit none
@@ -1892,19 +1840,19 @@ module GTPSA
       real(c_num_t) :: mnrm                         ! nrm
     end function mad_ctpsa_mnrm
 
-    subroutine mad_ctpsa_minv(na,ctpsa_a,ctpsa_r) bind(C)
+    subroutine mad_ctpsa_minv(na,ctpsa_a,nb,ctpsa_r) bind(C)
       import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: na       ! vectors lengths
-      type(c_ptr), intent(in) :: ctpsa_a(*)           ! src
-      type(c_ptr) :: ctpsa_r(*)                       ! dst
+      integer(c_ssz_t), value, intent(in) :: na, nb ! vectors lengths
+      type(c_ptr), intent(in) :: ctpsa_a(*)          ! src
+      type(c_ptr) :: ctpsa_r(*)                      ! dst
     end subroutine mad_ctpsa_minv
 
-    subroutine mad_ctpsa_pminv(na,ctpsa_a,ctpsa_r,select) bind(C)
+    subroutine mad_ctpsa_pminv(na,ctpsa_a,nb,ctpsa_r,select) bind(C)
       import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: na       ! vectors lengths
-      type(c_ptr), intent(in) :: ctpsa_a(*)           ! src
-      type(c_ptr) :: ctpsa_r(*)                       ! dst
-      integer(c_ssz_t), intent(in) :: select(*)       ! slots to selected
+      integer(c_ssz_t), value, intent(in) :: na, nb ! vectors lengths
+      type(c_ptr), intent(in) :: ctpsa_a(*)          ! src
+      type(c_ptr) :: ctpsa_r(*)                      ! dst
+      integer(c_idx_t), intent(in) :: select(*)     ! slots to selected
     end subroutine mad_ctpsa_pminv
 
     subroutine mad_ctpsa_compose(na,ctpsa_a,nb,ctpsa_b,ctpsa_r) bind(C)
@@ -1971,11 +1919,11 @@ module GTPSA
       type(c_ptr), intent(out) :: ctpsa_r(*)            ! dst[na]
     end subroutine mad_ctpsa_liebra
 
-    subroutine mad_ctpsa_exppb(na,ctpsa_a,ctpsa_b,ctpsa_r) bind(C)
+    subroutine mad_ctpsa_exppb(na,ctpsa_a,nb,ctpsa_b,ctpsa_r) bind(C)
       import ; implicit none
-      integer(c_ssz_t), value, intent(in) :: na         ! vectors length
+      integer(c_ssz_t), value, intent(in) :: na, nb     ! vectors length
       type(c_ptr), intent(in) :: ctpsa_a(*), ctpsa_b(*) ! src
-      type(c_ptr), intent(out) :: ctpsa_r(*)            ! dst[na]
+      type(c_ptr), intent(out) :: ctpsa_r(*)           ! dst[na]
     end subroutine mad_ctpsa_exppb
 
     subroutine mad_ctpsa_logpb(na,ctpsa_a,ctpsa_b,ctpsa_r) bind(C)
