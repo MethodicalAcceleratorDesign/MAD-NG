@@ -26,7 +26,7 @@
 
 local string, table in _G
 local ipairs, pairs, tostring, tonumber in _G
-local type, getmetatable, setmetatable, assert, error, rawequal in _G
+local type, getmetatable, setmetatable, assert, error, pcall, rawequal in _G
 
 local min, max, ceil, floor in math
 
@@ -911,9 +911,9 @@ local function ins_col (tbl, key_, kval, val, nvec_)
   elseif is_iterable(val) then -- iterable
     local nr, rmax = data.nr, data.rmax == 1e8 and max(data.nr,2) or data.rmax -- 1e8: no vector
     if ci > cg then ci = cg end
-    if is_vector(val) or is_number(val[1]) and nr > 0 and not nvec_ and data.nvec ~= data.cidx then
+    if nr > 0 and (is_vector(val) or is_number(val[1]) and not nvec_ and data.nvec ~= data.cidx) then
       table.insert(data, ci,  vector(rmax):reshape(nr):fill(val)) ; data.rmax = rmax
-    elseif is_cvector(val) or is_complex(val[1]) and nr > 0 and not nvec_ and data.nvec ~= data.cidx then
+    elseif nr > 0 and (is_cvector(val) or is_complex(val[1]) and not nvec_ and data.nvec ~= data.cidx) then
       table.insert(data, ci, cvector(rmax):reshape(nr):fill(val)) ; data.rmax = rmax
     else
       local nn = max(nr,#val)
@@ -1518,10 +1518,6 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   end
   ncol = j-1
 
-  -- open file
-  local file = assert(openfile(filnam_, 'w', tblext),
-                      "unable to open MTable file in write mode")
-
   -- setup format
   local fmt = option.numfmt -- backup
   local hwd = tbl.hdrwidth or option.hdrwidth
@@ -1533,82 +1529,89 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
     errorf("invalid column format '%s' (string or table expected)", tostring(cfmt))
   end
 
-  if is_nil(cfmt.numfmt)
-  then cfmt.numfmt = option.numfmt
-  else option.numfmt = cfmt.numfmt
-  end
+  if is_nil(cfmt.numfmt) then cfmt.numfmt = option.numfmt end
 
-  -- dump header
-  local sfmt, v = '@ %-'..hwd..'s %%'
-  for i, k in ipairs(hnam) do
-    k, v = hnam[k] or k, tbl[k]
-    if is_number(v) then
---    if is_integer(v) then
---      fprintf(file, sfmt..'d       %s\n', k, tostring(v))
---    else
-      fprintf(file, sfmt..'le      %s\n', k, num2str(v))
---    end
-    elseif is_complex(v) then
-      fprintf(file, sfmt..'lz      %s\n', k, MAD.tostring(v)) -- numfmt
-    elseif is_range(v) then
-      fprintf(file, sfmt..'lr      %s\n', k, tostring(v))
-    elseif is_string(v) then
-      fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
-    elseif is_table(v) then
-      local n = #v
-      local s = '{'.. table.concat(tbl2str(v,1,n), ', ') ..'}'
-      fprintf(file, sfmt..'%02dt     %s\n', k, n, s)
-    elseif is_boolean(v) then
-      fprintf(file, sfmt..'b       %s\n', k, tostring(v))
-    elseif is_nil(v) then
-      fprintf(file, sfmt..'n       %s\n', k, tostring(v))
-    else
-      fprintf(file, sfmt..'?       %s\n', k, tostring(v))
-    end
-  end
+  -- open file
+  local file = assert(openfile(filnam_, 'w', tblext),
+                      "unable to open MTable file in write mode")
 
-  if ncol > 0 then
-    local sfmt = '%-'..cwd..'s '
+  local function dump ()
+    option.numfmt = cfmt.numfmt
 
-    -- dump col names
-    file:write('* ')
-    for i=1,ncol do
-      fprintf(file, i < ncol and sfmt or '%s\n', clst[i])
+    -- dump header
+    local sfmt, v = '@ %-'..hwd..'s %%'
+    for i, k in ipairs(hnam) do
+      k, v = hnam[k] or k, tbl[k]
+      if is_number(v) then
+--      if is_integer(v) then
+--        fprintf(file, sfmt..'d       %s\n', k, tostring(v))
+--      else
+        fprintf(file, sfmt..'le      %s\n', k, num2str(v))
+--      end
+      elseif is_complex(v) then
+        fprintf(file, sfmt..'lz      %s\n', k, MAD.tostring(v)) -- numfmt
+      elseif is_range(v) then
+        fprintf(file, sfmt..'lr      %s\n', k, tostring(v))
+      elseif is_string(v) then
+        fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
+      elseif is_table(v) then
+        local n = #v
+        local s = '{'.. table.concat(tbl2str(v,1,n), ', ') ..'}'
+        fprintf(file, sfmt..'%02dt     %s\n', k, n, s)
+      elseif is_boolean(v) then
+        fprintf(file, sfmt..'b       %s\n', k, tostring(v))
+      elseif is_nil(v) then
+        fprintf(file, sfmt..'n       %s\n', k, tostring(v))
+      else
+        fprintf(file, sfmt..'?       %s\n', k, tostring(v))
+      end
     end
 
-    -- dump col types
-    file:write('$ ')
-    for i=1,ncol do
-      v = cols[i][1]
-      local s = is_string (v) and '%s'  or
-                is_number (v) and '%le' or
-                is_complex(v) and '%lz' or
-                is_range  (v) and '%lr' or
-                is_boolean(v) and '%b'  or '%?'
-      fprintf(file, i < ncol and sfmt or '%s\n', s)
-    end
+    if ncol > 0 then
+      local sfmt = '%-'..cwd..'s '
 
-    -- dump rows
-    for j=1,nrow do
-      if not rowsel_ or data[0][j] then -- is_selected
-        file:write('  ')
-        for i=1,ncol do
-          v = cols[i][j]
-          option.numfmt = cfmt[clst[i]] or cfmt.numfmt
-              if is_number (v) then v = num2str(v)
-          elseif is_string (v) then v = string.format("%q", v)
-          elseif is_complex(v) then v = MAD.tostring(v) -- numfmt (Lua tostring has 14 digits)
-          else                      v = tostring(v) end
-          fprintf(file, i < ncol and sfmt or '%s\n', v)
+      -- dump col names
+      file:write('* ')
+      for i=1,ncol do
+        fprintf(file, i < ncol and sfmt or '%s\n', clst[i])
+      end
+
+      -- dump col types
+      file:write('$ ')
+      for i=1,ncol do
+        v = cols[i][1]
+        local s = is_string (v) and '%s'  or
+                  is_number (v) and '%le' or
+                  is_complex(v) and '%lz' or
+                  is_range  (v) and '%lr' or
+                  is_boolean(v) and '%b'  or '%?'
+        fprintf(file, i < ncol and sfmt or '%s\n', s)
+      end
+
+      -- dump rows
+      for j=1,nrow do
+        if not rowsel_ or data[0][j] then -- is_selected
+          file:write('  ')
+          for i=1,ncol do
+            v = cols[i][j]
+            option.numfmt = cfmt[clst[i]] or cfmt.numfmt
+                if is_number (v) then v = num2str(v)
+            elseif is_string (v) then v = string.format("%q", v)
+            elseif is_complex(v) then v = MAD.tostring(v) -- numfmt (Lua tostring has 14 digits)
+            else                      v = tostring(v) end
+            fprintf(file, i < ncol and sfmt or '%s\n', v)
+          end
         end
       end
     end
   end
 
-  -- restore format
-  option.numfmt = fmt
+  local ok, err = pcall(dump)
 
+  -- restore format, close file
+  option.numfmt = fmt
   if is_string(filnam_) then file:close() else file:flush() end
+  if not ok then error(err, 0) end
   return tbl
 end
 
