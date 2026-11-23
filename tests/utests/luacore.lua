@@ -32,6 +32,17 @@ local assertAlmostEquals = utest.assertAlmostEquals
 
 TestLuaCore = {}
 
+function TestLuaCore:testVexOperandWidth()
+  if MAD == nil then return end
+  local dis = require 'ljit_dis_x86'
+  for _,v in ipairs {{0x79,'vmovd xmm0, eax'}, {0xf9,'vmovq xmm0, rax'}} do
+    local text = ''
+    dis.disass64(string.char(0xc4,0xe1,v[1],0x6e,0xc0),0,
+                 function(s) text = text..s end)
+    assertEquals(text:find(v[2],1,true) ~= nil,true)
+  end
+end
+
 -- modf regression test -------------------------------------------------------o
 
 function TestLuaCore:testFrac()
