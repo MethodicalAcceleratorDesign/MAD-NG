@@ -331,6 +331,14 @@ void mad_vec_kadd (int k, const num_t a[], const num_t *x[], num_t r[], ssz_t n)
   ensure(n>=0, "invalid vector/matrix size %d", n);
   ensure(k> 0, "invalid number of vectors");
   int j = k%8;
+  FOR(i,j ? j : 8,k) if (r == x[i]) {
+    mad_alloc_tmp(num_t, t, n);
+    mad_vec_kadd(k, a, x, t, n);
+    mad_vec_copy(t, r, n);
+    mad_free_tmp(t);
+    return;
+  }
+
 
   switch(j) {
   case 0:
@@ -663,6 +671,14 @@ void mad_cvec_kadd (int k, const cpx_t a[], const cpx_t *x[], cpx_t r[], ssz_t n
   ensure(n>=0, "invalid vector/matrix size %d", n);
   ensure(k> 0, "invalid number of vectors");
   int j = k%4;
+  FOR(i,j ? j : 4,k) if (r == x[i]) {
+    mad_alloc_tmp(cpx_t, t, n);
+    mad_cvec_kadd(k, a, x, t, n);
+    mad_cvec_copy(t, r, n);
+    mad_free_tmp(t);
+    return;
+  }
+
 
   switch(j) {
   case 0:
