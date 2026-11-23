@@ -231,7 +231,6 @@ static void mad_setenv (lua_State *L, int no_env)
   char prog_name[PATH_MAX+1] = "";
   char prog_path[PATH_MAX+1] = "";
   char curr_path[PATH_MAX+1] = "";
-  char full_path[PATH_MAX+1] = "";
   char home_path[PATH_MAX+1] = "";
   char nam[PATH_MAX+4+1], buf[PATH_MAX+4+1];
   char *path, *p, nul = 0, psep = ':', dsep = '/';
@@ -246,14 +245,24 @@ static void mad_setenv (lua_State *L, int no_env)
 
   /* get home_path */
 #if LUAJIT_OS == LUAJIT_OS_WINDOWS
-  if ((path = getenv("HOMEDRIVE"))) strcpy(home_path, path);
-  if ((path = getenv("HOMEPATH" ))) strcat(home_path, path);
+  if ((path = getenv("HOMEDRIVE"))) {
+    ensure(strlen(path) < sizeof home_path-1, "home path is too long");
+    strcpy(home_path, path);
+  }
+  if ((path = getenv("HOMEPATH" ))) {
+    ensure(strlen(home_path)+strlen(path) < sizeof home_path-1, "home path is too long");
+    strcat(home_path, path);
+  }
   winpath(home_path);
 #else
-  if ((path = getenv("HOME"     ))) strcpy(home_path, path);
+  if ((path = getenv("HOME"     ))) {
+    ensure(strlen(path) < sizeof home_path-1, "home path is too long");
+    strcpy(home_path, path);
+  }
 #endif
 
   /* get prog_name */
+  ensure(strlen(progname) < sizeof prog_name, "program name is too long");
   strcpy(nam, progname);
 #if LUAJIT_OS == LUAJIT_OS_WINDOWS
   winexe(winpath(prog_path));  /* canonize */
@@ -265,14 +274,14 @@ static void mad_setenv (lua_State *L, int no_env)
   if (realpath(nam, prog_path)) goto found; /* absolute path */
   if (snprintf(buf, sizeof buf, "%s%c%s", curr_path, dsep, nam) > 0 &&
       realpath(buf, prog_path)) goto found; /* relative path */
-  if ((path = getenv("PATH")) && *path) {   /* $PATH path */
-    path = strcpy(full_path, path);
+  if ((path = getenv("PATH"))) {           /* $PATH path */
     for(;;) {
       p = strchr(path, psep);
-      if (p) *p = nul;
-      if (snprintf(buf, sizeof buf, "%s%c%s", path, dsep, prog_name) > 0 &&
-          realpath(buf, prog_path)) { if (p) *p = psep; goto found; }
-      if (p) *p = psep, path = p+1; else break;
+      size_t plen = p ? (size_t)(p-path) : strlen(path);
+      int n = plen <= PATH_MAX ? snprintf(buf, sizeof buf, "%.*s%c%s",
+              plen ? (int)plen : 1, plen ? path : ".", dsep, prog_name) : 0;
+      if (n > 0 && (size_t)n < sizeof buf && realpath(buf, prog_path)) goto found;
+      if (p) path = p+1; else break;
     }
   }
   *prog_path = nul;
