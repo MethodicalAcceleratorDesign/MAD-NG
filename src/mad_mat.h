@@ -126,6 +126,12 @@ void  mad_imat_trans   (const idx_t x[],                        idx_t r[], ssz_t
 // global fft cleanup
 void  mad_fft_cleanup  (void);
 
+// matrix functions (mad_mfun.c), return 0 on success
+int   mad_mat_expm     (const num_t x[],                        num_t r[],          ssz_t n);                       //  exp(mat)
+int   mad_cmat_expm    (const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  exp(cmat)
+int   mad_cmat_sqrtm   (const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  sqrt(cmat)
+int   mad_cmat_logm    (const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  log(cmat)
+
 // 2D/3D geometry -------------------------------------------------------------o
 
 // rotations

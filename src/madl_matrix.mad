@@ -1364,32 +1364,106 @@ MI.sqr     = \x,r_ -> x:map(sqr  , r_)
 MI.sign    = \x,r_ -> x:map(sign , r_)
 MI.sign1   = \x,r_ -> x:map(sign1, r_)
 
--- matrix function as special mfun --------------------------------------------o
+-- matrix functions ------------------------------------------------------------o
 
-MR.msqrt    = \x,r_ -> x:mfun(sqrt  , r_)
-MR.mexp     = \x,r_ -> x:mfun(exp   , r_)
-MR.mlog     = \x,r_ -> x:mfun(log   , r_)
-MR.mlog10   = \x,r_ -> x:mfun(log10 , r_)
-MR.msin     = \x,r_ -> x:mfun(sin   , r_)
-MR.mcos     = \x,r_ -> x:mfun(cos   , r_)
-MR.mtan     = \x,r_ -> x:mfun(tan   , r_)
-MR.mcot     = \x,r_ -> x:mfun(cot   , r_)
-MR.msinh    = \x,r_ -> x:mfun(sinh  , r_)
-MR.mcosh    = \x,r_ -> x:mfun(cosh  , r_)
-MR.mtanh    = \x,r_ -> x:mfun(tanh  , r_)
-MR.mcoth    = \x,r_ -> x:mfun(coth  , r_)
-MR.masin    = \x,r_ -> x:mfun(asin  , r_)
-MR.macos    = \x,r_ -> x:mfun(acos  , r_)
-MR.matan    = \x,r_ -> x:mfun(atan  , r_)
-MR.macot    = \x,r_ -> x:mfun(acot  , r_)
-MR.masinh   = \x,r_ -> x:mfun(asinh , r_)
-MR.macosh   = \x,r_ -> x:mfun(acosh , r_)
-MR.matanh   = \x,r_ -> x:mfun(atanh , r_)
-MR.macoth   = \x,r_ -> x:mfun(acoth , r_)
+-- exp by scaling and squaring, sqrt by Denman-Beavers, log by inverse scaling and
+-- squaring (C, principal branches, Jordan blocks included), sqrt and log fall back
+-- to the eigenvectors (mfun) if they do not converge (e.g. eigenvalue on R-), the
+-- other functions are expressed with them; result real if the input is real and
+-- the imaginary part is negligible
+
+do -- locals scope
+local pi in MAD.constant
+
+local function mret (x, y, r_)
+  if not y then return nil end
+  if is_matrix(x) and is_cmatrix(y) then
+    local yr, yi = y:reim()
+    if yi:norm() <= 10*eps*y:norm() then y = yr end
+  end
+  return r_ and y:copy(r_) or y
+end
+
+local function mexp (x)
+  local n, nc = x:sizes()
+  assert(n == nc, "matrix must be square")
+  local r = x:same()
+  local fun = is_matrix(x) and _C.mad_mat_expm or _C.mad_cmat_expm
+  if fun(x._dat, r._dat, n) ~= 0 then return nil end
+  return r
+end
+
+local function mcfun (cfun, fun) -- sqrt, log in complex
+  return \x -> do
+    local n, nc = x:sizes()
+    assert(n == nc, "matrix must be square")
+    local cx = is_cmatrix(x) and x or x:cplx()
+    local r = cx:same()
+    if _C[cfun](cx._dat, r._dat, n) ~= 0 then return x:mfun(fun) end
+    return r
+  end
+end
+
+local msqrt = mcfun('mad_cmat_sqrtm', sqrt)
+local mlog  = mcfun('mad_cmat_logm' , log )
+local meye  = \x -> x:same():eye()
+
+local function msincos (x)
+  if is_matrix(x) then
+    local e = mexp(x*1i) ; if not e then return nil end
+    local c, s = e:reim()
+    return s, c
+  end
+  local ep, em = mexp(x*1i), mexp(x*-1i) ; if not (ep and em) then return nil end
+  return (ep-em)*-0.5i, (ep+em)*0.5
+end
+
+local function msinhcosh (x)
+  local ep, em = mexp(x), mexp(-x) ; if not (ep and em) then return nil end
+  return (ep-em)*0.5, (ep+em)*0.5
+end
+
+MR.mexp     = \x,r_ -> mret(x, mexp (x), r_)
+MR.msqrt    = \x,r_ -> mret(x, msqrt(x), r_)
+MR.mlog     = \x,r_ -> mret(x, mlog (x), r_)
+MR.mlog10   = \x,r_ -> do local l = mlog(x) ; return mret(x, l and l/log(10), r_) end
+MR.msin     = \x,r_ -> mret(x, (msincos(x)), r_)
+MR.mcos     = \x,r_ -> do local _,c = msincos(x) ; return mret(x, c, r_) end
+MR.mtan     = \x,r_ -> do local s,c = msincos(x) ; return mret(x, s and s/c, r_) end
+MR.mcot     = \x,r_ -> do local s,c = msincos(x) ; return mret(x, s and c/s, r_) end
+MR.msinh    = \x,r_ -> mret(x, (msinhcosh(x)), r_)
+MR.mcosh    = \x,r_ -> do local _,c = msinhcosh(x) ; return mret(x, c, r_) end
+MR.mtanh    = \x,r_ -> do local s,c = msinhcosh(x) ; return mret(x, s and s/c, r_) end
+MR.mcoth    = \x,r_ -> do local s,c = msinhcosh(x) ; return mret(x, s and c/s, r_) end
+MR.masin    = \x,r_ -> do -- -i log(i x + sqrt(1 - x^2))
+  local s = msqrt(meye(x) - x*x)
+  local l = s and mlog(x*1i + s)
+  return mret(x, l and l*-1i, r_)
+end
+MR.macos    = \x,r_ -> do local a = x:masin() ; return mret(x, a and meye(x)*(pi/2) - a, r_) end
+MR.matan    = \x,r_ -> do -- i/2 (log(1 - i x) - log(1 + i x))
+  local a, b = mlog(meye(x) - x*1i), mlog(meye(x) + x*1i)
+  return mret(x, a and b and (a-b)*0.5i, r_)
+end
+MR.macot    = \x,r_ -> x:inv():matan(r_)
+MR.masinh   = \x,r_ -> do -- log(x + sqrt(x^2 + 1))
+  local s = msqrt(x*x + meye(x))
+  return mret(x, s and mlog(x + s), r_)
+end
+MR.macosh   = \x,r_ -> do -- log(x + sqrt(x + 1) sqrt(x - 1))
+  local a, b = msqrt(x + meye(x)), msqrt(x - meye(x))
+  return mret(x, a and b and mlog(x + a*b), r_)
+end
+MR.matanh   = \x,r_ -> do -- 1/2 (log(1 + x) - log(1 - x))
+  local a, b = mlog(meye(x) + x), mlog(meye(x) - x)
+  return mret(x, a and b and (a-b)*0.5, r_)
+end
+MR.macoth   = \x,r_ -> x:inv():matanh(r_)
 MR.msinc    = \x,r_ -> x:mfun(sinc  , r_)
 MR.msinhc   = \x,r_ -> x:mfun(sinhc , r_)
 MR.masinc   = \x,r_ -> x:mfun(asinc , r_)
 MR.masinhc  = \x,r_ -> x:mfun(asinhc, r_)
+end
 
 -- special folds --------------------------------------------------------------o
 
@@ -2709,10 +2783,11 @@ function MR.mfun (x, fun)
     end
     vr = v
   end
-  -- check rank of eigenvectors
-  if vr:maxabs'row':min() <= 10 * eps or
-     vr:maxabs'col':min() <= 10 * eps then
-    warn("ill-formed input matrix (rank deficient eigenvectors)")
+  -- check the conditioning of the eigenvectors (defective matrix, e.g. Jordan block)
+  local sv = vr:svd()
+  if sv[nc] <= sqrt(eps)*sv[1] then
+    warn("ill-formed input matrix (ill-conditioned eigenvectors, cond=%.2e)", sv[1]/sv[nc])
+    return nil, -1
   end
   local y = (vr * w:map(fun, w):diag()) / vr
   -- convert result to real matrix if input was real
