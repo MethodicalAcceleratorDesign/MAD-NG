@@ -1190,8 +1190,11 @@ FUN(asinh) (const T *a, T *c)                    // checked for real and complex
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
   if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // asinh(x) = ln(x + sqrt(x^2+1))
-    FUN(logaxpsqrtbpcx2)(a, 1, 1, 1, c);
+    // asinh(x) = s*ln(s*x + sqrt(x^2+1)), avoiding cancellation for Re(x)<0.
+    num_t s = creal(a0) < 0 ? -1 : 1;
+    FUN(logaxpsqrtbpcx2)(a, s, 1, 1, c);
+    if (s < 0) FUN(scl)(c,-1,c);
+    FUN(seti)(c,0,0,f0);
     DBGFUN(<-); return;
   }
 
