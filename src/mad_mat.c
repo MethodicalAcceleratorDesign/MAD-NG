@@ -2626,7 +2626,7 @@ mad_mat_nsolve(const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n,
 
   // Checks if tolerance is already reached.
   { num_t e = mad_vec_nrm(b, m) / m;
-    if (e <= tol) return 0;
+    if (e <= tol) { if (r_) mad_vec_copy(b, r_, m); return 0; }
   }
 
   // N == 0 means to use all correctors
