@@ -1495,6 +1495,7 @@ function M.assertAllAlmostEquals( actual, expected, margin, extra_msg_or_nil )
         return M.almostEquals(a, e, m), path, a, e, m
     end
 
+    assertCount = assertCount + 1                                               -- MAD
     local ok, path, a, e, m = check(actual, expected, margin, '')
     if not ok then
         if not M.ORDER_ACTUAL_EXPECTED then a, e = e, a end
