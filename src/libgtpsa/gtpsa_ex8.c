@@ -30,8 +30,8 @@ int main(void)
    // -> error: mad_desc.c:1230: : invalid maximum order: 0 (0<?<=63)
 
    // create three TPSAs of order 0 (as scalars) and set values
-   tpsa_t *t1 = mad_tpsa_newd(d,0); mad_tpsa_set0(t1,0,1.5);
-   tpsa_t *t2 = mad_tpsa_newd(d,0); mad_tpsa_set0(t2,0,2.0);
+   tpsa_t *t1 = mad_tpsa_newd(d,0); mad_tpsa_seti(t1,0,0,1.5);
+   tpsa_t *t2 = mad_tpsa_newd(d,0); mad_tpsa_seti(t2,0,0,2.0);
    tpsa_t *t3 = mad_tpsa_newd(d,0);
 
    mad_tpsa_print(t1,"T1",0,0,stdout);
