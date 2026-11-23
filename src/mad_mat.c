@@ -913,13 +913,15 @@ num_t mad_cmat_symperr (const cpx_t x[], cpx_t r_[], ssz_t n, num_t *tol_)
   mad_alloc_tmp(cpx_t, r, nn);
   for (idx_t i = 0; i < n-1; i += 2) {
     // i == j
-    s1 = -1, s2 = 1;
+    s0 = s3 = 0, s1 = -1, s2 = 1;
     for (idx_t k = 0; k < n-1; k += 2) {
+      s0 += conj(a_(x,k,i)) * c_(x,k,i) - a_(x,k,i) * conj(c_(x,k,i));
+      s3 += conj(b_(x,k,i)) * d_(x,k,i) - b_(x,k,i) * conj(d_(x,k,i));
       s1 += conj(a_(x,k,i)) * d_(x,k,i) - b_(x,k,i) * conj(c_(x,k,i));
       s2 += conj(b_(x,k,i)) * c_(x,k,i) - a_(x,k,i) * conj(d_(x,k,i));
     }
-    s += creal(s1*conj(s1) + s2*conj(s2));
-    b_(r,i,i) = s1, c_(r,i,i) = s2, a_(r,i,i) = d_(r,i,i) = 0;
+    s += creal(s0*conj(s0) + s1*conj(s1) + s2*conj(s2) + s3*conj(s3));
+    a_(r,i,i) = s0, b_(r,i,i) = s1, c_(r,i,i) = s2, d_(r,i,i) = s3;
     // i < j
     for (idx_t j = i+2; j < n-1; j += 2) {
       s0 = s1 = s2 = s3 = 0;
@@ -931,7 +933,8 @@ num_t mad_cmat_symperr (const cpx_t x[], cpx_t r_[], ssz_t n, num_t *tol_)
       }
       s += 2*creal(s0*conj(s0) + s1*conj(s1) + s2*conj(s2) + s3*conj(s3));
       a_(r,i,j) =  s0, b_(r,i,j) =  s1, c_(r,i,j) =  s2, d_(r,i,j) =  s3;
-      a_(r,j,i) = -s0, b_(r,j,i) = -s2, c_(r,j,i) = -s1, d_(r,j,i) = -s3;
+      a_(r,j,i) = -conj(s0), b_(r,j,i) = -conj(s2),
+      c_(r,j,i) = -conj(s1), d_(r,j,i) = -conj(s3);
     }
   }
   if (tol_) {
