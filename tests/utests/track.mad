@@ -3228,6 +3228,63 @@ function TestTrackReview:testRoundBeamGsLimit ()
   assertAlmostEquals(Gy:get('00200000')/K,-3/16,1e-14)
 end
 
+-- beambeam with knobs on sigx, sigy, xma, yma, npart vs the field integral computed in GTPSA
+-- E = K (x,y) int_0^inf exp(-x^2/ax-y^2/ay)/(ax^(3/2,1/2) ay^(1/2,3/2)) dq, ax,y = 2sx,y^2+q
+function TestTrackReview:testBeamBeamKnobsIntegral ()
+  local damap in MAD
+  local beambeam in MAD.element
+  local exp, sqrt in MAD.gmath
+  local pt2beta in MAD.gphys
+  local qelect, epsilon0 in MAD.constant
+  local K, n, xs, ws = 1/(2*pi*epsilon0), 160, {}, {}
+  for i=1,n do -- Gauss-Legendre on [0,1]
+    local z, pp, z1 = math.cos(pi*(i-0.25)/(n+0.5))
+    repeat
+      local p1, p2 = 1, 0
+      for j=1,n do p1, p2 = ((2*j-1)*z*p1-(j-1)*p2)/j, p1 end
+      pp = n*(z*p1-p2)/(z^2-1) ; z1, z = z, z-p1/pp
+    until math.abs(z-z1) < 1e-15
+    xs[i], ws[i] = 0.5*(1-z), 1/((1-z^2)*pp^2)
+  end
+  local function field (x, y, sx, sy) -- q = c(1-s)/s
+    local c, ix, iy = fval(sx)^2+fval(sy)^2, 0*x, 0*y
+    for k=1,n do
+      local q = c*(1-xs[k])/xs[k]
+      local ax, ay = 2*sx^2+q, 2*sy^2+q
+      local f = exp(-x^2/ax-y^2/ay)/sqrt(ax*ay)*(ws[k]*c/xs[k]^2)
+      ix, iy = ix+f/ax, iy+f/ay
+    end
+    return K*x*ix, K*y*iy
+  end
+  local function relerr (a, b) -- max over orders
+    local e = 0
+    for o=0,b.mo do
+      local bo = b:getord(o) ; local nb = bo:norm()
+      if nb > 0 then e = math.max(e, (a:getord(o)-bo):norm()/nb) end
+    end
+    return e
+  end
+  local bm = beam {particle='proton', energy=450}
+  for _,c in ipairs{{1.2e-3,0.5e-3,1e-3,3e-4}, {1e-3,1e-3,1e-3,3e-4}, {1e-3,1e-3,0,0},
+                    {1.2e-3,0.5e-3,0,0}} do
+    for _,cmap in ipairs{false, true} do
+      local sx0, sy0, x0, y0 = c[1], c[2], c[3], c[4]
+      local X = damap {nv=6, mo=3, np=5, po=2, ko=2, pn={'ksx','ksy','kxa','kya','knp'}}
+      X:set0{x0, 0, y0, 0, 0, 0}
+      local sx, sy = sx0*(1+0.1*X.ksx), sy0*(1+0.1*X.ksy)
+      local bb = beambeam {sigx=sx, sigy=sy, xma=1e-4*X.kxa, yma=1e-4*X.kya,
+                           npart=1e11*(1+0.1*X.knp), enabled=true}
+      local _, m = track {sequence=sequence {l=0, bb}, beam=bm, X0=X:copy(), cmap=cmap, save=false}
+      local Ex, Ey = field(X.x-1e-4*X.kxa, X.y-1e-4*X.kya, sx, sy)
+      local bet = pt2beta(X.pt, bm.beta)
+      local kck = -1e-9*qelect*1e11*(1+0.1*X.knp)*bb.bbdir*(1+bet*bm.beta)/(bm.pc*(bet+bm.beta))
+      local ox, oy = kck*Ex, kck*Ey ; ox:set0(0) ; oy:set0(0) -- kckorbit=false
+      assertTrue(relerr(m[1].px-X.px, ox) < 1e-12)
+      assertTrue(relerr(m[1].py-X.py, oy) < 1e-12)
+    end
+  end
+end
+
 function TestTrackBack:testParameterBufferOrders ()
   local track, sequence, beam, damap in MAD
   local srotation, quadrupole in MAD.element
