@@ -1091,8 +1091,10 @@ static int pmain(lua_State *L)
     mad_regfunvar();
   }
 
-  if ((flags & FLAGS_MADENV))
-    dolibrary(L, "madl_main");
+  if ((flags & FLAGS_MADENV)) {
+    s->status = dolibrary(L, "madl_main");
+    if (s->status != LUA_OK) return 0;
+  }
   if (!(flags & FLAGS_NOENV)) {
     s->status = handle_madinit(L);
     if (s->status != LUA_OK) return 0;
@@ -1121,7 +1123,7 @@ static int pmain(lua_State *L)
         dostring(L, "MAD.strict(false)", "=(interactive setup)");
       dotty(L);
     } else {
-      dofile(L, NULL);  /* Executes stdin as a file. */
+      s->status = dofile(L, NULL);  /* Executes stdin as a file. */
     }
   }
   return 0;
