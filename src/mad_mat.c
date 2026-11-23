@@ -1167,7 +1167,7 @@ mad_mat_invc (const num_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond
   mad_mat_eye(u, 1, n, n, n);
   int rank = mad_mat_div(u, y, t, n, m, n, rcond);
   mad_free_tmp(u);
-  if (x != 1) mad_vec_mulc(t, x, r, m*n);
+  mad_vec_mulc(t, x, r, m*n);
   mad_free_tmp(t);
   return rank;
 }
