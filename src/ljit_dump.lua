@@ -674,7 +674,7 @@ local function dumpon(opt, outfile)
   if active then dumpoff() end
 
   local term = os.getenv("TERM")
-  local colormode = (term ? (term:match("color")) : os.getenv("COLORTERM")) ? "A" : "T"
+  local colormode = (term and term:match("color") or os.getenv("COLORTERM")) ? "A" : "T"
   if opt then
     opt = gsub(opt, "[TAH]", function(mode) colormode = mode; return ""; end)
   end
