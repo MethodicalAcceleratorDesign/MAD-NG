@@ -227,6 +227,14 @@ void mad_vec_minmax(const num_t x[], log_t absf, idx_t r[2], ssz_t n)
 
 // Neumaier variants of Kahan sum
 
+static inline cpx_t
+cadd_error (cpx_t s, cpx_t v, cpx_t t)
+{
+  num_t sr=creal(s), si=cimag(s), vr=creal(v), vi=cimag(v), tr=creal(t), ti=cimag(t);
+  return CPX2(fabs(sr) >= fabs(vr) ? (sr-tr)+vr : (vr-tr)+sr,
+              fabs(si) >= fabs(vi) ? (si-ti)+vi : (vi-ti)+si);
+}
+
 __attribute__((optimize("no-fast-math")))
 num_t mad_vec_ksum (const num_t x[], ssz_t n)
 { CHKX; ensure(n>0, "invalid vector/matrix size %d", n);
@@ -250,10 +258,7 @@ cpx_t mad_cvec_ksum (const cpx_t x[], ssz_t n)
   FOR(i,1,n) {
     cpx_t xi = x[i];
     t = s + xi;
-    if (cabs(s) >= cabs(xi))
-      c += (s-t) + xi;
-    else
-      c += (xi-t) + s;
+    c += cadd_error(s,xi,t);
     s = t;
   }
   return s + c;
@@ -282,10 +287,7 @@ cpx_t mad_cvec_kdot (const cpx_t x[], const cpx_t y[], ssz_t n)
   FOR(i,1,n) {
     v = conj(x[i])*y[i];
     t = s + v;
-    if (cabs(s) >= cabs(v))
-      c += (s-t) + v;
-    else
-      c += (v-t) + s;
+    c += cadd_error(s,v,t);
     s = t;
   }
   return s + c;
@@ -298,10 +300,7 @@ cpx_t mad_cvec_kdotv (const cpx_t x[], const num_t y[], ssz_t n)
   FOR(i,1,n) {
     v = conj(x[i])*y[i];
     t = s + v;
-    if (cabs(s) >= cabs(v))
-      c += (s-t) + v;
-    else
-      c += (v-t) + s;
+    c += cadd_error(s,v,t);
     s = t;
   }
   return s + c;
