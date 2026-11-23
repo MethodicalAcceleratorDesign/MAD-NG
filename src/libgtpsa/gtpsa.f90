@@ -73,13 +73,12 @@ module GTPSA
 
   interface
 
-    function mad_mono_str(n,mono_a,s) result(size) bind(C)
+    subroutine mad_mono_str(n,mono_a,s) bind(C)
       import ; implicit none
-      integer(c_ssz_t) :: size                 ! adjusted size n if "\0" found
-      integer(c_ssz_t), value, intent(in) :: n ! monomial and string length
+      integer(c_ssz_t), value, intent(in) :: n ! monomial length (zero padded)
       integer(c_ord_t) :: mono_a(*)            ! monomial
       character(c_char), intent(in) :: s(*)    ! monomial as string "[0-9]*"
-    end function mad_mono_str
+    end subroutine mad_mono_str
 
     subroutine mad_mono_fill(n,mono_a,v) bind(C)
       import ; implicit none
@@ -1091,14 +1090,15 @@ module GTPSA
       type(c_ptr), value, intent(in) :: stream_  ! src=c_null_ptr => stdin
     end subroutine mad_tpsa_scan_coef
 
-    subroutine mad_tpsa_debug(tpsa,name_,fnam_,line_,stream_) bind(C)
+    function mad_tpsa_debug(tpsa,name_,fnam_,line_,stream_) result(ok) bind(C)
       import ; implicit none
+      integer(c_int) :: ok                       ! 1 if valid tpsa
       type(c_ptr), value, intent(in) :: tpsa     ! src
       character(c_char), intent(in) :: name_(*)  ! tpsa name (nul term. C str)
       character(c_char), intent(in) :: fnam_(*)  ! filename  (nul term. C str)
       integer(c_int), value, intent(in) :: line_ ! line number or 0
       type(c_ptr), value :: stream_              ! dst=c_null_ptr => stdio
-    end subroutine mad_tpsa_debug
+    end function mad_tpsa_debug
 
   end interface
 
@@ -1965,14 +1965,15 @@ module GTPSA
       type(c_ptr), value, intent(in) :: stream_   ! src=c_null_ptr => stdin
     end subroutine mad_ctpsa_scan_coef
 
-    subroutine mad_ctpsa_debug(ctpsa,name_,fnam_,line_,stream_) bind(C)
+    function mad_ctpsa_debug(ctpsa,name_,fnam_,line_,stream_) result(ok) bind(C)
       import ; implicit none
+      integer(c_int) :: ok                       ! 1 if valid ctpsa
       type(c_ptr), value, intent(in) :: ctpsa    ! src
       character(c_char), intent(in) :: name_(*)  ! tpsa name (nul term. C str)
       character(c_char), intent(in) :: fnam_(*)  ! filename  (nul term. C str)
       integer(c_int), value, intent(in) :: line_ ! line number or 0
       type(c_ptr), value :: stream_              ! dst=c_null_ptr => stdio
-    end subroutine mad_ctpsa_debug
+    end function mad_ctpsa_debug
 
   end interface
 
