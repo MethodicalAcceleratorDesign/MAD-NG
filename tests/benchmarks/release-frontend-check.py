@@ -36,4 +36,14 @@ env = dict(base_env, LUA_INIT="package.preload.madl_main=function() "
 check('initialization error', ['-e', "print('unexpected continuation')"],
       status=1, env=env, absent='unexpected continuation')
 check('ignore initialization environment', ['-E', '-e', 'assert(MAD)'], env=env)
+env = dict(base_env, HOME='x'*8192)
+check('oversized home path', ['-e', 'assert(MAD)'], status=1, env=env)
+with tempfile.TemporaryDirectory() as tmp:
+    env = dict(base_env, PATH=':'.join(['x'*100]*60 + [str(Path(exe).parent)]))
+    run = subprocess.run(['mad', '-q', '-e',
+                          "assert(MAD.env.progpath ~= '')"],
+                         executable=exe, cwd=tmp, env=env,
+                         text=True, capture_output=True)
+    results.append({'case': 'long search path', 'status': run.returncode})
+    assert run.returncode == 0, run.stderr
 print(json.dumps(results, indent=2))
