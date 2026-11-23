@@ -43,6 +43,32 @@ function TestLuaCore:testVexOperandWidth()
   end
 end
 
+function TestLuaCore:testDebuggerWrappedResults()
+  if MAD == nil then return end
+  local dbg = MAD.dbg
+  local read, write = dbg.read, dbg.write
+  local hook, mask, count = debug.gethook()
+  dbg.read, dbg.write = function() return 'c' end, function() end
+  local env = {f=function(a,b) return a+b,nil,a*b end}
+  local original = dbg.dbgfun('f',env)
+  local ok,a,b,c = pcall(env.f,2,3)
+  dbg.read, dbg.write = read, write
+  debug.sethook(hook,mask,count)
+  assertEquals(ok,true)
+  assertEquals(a,5)
+  assertEquals(b,nil)
+  assertEquals(c,6)
+  assertEquals(original(2,3),5)
+end
+
+function TestLuaCore:testDebuggerOpaqueMetatable()
+  if MAD == nil then return end
+  for _,token in ipairs {true,7} do
+    local ok = pcall(MAD.dbg.pretty,setmetatable({}, {__metatable=token}))
+    assertEquals(ok,true)
+  end
+end
+
 -- modf regression test -------------------------------------------------------o
 
 function TestLuaCore:testFrac()
