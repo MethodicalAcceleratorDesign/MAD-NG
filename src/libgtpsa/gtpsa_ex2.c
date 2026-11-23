@@ -29,7 +29,7 @@ int main(void)
   const desc_t *d = mad_desc_newvp(4, 4, 2, 3, 0, 0);
 
   // two TPSAs, t1 has maximum order, t2 is same as t1
-  tpsa_t *t1 = mad_tpsa_newd(d, mad_tpsa_default);
+  tpsa_t *t1 = mad_tpsa_newd(d, mad_tpsa_dflt);
   tpsa_t *t2 = mad_tpsa_new(t1, mad_tpsa_same);
 
   // set order 0 and 1 (quick and dirty!)

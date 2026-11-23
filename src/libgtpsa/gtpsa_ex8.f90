@@ -31,8 +31,8 @@ program gtpsa_ex8
   ! -> error: mad_desc.c:1230: : invalid maximum order: 0 (0<?<=63)
 
   ! create three TPSAs of order 0 (as scalars) and set values
-  t1=mad_tpsa_newd(d, 0_1); call mad_tpsa_set0(t1,0d0,1.5d0);
-  t2=mad_tpsa_newd(d, 0_1); call mad_tpsa_set0(t2,0d0,2.0d0);
+  t1=mad_tpsa_newd(d, 0_1); call mad_tpsa_seti(t1,0,0d0,1.5d0);
+  t2=mad_tpsa_newd(d, 0_1); call mad_tpsa_seti(t2,0,0d0,2.0d0);
   t3=mad_tpsa_newd(d, 0_1);
 
    call mad_tpsa_print(t1,"T1"//c_eos,0d0,0,c_null);

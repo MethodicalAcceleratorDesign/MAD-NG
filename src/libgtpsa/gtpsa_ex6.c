@@ -29,7 +29,7 @@ int main(void)
   const desc_t *d = mad_desc_newv(6, 4);
 
   // two TPSAs, t2 is same as t1 but complex!
-  tpsa_t  *t1 = mad_tpsa_newd (d, mad_tpsa_default);
+  tpsa_t  *t1 = mad_tpsa_newd (d, mad_tpsa_dflt);
   ctpsa_t *t2 = mad_ctpsa_new((ctpsa_t*)t1, mad_tpsa_same);
 
   // set order 0 and 1 (quick and dirty!)
