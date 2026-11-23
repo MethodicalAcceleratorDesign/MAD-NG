@@ -142,6 +142,21 @@ riccati_coef (NUM ord_coef[], ord_t n, NUM a, NUM b)
   }
 }
 
+// Shift the regular even Maclaurin series for |a0| <= 1e-12.
+static inline void
+cardinal_coef (NUM a0, int sgn, log_t arc, ord_t to, NUM coef[])
+{
+  NUM c = 1, a2 = a0*a0;
+  for (ord_t o = 0; o <= to; ++o) {
+    if (o & 1) coef[o] = sgn*a0*c*(arc ? o*o : 1)/(o+2.);
+    else {
+      if (o) c = sgn*c*(arc ? SQR(o-1.) : 1)/(o*(o+1.));
+      num_t k = o+1.;
+      coef[o] = c*(1 + sgn*a2*k*(arc ? k*k : 1)/(2*(o+3.)));
+    }
+  }
+}
+
 // --- public -----------------------------------------------------------------o
 
 void
@@ -706,10 +721,8 @@ FUN(sinc) (const T *a, T *c)
     }
     ord_coef[0] = f0;
   } else { // sinc(x), |x| <= 1e-12
-    ord_coef[0] = 1;
-    ord_coef[1] = 0;
-    for (ord_t o = 2; o <= to; ++o)
-      ord_coef[o] = -ord_coef[o-2] / (o*(o+1.));
+    cardinal_coef(a0,-1,FALSE,to,ord_coef);
+    ord_coef[0] = f0;
   }
 
   fun_taylor(a,c,to,ord_coef);
@@ -900,10 +913,8 @@ FUN(sinhc) (const T *a, T *c)
     }
     ord_coef[0] = f0;
   } else { // sinhc(x), |x| <= 1e-12
-    ord_coef[0] = 1;
-    ord_coef[1] = 0;
-    for (ord_t o = 2; o <= to; ++o)
-      ord_coef[o] = ord_coef[o-2] / (o*(o+1.));
+    cardinal_coef(a0,1,FALSE,to,ord_coef);
+    ord_coef[0] = f0;
   }
 
   fun_taylor(a,c,to,ord_coef);
@@ -1125,7 +1136,7 @@ FUN(asinc) (const T *a, T *c)
 
   NUM ord_coef[to+1];
 
-  if (asinc_coef(a0,-1,to,ord_coef)) {
+  if (fabs(a0) > 1e-12 && asinc_coef(a0,-1,to,ord_coef)) {
     ord_coef[0] = f0;
   } else if (fabs(a0) > 1e-12) { // asinc(x), 1e-12 < |x| <= 0.58
     FOR(i,to+1) ord_coef[i] = 0;
@@ -1160,10 +1171,8 @@ FUN(asinc) (const T *a, T *c)
     }
     ord_coef[0] = f0;
   } else { // asinc(x), |x| <= 1e-12
-    ord_coef[0] = 1;
-    ord_coef[1] = 0;
-    for (ord_t o = 2; o <= to; ++o)
-      ord_coef[o] = (ord_coef[o-2] * SQR(o-1.)) / (o*(o+1.));
+    cardinal_coef(a0,1,TRUE,to,ord_coef);
+    ord_coef[0] = f0;
   }
 
   fun_taylor(a,c,to,ord_coef);
@@ -1341,7 +1350,7 @@ FUN(asinhc) (const T *a, T *c)
 
   NUM ord_coef[to+1];
 
-  if (asinc_coef(a0,1,to,ord_coef)) {
+  if (fabs(a0) > 1e-12 && asinc_coef(a0,1,to,ord_coef)) {
     ord_coef[0] = f0;
   } else if (fabs(a0) > 1e-12) { // asinhc(x), 1e-12 < |x| <= 0.62
     FOR(i,to+1) ord_coef[i] = 0;
@@ -1376,10 +1385,8 @@ FUN(asinhc) (const T *a, T *c)
     }
     ord_coef[0] = f0;
   } else { // asinhc(x), |x| <= 1e-12
-    ord_coef[0] = 1;
-    ord_coef[1] = 0;
-    for (ord_t o = 2; o <= to; ++o)
-      ord_coef[o] = -(ord_coef[o-2] * SQR(o-1.)) / (o*(o+1.));
+    cardinal_coef(a0,-1,TRUE,to,ord_coef);
+    ord_coef[0] = f0;
   }
 
   fun_taylor(a,c,to,ord_coef);
