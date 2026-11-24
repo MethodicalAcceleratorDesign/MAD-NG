@@ -292,6 +292,9 @@ FUN(scl) (const T *a, NUM v, T *c)
   if (v == -1) { TPSA_SCAN(c) c->coef[i] =  -a->coef[i]; }
   else         { TPSA_SCAN(c) c->coef[i] = v*a->coef[i]; }
 
+#if TPSA_STRICT
+  if (c->hi < a->hi) FUN(update)(c); // truncated
+#endif
   DBGTPSA(c); DBGFUN(<-);
 }
 
@@ -313,6 +316,9 @@ FUN(divn) (const T *a, NUM v, T *c)
   if (v == -1) { TPSA_SCAN(c) c->coef[i] = -a->coef[i];   }
   else         { TPSA_SCAN(c) c->coef[i] =  a->coef[i]/v; }
 
+#if TPSA_STRICT
+  if (c->hi < a->hi) FUN(update)(c); // truncated
+#endif
   DBGTPSA(c); DBGFUN(<-);
 }
 
@@ -672,6 +678,9 @@ FUN(conj) (const T *a, T *c) // c = a.re - a.im I
   c->coef[0] = conj(a->coef[0]);
   TPSA_SCAN(c) c->coef[i] = conj(a->coef[i]);
 
+#if TPSA_STRICT
+  if (c->hi < a->hi) FUN(update)(c); // truncated
+#endif
   DBGTPSA(c); DBGFUN(<-);
 }
 

@@ -72,6 +72,9 @@ mad_ctpsa_cplx (const tpsa_t *re_, const tpsa_t *im_, ctpsa_t *c)
           { TPSA_SCAN(re_,MIN(re_->hi,c->mo)) c->coef[i]  = re_->coef[i];   }
           { TPSA_SCAN(im_,MIN(im_->hi,c->mo)) c->coef[i] += im_->coef[i]*I; }}
   }
+#if TPSA_STRICT
+  mad_ctpsa_update(c); // truncated
+#endif
   // see DBGTPSA(c)
   if (TPSA_DEBUG > 0 && mad_tpsa_dbga) mad_ctpsa_debug(c,"c",__func__,__LINE__,0);
   DBGFUN(<-);

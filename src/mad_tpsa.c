@@ -143,10 +143,13 @@ ord_t
 FUN(mo) (T *t, ord_t mo)
 {
   assert(t);
-  ord_t ret = t->mo;
+  ord_t ret = t->mo, hi = t->hi;
   t->mo = MIN(t->ao,mo);
   t->hi = MIN(t->hi,t->mo);
   if (t->lo > t->hi) t->lo = 1, t->hi = 0;
+#if TPSA_STRICT
+  if (t->hi < hi) FUN(update)(t); // truncated
+#endif
   return ret;
 }
 
@@ -338,6 +341,9 @@ FUN(copy) (const T *t, T *r)
     r->coef[0] = t->coef[0];
     TPSA_SCAN(r) r->coef[i] = t->coef[i];
     if (!r->nam[0] && t->nam[0]) strcpy(r->nam, t->nam);
+#if TPSA_STRICT
+    if (r->hi < t->hi) FUN(update)(r); // truncated
+#endif
   }
   DBGTPSA(r); DBGFUN(<-);
 }
@@ -386,6 +392,9 @@ FUN(getord) (const T *t, T *r, ord_t o)
 
   r->lo = r->hi = o, r->coef[0] = 0;
   if (t != r) { TPSA_SCAN(r,o,o) r->coef[i] = t->coef[i]; }
+#if TPSA_STRICT
+  FUN(update)(r); // order o may be zero
+#endif
 
   DBGTPSA(r); DBGFUN(<-);
 }
@@ -408,6 +417,9 @@ FUN(cutord) (const T *t, T *r, int o)
 
   if (r->lo > r->hi) FUN(setval)(r, r->coef[0]); else
   if (r != t) { TPSA_SCAN(r) r->coef[i] = t->coef[i]; }
+#if TPSA_STRICT
+  FUN(update)(r); // new lo or hi may be zero
+#endif
 
   DBGTPSA(r); DBGFUN(<-);
 }
