@@ -3505,3 +3505,48 @@ function TestTrackBack:testOctagonZeroCuts ()
     end end end end
   end
 end
+
+-- damap with mo=0: parameters only (no variables part), the orbit and its derivatives
+-- w.r.t. the knobs, same as the particle (order 0) and the damap mo=1, to=1 (order 1)
+function TestTrackPhysicalKnobs:testParamsOnlyDamap ()
+  local E  = MAD.element
+  local co = {'x', 'px', 'y', 'py', 't', 'pt'}
+  local function line (dk, dq)
+    return MAD.sequence 'line' { l=6, refer='entry',
+      E.quadrupole 'q1' { at=0  , l=1  , k1=0.4+dq },
+      E.sextupole  's1' { at=1.5, l=0.5, k2=20 },
+      E.hkicker    'hk' { at=2.5, kick=dk },
+      E.sbend      'b1' { at=3  , l=2  , angle=0.1 },
+    }
+  end
+  local bm = beam { particle='proton', energy=1.2 }
+  local O  = {1e-3, 2e-4, -1e-3, -1e-4, 1e-4, 2e-3}
+  local X  = MAD.damap { nv=6, mo=0, np=2, po=1, pn={'dk','dq'} }
+  local Y  = MAD.damap { nv=6, mo=1, np=2, po=1, to=1, pn={'dk','dq'} }
+  assertEquals(X.__td.vo, 1)
+  assertEquals(X.__td.mo, 1)
+  assertEquals(X:get1():maxabs(), 0)
+  X:set0(O) ; Y:set0(O)
+  for _,cm in ipairs{false,true} do
+    local _,mx = track { sequence=line(X.dk,X.dq), beam=bm, X0=X, cmap=cm, save=false }
+    local _,my = track { sequence=line(Y.dk,Y.dq), beam=bm, X0=Y, cmap=cm, save=false }
+    local _,p0 = track { sequence=line(0,0), beam=bm, X0=O, cmap=cm, save=false }
+    assertEquals(mx[1]:get1():maxabs(), 0)
+    for i,c in ipairs(co) do
+      assertAlmostEquals(mx[1][i]:get0(), p0[1][c], 1e-15)
+    end
+    for j=1,2 do
+      local h, mon = 1e-5, j == 1 and '00000010' or '00000001'
+      local _,p = track { sequence=line(j==1 and h or 0, j==2 and h or 0), beam=bm, X0=O, cmap=cm, save=false }
+      local _,n = track { sequence=line(j==1 and -h or 0, j==2 and -h or 0), beam=bm, X0=O, cmap=cm, save=false }
+      local size = 0
+      for i,c in ipairs(co) do
+        local dx, dy = mx[1][i]:get(mon), my[1][i]:get(mon)
+        assertAlmostEquals(dx, (p[1][c]-n[1][c])/(2*h), 2e-10)
+        assertAlmostEquals(dx, dy, 1e-15)
+        size = math.max(size, math.abs(dx))
+      end
+      assertTrue(size > 1e-3)
+    end
+  end
+end
