@@ -99,6 +99,57 @@ function K.dphase (o, s, w, plane) -- correction to R.dphase
   return v/4
 end
 
+-- second derivative in delta of the slope of the reference particle through the thin bend
+local function kick2 (a)
+  local f=a/2;local s,c=sin(f),cos(f);local u=s-a;local v=sqrt(1-u^2)
+  local v1=(1-u*s)/v;local v2=(c^2*v^2-(1-u*s)^2)/v^3
+  return s*v2-2*(c*s+s*v1)+2*(c*u+s*v)
+end
+
+local function response (m, s, w, v) -- closed orbit at s of the jump v (x, x', y, y') made at w
+  local endkick=C.mv(m.transport(w,m.len),v)
+  local a=C.eye();for i=1,4 do for j=1,4 do a[i][j]=a[i][j]-m.turn[i][j] end end
+  local x=C.mv(m.transport(0,s),C.solve(a,endkick))
+  if s>=w then local y=C.mv(m.transport(w,s),v);for i=1,4 do x[i]=x[i]+y[i] end end
+  return x
+end
+
+-- Second-order dispersion d2 x/d delta^2 of the native lattice. Sources (second derivatives):
+--  bend: slope of the reference particle (kick2, -2a for the paper); kinematic term at the
+--        dispersive orbit entering the bend (D, P = D' before the bend), with its second-order
+--        Lie terms: slope -ax (P^2+Py^2) - ax (ax P + ay Py), position 2 S P + ax S, S = ax D + ay Dy
+--  quadrupole: 2 K1 (D - x), sextupole: -K2 (Dx^2-Dy^2) + 2 J2 Dx Dy + 2 K2 (x Dx - y Dy) - 2 J2 (x Dy + y Dx)
+--  with the native dispersion D and the closed orbit x, y (K.dispersion, K.orbit)
+function K.dispersion2 (o, s)
+  local m,out=o.model,{0,0}
+  local function add (w, v)
+    local r=response(m,s,w,v);out[1]=out[1]+r[1];out[2]=out[2]+r[3]
+  end
+  for _,b in ipairs(bends(o)) do
+    local d={0,0,0,0} -- dispersion vector of the paper just after the bend
+    for _,c in ipairs(bends(o)) do
+      local x,y=R.response(m,b.s,c.s,1),R.response(m,b.s,c.s,2)
+      for i=1,4 do d[i]=d[i]+c.ax*x[i]+c.ay*y[i] end
+    end
+    local a=sqrt(b.ax^2+b.ay^2);local k2=kick2(a)/a
+    local P,Q,S=d[2]-b.ax,d[4]-b.ay,b.ax*d[1]+b.ay*d[3];local pp,ap=P^2+Q^2,b.ax*P+b.ay*Q
+    add(b.s,{2*S*P+b.ax*S,k2*b.ax-b.ax*pp-b.ax*ap,2*S*Q+b.ay*S,k2*b.ay-b.ay*pp-b.ay*ap})
+  end
+  for _,e in ipairs(m.events) do if (e.kind=='q' and not e.orbit) or e.kind=='sext' then
+    local x,y=K.orbit(o,e.s);local dx,dy=K.dispersion(o,e.s);local hx,hy
+    if e.kind=='q' then hx,hy=2*e.kn*(dx-x)-2*e.ks*(dy-y),-2*e.kn*(dy-y)-2*e.ks*(dx-x)
+    else
+      hx=-e.kn*(dx*dx-dy*dy)+2*e.ks*dx*dy+2*e.kn*(x*dx-y*dy)-2*e.ks*(x*dy+y*dx)
+      hy=2*e.kn*dx*dy+e.ks*(dx*dx-dy*dy)-2*e.kn*(x*dy+y*dx)-2*e.ks*(x*dx-y*dy)
+      local gn,gs=o.korbit and 0 or e.kn*x-e.ks*y,e.kn*y+e.ks*x -- gradients on the closed orbit,
+      local tx,ty=R.dispersion2(o,e.s,1),R.dispersion2(o,e.s,2) -- acting on d2 (gn: see K.optics)
+      hx,hy=hx-gn*tx+gs*ty,hy+gn*ty+gs*tx
+    end
+    add(e.s,{0,hx,0,hy})
+  end end
+  return out[1],out[2]
+end
+
 -- optics of the paper seen by the exact bends: the closed orbit (order 3) in the sextupoles is a
 -- gradient error K2 x - J2 y, a thin quadrupole of the reference lattice (its skew part
 -- K2 y + J2 x couples the planes: second order for the uncoupled quantities, omitted)

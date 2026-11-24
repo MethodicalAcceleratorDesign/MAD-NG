@@ -198,7 +198,7 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 | chromatic phase | 4.3e-3 | 2 | 2.0e-7 | 4 |
 | same three, coupled lattice | 8.1e-4, 6.5e-4, 4.3e-3 | 2 | 6.5e-5, 2.8e-4, 3.6e-4 | 4 |
 | `f3000` | 3.9e-4 | 1 | 1.3e-8 to 3.7e-5 | 3 |
-| second-order dispersion | 3.4e-4 | 3 | not derived | |
+| second-order dispersion | 3.4e-4 | 3 | 3.0e-9 to 8.8e-8 | 5 |
 | chromatic coupling terms | 1.9e-4 | 2 | not derived | |
 | sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
 
@@ -218,6 +218,12 @@ The predictions (`kinematic-reference`) follow from the exact thin bend, rotatio
   `g = -(C (1-alfa^2)/beta + 2 alfa B) - 2i (B - C alfa/beta)`, which replaces `K1 beta cos`
   and `K1 beta sin` of the formulas of the paper by the real and imaginary parts of
   `g exp(2i tau)`.
+
+Second-order dispersion (second derivatives in `delta`): the slope of the reference particle
+through the bend (`-2a - 5a^3/8 + ...` instead of `-2a`), the kinematic term at the dispersive
+orbit entering the bend with its second-order Lie terms (slope `-K0 (P^2+Py^2) - K0 (K0 P - J0 Py)`,
+position `2 S P + K0 S`, `P = D'` before the bend), and the closed orbit in the quadrupoles
+(`-2 K1 x`) and sextupoles.
 
 In the coupled lattice (vertical bend, skew sextupoles) the skew gradient of the closed orbit
 times the chromatic coupling is not predicted: remainder of order 4 with a larger coefficient.
