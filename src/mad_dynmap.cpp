@@ -684,7 +684,7 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
     if (m.nmul > 0) {
       T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
-      bool dip = fchk(m.mang, minang) && fchk(m.knl[0], minstr); // thin bend, ksl[0] plain kick (fpp_book)
+      bool dip = fchk(m.mang, minang) && (fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr)); // thin bend
 
       p.px -= wchg*by;
       p.py += wchg*bx;
@@ -692,11 +692,14 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
       // thin bend: kicks of x, y, pt only (commute, backward with lw<0 is the inverse)
       if (dip) {
         T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta as PTC KICKTR
-        p.px += wchg*R(m.knl[0])*dp1;
-        p.t  -= wchg*R(m.knl[0])*p.x*(1/m.beta+p.pt)/dp1;
+        p.px += wchg* R(m.knl[0])*dp1;
+        p.py -= wchg* R(m.ksl[0])*dp1;
+        p.t  -= wchg*(R(m.knl[0])*p.x - R(m.ksl[0])*p.y)*(1/m.beta+p.pt)/dp1;
 
-        if (fchk(m.lrad, minlen))
+        if (fchk(m.lrad, minlen)) {
           p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
+          p.py -= lw*sqr(R(m.ksl[0]))/R(m.lrad)*p.y;
+        }
       }
     }
 
