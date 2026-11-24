@@ -1099,6 +1099,19 @@ void zgeev_ (str_t jobvl, str_t jobvr, const int *n, cpx_t *A, const int *lda,
              cpx_t *W, cpx_t *VL, const int *ldvl, cpx_t *VR, const int *ldvr,
              cpx_t *work, int *lwork, num_t *rwork, int *info);
 
+// -----
+// Error handler, replaces xerbla of lapack (Fortran STOP, e.g. DGEBAL, DGESDD with NaN)
+// -----
+void xerbla_ (str_t srname, const int *info, size_t len);
+
+void xerbla_ (str_t srname, const int *info, size_t len)
+{
+  char nam[7] = ""; // routine names have at most 6 characters
+  int n = (int)len; if (n < 0 || n > 6) n = 6;
+  for (int i=0; i < n && srname[i] > ' '; i++) nam[i] = srname[i];
+  error("lapack: invalid argument #%d in %s (non finite values?)", *info, nam);
+}
+
 // -- determinant -------------------------------------------------------------o
 
 int
