@@ -1755,7 +1755,7 @@ mad_mat_gsolve (const num_t a[], const num_t b[], const num_t c[], const num_t d
   if (info < 0) error("GSolve: invalid input argument");
   if (info > 0) warn ("GSolve: [B A] is singular, no solution found");
 
-  if (nrm_) *nrm_ = mad_vec_nrm(tc+(n-p), m-(n-p)); // residues
+  if (nrm_) *nrm_ = m > n-p ? mad_vec_nrm(tc+(n-p), m-(n-p)) : 0; // residues
 
   mad_free_tmp(wk);
   mad_free_tmp(ta); mad_free_tmp(tb); mad_free_tmp(tc); mad_free_tmp(td);
@@ -1792,7 +1792,7 @@ mad_cmat_gsolve (const cpx_t a[], const cpx_t b[], const cpx_t c[], const cpx_t 
   if (info < 0) error("GSolve: invalid input argument");
   if (info > 0) warn ("GSolve: [B A] is singular, no solution found");
 
-  if (nrm_) *nrm_ = mad_cvec_nrm(tc+(n-p), m-(n-p)); // residues
+  if (nrm_) *nrm_ = m > n-p ? mad_cvec_nrm(tc+(n-p), m-(n-p)) : 0; // residues
 
   mad_free_tmp(wk);
   mad_free_tmp(ta); mad_free_tmp(tb); mad_free_tmp(tc); mad_free_tmp(td);
