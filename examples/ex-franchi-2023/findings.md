@@ -86,7 +86,7 @@ contributions remain to be included in an independent analytic prediction.
 
 ## Verification strength
 
-The default 37 blocks make 12,654 comparisons across both engines; the optional
+The default 36 blocks make 12,558 comparisons across both engines; the optional
 LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
