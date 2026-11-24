@@ -757,10 +757,12 @@ void mad_ivec_muln (const idx_t x[], idx_t y, idx_t r[], ssz_t n)
 
 void mad_ivec_divn (const idx_t x[], idx_t y, idx_t r[], ssz_t n)
 { CHKXR; ensure(n>=0, "invalid vector/matrix size %d", n);
+  ensure(y!=0, "invalid domain (zero divide)");
   FOR(i,n) r[i] = x[i] / y; }
 
 void mad_ivec_modn (const idx_t x[], idx_t y, idx_t r[], ssz_t n)
 { CHKXR; ensure(n>=0, "invalid vector/matrix size %d", n);
+  ensure(y!=0, "invalid domain (zero divide)");
   FOR(i,n) r[i] = x[i] % y; }
 
 void mad_ivec_minmax(const idx_t x[], log_t absf, idx_t r[2], ssz_t n)
