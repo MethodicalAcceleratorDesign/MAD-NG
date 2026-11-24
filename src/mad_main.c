@@ -518,12 +518,12 @@ static void mad_openlibs (lua_State *L)
   }
 }
 
-/* Handle signals */
-static const int   sig_i[] = { SIGSEGV , SIGFPE , SIGPIPE , SIGBUS , SIGILL , SIGABRT };
-static const str_t sig_s[] = {"SIGSEGV","SIGFPE","SIGPIPE","SIGBUS","SIGILL","SIGABRT"};
+/* Handle signals (SIGPIPE left to its default: quiet stop on a closed output, the
+   lua_error of mad_error in the handler spun at 100% CPU when it occurred in stdio) */
+static const int   sig_i[] = { SIGSEGV , SIGFPE , SIGBUS , SIGILL , SIGABRT };
+static const str_t sig_s[] = {"SIGSEGV","SIGFPE","SIGBUS","SIGILL","SIGABRT"};
 static const str_t sig_m[] = {"segmentation fault!", "floating-point exception!",
-                              "broken pipe!", "bus error!", "illegal instruction!",
-                              "abort!"};
+                              "bus error!", "illegal instruction!", "abort!"};
 enum { sig_ni = sizeof sig_i / sizeof *sig_i,
        sig_ns = sizeof sig_s / sizeof *sig_s,
        sig_nm = sizeof sig_m / sizeof *sig_m,
