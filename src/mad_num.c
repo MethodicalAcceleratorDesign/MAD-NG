@@ -172,11 +172,12 @@ num_t mad_num_cosmrt (num_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x
   }
 }
 
-num_t mad_num_sincmrt (num_t x)
+num_t mad_num_sincmrt (num_t x) // (sinc(sqrt(x))-1)/x
 {
-  if (fabs(x) < 1e-4)
+  if (fabs(x) < 0.5) // no cancellation
     return -1./6 + x*(1./120 - x*(1./5040 - x*(1./362880
-           - x*(1./39916800  - x*(1./6227020800)))));
+           - x*(1./39916800  - x*(1./6227020800 - x*(1./1307674368000
+           - x*(1./355687428096000)))))));
 
   return (mad_num_sincrt(x)-1)/x;
 }
@@ -346,11 +347,12 @@ cpx_t mad_cpx_cosmrt (cpx_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x (ca
   return -2*s*s/x;
 }
 
-cpx_t mad_cpx_sincmrt (cpx_t x)
+cpx_t mad_cpx_sincmrt (cpx_t x) // (sinc(sqrt(x))-1)/x
 {
-  if (cabs(x) < 1e-4)
+  if (cabs(x) < 0.5) // no cancellation
     return -1./6 + x*(1./120 - x*(1./5040 - x*(1./362880
-           - x*(1./39916800  - x*(1./6227020800)))));
+           - x*(1./39916800  - x*(1./6227020800 - x*(1./1307674368000
+           - x*(1./355687428096000)))))));
 
   return (mad_cpx_sincrt(x)-1)/x;
 }
