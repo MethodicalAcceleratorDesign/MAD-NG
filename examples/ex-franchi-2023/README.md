@@ -21,7 +21,7 @@ From this directory, with a MAD-NG executable:
 
 Argument 1 selects `all` (default), one block or comma-separated blocks.
 Argument 2 selects `both` (default), `lua` or `cpp`.
-`all` runs the thirty-six default blocks; `machines` is a separate, optional study.
+`all` runs the thirty-seven default blocks; `machines` is a separate, optional study.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
@@ -58,6 +58,7 @@ Additional blocks extend the physical and algebraic checks:
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
 | `joint-calibration` | Joint recovery of twelve magnetic errors, twelve BPM gains, six BPM rolls, two corrector gains and four corrector rolls from 48 ORM values; plane-gain gauges, weighted full rank and noise projection. |
+| `native-bend` | Native thin bend against the first-order formulas, angle halved twice, three lattices: chromaticity remainder `c*angle^2` (c = 2.0303, 1.0133 for the bend alone), dispersion remainder of order `angle^3`, `f3000` remainder of order `angle` (kinematic term of the exact rotation, absent from the paper's position-only Hamiltonian). |
 | `distributed-generators` | Distributed thick normal/skew quadratic and cubic generators, combined quadrupole/sextupole fields, exact source integrals and integration-order limits. |
 | `overlapping-sources` | Coincident/partially overlapping finite corrector and quadrupole fields; normal/skew mixed derivatives and convergence at fixed physics. |
 | `paper-integrals` | Literal focusing/defocusing/drift and orthogonal-dispersion expressions from Appendix C versus their defining integrals. |
@@ -101,7 +102,10 @@ Fringes are disabled for the synthetic thick elements, consistently with the
 hard-edge assumptions of Appendix C. No element-specific integrator optimization
 is introduced.
 
-Thin bends use the reference-compensated MAD-NG multipole map with `lrad=0`.
+Thin bends use the thin dipole of the paper (`common.dipole`, a `genmap`): dispersive kick
+`px += K0*delta`, `py -= J0*delta` with its symplectic time term, the first-order model of the
+formulas. The native MAD-NG thin bend (multipole with angle: field kick between two exact half
+rotations, vertical bend by tilt) is compared with it in `native-bend`.
 They generate off-momentum orbit while keeping the nominal reference orbit zero.
 Their integrated angles need not sum to `2*pi`; curved-body focusing, survey
 closure and dipole fringe physics are outside these synthetic comparisons.
@@ -259,9 +263,9 @@ The default reference workflow excludes real machines. Add `--lhc` explicitly
 only when proceeding to that separate application.
 
 The recommended two-command workflow above runs the numerics once and renders
-all figures from the certified exports. The 36 default blocks make 6,279
+all figures from the certified exports. The 37 default blocks make 6,327
 comparisons per engine; `--lhc` adds 84 chromatic-basis and 80 body/cell
-comparisons, for 6,443 in each of four fresh processes. Comparison
+comparisons, for 6,491 in each of four fresh processes. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
 time kick. A passing suite with missing BPM rows is explicitly rejected.
