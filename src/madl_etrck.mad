@@ -35,7 +35,7 @@ local type, ffi in _G
 local max, min, floor, ceil in math
 
 local element, symint, warn, _C                                 in MAD
-local is_nil, is_number, is_function                            in MAD.typeid
+local is_nil, is_number, is_function, is_table                  in MAD.typeid
 local fnil, fcut, ftst                                          in MAD.gfunc
 local fact, arc2cord, abs, sqrt, sin, cos, atan2, fval, fabs, fchk
                                                                 in MAD.gmath
@@ -1239,6 +1239,40 @@ local function add_kstr (elm, knl, ksl, l)
   end
 end
 
+-- bends with a gradient: the gradient is integrated by thin kicks (TKT, DKD), there is no thick
+-- combined-function map. With phi = sqrt(|k1|)*l/nslice the gradient phase per slice, the error
+-- of the linear map of the element against the matrix of a sector with gradient is 0.18 phi^2,
+-- 0.09 phi^4, 0.005 phi^6, 5e-4 phi^8 for the methods 2, 4, 6, 8: the numeric method of the
+-- command is raised until this error is below 1e-4 (element method, named methods and nslice
+-- kept, as for sextupoles); warning if method 8 is not enough (first such element of the
+-- command, not repeated for the same element and setting)
+local grdmax = { 0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.8, 0.8 }
+local grdelm, grdmth, grdnsl
+
+local function grd_method (elm, m, method, l)
+  if m.nmul < 2 or elm.method or not grdmax[method] then return method end
+  local slc = elm.nslice or m.nslice
+  local nsl = is_number(slc) and max(slc, m.nslc) or is_table(slc) and #slc
+  if not nsl then return method end
+  local k1l = sqrt(fval(m.knl[2])^2 + fval(m.ksl[2])^2)*fabs(m.beam.charge) -- |k1 l| seen by the beam
+  local phi = sqrt(k1l*fabs(l))/nsl
+  if phi <= grdmax[method] then return method end
+  for mth=method+2-method%2,8,2 do
+    if phi <= grdmax[mth] then return mth end
+  end
+  method = 8
+  if not m.wgrd then
+    m.wgrd = true
+    if not (grdelm == elm and grdmth == method and grdnsl == nsl) then
+      grdelm, grdmth, grdnsl = elm, method, nsl
+      warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for "
+         .."method %d (first such element, reported once)",
+           elm.kind, elm.name, phi, grdmax[method], method)
+    end
+  end
+  return method
+end
+
 local function track_sbend (elm, m, e1_, e2_)
   get_mult(elm, m, 6)
 
@@ -1272,6 +1306,8 @@ local function track_sbend (elm, m, e1_, e2_)
   end
 
   m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD')
+
+  method = grd_method(elm, m, method, l)
 
   if model == 'DKD' then                          -- curved thin
     inter, thick, kick = DKD[method], curex_drift , curex_kick
@@ -1370,6 +1406,8 @@ local function track_rbend (elm, m)
   if not fchk(knl[1], minstr) or fabs(m.ehd) < 1e-6 then
     model, method = 'DKD', is_number(method) and max(method,4) or method -- named method kept
   end
+
+  method = grd_method(elm, m, method, l)
 
   if model == 'DKD' then
     inter, thick, kick = DKD[method], strex_drift, strex_kick

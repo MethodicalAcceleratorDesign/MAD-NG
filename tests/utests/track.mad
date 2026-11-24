@@ -1009,7 +1009,7 @@ function TestTrackBack:testRoundTrip ()
           local Y, Z = b[1], is_number(X0[1]) and X0 or damap{nv=6, mo=2}
           for j,k in ipairs{'x','px','y','py','t','pt'} do
             local d = Y[k] - (Z[k] or Z[j])
-            assertTrue((is_number(d) and math.abs(d) or d:norm()) < 1e-14,
+            assertTrue((is_number(d) and math.abs(d) or d:norm()) < 5e-14, -- method 6 (gradient)
                        'elem '..i..' edir '..edir..' '..k)
           end
         end
@@ -1243,6 +1243,55 @@ function TestTrackBack:testChangeNrj ()
     end
     for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue((r[1][k]-r[2][k]):norm() < 1e-15, k) end
     assertEquals(bm.energy, 3)
+  end
+end
+
+-- sbend, rbend with a gradient: the gradient is integrated by thin kicks; the numeric method of
+-- the command is raised (nslice kept) until the linear map agrees with the matrix of a sector
+-- with gradient, x'' + (h^2+k1) x = 0, y'' - k1 y = 0 (default method 2: 5e-2 for a PS half unit)
+function TestTrackBack:testBendGradientMethod ()
+  local damap in MAD
+  local sin, cos, sinh, cosh, sqrt, abs, max = math.sin, math.cos, math.sinh, math.cosh, math.sqrt, math.abs, math.max
+  local ffi = require 'ffi'
+  local bm = beam { particle='proton', pc=2.794987 }
+  local l, angle = 2.1976, 0.031359
+  local function blk (K)
+    if K > 0 then local w = sqrt(K) ; return {cos(w*l), sin(w*l)/w, -w*sin(w*l), cos(w*l)}
+    else local w = sqrt(-K) ; return {cosh(w*l), sinh(w*l)/w, w*sinh(w*l), cosh(w*l)} end
+  end
+  local function err (k1, cmap, elm, cmd) -- max |R - analytic| of the body
+    local e = {l=l, angle=angle, k1=k1, fringe=0, kill_ent_fringe=true, kill_exi_fringe=true, at=0}
+    for k,v in pairs(elm or {}) do e[k] = v end
+    local c = {sequence=sequence {l=l, refer='entry', sbend(e)}, beam=bm, X0=damap{nv=6, mo=1},
+               cmap=cmap, save=false}
+    for k,v in pairs(cmd or {}) do c[k] = v end
+    local _, f = track(c)
+    local R, ax, ay, r, k = f[1]:get1(), blk((angle/l)^2+k1), blk(-k1), 0, 0
+    for i=1,2 do for j=1,2 do k = k+1
+      r = max(r, abs(R:get(i,j)-ax[k]), abs(R:get(i+2,j+2)-ay[k]))
+    end end
+    return r, R
+  end
+  for _,cmap in ipairs{false, true} do
+    for _,k1 in ipairs{0.057019, -0.057208} do   -- phi = 0.525: method 8
+      local r, R = err(k1, cmap)
+      assertTrue(r < 1e-5)
+      local _, R8 = err(k1, cmap, nil, {method=8, nslice=1}) -- same as the command method 8, nslice 1
+      assertEquals(R, R8)
+    end
+    assertTrue(err(0.057019/16, cmap) < 1e-4)                -- phi = 0.131: method 4
+    assertTrue(err(3e-5, cmap) < 1e-4)                        -- phi = 0.012: method 2 kept
+    local _, Ra = err(3e-5, cmap) ; local _, Rb = err(3e-5, cmap, {method=2})
+    assertEquals(Ra, Rb)
+    local n = ffi.C.mad_warn_count                            -- element and named methods kept
+    assertTrue(err(0.057019, cmap, {method=2}) > 1e-2)
+    assertTrue(err(0.057019, cmap, {method='teapot2'}) > 0)
+    assertTrue(err(0.057019, cmap, nil, {method='teapot2'}) > 0)
+    assertEquals(ffi.C.mad_warn_count - n, 0)
+    assertTrue(err(0.057019, cmap, nil, {nslice=3}) < 1e-4)   -- phi = 0.175: method 4, 3 slices
+    n = ffi.C.mad_warn_count                                   -- beyond method 8: warning
+    assertTrue(err(0.9, cmap) > 1e-4)
+    assertEquals(ffi.C.mad_warn_count - n, 1)
   end
 end
 
