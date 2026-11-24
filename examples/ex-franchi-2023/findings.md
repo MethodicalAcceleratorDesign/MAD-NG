@@ -86,7 +86,7 @@ contributions remain to be included in an independent analytic prediction.
 
 ## Verification strength
 
-The default 37 blocks make 16,368 comparisons across both engines; the optional
+The default 37 blocks make 18,156 comparisons across both engines; the optional
 LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
@@ -187,21 +187,43 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 `pz ~ 1+delta`, i.e. `H = -angle*x*delta`. The neglected kinematic term is
 `angle*x*(px^2+py^2)/(2*(1+delta))`. Measured consequences for `angle = 0.02`, six bends:
 
-| Quantity | Deviation native - paper | Order | Predicted by the kinematic term |
-|---|---|---|---|
-| chromaticity x, y (bend alone) | 8.12e-4, 4.05e-4 = 2.0303, 1.0133 `angle^2` | 2 | yes, remainder 3.1e-8 (order 4) |
-| chromaticity with sextupoles | 8.3e-4, 4.5e-4 | 2 | yes, remainder up to 4.7e-5 (order 3) |
-| dispersion at the BPMs | 1.2e-5 | 3 | not derived |
-| chromatic beta, phase | 6.4e-4, 4.3e-3 | 2 | not derived |
-| second-order dispersion | 3.4e-4 | 3 | not derived |
-| `f3000` | 3.9e-4 | 1 | yes, remainder 1.3e-8 to 3.7e-5 (order 3) |
-| sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | chromatic deviation / dispersion |
+| Quantity | Deviation native - paper | Order | After the prediction | Order |
+|---|---|---|---|---|
+| on-momentum closed orbit | residual kick `r = -angle^3/24` per bend | 3 | 9.3e-11 | 6 |
+| dispersion at the BPMs | 1.2e-5 | 3 | 4.8e-9 (x), 3.7e-10 (y) | 5, 4 |
+| beta at the BPMs (relative) | 1.9e-5 (with sextupoles) | 3 | 9.9e-9 | 4 |
+| chromaticity x, y (bend alone) | 8.12e-4, 4.05e-4 = 2.0303, 1.0133 `angle^2` | 2 | 4.1e-8, 2.2e-8 | 4 |
+| chromaticity with sextupoles | 8.3e-4, 4.1e-4 | 2 | 3.1e-8, 2.7e-8 | 4 |
+| chromatic beta | 6.5e-4 | 2 | 4.7e-8 | 4 |
+| chromatic phase | 4.3e-3 | 2 | 2.0e-7 | 4 |
+| same three, coupled lattice | 8.1e-4, 6.5e-4, 4.3e-3 | 2 | 6.5e-5, 2.8e-4, 3.6e-4 | 4 |
+| `f3000` | 3.9e-4 | 1 | 1.3e-8 to 3.7e-5 | 3 |
+| second-order dispersion | 3.4e-4 | 3 | not derived | |
+| chromatic coupling terms | 1.9e-4 | 2 | not derived | |
+| sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
 
-The chromatic prediction is the tune shift of the part of the kinematic term linear in
-`delta` on the dispersive orbit, `(K0*Dx-J0*Dy)(px^2+py^2)/2 + (K0*x-J0*y)(Dx'*px+Dy'*py)`,
-with `D'` averaged across the thin bend. `native-bend` checks the map identities and these
-predictions; the seven blocks that compare native lattices with bends to the paper declare
-their orders and bounds in `common.laws`. All remainders are identical in Lua and C++.
+The predictions (`kinematic-reference`) follow from the exact thin bend, rotation `a/2`, kick
+`-a`, rotation `a/2`, with `p0 = sin(a/2)-a`:
+
+- on momentum the reference particle leaves with `r = cos(a/2) p0 + sin(a/2) sqrt(1-p0^2)`
+  `= -a^3/24 + ...`: a closed orbit of order 3, the Green sum of these kicks;
+- the dispersive kick is `k = sin(a/2) (cos(a/2) + (1 - p0 sin(a/2))/sqrt(1-p0^2)) = a + a^3/12 + ...`
+  in `px`, i.e. `k - r` in slope; the closed orbit in a quadrupole is a dispersive kick `K1 x`
+  and in a sextupole a gradient error `K2 x - J2 y` (added to the reference optics) and a skew
+  one `K2 y + J2 x` (kept as a dispersive kick only);
+- on the dispersive orbit the kinematic term is the chromatic quadratic source
+  `delta (S (px^2+py^2)/2 + K0 Dx' x px - J0 Dy' y py)`, `S = K0 Dx - J0 Dy`, `D'` averaged across
+  the bend: with `B` the `x px` and `C = S` the `px^2` coefficients, the tune source is
+  `T = C gamma - 2 B alfa` (chromaticity `T/4pi`) and the beating source is the complex amplitude
+  `g = -(C (1-alfa^2)/beta + 2 alfa B) - 2i (B - C alfa/beta)`, which replaces `K1 beta cos`
+  and `K1 beta sin` of the formulas of the paper by the real and imaginary parts of
+  `g exp(2i tau)`.
+
+In the coupled lattice (vertical bend, skew sextupoles) the skew gradient of the closed orbit
+times the chromatic coupling is not predicted: remainder of order 4 with a larger coefficient.
+`native-bend` checks the map identities and these predictions; the seven blocks that compare
+native lattices with bends to the paper declare their orders and bounds in `common.laws`
+(printed as `LAW` lines in audit mode). All remainders are identical in Lua and C++.
 
 ## Curved-model boundary
 

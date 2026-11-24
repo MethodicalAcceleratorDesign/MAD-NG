@@ -1,0 +1,116 @@
+local C,R=require 'common',require 'reference'
+local complex in MAD
+local exp in MAD.gmath
+local sin,cos,sqrt,pi=math.sin,math.cos,math.sqrt,math.pi
+-- First-order consequences of the exact thin bend beyond the paraxial dipole of the paper
+-- (see native-bend). Thin bend of angle a: rotation a/2, field kick -a, rotation a/2.
+--  on momentum   px' = r(a),   r = cos(a/2) p0 + sin(a/2) sqrt(1-p0^2),  p0 = sin(a/2) - a
+--  d px'/d delta = k(a),       k = sin(a/2) (cos(a/2) + (1 - p0 sin(a/2))/sqrt(1-p0^2))
+--  r = -a^3/24 + ...,  k = a + a^3/12 + ...;  in slope x' = px/(1+delta) the dispersive kick is k-r
+--  kinematic term a x (px^2+py^2)/(2(1+delta)) on the dispersive orbit: chromatic quadratic source
+--    delta ( S (px^2+py^2)/2 + ax Dx' x px + ay Dy' y py ),  S = ax Dx + ay Dy,  ax = K0, ay = -J0
+local K={}
+
+function K.kicks (a)
+  local f=a/2;local s,c=sin(f),cos(f);local p0=s-a;local z=sqrt(1-p0^2)
+  local r=c*p0+s*z
+  return s*(c+(1-p0*s)/z)-r,r
+end
+
+local function bends (o) -- dispersive and residual kicks of the bends, per plane
+  if not o.kbends then
+    local list={}
+    for _,e in ipairs(o.model.events) do if e.kind=='bend' then
+      local a=sqrt(e.kn^2+e.ks^2);local k,r=K.kicks(a)
+      list[#list+1]={s=e.s,kx=k/a*e.kn,ky=-k/a*e.ks,rx=r/a*e.kn,ry=-r/a*e.ks,ax=e.kn,ay=-e.ks}
+    end end
+    o.kbends=list
+  end
+  return o.kbends
+end
+
+function K.orbit (o, s) -- on-momentum closed orbit (order 3) and its dispersive part (order 1)
+  local x,y,dx,dy=0,0,0,0
+  for _,b in ipairs(bends(o)) do
+    local gx,gy=R.green(o,s,b.s,1),R.green(o,s,b.s,2)
+    x=x+b.rx*gx;y=y+b.ry*gy;dx=dx+b.kx*gx;dy=dy+b.ky*gy
+  end
+  return x,y,dx,dy
+end
+
+function K.dispersion (o, s) -- + chromatic feed-down of the closed orbit in quadrupoles and sextupoles
+  local _,_,dx,dy=K.orbit(o,s)
+  for _,e in ipairs(o.model.events) do
+    local x,y,ux,uy,fx,fy
+    if e.kind=='q' and not e.orbit then
+      x,y=K.orbit(o,e.s);fx,fy=e.kn*x-e.ks*y,-e.kn*y-e.ks*x
+    elseif e.kind=='sext' then -- gradients gn = K2 x - J2 y, gs = K2 y + J2 x on the closed orbit
+      x,y,ux,uy=K.orbit(o,e.s)
+      local gn,gs=o.korbit and 0 or e.kn*x-e.ks*y,e.kn*y+e.ks*x -- gn in the optics, see K.optics
+      fx,fy=-gn*ux+gs*uy,gn*uy+gs*ux
+    end
+    if fx then dx=dx+fx*R.green(o,s,e.s,1);dy=dy+fy*R.green(o,s,e.s,2) end
+  end
+  return dx,dy
+end
+
+local function sources (o) -- chromatic quadratic sources of the bends: tune T and beating g
+  if not o.ksources then
+    local list={}
+    for _,b in ipairs(bends(o)) do
+      local d={0,0,0,0} -- dispersion vector of the paper just after the bend
+      for _,c in ipairs(bends(o)) do
+        local x,y=R.response(o.model,b.s,c.s,1),R.response(o.model,b.s,c.s,2)
+        for i=1,4 do d[i]=d[i]+c.ax*x[i]+c.ay*y[i] end
+      end
+      local S=b.ax*d[1]+b.ay*d[3];local src={s=b.s}
+      for plane=1,2 do
+        local be,al=o.at(b.s)[plane].beta,o.at(b.s)[plane].alfa
+        local B=plane==1 and b.ax*(d[2]-b.ax/2) or b.ay*(d[4]-b.ay/2) -- D' averaged across the bend
+        src[plane]={T=S*(1+al^2)/be-2*B*al,
+                    g=complex(-S*(1-al^2)/be-2*al*B,-2*(B-S*al/be))}
+      end
+      list[#list+1]=src
+    end
+    o.ksources=list
+  end
+  return o.ksources
+end
+
+function K.chromatic (o, s) -- corrections to R.chromatic: chromaticity, chromatic beating
+  local dq,db={0,0},{0,0}
+  for _,src in ipairs(sources(o)) do for plane=1,2 do
+    local q=o.q[plane];local k=src[plane]
+    dq[plane]=dq[plane]+k.T/(4*pi)
+    db[plane]=db[plane]-(k.g*exp(2i*(R.phase(o,s,src.s,plane)-pi*q))).re/(2*sin(2*pi*q))
+  end end
+  return dq,db
+end
+
+function K.dphase (o, s, w, plane) -- correction to R.dphase
+  local v,q=0,o.q[plane];local function before(a,b)return a<b and 1 or 0 end
+  for _,src in ipairs(sources(o)) do
+    local k=src[plane]
+    local a=(s==src.s and 2*pi*q or R.phase(o,s,src.s,plane))-pi*q
+    local b=(w==src.s and 2*pi*q or R.phase(o,w,src.s,plane))-pi*q
+    v=v+k.T*2*(before(src.s,s)-before(src.s,w)+before(s,w))
+       +((k.g*exp(2i*a)).im-(k.g*exp(2i*b)).im)/sin(2*pi*q)
+  end
+  return v/4
+end
+
+-- optics of the paper seen by the exact bends: the closed orbit (order 3) in the sextupoles is a
+-- gradient error K2 x - J2 y, a thin quadrupole of the reference lattice (its skew part
+-- K2 y + J2 x couples the planes: second order for the uncoupled quantities, omitted)
+function K.optics (opt)
+  local o=R.optics(opt);local extra={}
+  for _,e in ipairs(o.model.events) do if e.kind=='sext' and e.l==0 then
+    local x,y=K.orbit(o,e.s)
+    extra[#extra+1]={name=e.name..'_orbit',s=e.s,l=0,kind='q',orbit=true,kn=e.kn*x-e.ks*y,ks=0}
+  end end
+  if #extra>0 then o=R.optics(opt,nil,extra);o.korbit=true end
+  o.dispersion=K.dispersion
+  return o
+end
+
+return K
