@@ -111,8 +111,9 @@ formula of the paper therefore carries a deviation, which is not a defect of eit
 comparisons run at three angles (1, 1/2, 1/4) under `common.laws`: the deviation must stay below
 a bound and decrease at least with the declared order (2 for chromatic quantities, 3 for
 dispersions, 1 for geometric third-order terms and for the sextupole fit). `native-bend`
-derives the term and, with `kinematic-reference`, predicts the closed orbit, dispersion, beta,
-chromaticity, chromatic beta and phase, and `f3000` of the native lattices from it.
+derives the term and, with `kinematic-reference`, predicts the closed orbit, first and second-order
+dispersion, beta, chromaticity, chromatic beta and phase, chromatic coupling and `f3000` of the
+native lattices from it.
 They generate off-momentum orbit while keeping the nominal reference orbit zero.
 Their integrated angles need not sum to `2*pi`; curved-body focusing, survey
 closure and dipole fringe physics are outside these synthetic comparisons.
@@ -270,9 +271,9 @@ The default reference workflow excludes real machines. Add `--lhc` explicitly
 only when proceeding to that separate application.
 
 The recommended two-command workflow above runs the numerics once and renders
-all figures from the certified exports. The 37 default blocks make 9,078
+all figures from the certified exports. The 37 default blocks make 9,564
 comparisons per engine (the blocks under `common.laws` run at three angles); `--lhc` adds 84
-chromatic-basis and 80 body/cell comparisons, for 9,242 in each of four fresh processes. Comparison
+chromatic-basis and 80 body/cell comparisons, for 9,728 in each of four fresh processes. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
 time kick. A passing suite with missing BPM rows is explicitly rejected.
