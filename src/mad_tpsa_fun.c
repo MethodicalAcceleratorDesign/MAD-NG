@@ -927,7 +927,7 @@ FUN(asin) (const T *a, T *c)                     // checked for real and complex
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  ensure(SELECT(fabs(a0) < 1, 1), "invalid domain asin("FMT")", VAL(a0));
+  ensure(SELECT(fabs(a0) < 1, a0 != 1 && a0 != -1), "invalid domain asin("FMT")", VAL(a0));
   NUM f0 = asin(a0);
 
   ord_t to = c->mo;
@@ -971,7 +971,7 @@ FUN(acos) (const T *a, T *c)                     // checked for real and complex
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  ensure(SELECT(fabs(a0) < 1, 1), "invalid domain acos("FMT")", VAL(a0));
+  ensure(SELECT(fabs(a0) < 1, a0 != 1 && a0 != -1), "invalid domain acos("FMT")", VAL(a0));
   NUM f0 = acos(a0);
 
   ord_t to = c->mo;
@@ -1014,7 +1014,9 @@ FUN(atan) (const T *a, T *c)                     // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0], f0 = atan(a0);
+  NUM a0 = a->coef[0];
+  ensure(SELECT(1, a0 != I && a0 != -I), "invalid domain atan("FMT")", VAL(a0));
+  NUM f0 = atan(a0);
 
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
@@ -1053,7 +1055,7 @@ FUN(acot) (const T *a, T *c)                     // checked for real and complex
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  ensure(a0 != 0, "invalid domain acot("FMT")", VAL(a0));
+  ensure(SELECT(a0 != 0, a0 != 0 && a0 != I && a0 != -I), "invalid domain acot("FMT")", VAL(a0));
 
   NUM f0 = atan(NUMF(inv)(a0));
   ord_t to = c->mo;
@@ -1184,7 +1186,9 @@ FUN(asinh) (const T *a, T *c)                    // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0], f0 = asinh(a0);
+  NUM a0 = a->coef[0];
+  ensure(SELECT(1, a0 != I && a0 != -I), "invalid domain asinh("FMT")", VAL(a0));
+  NUM f0 = asinh(a0);
 
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
@@ -1220,7 +1224,7 @@ FUN(acosh) (const T *a, T *c)                    // checked for real and complex
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
   NUM a0 = a->coef[0];
-  ensure(SELECT(a0 > 1, 1), "invalid domain acosh("FMT")", VAL(a0));
+  ensure(SELECT(a0 > 1, a0 != 1 && a0 != -1), "invalid domain acosh("FMT")", VAL(a0));
   NUM f0 = acosh(a0);
 
   ord_t to = c->mo;
