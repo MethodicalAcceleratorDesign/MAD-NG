@@ -86,7 +86,7 @@ contributions remain to be included in an independent analytic prediction.
 
 ## Verification strength
 
-The default 36 blocks make 12,558 comparisons across both engines; the optional
+The default 37 blocks make 16,368 comparisons across both engines; the optional
 LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
@@ -177,6 +177,31 @@ The targets for this inverse closure are produced by the native physical model.
 It checks the API, derivative extraction, batching and reconstruction; independent
 physical predictions remain supplied by the other equation blocks. No claim of
 independent measured-data validation follows from inverse closure.
+
+## Native thin bend and the paraxial dipole of the paper
+
+Since MAD-NG 1.2 the thin multipole with angle is the field kick between two exact half
+rotations of the frame (a kick of the reference particle by `ksl[1]` is no longer a bend: the
+vertical bend of the synthetic lattices is a tilted multipole). Its map is the flow of
+`H = angle*x*(1-pz)`, `pz = sqrt((1+delta)^2-px^2-py^2)`, up to `angle^3`; the paper keeps
+`pz ~ 1+delta`, i.e. `H = -angle*x*delta`. The neglected kinematic term is
+`angle*x*(px^2+py^2)/(2*(1+delta))`. Measured consequences for `angle = 0.02`, six bends:
+
+| Quantity | Deviation native - paper | Order | Predicted by the kinematic term |
+|---|---|---|---|
+| chromaticity x, y (bend alone) | 8.12e-4, 4.05e-4 = 2.0303, 1.0133 `angle^2` | 2 | yes, remainder 3.1e-8 (order 4) |
+| chromaticity with sextupoles | 8.3e-4, 4.5e-4 | 2 | yes, remainder up to 4.7e-5 (order 3) |
+| dispersion at the BPMs | 1.2e-5 | 3 | not derived |
+| chromatic beta, phase | 6.4e-4, 4.3e-3 | 2 | not derived |
+| second-order dispersion | 3.4e-4 | 3 | not derived |
+| `f3000` | 3.9e-4 | 1 | yes, remainder 1.3e-8 to 3.7e-5 (order 3) |
+| sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | chromatic deviation / dispersion |
+
+The chromatic prediction is the tune shift of the part of the kinematic term linear in
+`delta` on the dispersive orbit, `(K0*Dx-J0*Dy)(px^2+py^2)/2 + (K0*x-J0*y)(Dx'*px+Dy'*py)`,
+with `D'` averaged across the thin bend. `native-bend` checks the map identities and these
+predictions; the seven blocks that compare native lattices with bends to the paper declare
+their orders and bounds in `common.laws`. All remainders are identical in Lua and C++.
 
 ## Curved-model boundary
 
