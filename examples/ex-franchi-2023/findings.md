@@ -86,7 +86,7 @@ contributions remain to be included in an independent analytic prediction.
 
 ## Verification strength
 
-The default 37 blocks make 18,156 comparisons across both engines; the optional
+The default 37 blocks make 19,128 comparisons across both engines; the optional
 LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
@@ -199,7 +199,7 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 | same three, coupled lattice | 8.1e-4, 6.5e-4, 4.3e-3 | 2 | 6.5e-5, 2.8e-4, 3.6e-4 | 4 |
 | `f3000` | 3.9e-4 | 1 | 1.3e-8 to 3.7e-5 | 3 |
 | second-order dispersion | 3.4e-4 | 3 | 3.0e-9 to 8.8e-8 | 5 |
-| chromatic coupling terms | 1.9e-4 | 2 | not derived | |
+| chromatic coupling `f1001`, `f1010` in `delta` | 1.8e-4 | 2 | 5.9e-9 to 1.3e-7 | 4 |
 | sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
 
 The predictions (`kinematic-reference`) follow from the exact thin bend, rotation `a/2`, kick
@@ -224,6 +224,12 @@ through the bend (`-2a - 5a^3/8 + ...` instead of `-2a`), the kinematic term at 
 orbit entering the bend with its second-order Lie terms (slope `-K0 (P^2+Py^2) - K0 (K0 P - J0 Py)`,
 position `2 S P + K0 S`, `P = D'` before the bend), and the closed orbit in the quadrupoles
 (`-2 K1 x`) and sextupoles.
+
+Chromatic coupling: the cross part of the kinematic source, `delta (K0 Dy' x py - J0 Dx' y px)`;
+where `x y` has the amplitude `sqrt(betx bety)`, `x py` has `-sqrt(betx/bety) (alfy + i sign)` and
+`y px` has `-sqrt(bety/betx) (alfx + i)` (`sign = -1, +1` for the difference and sum resonances);
+and the skew gradient `K2 y + J2 x` of the closed orbit in the sextupoles, a static skew
+quadrupole of order 3 with its own chromatic terms.
 
 In the coupled lattice (vertical bend, skew sextupoles) the skew gradient of the closed orbit
 times the chromatic coupling is not predicted: remainder of order 4 with a larger coefficient.

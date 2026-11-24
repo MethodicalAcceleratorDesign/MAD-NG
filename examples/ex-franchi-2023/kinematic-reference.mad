@@ -30,15 +30,21 @@ local function bends (o) -- dispersive and residual kicks of the bends, per plan
 end
 
 function K.orbit (o, s) -- on-momentum closed orbit (order 3) and its dispersive part (order 1)
-  local x,y,dx,dy=0,0,0,0
-  for _,b in ipairs(bends(o)) do
-    local gx,gy=R.green(o,s,b.s,1),R.green(o,s,b.s,2)
-    x=x+b.rx*gx;y=y+b.ry*gy;dx=dx+b.kx*gx;dy=dy+b.ky*gy
+  o.korb=o.korb or {};local v=o.korb[s]
+  if not v then
+    local x,y,dx,dy=0,0,0,0
+    for _,b in ipairs(bends(o)) do
+      local gx,gy=R.green(o,s,b.s,1),R.green(o,s,b.s,2)
+      x=x+b.rx*gx;y=y+b.ry*gy;dx=dx+b.kx*gx;dy=dy+b.ky*gy
+    end
+    v={x,y,dx,dy};o.korb[s]=v
   end
-  return x,y,dx,dy
+  return v[1],v[2],v[3],v[4]
 end
 
 function K.dispersion (o, s) -- + chromatic feed-down of the closed orbit in quadrupoles and sextupoles
+  o.kdisp=o.kdisp or {};local v=o.kdisp[s]
+  if v then return v[1],v[2] end
   local _,_,dx,dy=K.orbit(o,s)
   for _,e in ipairs(o.model.events) do
     local x,y,ux,uy,fx,fy
@@ -51,6 +57,7 @@ function K.dispersion (o, s) -- + chromatic feed-down of the closed orbit in qua
     end
     if fx then dx=dx+fx*R.green(o,s,e.s,1);dy=dy+fy*R.green(o,s,e.s,2) end
   end
+  o.kdisp[s]={dx,dy}
   return dx,dy
 end
 
@@ -148,6 +155,44 @@ function K.dispersion2 (o, s)
     add(e.s,{0,hx,0,hy})
   end end
   return out[1],out[2]
+end
+
+-- Chromatic coupling (delta-derivative of f1001, f1010), corrections to R.chromatic_rdt:
+--  bends: cross part of the kinematic chromatic source, delta (ax Dy' x py + ay Dx' y px); where
+--         x y has the amplitude sqrt(betx bety), x py has -sqrt(betx/bety) (alfy + i sign) and
+--         y px has -sqrt(bety/betx) (alfx + i), sign = -1, +1 for the difference, sum resonance
+--  sextupoles: skew gradient gs = K2 y + J2 x of the closed orbit, a static skew quadrupole
+function K.chromatic_rdt (o, s)
+  local out,dq={0i,0i},R.chromatic(o,0)
+  local function kernel (w, sign)
+    local q=o.q[1]+sign*o.q[2]
+    return exp(1i*(R.phase(o,s,w,1)+sign*R.phase(o,s,w,2)))/(1-exp(2i*pi*q)),q
+  end
+  for _,b in ipairs(bends(o)) do
+    local d={0,0,0,0}
+    for _,c in ipairs(bends(o)) do
+      local x,y=R.response(o.model,b.s,c.s,1),R.response(o.model,b.s,c.s,2)
+      for i=1,4 do d[i]=d[i]+c.ax*x[i]+c.ay*y[i] end
+    end
+    local cxpy,cypx=b.ax*(d[4]-b.ay/2),b.ay*(d[2]-b.ax/2);local t=o.at(b.s)
+    for mode,sign in ipairs{-1,1} do
+      local amp=(cxpy*sqrt(t[1].beta/t[2].beta)*complex(t[2].alfa,sign)
+                +cypx*sqrt(t[2].beta/t[1].beta)*complex(t[1].alfa,1))/4
+      out[mode]=out[mode]+amp*kernel(b.s,sign)
+    end
+  end
+  for _,e in ipairs(o.model.events) do if e.kind=='sext' then
+    local x,y=K.orbit(o,e.s);local gs=e.kn*y+e.ks*x;local t=o.at(e.s)
+    local scale=sqrt(t[1].beta*t[2].beta)/4
+    o.kdb=o.kdb or {};local db=o.kdb[e.s]
+    if not db then local _,v=R.chromatic(o,e.s);db=v;o.kdb[e.s]=v end
+    for mode,sign in ipairs{-1,1} do
+      local kern,q=kernel(e.s,sign);local qp=dq[1]+sign*dq[2]
+      local dp=R.dphase(o,s,e.s,1)+sign*R.dphase(o,s,e.s,2)
+      out[mode]=out[mode]+gs*scale*kern*((db[1]+db[2]+2)/2-1+1i*dp+2i*pi*qp/(exp(-2i*pi*q)-1))
+    end
+  end end
+  return out
 end
 
 -- optics of the paper seen by the exact bends: the closed orbit (order 3) in the sextupoles is a
