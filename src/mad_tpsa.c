@@ -355,7 +355,8 @@ FUN(sclord) (const T *t, T *r, log_t inv, log_t prm)
 
   FUN(copy)(t,r);
 
-  // a monomial of weight 0 (parameters only if !prm) is cleared, also when inverting
+  // a monomial of weight 0 (parameters only if !prm) is cleared, also when inverting;
+  // the constant (order 0) is not scanned and is left unchanged (see testSclOrdR)
   const ord_t *co = r->d->ords, *po = r->d->prms;
   if (inv) { // scale coefs by 1/order
     TPSA_SCAN(r) { int w = co[i] - po[i] * !prm; r->coef[i] = w ? r->coef[i] / w : 0; }
