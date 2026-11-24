@@ -676,31 +676,42 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
   mdump(0);
   num_t wchg = lw*m.edir*m.charge;
 
+  bool rot = fchk(m.mang, minang); // angle: exact frame rotation as survey, split around the kick
+  P a(0.5*lw*m.edir*R(m.mang)), sa=sin(a), ca=cos(a), ta=tan(a);
+
+  auto yrot = [&](M &p) { // eq. 127 in Forest06
+    T   pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
+    T _ptt = p.x/(1 - ta*p.px/pz);
+    T _pzt = ta*_ptt/pz;
+    p.x   = _ptt/ca;
+    p.px  = ca*p.px + sa*pz;
+    p.y  += _pzt*p.py;
+    p.t  -= _pzt*(1/m.beta+p.pt);
+  };
+
   FOR(i,m.npar) {
     M p(m,i);
 
+    if (rot) yrot(p);
+
     if (m.sdir == -1) strex_kicks(m, lw, p);
 
+    // multipole: field kick (fpp_book KICKTR)
     if (m.nmul > 0) {
       T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
-      bool dip = fchk(m.mang, minang) && fchk(m.knl[0], minstr); // thin bend, ksl[0] plain kick (fpp_book)
 
       p.px -= wchg*by;
       p.py += wchg*bx;
 
-      // thin bend: kicks of x, y, pt only (commute, backward with lw<0 is the inverse)
-      if (dip) {
-        T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta as PTC KICKTR
-        p.px += wchg*R(m.knl[0])*dp1;
-        p.t  -= wchg*R(m.knl[0])*p.x*(1/m.beta+p.pt)/dp1;
-
-        if (fchk(m.lrad, minlen))
-          p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
-      }
+      // field curvature
+      if (rot && fchk(m.lrad, minlen))
+        p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
     }
 
     if (m.sdir == 1) strex_kicks(m, lw, p);
+
+    if (rot) yrot(p);
   }
   mdump(1);
 }
