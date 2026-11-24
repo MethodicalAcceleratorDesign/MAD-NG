@@ -58,7 +58,7 @@ Additional blocks extend the physical and algebraic checks:
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
 | `joint-calibration` | Joint recovery of twelve magnetic errors, twelve BPM gains, six BPM rolls, two corrector gains and four corrector rolls from 48 ORM values; plane-gain gauges, weighted full rank and noise projection. |
-| `native-bend` | Native thin bend against the exact flow of `angle*x*(1-pz)` (order 3) and against the paraxial dipole of the paper (order 1, kinematic term). Lattices: chromaticity deviation predicted by the kinematic term on the dispersive orbit (bend alone: `2.0303*angle^2`, `1.0133*angle^2`, remainder of order 4; with sextupoles order 3), dispersion deviation of order 3, `f3000` deviation of order 1 predicted by the term `angle*x*px^2/2` (remainder of order 3). |
+| `native-bend` | Native thin bend against the exact flow of `angle*x*(1-pz)` (order 3) and against the paraxial dipole of the paper (order 1, kinematic term). Lattices at three angles: each deviation from the paper has its order (closed orbit 3, dispersion 3, beta 3, chromaticity, chromatic beta and phase 2, `f3000` 1), and the paper corrected by `kinematic-reference` (exact kicks of the bend, closed orbit seen by the quadrupoles and sextupoles, kinematic chromatic source) leaves a remainder of order 4 or 5 (order 3 for `f3000`). |
 | `distributed-generators` | Distributed thick normal/skew quadratic and cubic generators, combined quadrupole/sextupole fields, exact source integrals and integration-order limits. |
 | `overlapping-sources` | Coincident/partially overlapping finite corrector and quadrupole fields; normal/skew mixed derivatives and convergence at fixed physics. |
 | `paper-integrals` | Literal focusing/defocusing/drift and orthogonal-dispersion expressions from Appendix C versus their defining integrals. |
@@ -111,7 +111,8 @@ formula of the paper therefore carries a deviation, which is not a defect of eit
 comparisons run at three angles (1, 1/2, 1/4) under `common.laws`: the deviation must stay below
 a bound and decrease at least with the declared order (2 for chromatic quantities, 3 for
 dispersions, 1 for geometric third-order terms and for the sextupole fit). `native-bend`
-derives the term and predicts the chromaticity and `f3000` deviations from it.
+derives the term and, with `kinematic-reference`, predicts the closed orbit, dispersion, beta,
+chromaticity, chromatic beta and phase, and `f3000` of the native lattices from it.
 They generate off-momentum orbit while keeping the nominal reference orbit zero.
 Their integrated angles need not sum to `2*pi`; curved-body focusing, survey
 closure and dipole fringe physics are outside these synthetic comparisons.
@@ -269,9 +270,9 @@ The default reference workflow excludes real machines. Add `--lhc` explicitly
 only when proceeding to that separate application.
 
 The recommended two-command workflow above runs the numerics once and renders
-all figures from the certified exports. The 37 default blocks make 8,184
+all figures from the certified exports. The 37 default blocks make 9,078
 comparisons per engine (the blocks under `common.laws` run at three angles); `--lhc` adds 84
-chromatic-basis and 80 body/cell comparisons, for 8,348 in each of four fresh processes. Comparison
+chromatic-basis and 80 body/cell comparisons, for 9,242 in each of four fresh processes. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
 time kick. A passing suite with missing BPM rows is explicitly rejected.
