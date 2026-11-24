@@ -1895,9 +1895,10 @@ canon_ceig(ssz_t n, cpx_t v[])
   FOR(i,n) {
     cpx_t *vi = v+i*n;
     mad_cvec_minmax(vi, mm, n);
-    if (creal(vi[mm[1]]) < 0) {
-      ensure(!cimag(vi[mm[1]]), "zgeev: unexpected non-zero imag at slot %d,%d", mm[1], i);
-      mad_cvec_muln(vi, -1, vi, n);
+    cpx_t c = vi[mm[1]]; // largest component made real positive (LAPACK: real, but with
+    if (cimag(c) || creal(c) < 0) { // equal moduli it may have chosen another component)
+      mad_cvec_mulc(vi, conj(c)/cabs(c), vi, n);
+      vi[mm[1]] = creal(vi[mm[1]]); // rounding of the imaginary part
     }
   }
 }
