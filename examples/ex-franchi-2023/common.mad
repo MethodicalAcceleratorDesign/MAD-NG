@@ -16,6 +16,45 @@ function M.near (a, b, tol, label)
   return err
 end
 
+-- Deviation laws of the native thin bend against the formulas of the paper, first order in the
+-- bending angle (see native-bend): body is run with all the bend angles scaled by 1, 1/2, 1/4.
+-- A comparison holds at its tolerance, or its label (prefix) has a law {order, bound}: error
+-- below bound at full angle and decreasing at least as angle^order. This error is not a defect:
+-- it is the part of the exact map that the paraxial dipole of the paper neglects.
+function M.laws (laws, body)
+  local near,seen=M.near,{}
+  for k,scale in ipairs{1,.5,.25} do
+    M.bscale=scale
+    M.near=function (a, b, tol, label)
+      local err=norm(a-b);local key=label or 'comparison'
+      local s=seen[key] or {tol=tol,n=0,0,0,0};seen[key]=s
+      s[k]=math.max(s[k],err);s.tol=math.max(s.tol,tol);s.n=s.n+1;M.checks=M.checks+1
+      return err
+    end
+    local ok,msg=pcall(body)
+    M.near,M.bscale=near,nil
+    if not ok then error(msg,0) end
+  end
+  for key,s in pairs(seen) do
+    local law,len,bound=nil,0,s.tol
+    for prefix,l in pairs(laws) do
+      if key:sub(1,#prefix)==prefix and #prefix>len then law,len=l,#prefix end
+    end
+    if s[1]>s.tol or s[2]>s.tol or s[3]>s.tol then
+      assert(law,string.format('%s: error %.6g > %.6g without a deviation law',key,s[1],s.tol))
+      bound=law[2]
+      assert(s[1]<=bound,string.format('%s: deviation %.6g > %.6g',key,s[1],bound))
+      for k=2,3 do
+        assert(s[k]<=s[k-1]*1.4*.5^law[1]+s.tol,
+               string.format('%s: deviation %.6g then %.6g, order %d in the angle expected',key,s[k-1],s[k],law[1]))
+      end
+    end
+    local metric=M.metrics[key] or {count=0,error=0,ratio=0}
+    metric.count=metric.count+s.n;metric.error=math.max(metric.error,s[1])
+    metric.ratio=math.max(metric.ratio,bound>0 and s[1]/bound or 0);M.metrics[key]=metric
+  end
+end
+
 function M.eye ()
   return {{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}
 end
@@ -66,7 +105,7 @@ function M.lattice (opt)
     events[#events+1]={name='qd'..c,s=s+4.5,l=opt.ql or 0,kind='q',kn=opt.kd or -.16,ks=0}
     events[#events+1]={name='b'..c,s=s+2,kind='bpm',l=0}
     if opt.bend then events[#events+1]={name='mb'..c,s=s+2.5,kind='bend',l=0,
-                        kn=opt.bend,ks=c==0 and (opt.vbend or 0) or 0} end
+                        kn=opt.bend*(M.bscale or 1),ks=c==0 and (opt.vbend or 0)*(M.bscale or 1) or 0} end
     if opt.sext or opt.sskew then
       events[#events+1]={name='sf'..c,s=s+1.5,kind='sext',l=opt.sextl or 0,kn=opt.sext or 0,ks=opt.sskew or 0}
       events[#events+1]={name='sd'..c,s=s+5.5,kind='sext',l=opt.sextl or 0,kn=-(opt.sext or 0),ks=0}
@@ -91,7 +130,9 @@ function M.sequence (opt)
     if e.kind=='q' then
       x=e.l==0 and E.multipole(e.name){knl={0,e.kn},ksl={0,e.ks}}
                  or E.quadrupole(e.name){l=e.l,k1=e.kn/e.l,k1s=e.ks/e.l,fringe=0}
-    elseif e.kind=='bend' then x=E.multipole(e.name){knl={e.kn},ksl={e.ks},angle=e.kn}
+    elseif e.kind=='bend' then -- native thin bend, exact rotations; vertical part by tilt
+      local a=math.sqrt(e.kn^2+e.ks^2)*(e.kn<0 and -1 or 1)
+      x=E.multipole(e.name){knl={a},angle=a,tilt=math.atan2(-e.ks*(e.kn<0 and -1 or 1),abs(e.kn))}
     elseif e.kind=='sext' then
       x=e.l==0 and E.multipole(e.name){knl={0,0,e.kn},ksl={0,0,e.ks}}
                  or E.sextupole(e.name){l=e.l,k2=e.kn/e.l,k2s=e.ks/e.l,fringe=0}

@@ -1,0 +1,108 @@
+local C,R=require 'common',require 'reference'
+local exp,sqrt,norm in MAD.gmath
+local abs,max,pi=math.abs,math.max,math.pi
+-- Why the native thin bend does not reproduce the dipole formulas of the paper exactly.
+-- Native map (multipole with angle): field kick between two exact half rotations of the frame,
+-- i.e. the flow of H = angle x (1 - pz), pz = sqrt((1+delta)^2 - px^2 - py^2), up to angle^3.
+-- Paper: position-only magnetic Hamiltonian, K0 << 1, i.e. the paraxial limit pz ~ 1+delta,
+-- H = -angle x delta (dispersive kick). The difference is the kinematic term
+--   angle x (px^2 + py^2) / (2 (1+delta)),
+-- first order in the angle. Seen from the dispersive orbit (D, D' of order angle) it is a
+-- chromatic focusing of order angle^2; on momentum it is a geometric cubic term of order angle.
+-- The deviations of the other blocks (C.laws) follow from it; here two of them are predicted.
+local function maps ()
+  local beam,last=C.beam
+  for _,angle in ipairs{.04,.02,.01} do
+    local x=MAD.damap{nv=6,mo=5}
+    local delta=sqrt(1+2*x.pt/beam.beta+x.pt^2)-1
+    local exact=angle*x.x*(1-sqrt((1+delta)^2-x.px^2-x.py^2))
+    local paper=-angle*x.x*delta
+    C.near((exact-paper):get('120000'),angle/2,2e-15,'kinematic term x px^2 neglected by the paper')
+    C.near((exact-paper):get('100200'),angle/2,2e-15,'kinematic term x py^2 neglected by the paper')
+    local seq=MAD.sequence{l=1,refer='entry',MAD.element.multipole 'b' {at=0,knl={angle},angle=angle}}
+    C.calls.track=C.calls.track+1
+    local _,flow,err=MAD.track{sequence=seq,beam=beam,X0=x,cmap=C.cmap,range='b',save=false}
+    assert(not err and flow.npar==1,'native thin bend tracking failed')
+    local fe,fp,re,rp=x:exppb(exact),x:exppb(paper),0,0
+    for i=1,6 do
+      re=max(re,norm((flow[1][i]-fe[i]):cutord(5)));rp=max(rp,norm((flow[1][i]-fp[i]):cutord(5)))
+    end
+    if last then
+      C.near(re/last[1],.125,.01,'native thin bend versus exact Hamiltonian flow, order 3')
+      C.near(rp/last[2],.5,.02,'native thin bend versus paraxial dipole, order 1')
+    end
+    last={re,rp}
+  end
+end
+-- chromaticity of the kinematic term on the dispersive orbit: quadratic part linear in delta,
+--   (ax Dx + ay Dy)(px^2+py^2)/2 + (ax x + ay y)(Dx' px + Dy' py),  ax = K0, ay = -J0,
+-- D' averaged across the thin bend; tune shifts <px^2> = J gamma, <x px> = -J alfa
+local function chromatic (opt, t)
+  local beta,names,sx,sy=C.beam.beta,t:getcol('name'),0,0
+  for i=1,#t do if names[i]:match('^mb%d+$') then
+    local ax=opt.bend*C.bscale;local ay=names[i]=='mb0' and -(opt.vbend or 0)*C.bscale or 0
+    local dx,dy=beta*t.dx[i],beta*t.dy[i]
+    local dpx,dpy=beta*t.dpx[i]-ax/2,beta*t.dpy[i]-ay/2
+    local gx,gy=(1+t.alfa11[i]^2)/t.beta11[i],(1+t.alfa22[i]^2)/t.beta22[i]
+    sx=sx+((ax*dx+ay*dy)*gx/2-ax*dpx*t.alfa11[i])/(2*pi)
+    sy=sy+((ax*dx+ay*dy)*gy/2-ay*dpy*t.alfa22[i])/(2*pi)
+  end end
+  return sx,sy
+end
+-- f3000: thin sextupole sum (C13) and kinematic term angle x px^2/2 of the bends, both with the
+-- native optics; x px^2 has the amplitude (alfa+i)^2/(16 sqrt(beta)) where x^3/6 has beta^1.5/48
+local function third (opt, t)
+  local names,hs,hk=t:getcol('name'),0i,0i
+  for i=1,#t do
+    local phase=exp(6i*pi*(t.q1-t.mu1[i]))
+    local sf,sd=names[i]:match('^sf%d+$'),names[i]:match('^sd%d+$')
+    if sf or sd then hs=hs-(sf and 1 or -1)*(opt.sext or 0)*t.beta11[i]^1.5/48*phase end
+    if names[i]:match('^mb%d+$') then
+      hk=hk-opt.bend*C.bscale*(t.alfa11[i]+1i)^2/(16*math.sqrt(t.beta11[i]))*phase
+    end
+  end
+  local den=1-exp(6i*pi*t.q1)
+  return hs/den,hk/den
+end
+local laws={['chromaticity deviation from the paper']={2,2e-3},
+  ['chromaticity deviation versus kinematic term']={3,1e-4}, -- with sextupoles: next order
+  ['bend alone: chromaticity deviation versus kinematic term']={4,1e-7},
+  ['dispersion deviation from the paper']={3,3e-5},
+  ['f3000 deviation from the thin sextupole sum']={1,1e-3},
+  ['f3000 deviation versus kinematic term']={3,1e-4}}
+return function ()
+  maps()
+  C.laws(laws,function ()
+    for case,opt in ipairs{{bend=.02},{bend=.02,sext=.8},{bend=.02,vbend=.003,sext=.8,sskew=.4}} do
+      local o=R.optics(opt);local tw=C.twiss(opt);local t=tw.t;local beta=C.beam.beta
+      local dq=R.chromatic(o,0);local kx,ky=chromatic(opt,t)
+      local ex,ey=beta*t.dq1-dq[1],beta*t.dq2-dq[2]
+      C.near(ex,0,0,'chromaticity deviation from the paper x')
+      C.near(ey,0,0,'chromaticity deviation from the paper y')
+      local alone=case==1 and 'bend alone: ' or ''
+      C.near(ex,kx,0,alone..'chromaticity deviation versus kinematic term x')
+      C.near(ey,ky,0,alone..'chromaticity deviation versus kinematic term y')
+      if case==1 then -- bend alone: the kinematic term is the whole deviation, c angle^2
+        local a2=(opt.bend*C.bscale)^2
+        C.near(ex/a2,2.0303,5e-4,'chromaticity deviation coefficient x, bend alone')
+        C.near(ey/a2,1.0133,5e-4,'chromaticity deviation coefficient y, bend alone')
+        C.near(kx/a2,2.0303,5e-4,'kinematic term coefficient x, bend alone')
+        C.near(ky/a2,1.0133,5e-4,'kinematic term coefficient y, bend alone')
+      end
+      for _,b in ipairs(C.bpm(tw)) do
+        local dx,dy=R.dispersion(o,b[2].s)
+        C.near(beta*b[2].a.x:get('000001'),dx,0,'dispersion deviation from the paper x')
+        C.near(beta*b[2].a.y:get('000001'),dy,3e-25,'dispersion deviation from the paper y')
+      end
+      local _,flow=C.track(opt,{X0=MAD.damap{nv=6,mo=4}})
+      local f=MAD.gphys.normal(flow[1]):analyse('all'):gnfu('300000')
+      local fs,fk=third(opt,t)
+      C.near(f,fs,0,'f3000 deviation from the thin sextupole sum')
+      C.near(f,fs+fk,0,'f3000 deviation versus kinematic term')
+      if C.bscale==1 then
+        print(string.format('NATIVE BEND case=%d chromaticity deviation %.4e %.4e kinematic %.4e %.4e, f3000 deviation %.3e after kinematic %.3e',
+              case,ex,ey,kx,ky,norm(f-fs),norm(f-fs-fk)))
+      end
+    end
+  end)
+end

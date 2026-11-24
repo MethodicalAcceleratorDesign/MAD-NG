@@ -1,6 +1,10 @@
 local C,R,N,D=require 'common',require 'reference',require 'normalform-reference',require 'coupled-reference'
 local norm=MAD.gmath.norm
+-- native thin bends: deviations from the first-order dipole of the paper, see native-bend
+local laws={['B71/B77 zero-geometric']={2,5e-4},['zero-geometric optfun']={2,5e-4},
+  ['zero-geometric off-momentum control']={2,5e-4}}
 return function ()
+  C.laws(laws,function ()
   for _,opt in ipairs{{bend=.02,vbend=.003,sext=.8},
                       {bend=.02,sskew=.4},{bend=.02,vbend=.003,sext=.8,sskew=.4}} do
     local o=R.optics(opt);local tw=C.twiss(opt,{coupling=true})
@@ -27,6 +31,7 @@ return function ()
       C.near((a-z)/(2*h),-MAD.gmath.conj(pred[k]),3e-7,'zero-geometric off-momentum control')
     end
   end
+  end)
   local o=R.optics{skew=1e-4};local h=1e-5
   local p,n=R.optics({},h),R.optics({},-h)
   for _,s in ipairs{2,10,18,26,34,42} do
@@ -39,9 +44,12 @@ return function ()
       C.near(R.dphase(o,s,.5,plane),fd,3e-8,'chromatic phase source endpoint')
     end
   end
+  -- truncation of B77 in the skew strength J: the native deviation d(J) = native - B77 also has a
+  -- part linear in J (deviation of the exact bend seen through the coupling); d(J)-2d(J/2)+d(0)
+  -- removes it and keeps the truncation remainder, J^3 without sextupoles and J^2 with them
   for _,sext in ipairs{false,true} do for _,sign in ipairs{-1,1} do
-    local last
-    for _,amp in ipairs{.002,.001,.0005} do
+    local d,last={}
+    for i,amp in ipairs{0,.002,.001,.0005,.00025} do
       local opt={bend=.02,vbend=.003,skew=sign*amp,sext=sext and .8 or 0,sskew=sext and .4 or 0}
       local o=R.optics(opt);local model=R.model(opt)
       local dispersion={}
@@ -49,17 +57,21 @@ return function ()
         if not dispersion[s] then dispersion[s]=D.dispersion(model,s) end
         return unpack(dispersion[s])
       end
-      local tw=C.twiss(opt,{coupling=true});local err=0
+      local tw=C.twiss(opt,{coupling=true});d[i]={}
       for _,b in ipairs(C.bpm(tw)) do
         local _,pred=R.chromatic_rdt(o,b[2].s)
         for k,f in ipairs{'f1001','f1010'} do
           local native=C.beam.beta*MAD.gphys.optfun(b[2].a,f..'-000001',nil,nil,{beta=C.beam.beta})
-          err=math.max(err,norm(native+MAD.gmath.conj(pred[k])))
+          d[i][b[1]..f]=native+MAD.gmath.conj(pred[k])
         end
       end
+    end
+    for i=2,4 do
+      local err=0
+      for key,v in pairs(d[i]) do err=math.max(err,norm(v-2*d[i+1][key]+d[1][key])) end
       if last then assert(err<last*(sext and .32 or .15)+1e-12,'B77 full chromatic coupling truncation') end
       last=err
-      print(string.format('B77 sext=%s J=%g maximum_remainder=%.6g',tostring(sext),sign*amp,err))
+      print(string.format('B77 sext=%s J=%g truncation_remainder=%.6g',tostring(sext),sign*.004/2^(i-1),err))
     end
   end end
 
