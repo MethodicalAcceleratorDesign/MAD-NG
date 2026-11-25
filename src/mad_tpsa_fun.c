@@ -129,12 +129,12 @@ sincos_taylor (const T *a, T *s, T *c,
   REL_TMPX(acp);
 }
 
-// Taylor coefs of u(a0+x) for u' = a + b u^2, ord_coef[0] = u(a0) given
+// Taylor coefs of u(a0+x) for u' = a + b u^2, ord_coef[0] = u(a0) and ord_coef[1] = u'(a0)
+// given (a + b u^2 cancels for tanh, coth at large Re(a0) and complex tan, cot at large Im(a0))
 static inline void
-riccati_coef (NUM ord_coef[], ord_t n, NUM a, NUM b)
+riccati_coef (NUM ord_coef[], ord_t n, NUM b)
 {
   assert(ord_coef && n >= 1);
-  ord_coef[1] = a + b*ord_coef[0]*ord_coef[0];
   for (ord_t o = 1; o < n; ++o) { // (o+1) c_{o+1} = b sum_{k=0}^{o} c_k c_{o-k}
     NUM s = 0;
     FOR(k,o+1) s += ord_coef[k]*ord_coef[o-k];
@@ -632,30 +632,31 @@ FUN(tan) (const T *a, T *c)                      // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0];
-  ensure(cos(a0) != 0, "invalid domain tan("FMT")", VAL(a0));
+  NUM a0 = a->coef[0], ca = cos(a0);
+  ensure(ca != 0, "invalid domain tan("FMT")", VAL(a0));
   NUM f0 = tan(a0);
 
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
+  // tan' = 1 + tan^2 = 1/cos^2 (1 + tan^2 cancels for complex tan near +-i)
+  NUM ord_coef[to+1], f2 = f0*f0, f1 = SELECT(1 + f2, 1/(ca*ca));
+
   if (to > MANUAL_EXPANSION_ORD) {
-    NUM ord_coef[to+1];
-    ord_coef[0] = f0;
-    riccati_coef(ord_coef,to, 1,1);   // tan' = 1 + tan^2
+    ord_coef[0] = f0, ord_coef[1] = f1;
+    riccati_coef(ord_coef,to, 1);
     fun_taylor(a,c,to,ord_coef);
     DBGFUN(<-); return;
   }
 
-  NUM ord_coef[to+1], f2 = f0*f0;
   switch(to) {
-  case 6: ord_coef[6] = f0*(17./45 + f2*(77./45 + f2*(7./3 + f2))); /* FALLTHRU */
-  case 5: ord_coef[5] = 2./15 + f2*(17./15 + f2*(2 + f2));          /* FALLTHRU */
-  case 4: ord_coef[4] = f0*(2./3 + f2*(5./3 + f2));                 /* FALLTHRU */
-  case 3: ord_coef[3] = 1./3 + f2*(4./3 + f2);                      /* FALLTHRU */
-  case 2: ord_coef[2] = f0*(1 + f2);                                /* FALLTHRU */
-  case 1: ord_coef[1] = 1 + f2;                                     /* FALLTHRU */
-  case 0: ord_coef[0] = f0;                                         break;
+  case 6: ord_coef[6] = f0*f1*(17./45 + f2*(4./3 + f2)); /* FALLTHRU */
+  case 5: ord_coef[5] =    f1*(2./15  + f2*(1    + f2)); /* FALLTHRU */
+  case 4: ord_coef[4] = f0*f1*(2./3   + f2);             /* FALLTHRU */
+  case 3: ord_coef[3] =    f1*(1./3   + f2);             /* FALLTHRU */
+  case 2: ord_coef[2] = f0*f1;                           /* FALLTHRU */
+  case 1: ord_coef[1] =    f1;                           /* FALLTHRU */
+  case 0: ord_coef[0] = f0;                              break;
   assert(!"unexpected missing coefficients");
   }
 
@@ -668,30 +669,31 @@ FUN(cot) (const T *a, T *c)                      // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0];
-  ensure(sin(a0) != 0, "invalid domain cot("FMT")", VAL(a0));
+  NUM a0 = a->coef[0], sa = sin(a0);
+  ensure(sa != 0, "invalid domain cot("FMT")", VAL(a0));
   NUM f0 = NUMF(inv)(tan(a0));
 
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
+  // cot' = -(1 + cot^2) = -1/sin^2 (1 + cot^2 cancels for complex cot near +-i)
+  NUM ord_coef[to+1], f2 = f0*f0, f1 = SELECT(-1 - f2, -1/(sa*sa));
+
   if (to > MANUAL_EXPANSION_ORD) {
-    NUM ord_coef[to+1];
-    ord_coef[0] = f0;
-    riccati_coef(ord_coef,to, -1,-1); // cot' = -(1 + cot^2)
+    ord_coef[0] = f0, ord_coef[1] = f1;
+    riccati_coef(ord_coef,to, -1);
     fun_taylor(a,c,to,ord_coef);
     DBGFUN(<-); return;
   }
 
-  NUM ord_coef[to+1], f2 = f0*f0;
   switch(to) {
-  case 6: ord_coef[6] = f0*(17./45 + f2*(77./45 + f2*(7./3 + f2))); /* FALLTHRU */
-  case 5: ord_coef[5] = -2./15 - f2*(17./15 + f2*(2 + f2));         /* FALLTHRU */
-  case 4: ord_coef[4] = f0*(2./3 + f2*(5./3 + f2));                 /* FALLTHRU */
-  case 3: ord_coef[3] = -1./3 - f2*(4./3 + f2);                     /* FALLTHRU */
-  case 2: ord_coef[2] = f0*(1 + f2);                                /* FALLTHRU */
-  case 1: ord_coef[1] = -1 - f2;                                    /* FALLTHRU */
-  case 0: ord_coef[0] = f0;                                         break;
+  case 6: ord_coef[6] = -f0*f1*(17./45 + f2*(4./3 + f2)); /* FALLTHRU */
+  case 5: ord_coef[5] =     f1*(2./15  + f2*(1    + f2)); /* FALLTHRU */
+  case 4: ord_coef[4] = -f0*f1*(2./3   + f2);             /* FALLTHRU */
+  case 3: ord_coef[3] =     f1*(1./3   + f2);             /* FALLTHRU */
+  case 2: ord_coef[2] = -f0*f1;                           /* FALLTHRU */
+  case 1: ord_coef[1] =     f1;                           /* FALLTHRU */
+  case 0: ord_coef[0] =  f0;                              break;
   assert(!"unexpected missing coefficients");
   }
 
@@ -809,28 +811,37 @@ FUN(tanh) (const T *a, T *c)                     // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0], f0 = tanh(a0);
-
+  NUM a0 = a->coef[0], f0, f1;
+  num_t ra = SELECT(a0, creal(a0));
   ord_t to = c->mo;
+
+  // tanh' = 1 - tanh^2 cancels at large |Re(a0)|: with e = exp(-2|a0|),
+  // tanh = (1-e)/(1+e), tanh' = 1/cosh^2 = 4e/(1+e)^2
+  if (!to || FUN(isval)(a) || fabs(ra) <= 2) f0 = tanh(a0), f1 = 1 - f0*f0;
+  else {
+    num_t sg = ra < 0 ? -1 : 1;
+    NUM e = exp(-2*sg*a0), d = 1/(1+e);
+    f0 = sg*(1-e)*d, f1 = 4*e*d*d;
+  }
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
+  NUM ord_coef[to+1], f2 = f0*f0;
+
   if (to > MANUAL_EXPANSION_ORD) {
-    NUM ord_coef[to+1];
-    ord_coef[0] = f0;
-    riccati_coef(ord_coef,to, 1,-1);  // tanh' = 1 - tanh^2
+    ord_coef[0] = f0, ord_coef[1] = f1;
+    riccati_coef(ord_coef,to, -1);
     fun_taylor(a,c,to,ord_coef);
     DBGFUN(<-); return;
   }
 
-  NUM ord_coef[to+1], f2 = f0*f0;
   switch(to) {
-  case 6: ord_coef[6] = f0*(-17./45 + f2*(77./45 + f2*(-7./3 + f2))); /* FALLTHRU */
-  case 5: ord_coef[5] = 2./15 + f2*(-17./15 + f2*(2 - f2));           /* FALLTHRU */
-  case 4: ord_coef[4] = f0*(2./3 + f2*(-5./3 + f2));                  /* FALLTHRU */
-  case 3: ord_coef[3] = -1./3 + f2*(4./3 - f2);                       /* FALLTHRU */
-  case 2: ord_coef[2] = f0*(-1 + f2);                                 /* FALLTHRU */
-  case 1: ord_coef[1] = 1 - f2;                                       /* FALLTHRU */
-  case 0: ord_coef[0] = f0;                                           break;
+  case 6: ord_coef[6] = -f0*f1*(17./45 - f2*(4./3 - f2)); /* FALLTHRU */
+  case 5: ord_coef[5] =     f1*(2./15  - f2*(1    - f2)); /* FALLTHRU */
+  case 4: ord_coef[4] =  f0*f1*(2./3   - f2);             /* FALLTHRU */
+  case 3: ord_coef[3] =    -f1*(1./3   - f2);             /* FALLTHRU */
+  case 2: ord_coef[2] = -f0*f1;                           /* FALLTHRU */
+  case 1: ord_coef[1] =     f1;                           /* FALLTHRU */
+  case 0: ord_coef[0] =  f0;                              break;
   assert(!"unexpected missing coefficients");
   }
 
@@ -843,30 +854,40 @@ FUN(coth) (const T *a, T *c)                     // checked for real and complex
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  NUM a0 = a->coef[0], f0 = tanh(a0);
-  ensure(f0 != 0, "invalid domain coth("FMT")", VAL(a0));
-
-  f0 = NUMF(inv)(f0);
+  NUM a0 = a->coef[0], f0, f1;
+  num_t ra = SELECT(a0, creal(a0));
   ord_t to = c->mo;
+
+  // coth' = 1 - coth^2 cancels at large |Re(a0)|: with e = exp(-2|a0|),
+  // coth = (1+e)/(1-e), coth' = -1/sinh^2 = -4e/(1-e)^2
+  if (!to || FUN(isval)(a) || fabs(ra) <= 2) {
+    f0 = tanh(a0);
+    ensure(f0 != 0, "invalid domain coth("FMT")", VAL(a0));
+    f0 = NUMF(inv)(f0), f1 = 1 - f0*f0;
+  } else {
+    num_t sg = ra < 0 ? -1 : 1;
+    NUM e = exp(-2*sg*a0), d = 1/(1-e);
+    f0 = sg*(1+e)*d, f1 = -4*e*d*d;
+  }
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
+  NUM ord_coef[to+1], f2 = f0*f0;
+
   if (to > MANUAL_EXPANSION_ORD) {
-    NUM ord_coef[to+1];
-    ord_coef[0] = f0;
-    riccati_coef(ord_coef,to, 1,-1);  // coth' = 1 - coth^2
+    ord_coef[0] = f0, ord_coef[1] = f1;
+    riccati_coef(ord_coef,to, -1);
     fun_taylor(a,c,to,ord_coef);
     DBGFUN(<-); return;
   }
 
-  NUM ord_coef[to+1], f2 = f0*f0;
   switch(to) {
-  case 6: ord_coef[6] = f0*(-17./45 + f2*(77./45 + f2*(-7./3 + f2))); /* FALLTHRU */
-  case 5: ord_coef[5] = 2./15 + f2*(-17./15 + f2*(2 - f2));           /* FALLTHRU */
-  case 4: ord_coef[4] = f0*(2./3 + f2*(-5./3 + f2));                  /* FALLTHRU */
-  case 3: ord_coef[3] = -1./3 + f2*(4./3 - f2);                       /* FALLTHRU */
-  case 2: ord_coef[2] = f0*(-1 + f2);                                 /* FALLTHRU */
-  case 1: ord_coef[1] = 1 - f2;                                       /* FALLTHRU */
-  case 0: ord_coef[0] = f0;                                           break;
+  case 6: ord_coef[6] = -f0*f1*(17./45 - f2*(4./3 - f2)); /* FALLTHRU */
+  case 5: ord_coef[5] =     f1*(2./15  - f2*(1    - f2)); /* FALLTHRU */
+  case 4: ord_coef[4] =  f0*f1*(2./3   - f2);             /* FALLTHRU */
+  case 3: ord_coef[3] =    -f1*(1./3   - f2);             /* FALLTHRU */
+  case 2: ord_coef[2] = -f0*f1;                           /* FALLTHRU */
+  case 1: ord_coef[1] =     f1;                           /* FALLTHRU */
+  case 0: ord_coef[0] =  f0;                              break;
   assert(!"unexpected missing coefficients");
   }
 
