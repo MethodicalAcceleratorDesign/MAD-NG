@@ -142,6 +142,58 @@ riccati_coef (NUM ord_coef[], ord_t n, NUM b)
   }
 }
 
+// Taylor coefs at a0 of sinc(sqrt(z)) and cos(sqrt(z)), s[0] and c[0] given:
+//   c_o = -s_{o-1}/(2o),  2 a0 o s_o = c_{o-1} - (2o-1) s_{o-1}
+// The forward recurrence is stable for o <= nf only (Bessel recurrence: o <= sqrt|a0| for
+// trigonometric a0, o^2 <= sqrt|a0| for hyperbolic a0), above the backward recurrence is
+// started from the order m (Miller), from the leading terms of the series if |a0| < m
+// or arbitrary values, and matched at nf >= 1.
+#define MAG(x) SELECT(fabs(x), fabs(creal(x))+fabs(cimag(x)))
+
+static inline int // order m of the backward start, n if the forward recurrence is used
+sincosq_ord (NUM a0, int n, int *nf_)
+{
+  num_t aa = fabs(a0), re = SELECT(a0, creal(a0)), im = SELECT(0., cimag(a0));
+  int   nx = 0, nf;                        // nx = floor(sqrt|a0|)
+  if (aa < 64) while ((nx+1)*(nx+1) <= aa) ++nx; else nx = sqrt(aa);
+  if (re > 0 && fabs(im) <= re) nf = nx;
+  else for (nf = 0; (nf+1)*(nf+1) <= nx; ++nf) ;
+  if (nf < 1) nf = 1;                      // order 1 is exact forward
+  if (nf >= n || !(aa < 1e6)) { *nf_ = n; return n; }
+  int m = MAX(n, nx+1);                    // start error damped by |a0|/(4 o^2) per order
+  num_t q = 1e-17;                         // start error of the 2-term series if |a0| < m
+  if (aa < m) q *= 48.*(2*m+1)*(2*m+3)*(2*m+5) / (aa*aa*aa);
+  for (num_t p = 1; p > q;) ++m, p *= aa, q *= 4.*m*m;
+  *nf_ = nf; return m;
+}
+
+static inline void // fills s[1..n], c[1..n], work space up to m
+sincosq_coef (NUM a0, int n, int nf, int m, NUM s[], NUM c[])
+{
+  for (int o = 1; o <= nf; ++o) {
+    c[o] = -s[o-1] / (2.*o);
+    s[o] = (c[o-1] - (2.*o-1)*s[o-1]) / (2.*a0*o);
+  }
+  if (nf == m) return;
+
+  NUM sf = s[nf], cf = c[nf], a2 = 2*a0;
+  if (fabs(a0) < m) {                      // leading terms of the series at order m
+    num_t w1 = 1/(2.*m+1), w3 = 1/(2.*m+3), w5 = 1/(2.*m+5);
+    c[m] =  1 - 0.5*a0*w1*(1 - 0.25*a0*w3);
+    s[m] = (1 - 0.5*a0*w3*(1 - 0.25*a0*w5))*w1;
+  } else
+  s[m] = 0, c[m] = 1;
+  for (int o = m; o > nf; --o) {
+    s[o-1] = -2.*o*c[o];
+    c[o-1] = o*a2*s[o] + (2.*o-1)*s[o-1];
+    if (!(o & 15) && MAG(c[o-1]) > 1e150)  // growth < 1e100 in 16 orders
+      for (int k = o-1; k <= m; ++k) s[k] *= 1e-150, c[k] *= 1e-150;
+  }
+  NUM k = MAG(c[nf]) >= MAG(s[nf]) ? cf/c[nf] : sf/s[nf];
+  for (int o = nf+1; o <= n; ++o) s[o] *= k, c[o] *= k;
+  s[nf] = sf, c[nf] = cf;
+}
+
 // Taylor coefs at a0 of sin(x)/x (hyp=0) or sinh(x)/x (hyp=1), coef[0] given, sa and ca
 // the sine and cosine of a0: with t_o the coefs of the sine, a0 q_o + q_{o-1} = t_o is
 // stable forward for o <= |a0| and backward above, from the order m where the start
@@ -407,7 +459,9 @@ FUN(sincosq) (const T *a, T *s, T *c)
     if (!cto) tc = GET_TMPX(c), cto = 1;
   }
 
-  NUM sin_coef[sto+1], cos_coef[cto+1];
+  int nf = MAX(sto,cto), m = nf;
+  if (fabs(a0) >= 0.75) m = sincosq_ord(a0, m, &nf);
+  NUM sin_coef[m+1], cos_coef[m+1];
 
   if (a0 == 0) {
     sin_coef[0] = 1, cos_coef[0] = 1;
@@ -448,17 +502,8 @@ FUN(sincosq) (const T *a, T *s, T *c)
     cos_coef[0] = ca, sin_coef[0] = sa;
   }
   else {
-    NUM sv = sa, cv = ca, t;
-    sin_coef[0] = sv, cos_coef[0] = cv;
-
-    ord_t to = MAX(sto,cto);
-    for (ord_t o = 1; o <= to; ++o) {
-      t  = -sv / (2.*o);
-      sv = (cv - (2.*o-1)*sv) / (2.*a0*o);
-      cv = t;
-      if (o <= cto) cos_coef[o] = cv;
-      if (o <= sto) sin_coef[o] = sv;
-    }
+    sin_coef[0] = sa, cos_coef[0] = ca;
+    sincosq_coef(a0, MAX(sto,cto), nf, m, sin_coef, cos_coef);
   }
 
   sincos_taylor(a,ts,tc, sto,sin_coef, cto,cos_coef);
@@ -533,6 +578,32 @@ FUN(sincosmq) (const T *a, T *s, T *c)
       sin_coef[o] = v;
     }
     cos_coef[0] = ca, sin_coef[0] = sa;
+  }
+  else if (fabs(a0) < 1e6) {
+    // z fm = f-1 with f the coefs of sincosq: a0 fm_o + fm_{o-1} = f_o is stable forward
+    // for o <= sqrt|a0|/2 and backward above, started beyond sqrt|a0|; the forward
+    // recurrence below is kept for huge |a0| only
+    num_t aa = fabs(a0);
+    int to = MAX(sto,cto), nx = sqrt(aa), n1 = MIN(to, nx/2), nf, m;
+    m = sincosq_ord(a0, n1 == to ? to : MAX(to,nx)+1, &nf);
+    NUM sq[m+1], cq[m+1], sv = sa, cv = ca;
+    sq[0] = 1 + a0*sa, cq[0] = 1 + a0*ca;
+    sincosq_coef(a0, m, nf, m, sq, cq);
+
+    sin_coef[0] = sa, cos_coef[0] = ca;
+    for (int o = 1; o <= n1; ++o) {
+      sv = (sq[o] - sv) / a0, cv = (cq[o] - cv) / a0;
+      if (o <= sto) sin_coef[o] = sv;
+      if (o <= cto) cos_coef[o] = cv;
+    }
+    if (n1 < to) {
+      sv = sq[m], cv = cq[m];              // fm_{m-1} ~ f_m
+      for (int o = m-1; o > n1; --o) {
+        if (o <= sto) sin_coef[o] = sv;
+        if (o <= cto) cos_coef[o] = cv;
+        sv = sq[o] - a0*sv, cv = cq[o] - a0*cv;
+      }
+    }
   }
   else {
     NUM cv = (-0.5*(1 + a0*sa) - ca) / a0;
