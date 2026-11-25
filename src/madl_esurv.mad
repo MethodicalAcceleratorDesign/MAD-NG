@@ -35,13 +35,13 @@ Notes about directions and quantities:
 
 -- locals ---------------------------------------------------------------------o
 
-local abs in math
+local abs, max, min, floor, ceil in math
 local sin, cos, fchk in MAD.gmath
 
 local element, warn, _C      in MAD
 local fnil                   in MAD.gfunc
 local errorf                 in MAD.utility
-local minlen, minang, twopi  in MAD.constant
+local minlen, minang, minstr, twopi in MAD.constant
 local is_implicit            in element.drift
 local arc2cord               in MAD.gmath
 local is_nil, is_number      in MAD.typeid
@@ -114,6 +114,14 @@ end
 
 local slc_fwd = {-1, -3, -4, -2}
 local slc_bwd = {-2, -4, -3, -1}
+
+-- the tables of survey and track have the same rows: same slices for every element
+
+local function trackmrk (elm, m) -- one output whatever the setup, as in track: its exit
+  m.mrk, m.nsl = true, 1
+  m.atexit(elm, m, -1, -2)
+  m.mrk = nil
+end
 
 local function trackone (elm, m, inter, thick_or_thin)
   local sdir, atentry, atexit in m
@@ -264,7 +272,7 @@ local function track_slink (elm, m)
 end
 
 local function track_marker (elm, m)
-  trackone(elm, m, thinonly, fnil)
+  trackmrk(elm, m)
 end
 
 local function track_rotation (elm, m, rot)
@@ -373,7 +381,7 @@ local function track_thin (elm, m, str_)
   m.ang = 0
 end
 
-local function track_thick (elm, m, fng_, str_)
+local function track_thick (elm, m, fng_, str_, one_, inter_)
   local l, angle = elm.l, not str_ and elm.angle or 0 -- str_: no curved map in track, angle ignored
   local no_ang = not fchk(angle, minang) or fng_
 
@@ -383,14 +391,70 @@ local function track_thick (elm, m, fng_, str_)
 
   local inter, track, thick
   if fchk(l, minlen) then -- trick: driftonly+thick <=> thinonly+thin
-    inter, thick = thickonly, no_ang and strex_thick or curex_thick
+    inter, thick = one_ and driftonly or inter_ or thickonly, no_ang and strex_thick or curex_thick
   else
     inter, thick = driftonly, no_ang and fnil        or curex_thin
   end
 
-  local track = (is_nil(elm[1]) or m.nosub) and trackelm or tracksub
+  local track = (is_nil(elm[1]) or m.nosub or one_) and trackelm or tracksub -- one_: one step, no slices
   track(elm, m, inter, thick, fnil, fng_ or fnil)
   m.ang = 0
+end
+
+-- multipole without strength, disabled nllens and beambeam: markers in track
+
+local function track_multipole (elm, m)
+  local knl, ksl, dknl, dksl, ksi in elm
+  if not fchk(ksi, minstr) and not fchk(elm.angle or 0, minang) then
+    local n = max(#knl, #ksl, #dknl, #dksl)
+    for i=1,n+1 do
+      if i > n then return track_marker(elm, m) end
+      if fchk((knl[i] or 0)+(dknl[i] or 0), 0) or fchk((ksl[i] or 0)+(dksl[i] or 0), 0) then break end
+    end
+  end
+  track_thin(elm, m)
+end
+
+local function track_lens (elm, m)
+  if not elm.enabled then return track_marker(elm, m) end
+  track_thin(elm, m, true)
+end
+
+-- wiggler: slices numbered over the poles, pole boundaries once, as in track
+
+local function track_wiggler (elm, m)
+  local np = elm.npole
+  if elm.l < minlen then return track_thick(elm, m, nil, true) end
+
+  local function inter (elm, m, lw, thick)
+    local fsl, j, first, initial = m.atslice, nil, nil, true
+    local pos = m.sdir > 0 and m.clw or 1+m.clw
+    local fin = pos+lw
+    local dir = lw > 0 and 1 or -1
+    m.atslice = \e, mf, wl, i -> do
+      local nsl = mf.nsl
+      if first then
+        first = false
+        if not initial then return end
+        initial = false
+      end
+      mf.nsl = np*nsl ; fsl(e,mf,wl,(j-1)*nsl+i) ; mf.nsl = nsl
+    end
+    while dir*(fin-pos) > 0 do
+      j = dir > 0 and floor(pos*np)+1 or ceil(pos*np)
+      j = max(1,min(np,j))
+      if dir > 0 and j < np and pos >= j/np then j = j+1
+      elseif dir < 0 and j > 1 and pos <= (j-1)/np then j = j-1 end
+      local stop = dir > 0 and (j == np and fin or min(fin,j/np))
+                          or (j == 1 and fin or max(fin,(j-1)/np))
+      first = true
+      thickonly(elm, m, stop-pos, thick)
+      pos = stop
+    end
+    m.nsl, m.atslice = np*m.nsl, fsl
+  end
+
+  track_thick(elm, m, nil, true, nil, inter)
 end
 
 -- rbend special --------------------------------------------------------------o
@@ -486,7 +550,7 @@ E.drift_element :set_methods {survey = track_drift}
 E.thick_element :set_methods {survey = \e,m -> ((e.straight_field and fchk(e.angle, minang) and track_rbend or track_thick)(e,m))}
 E.sbend         :set_methods {survey = track_thick}
 E.rbend         :set_methods {survey = track_rbend}
-E.linmap        :set_methods {survey = track_thick}
+E.linmap        :set_methods {survey = \e,m -> track_thick(e,m,nil,nil,true)} -- one step in track
 E.genmap        :set_methods {survey = track_thick}
 
 -- thick multipoles (straight field with angle: as a straight rbend)
@@ -495,14 +559,16 @@ for _,k in ipairs{'quadrupole', 'sextupole', 'octupole', 'decapole', 'dodecapole
 end
 
 -- kinds without curved map in track: straight, angle ignored as in track
-for _,k in ipairs{'solenoid', 'wiggler', 'tkicker', 'elseparator', 'rfcavity', 'ackicker', 'wire'} do
+for _,k in ipairs{'solenoid', 'tkicker', 'elseparator', 'rfcavity', 'ackicker', 'wire'} do
   E[k]:set_methods {survey = \e,m -> track_thick(e,m,nil,true)}
 end
+E.wiggler       :set_methods {survey = track_wiggler}
 
 -- thin elements (generic geometry), kinds without curved map in track: angle ignored
 E.thin_element  :set_methods {survey = track_thin}
+E.multipole     :set_methods {survey = track_multipole}
 for _,k in ipairs{'nllens', 'beambeam'} do
-  E[k]:set_methods {survey = \e,m -> track_thin(e,m,true)}
+  E[k]:set_methods {survey = track_lens}
 end
 
 -- patches
