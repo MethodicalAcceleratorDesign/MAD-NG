@@ -1107,3 +1107,57 @@ function TestSurvey:testTurnDirections ()
     end
   end
 end
+
+-- the tables of track and survey have the same rows for every element kind and save selector:
+-- a marker ($start, $end included) has no body in both, its exit stands for its body slices
+-- when saving (track had no row, survey slices 0 and 1); multipoles without strength,
+-- disabled nllens and beambeam are markers in both; linmap and wiggler are sliced as in track
+function TestSurvey:testTrackRows ()
+  local track, beam, element in MAD
+  local slcsel in MAD.symint
+  local kinds = { 'marker', 'drift', 'instrument', 'monitor', 'hmonitor', 'vmonitor', 'placeholder',
+    'collimator', 'sbend', 'rbend', 'quadrupole', 'sextupole', 'octupole', 'decapole', 'dodecapole',
+    'solenoid', 'multipole', 'kicker', 'hkicker', 'vkicker', 'tkicker', 'rfcavity', 'rfmultipole',
+    'crabcavity', 'elseparator', 'wiggler', 'wire', 'beambeam', 'nllens', 'srotation', 'xrotation',
+    'yrotation', 'translate', 'changeref', 'changedir', 'changenrj', 'hackicker', 'vackicker',
+    'linmap', 'genmap' }
+  local sels = {} ; for k in pairs(slcsel) do sels[#sels+1] = k end ; table.sort(sels)
+  local bm   = beam { particle='proton', energy=10 }
+  local nrun = 0
+  local function rows (t)
+    local n, c = {}, t:getcol'name' ; for i=1,#t do n[c[i]] = (n[c[i]] or 0)+1 end ; return n
+  end
+  for _,k in ipairs(kinds) do
+    for _,v in ipairs{ {l=0}, {l=1}, {l=0, knl={0,0.1}}, {l=0, enabled=true}, {l=1, nslice=2} } do
+      local ok, seq = pcall(\-> sequence 'seq' { l=3, refer='entry', beam=bm,
+        element[k] 'e' { at=1, l=v.l ~= 0 and v.l or nil, knl=v.knl, enabled=v.enabled, nslice=v.nslice,
+                         angle=(k == 'sbend' or k == 'rbend') and v.l ~= 0 and 0.01 or nil, harmon=1, freq=100 } })
+      if ok then
+        for _,sv in ipairs(sels) do for _,imp in ipairs{false, true} do
+          local o1, tr = pcall(\-> track  { sequence=seq, nslice=3, save=sv, implicit=imp, observe=0 })
+          local o2, su = pcall(\-> survey { sequence=seq, nslice=3, save=sv, implicit=imp, observe=0 })
+          if o1 and o2 then
+            nrun = nrun+1
+            assertEquals(rows(su), rows(tr), k..' l='..v.l..' save='..sv..' implicit='..tostring(imp))
+          end
+        end end
+      end
+    end
+  end
+  assertTrue(nrun > 6000)
+
+  -- a marker has one row whatever the atxxx selector, but a selector on the element decides
+  local slcsel in MAD.symint
+  local seq = sequence 'seq' { l=3, refer='entry', beam=bm,
+    element.marker 'm1' { at=1 }, element.quadrupole 'q' { at=1, l=1, k1=0.1 }, element.marker 'm2' { at=2.5 } }
+  for _,cmd in ipairs{track, survey} do
+    for sv,n in pairs{ atentry=1, atexit=1, atmid=1, atbody=1, atslice=1, atbound=1, atall=1 } do
+      local t = cmd { sequence=seq, nslice=3, save=sv, observe=0 }
+      assertEquals(rows(t).m1, n, sv) ; assertEquals(rows(t)['$end'], n, sv)
+    end
+    local t = cmd { sequence=seq, nslice=3, observe=0, savesel=\e,m,w,i -> slcsel.atmid(e,m,w,i) and (not e or e.name == 'm2') }
+    assertEquals(rows(t), {m2=1})
+    t = cmd { sequence=seq, nslice=3, observe=0, savesel=\e,m,w,i -> slcsel.atslice(e,m,w,i) and (not e or e.name == 'q') }
+    assertEquals(rows(t), {q=4})
+  end
+end
