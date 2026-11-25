@@ -933,24 +933,10 @@ FUN(asin) (const T *a, T *c)                     // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // asin(x) = -i*ln(i*x + sqrt(1-x^2))
-#ifdef MAD_CTPSA_IMPL
-    mad_ctpsa_logaxpsqrtbpcx2(a, I, 1, -1, c);
-    mad_ctpsa_scl(c, -I, c);
-#else
-    ctpsa_t *t = GET_TMPC(c);
-    mad_ctpsa_cplx(a, NULL, t);
-    mad_ctpsa_logaxpsqrtbpcx2(t, I, 1, -1, t);
-    mad_ctpsa_scl(t, -I, t);
-    mad_ctpsa_real(t, c);
-    REL_TMPC(t);
-#endif
-    DBGFUN(<-); return;
-  }
-
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/sqrt(1-a2), f2 = f1*f1, f4 = f2*f2;
-  switch(to) {
+  NUM ord_coef[to+1], a2 = a0*a0, q = (1-a0)*(1+a0), // no cancellation near +-1
+      f1 = 1/sqrt(q), f2 = f1*f1, f4 = f2*f2;
+  // fill orders <= MANUAL_EXPANSION_ORD
+  switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = a0*(5./16 + a2*(5./6 + 1./6*a2)) *f4*f4*f2*f1; /* FALLTHRU */
   case 5: ord_coef[5] = (3./40 + a2*(3./5 + 1./5*a2)) *f4*f4*f1;       /* FALLTHRU */
   case 4: ord_coef[4] = a0*(3./8 + 1./4*a2) *f4*f2*f1;                 /* FALLTHRU */
@@ -960,6 +946,10 @@ FUN(asin) (const T *a, T *c)                     // checked for real and complex
   case 0: ord_coef[0] = f0;                                            break;
   assert(!"unexpected missing coefficients");
   }
+  // (1-x*x) f'' = x f', using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = ((2.*o-3)*a0*ord_coef[o-1] +
+                   (o-2.)*(o-2)/(o-1)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -977,24 +967,10 @@ FUN(acos) (const T *a, T *c)                     // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  if (to > MANUAL_EXPANSION_ORD) {  // use simpler and faster approach?
-    // acos(x) = -i*ln(x + i*sqrt(1-x^2)) = -asin(x) + pi/2
-#ifdef MAD_CTPSA_IMPL
-    mad_ctpsa_logaxpsqrtbpcx2(a, I, 1, -1, c);
-    mad_ctpsa_axpb(I, c, M_PI_2, c);
-#else
-    ctpsa_t *t = GET_TMPC(c);
-    mad_ctpsa_cplx(a, NULL, t);
-    mad_ctpsa_logaxpsqrtbpcx2(t, I, 1, -1, t);
-    mad_ctpsa_axpb(I, t, M_PI_2, t);
-    mad_ctpsa_real(t, c);
-    REL_TMPC(t);
-#endif
-    DBGFUN(<-); return;
-  }
-
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = -1/sqrt(1-a2), f2 = f1*f1, f4 = f2*f2;
-  switch(to) {
+  NUM ord_coef[to+1], a2 = a0*a0, q = (1-a0)*(1+a0), // no cancellation near +-1
+      f1 = -1/sqrt(q), f2 = f1*f1, f4 = f2*f2;
+  // fill orders <= MANUAL_EXPANSION_ORD
+  switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = a0*(5./16 + a2*(5./6 + 1./6*a2)) *f4*f4*f2*f1; /* FALLTHRU */
   case 5: ord_coef[5] = (3./40 + a2*(3./5 + 1./5*a2)) *f4*f4*f1;       /* FALLTHRU */
   case 4: ord_coef[4] = a0*(3./8 + 1./4*a2) *f4*f2*f1;                 /* FALLTHRU */
@@ -1004,6 +980,10 @@ FUN(acos) (const T *a, T *c)                     // checked for real and complex
   case 0: ord_coef[0] = f0;                                            break;
   assert(!"unexpected missing coefficients");
   }
+  // (1-x*x) f'' = x f', using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = ((2.*o-3)*a0*ord_coef[o-1] +
+                   (o-2.)*(o-2)/(o-1)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -1021,7 +1001,8 @@ FUN(atan) (const T *a, T *c)                     // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/(1+a2), f2 = f1*f1, f4 = f2*f2;
+  NUM ord_coef[to+1], a2 = a0*a0, q = SELECT(1+a2, (a0+I)*(a0-I)), // no cancellation near +-i
+      f1 = 1/q, f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = -a0*(1 + a2*(-10./3 + a2)) *f4*f2; /* FALLTHRU */
@@ -1033,17 +1014,9 @@ FUN(atan) (const T *a, T *c)                     // checked for real and complex
   case 0: ord_coef[0] = f0;                                break;
   assert(!"unexpected missing coefficients");
   }
-  // fill orders > MANUAL_EXPANSION_ORD
-  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o) {
-    ord_t n = (o-3)/2+1;
-    int s = 2*(o & 1)-1; // o: even = -1, odd = 1
-    NUM v = 0;
-    for (ord_t i = 0; i <= n; ++i, s = -s) {
-      num_t c = s * mad_num_powi(2,o-2*i-1) * mad_num_binom(o-i-1,i);
-      v += c * NUMF(div)(NUMF(powi)(a0,o-2*i-1), NUMF(powi)(1+a2,o-i));
-    }
-    ord_coef[o] = v/o;
-  }
+  // (1+x*x) f' = +-1, using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = -(2*(o-1.)*a0*ord_coef[o-1] + (o-2.)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -1062,7 +1035,8 @@ FUN(acot) (const T *a, T *c)                     // checked for real and complex
 
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = -1/(1+a2), f2 = f1*f1, f4 = f2*f2;
+  NUM ord_coef[to+1], a2 = a0*a0, q = SELECT(1+a2, (a0+I)*(a0-I)), // no cancellation near +-i
+      f1 = -1/q, f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = a0*(1 + a2*(-10./3 + a2)) *f4*f2; /* FALLTHRU */
@@ -1074,17 +1048,9 @@ FUN(acot) (const T *a, T *c)                     // checked for real and complex
   case 0: ord_coef[0] = f0;                               break;
   assert(!"unexpected missing coefficients");
   }
-  // fill orders > MANUAL_EXPANSION_ORD
-  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o) {
-    ord_t n = (o-3)/2+1;
-    int s = 2*(o & 1)-1; // o: even = -1, odd = 1
-    NUM v = 0;
-    for (ord_t i = 0; i <= n; ++i, s = -s) {
-      num_t c = s * mad_num_powi(2,o-2*i-1) * mad_num_binom(o-i-1,i);
-      v += c * NUMF(div)(NUMF(powi)(a0,o-2*i-1), NUMF(powi)(1+a2,o-i));
-    }
-    ord_coef[o] = -v/o;
-  }
+  // (1+x*x) f' = +-1, using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = -(2*(o-1.)*a0*ord_coef[o-1] + (o-2.)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -1193,17 +1159,10 @@ FUN(asinh) (const T *a, T *c)                    // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  if (to > MANUAL_EXPANSION_ORD) { // use simpler and faster approach?
-    // asinh(x) = s*ln(s*x + sqrt(x^2+1)), avoiding cancellation for Re(x)<0.
-    num_t s = creal(a0) < 0 ? -1 : 1;
-    FUN(logaxpsqrtbpcx2)(a, s, 1, 1, c);
-    if (s < 0) FUN(scl)(c,-1,c);
-    FUN(seti)(c,0,0,f0);
-    DBGFUN(<-); return;
-  }
-
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/sqrt(a2+1), f2 = f1*f1, f4 = f2*f2;
-  switch(to) {
+  NUM ord_coef[to+1], a2 = a0*a0, q = SELECT(1+a2, (a0+I)*(a0-I)), // no cancellation near +-i
+      f1 = 1/sqrt(q), f2 = f1*f1, f4 = f2*f2;
+  // fill orders <= MANUAL_EXPANSION_ORD
+  switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = a0*(-5./16 + a2*(5./6 - 1./6*a2)) *f4*f4*f2*f1; /* FALLTHRU */
   case 5: ord_coef[5] = (3./40 + a2*(-3./5 + 1./5*a2)) *f4*f4*f1;       /* FALLTHRU */
   case 4: ord_coef[4] = a0*(3./8 - 1./4*a2) *f4*f2*f1;                  /* FALLTHRU */
@@ -1213,6 +1172,10 @@ FUN(asinh) (const T *a, T *c)                    // checked for real and complex
   case 0: ord_coef[0] = f0;                                             break;
   assert(!"unexpected missing coefficients");
   }
+  // (1+x*x) f'' = -x f', using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = -((2.*o-3)*a0*ord_coef[o-1] +
+                    (o-2.)*(o-2)/(o-1)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -1265,7 +1228,8 @@ FUN(atanh) (const T *a, T *c)                    // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/(1-a2), f2 = f1*f1, f4 = f2*f2;
+  NUM ord_coef[to+1], a2 = a0*a0, q = (1-a0)*(1+a0), // no cancellation near +-1
+      f1 = 1/q, f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = a0*(1 + a2*(10./3 + a2)) *f4*f2; /* FALLTHRU */
@@ -1277,17 +1241,9 @@ FUN(atanh) (const T *a, T *c)                    // checked for real and complex
   case 0: ord_coef[0] = f0;                              break;
   assert(!"unexpected missing coefficients");
   }
-  // fill orders > MANUAL_EXPANSION_ORD
-  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o) {
-    ord_t n = (o-3)/2+1;
-    int s = 2*(o & 1)-1; // o: even = -1, odd = 1
-    NUM v = 0;
-    for (ord_t i = 0; i <= n; ++i, s = -s) {
-      num_t c = s * mad_num_powi(2,o-2*i-1) * mad_num_binom(o-i-1,i);
-      v += c * NUMF(div)(NUMF(powi)(a0,o-2*i-1), NUMF(powi)(a2-1,o-i));
-    }
-    ord_coef[o] = -v/o;
-  }
+  // (1-x*x) f' = 1, using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = (2*(o-1.)*a0*ord_coef[o-1] + (o-2.)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
@@ -1305,7 +1261,8 @@ FUN(acoth) (const T *a, T *c)                    // checked for real and complex
   ord_t to = c->mo;
   if (!to || FUN(isval)(a)) { FUN(setval)(c,f0); DBGFUN(<-); return; }
 
-  NUM ord_coef[to+1], a2 = a0*a0, f1 = 1/(1-a2), f2 = f1*f1, f4 = f2*f2;
+  NUM ord_coef[to+1], a2 = a0*a0, q = (1-a0)*(1+a0), // no cancellation near +-1
+      f1 = 1/q, f2 = f1*f1, f4 = f2*f2;
   // fill orders <= MANUAL_EXPANSION_ORD
   switch(MIN(to, MANUAL_EXPANSION_ORD)) {
   case 6: ord_coef[6] = a0*(1 + a2*(10./3 + a2)) *f4*f2; /* FALLTHRU */
@@ -1317,17 +1274,9 @@ FUN(acoth) (const T *a, T *c)                    // checked for real and complex
   case 0: ord_coef[0] = f0;                              break;
   assert(!"unexpected missing coefficients");
   }
-  // fill orders > MANUAL_EXPANSION_ORD
-  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o) {
-    ord_t n = (o-3)/2+1;
-    int s = 2*(o & 1)-1; // o: even = -1, odd = 1
-    NUM v = 0;
-    for (ord_t i = 0; i <= n; ++i, s = -s) {
-      num_t c = s * mad_num_powi(2,o-2*i-1) * mad_num_binom(o-i-1,i);
-      v += c * NUMF(div)(NUMF(powi)(a0,o-2*i-1), NUMF(powi)(a2-1,o-i));
-    }
-    ord_coef[o] = -v/o;
-  }
+  // (1-x*x) f' = 1, using normalized Taylor coefficients
+  for (ord_t o = 1+MANUAL_EXPANSION_ORD; o <= to; ++o)
+    ord_coef[o] = (2*(o-1.)*a0*ord_coef[o-1] + (o-2.)*ord_coef[o-2]) / (o*q);
 
   fun_taylor(a,c,to,ord_coef);
   DBGFUN(<-);
