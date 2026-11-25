@@ -142,6 +142,32 @@ riccati_coef (NUM ord_coef[], ord_t n, NUM a, NUM b)
   }
 }
 
+// Taylor coefs at a0 of sin(x)/x (hyp=0) or sinh(x)/x (hyp=1), coef[0] given, sa and ca
+// the sine and cosine of a0: with t_o the coefs of the sine, a0 q_o + q_{o-1} = t_o is
+// stable forward for o <= |a0| and backward above, from the order m where the start
+// error is damped below eps (|a0|/(o+1) per order).
+static inline void
+sinc_coef (NUM a0, NUM sa, NUM ca, log_t hyp, ord_t to, NUM coef[])
+{
+  num_t aa = fabs(a0), f = 1;
+  int   nf = aa < to ? (int)aa : to;
+  NUM cyc[4] = { sa, ca, hyp ? sa : -sa, hyp ? ca : -ca };
+
+  for (int o = 1; o <= nf; ++o)
+    f /= o, coef[o] = (cyc[o&3]*f - coef[o-1]) / a0;
+  if (nf == to) return;
+
+  int m = to;
+  for (num_t p = 1; p > 1e-18;) ++m, p *= aa/(m+1.);
+  f = 1/mad_num_fact(m+1);                   // 0 beyond 170!
+  NUM q = cyc[(m+1)&3]*f;                    // q_m ~ t_{m+1}
+  for (int o = m; o > nf; --o) {
+    if (o <= to) coef[o] = q;
+    f = o < 150 ? f*(o+1) : 1/mad_num_fact(o); // 1/o!
+    q = cyc[o&3]*f - a0*q;                   // q_{o-1}
+  }
+}
+
 // Shift the regular even Maclaurin series for |a0| <= 1e-12.
 static inline void
 cardinal_coef (NUM a0, int sgn, log_t arc, ord_t to, NUM coef[])
@@ -687,39 +713,11 @@ FUN(sinc) (const T *a, T *c)
     FUN(setval)(c,f0); DBGFUN(<-); return;
   }
 
-  if (fabs(a0) > 0.75) { // sinc(x), |x| > 0.75
-    T *t = GET_TMPX(c);
-    FUN(sin)(a,t);
-    FUN(div)(t,a,c);
-    FUN(seti)(c,0,0,f0); // scalar part not very accurate
-    REL_TMPX(t); DBGFUN(<-); return;
-  }
-
   NUM ord_coef[to+1];
 
-  if (fabs(a0) > 1e-12) { // sinc(x), 1e-12 < |x| <= 0.75
-    num_t odd_coef[7] = {
-      -3, 30, -840, 45360, -3991680, 518918400, -93405312000
-    };
-    int s = 1; // o/2: even = 1, odd = -1
-    num_t fact = 1;
-    for (ord_t o = 1; o <= to; o += 2, s = -s) {
-      NUM v1 = 0, v2 = 0;
-      FOR(i,7) {
-        v1 += 1 / odd_coef[i] * NUMF(powi)(a0,2*i+1);
-        v2 += 1 / odd_coef[i] * NUMF(powi)(a0,2*i)*(2*i+1);
-      }
-      fact *= o*(o+1.);
-      ord_coef[ o          ] = s * v1 / fact*(o+1);
-      ord_coef[(o+1)%(to+1)] = s * v2 / fact;
-      if (o+2 <= to) {
-        static const num_t stp_coef[7] = {
-          -2, 12, -240, 10080, -725760, 79833600, -12454041600
-        };
-        FOR(i,7) odd_coef[i] += stp_coef[i];
-      }
-    }
+  if (fabs(a0) > 1e-12) { // sinc(x), |x| > 1e-12
     ord_coef[0] = f0;
+    sinc_coef(a0, sin(a0), cos(a0), FALSE, to, ord_coef);
   } else { // sinc(x), |x| <= 1e-12
     cardinal_coef(a0,-1,FALSE,to,ord_coef);
     ord_coef[0] = f0;
@@ -890,15 +888,11 @@ FUN(sinhc) (const T *a, T *c)
     FUN(setval)(c,f0); DBGFUN(<-); return;
   }
 
-  if (fabs(a0) >= 1) { // sinhc(x), |x| >= 1
-    T *t = GET_TMPX(c);
-    FUN(sinh)(a,t);
-    FUN(div)(t,a,c);
-    FUN(seti)(c,0,0,f0); // scalar part not very accurate
-    REL_TMPX(t); DBGFUN(<-); return;
-  }
-
   NUM ord_coef[to+1];
+  if (fabs(a0) >= 1) { // sinhc(x), |x| >= 1
+    ord_coef[0] = f0;
+    sinc_coef(a0, sinh(a0), cosh(a0), TRUE, to, ord_coef);
+  } else
   if (fabs(a0) > 1e-12) { // sinhc(x), 1e-12 < |x| < 1
     // c_o = sum_{2k>=o} binom(2k,o) x^(2k-o) / (2k+1)!, no cancellation for real x
     NUM a2 = a0*a0;
