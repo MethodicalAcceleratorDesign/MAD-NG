@@ -1132,7 +1132,7 @@ inline void esept_kick (cflw<M> &m, num_t lw, int is)
 
 // --- rfcavity ---
 
-template <typename M, typename P=M::P, typename R=M::R>
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA // rfdf lag shift as the Lua map
 inline void rfcav_kick (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
   if (!m.charge) return;
@@ -1773,7 +1773,7 @@ inline void curex_fringe (cflw<M> &m, num_t lw)
   mdump(1);
 }
 
-template <typename M, typename R=M::R>
+template <typename M, typename R=M::R> MAD_NOFMA // lag shift as the Lua map
 inline void rfcav_fringe (cflw<M> &m, num_t lw)
 {
   mdump(0);
