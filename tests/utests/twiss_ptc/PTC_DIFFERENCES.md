@@ -13,6 +13,12 @@ differences below are removed.
 
 Protons, total energy 1 GeV unless said otherwise (beta = 0.3459).
 
+PTC is here PTC as set up and run by MAD-X (MADX-PTC), which is not PTC alone (fpp_book code):
+section 4 comes from the setup of MAD-X, section 1 was measured through `ptc_twiss` and its
+mechanism is not located in the PTC code (`EDGER`, `fringe_STRAIGHTr` of `Sh_def_kind.f90`), it
+is attributed to MADX-PTC until located; section 6 is PTC itself (`MAD8_WEDGE=.TRUE.`,
+`wedge_coeff`, read in fpp_book).
+
 ## 1. DKD model: the exit fringe of the quadrupoles and kickers is applied twice
 
 A kicker of vanishing length with a fixed field must not change the particle: the entry and
@@ -77,7 +83,9 @@ term alone for `e=0` and `pt=0`.
 
 ## 4. Multipoles of the bends: expansion in the curved frame truncated at order 3
 
-In a bend with `k1` (and `k1s`), the multipoles are expanded in the curved frame. PTC
+In a bend with `k1` (and `k1s`), the multipoles are expanded in the curved frame. MAD-X sets
+`sector_nmul = maxnmul+1` in `ptc_create_universe` (`madx_ptc_module.f90:161`), i.e. 3 here,
+while PTC alone defaults to `SECTOR_NMUL = 11` (fpp_book `a_scratch_size.f90:212`). MADX-PTC
 corresponds to `secnmul=3` of MAD-NG (agreement 5e-14 for DKD, 1e-12 for TKT up to the
 method 4 on `SBENDfhs` and `RBENDfhs`, with `hgap=0`). The default of MAD-NG keeps more
 terms (`secnmul=-1`: `max(damo+1, nmul+2)`, i.e. 5 here) and is closer to the converged
