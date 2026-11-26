@@ -1,4 +1,4 @@
-local C,R,K=require 'common',require 'reference',require 'kinematic-reference'
+local C,R,K,M=require 'common',require 'reference',require 'kinematic-reference',require 'kinematic-model'
 local optfun=MAD.gphys.optfun
 local exp,sqrt,norm,conj in MAD.gmath
 local abs,max,pi=math.abs,math.max,math.pi
@@ -36,25 +36,34 @@ local function maps ()
   end
 end
 -- f3000: thin sextupole sum (C13) and kinematic term angle x px^2/2 of the bends, both with the
--- native optics; x px^2 has the amplitude (alfa+i)^2/(16 sqrt(beta)) where x^3/6 has beta^1.5/48
+-- native optics; x px^2 has the amplitude (alfa+i)^2/(16 sqrt(beta)) where x^3/6 has beta^1.5/48.
+-- Projected sum: the whole sextupole Hamiltonian Re[(K2+iJ2)(x+iy)^3]/6 evaluated on the mode-1
+-- amplitudes x = (A11-iA12)/2, y = (A31-iA32)/2 of the coupled normalizing map A (x = sqrt(beta)/2
+-- exp(-2i pi mu) without coupling: then equal to C13); in the coupled lattice the y part of mode 1
+-- (static skew gradient J2 x0 of the closed orbit, order 3) brings the J2 x^2 y term to f3000.
 local function third (opt, t)
-  local names,hs,hk=t:getcol('name'),0i,0i
+  local names,hs,hk,hp=t:getcol('name'),0i,0i,0i
   for i=1,#t do
     local phase=exp(6i*pi*(t.q1-t.mu1[i]))
     local sf,sd=names[i]:match('^sf%d+$'),names[i]:match('^sd%d+$')
-    if sf or sd then hs=hs-(sf and 1 or -1)*(opt.sext or 0)*t.beta11[i]^1.5/48*phase end
+    if sf or sd then
+      hs=hs-(sf and 1 or -1)*(opt.sext or 0)*t.beta11[i]^1.5/48*phase
+      local r=t.__map[i]:get1();local x,y=(r:get(1,1)-1i*r:get(1,2))/2,(r:get(3,1)-1i*r:get(3,2))/2
+      local k2,j2=(sf and 1 or -1)*(opt.sext or 0),sf and opt.sskew or 0
+      hp=hp-(k2*(x^3-3*x*y^2)-j2*(3*x^2*y-y^3))/6*exp(6i*pi*t.q1)
+    end
     if names[i]:match('^mb%d+$') then
       hk=hk-opt.bend*C.bscale*(t.alfa11[i]+1i)^2/(16*math.sqrt(t.beta11[i]))*phase
     end
   end
   local den=1-exp(6i*pi*t.q1)
-  return hs/den,hk/den
+  return hs/den,hk/den,hp/den
 end
 -- Lattices: deviation from the paper (its order), then the same quantity against the paper plus
 -- the predictions of kinematic-reference (exact kicks of the bend, closed orbit of order 3 seen
 -- by the quadrupoles and sextupoles, kinematic chromatic source): remainder two or three orders
--- smaller. Coupled lattice (vertical bend, skew sextupoles): the skew gradient of the closed
--- orbit in the sextupoles times the chromatic coupling is not predicted, order 4.
+-- smaller. Coupled lattice (vertical bend, skew sextupoles): chromatic quantities from the 4D model
+-- (skew gradient of the closed orbit in the sextupoles included), f3000 from the projected sum.
 local laws={['closed orbit versus residual kicks']={5,5e-10},
   ['dispersion deviation from the paper']={3,3e-5},
   ['dispersion versus exact kicks and orbit feed-down x']={5,2e-8},
@@ -63,21 +72,39 @@ local laws={['closed orbit versus residual kicks']={5,5e-10},
   ['second-order dispersion versus exact kicks, kinematic term and orbit feed-down']={5,3e-7},
   ['chromaticity deviation from the paper']={2,2e-3},
   ['chromaticity versus kinematic prediction']={4,2e-7},
-  ['coupled lattice: chromaticity versus kinematic prediction']={4,2e-4},
+  ['coupled lattice: chromaticity versus 4D kinematic model']={4,2e-7},
   ['beta deviation from the paper']={3,5e-5},['beta versus closed-orbit feed-down']={4,3e-8},
   ['coupled lattice: beta versus closed-orbit feed-down']={4,3e-8},
   ['chromatic beta deviation from the paper']={2,2e-3},
   ['chromatic beta versus kinematic prediction']={4,2e-7},
-  ['coupled lattice: chromatic beta versus kinematic prediction']={4,1e-3},
+  ['coupled lattice: chromatic beta versus 4D kinematic model']={4,5e-7},
   ['chromatic phase deviation from the paper']={2,1e-2},
   ['chromatic phase versus kinematic prediction']={4,1e-6},
-  ['coupled lattice: chromatic phase versus kinematic prediction']={4,1e-3},
+  ['coupled lattice: chromatic phase versus 4D kinematic model']={4,1e-6},
   ['chromatic coupling deviation from the paper']={2,5e-4},
   ['chromatic coupling versus kinematic prediction']={4,5e-7},
   ['f3000 deviation from the thin sextupole sum']={1,1e-3},
-  ['f3000 deviation versus kinematic term']={3,1e-4}}
+  ['f3000 deviation versus kinematic term']={3,5e-8},
+  ['coupled lattice: f3000 deviation versus projected sum and kinematic term']={3,5e-8}}
+-- control of the 4D model and of its Edwards-Teng eigenmodes without bends: static skew quadrupole
+local function coupled ()
+  for _,skew in ipairs{.002,.02} do
+    local opt={skew=skew};local tw=C.twiss(opt);local beta=C.beam.beta;local dq=M.chromatic(opt,0)
+    C.near(beta*tw.t.dq1,dq[1],2e-9,'4D model: eigenmode chromaticity, static skew quadrupole')
+    C.near(beta*tw.t.dq2,dq[2],2e-9,'4D model: eigenmode chromaticity, static skew quadrupole')
+    for _,b in ipairs(C.bpm(tw)) do
+      local row=b[2];local _,db,df=M.chromatic(opt,row.s)
+      for plane=1,2 do
+        local value=beta*optfun(row.a,plane==1 and 'beta11-000001' or 'beta22-000001')/(plane==1 and row.bx or row.by)
+        local phase=beta*2*pi*optfun(row.a,plane==1 and 'mu1-000001' or 'mu2-000001',tw.start)
+        C.near(value,db[plane],5e-9,'4D model: eigenmode chromatic beta, static skew quadrupole')
+        C.near(phase,df[plane],5e-9,'4D model: eigenmode chromatic phase, static skew quadrupole')
+      end
+    end
+  end
+end
 return function ()
-  maps()
+  maps();coupled()
   C.laws(laws,function ()
     for case,opt in ipairs{{bend=.02},{bend=.02,sext=.8},{bend=.02,vbend=.003,sext=.8,sskew=.4}} do
       local o,k=R.optics(opt),K.optics(opt);local tw=C.twiss(opt);local t=tw.t;local beta=C.beam.beta
@@ -86,8 +113,16 @@ return function ()
       local ex,ey=beta*t.dq1-dq[1],beta*t.dq2-dq[2]
       C.near(ex,0,0,'chromaticity deviation from the paper x')
       C.near(ey,0,0,'chromaticity deviation from the paper y')
-      C.near(beta*t.dq1,kq[1]+cq[1],0,coupled..'chromaticity versus kinematic prediction x')
-      C.near(beta*t.dq2,kq[2]+cq[2],0,coupled..'chromaticity versus kinematic prediction y')
+      local mq=M.chromatic(opt,0) -- 4D model of the same sources: also the coupling of the closed orbit
+      if case<3 then
+        C.near(beta*t.dq1,kq[1]+cq[1],0,'chromaticity versus kinematic prediction x')
+        C.near(beta*t.dq2,kq[2]+cq[2],0,'chromaticity versus kinematic prediction y')
+        C.near(kq[1]+cq[1],mq[1],3e-9,'closed-form chromaticity versus 4D matrix model')
+        C.near(kq[2]+cq[2],mq[2],3e-9,'closed-form chromaticity versus 4D matrix model')
+      else
+        C.near(beta*t.dq1,mq[1],3e-9,'coupled lattice: chromaticity versus 4D kinematic model x')
+        C.near(beta*t.dq2,mq[2],3e-9,'coupled lattice: chromaticity versus 4D kinematic model y')
+      end
       if case==1 then -- bend alone: the kinematic term is the whole deviation, c angle^2
         local a2=(opt.bend*C.bscale)^2
         C.near(ex/a2,2.0303,5e-4,'chromaticity deviation coefficient x, bend alone')
@@ -113,6 +148,7 @@ return function ()
                  'second-order dispersion versus exact kicks, kinematic term and orbit feed-down')
         end
         local _,db=R.chromatic(o,row.s);local _,kb=R.chromatic(k,row.s);local _,cb=K.chromatic(k,row.s)
+        local _,mb,mf=M.chromatic(opt,row.s)
         for plane=1,2 do
           local native=plane==1 and row.bx or row.by
           C.near(native/o.at(row.s)[plane].beta,1,0,'beta deviation from the paper')
@@ -120,20 +156,33 @@ return function ()
           local value=beta*optfun(row.a,plane==1 and 'beta11-000001' or 'beta22-000001')/native
           local phase=beta*2*pi*optfun(row.a,plane==1 and 'mu1-000001' or 'mu2-000001',tw.start)
           C.near(value,db[plane],0,'chromatic beta deviation from the paper')
-          C.near(value,kb[plane]+cb[plane],0,coupled..'chromatic beta versus kinematic prediction')
           C.near(phase,R.dphase(o,row.s,0,plane),0,'chromatic phase deviation from the paper')
-          C.near(phase,R.dphase(k,row.s,0,plane)+K.dphase(k,row.s,0,plane),0,
-                 coupled..'chromatic phase versus kinematic prediction')
+          local kp=R.dphase(k,row.s,0,plane)+K.dphase(k,row.s,0,plane)
+          if case<3 then
+            C.near(value,kb[plane]+cb[plane],0,'chromatic beta versus kinematic prediction')
+            C.near(phase,kp,0,'chromatic phase versus kinematic prediction')
+            C.near(kb[plane]+cb[plane],mb[plane],5e-9,'closed-form chromatic beta versus 4D matrix model')
+            C.near(kp,mf[plane],5e-9,'closed-form chromatic phase versus 4D matrix model')
+          else
+            C.near(value,mb[plane],5e-9,'coupled lattice: chromatic beta versus 4D kinematic model')
+            C.near(phase,mf[plane],5e-9,'coupled lattice: chromatic phase versus 4D kinematic model')
+          end
         end
       end
-      local _,flow=C.track(opt,{X0=MAD.damap{nv=6,mo=4}})
+      local _,flow=C.track(opt,{X0=C.orbit(MAD.damap{nv=6,mo=4},tw)})
       local f=MAD.gphys.normal(flow[1]):analyse('all'):gnfu('300000')
-      local fs,fk=third(opt,t)
+      local fs,fk,fp=third(opt,t)
       C.near(f,fs,0,'f3000 deviation from the thin sextupole sum')
-      C.near(f,fs+fk,0,'f3000 deviation versus kinematic term')
+      if case<3 then
+        C.near(fp,fs,1e-14,'projected sextupole sum versus thin sextupole sum, uncoupled lattices')
+        C.near(f,fs+fk,0,'f3000 deviation versus kinematic term')
+      else
+        C.near(f,fp+fk,0,'coupled lattice: f3000 deviation versus projected sum and kinematic term')
+      end
       if C.bscale==1 then
         print(string.format('NATIVE BEND case=%d chromaticity deviation %.4e %.4e after prediction %.3e %.3e, f3000 deviation %.3e after %.3e',
-              case,ex,ey,abs(beta*t.dq1-kq[1]-cq[1]),abs(beta*t.dq2-kq[2]-cq[2]),norm(f-fs),norm(f-fs-fk)))
+              case,ex,ey,abs(beta*t.dq1-(case<3 and kq[1]+cq[1] or mq[1])),abs(beta*t.dq2-(case<3 and kq[2]+cq[2] or mq[2])),
+              norm(f-fs),norm(f-(case<3 and fs or fp)-fk)))
       end
     end
     -- chromatic coupling, delta-derivative of f1001 and f1010 (B77): cross part of the kinematic

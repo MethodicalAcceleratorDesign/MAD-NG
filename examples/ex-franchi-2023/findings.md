@@ -196,8 +196,8 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 | chromaticity with sextupoles | 8.3e-4, 4.1e-4 | 2 | 3.1e-8, 2.7e-8 | 4 |
 | chromatic beta | 6.5e-4 | 2 | 4.7e-8 | 4 |
 | chromatic phase | 4.3e-3 | 2 | 2.0e-7 | 4 |
-| same three, coupled lattice | 8.1e-4, 6.5e-4, 4.3e-3 | 2 | 6.5e-5, 2.8e-4, 3.6e-4 | 4 |
-| `f3000` | 3.9e-4 | 1 | 1.3e-8 to 3.7e-5 | 3 |
+| same three, coupled lattice (4D model) | 8.1e-4, 6.5e-4, 4.3e-3 | 2 | 3.2e-8, 1.4e-7, 1.7e-7 | 4 |
+| `f3000` (coupled lattice: projected sum) | 3.9e-4 | 1 | 1.0e-8 (7.6e-9) | 3 |
 | second-order dispersion | 3.4e-4 | 3 | 3.0e-9 to 8.8e-8 | 5 |
 | chromatic coupling `f1001`, `f1010` in `delta` | 1.8e-4 | 2 | 5.9e-9 to 1.3e-7 | 4 |
 | sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
@@ -231,8 +231,28 @@ where `x y` has the amplitude `sqrt(betx bety)`, `x py` has `-sqrt(betx/bety) (a
 and the skew gradient `K2 y + J2 x` of the closed orbit in the sextupoles, a static skew
 quadrupole of order 3 with its own chromatic terms.
 
-In the coupled lattice (vertical bend, skew sextupoles) the skew gradient of the closed orbit
-times the chromatic coupling is not predicted: remainder of order 4 with a larger coefficient.
+One-turn maps given to `normal()` start on the closed orbit of a Twiss of the same lattice
+(`common.orbit`): `normal()` takes the constant part of the map as the closed orbit, and a map
+tracked from the design orbit (closed orbit of order 3 here) is analysed about a point that is not
+its fixed point (measured, bend and sextupoles: `q1` shifted by 9e-7, `f3000` by 6.5e-6).
+
+In the coupled lattice (vertical bend, skew sextupoles) the skew gradient `K2 y + J2 x` of the closed
+orbit couples the planes. The chromatic quantities are therefore compared with `kinematic-model`:
+a linear 4D model of the same thin sources at momentum `delta` (drifts `l/(1+delta)`, sextupoles as
+the gradients of the orbit `x0 + D delta`, bends as `exp(delta G)` with `G` the kinematic source),
+eigenmodes by Edwards-Teng (Sagan-Rubin), `delta`-derivatives by centred differences extrapolated
+by Richardson. Without bends, with a static skew quadrupole, the model reproduces the native
+eigenmode chromaticity, chromatic beta and phase to 2e-11, 7e-10 and 3e-10; on the uncoupled
+lattices it reproduces the closed forms above to 2e-10, 4e-9 and 6e-10.
+
+`f3000` of the coupled lattice: mode 1 has a `y` part (amplitude of order the skew gradient
+`J2 x0`, order 3), so the `J2 x^2 y` term of the skew sextupoles contributes. The projected sum
+evaluates the whole sextupole Hamiltonian `Re[(K2+iJ2)(x+iy)^3]/6` on the mode-1 amplitudes
+`x = (A11-iA12)/2`, `y = (A31-iA32)/2` of the native normalizing map (equal to C13 to 1.6e-15
+without coupling). Before it the remainder was 2.1e-5 and scaled as `sskew^2`, independent of the
+vertical bend and of the normal sextupoles; after it 7.6e-9, order 3. The remaining order-3
+`f3000` term (1.0e-8, the same with and without sextupoles, so a property of the bend) is not
+derived.
 `native-bend` checks the map identities and these predictions; the seven blocks that compare
 native lattices with bends to the paper declare their orders and bounds in `common.laws`
 (printed as `LAW` lines in audit mode). All remainders are identical in Lua and C++.
