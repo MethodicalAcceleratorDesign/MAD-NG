@@ -14,7 +14,7 @@ Summary: what each code does, and which one is right (details in the sections).
 | 1. Fringes of a quadrupole or kicker, DKD model | entry and exit fringes are symmetric: they cancel when the length vanishes | applies the exit fringe twice: a kicker of vanishing length still moves the particle by `b1 x^2/8` | one fringe per edge, symmetric (`fringe_STRAIGHTr`): the doubling is not in this routine, it is attributed to the interface of MAD-X | MAD-NG and PTC: a field of vanishing length has no effect. The TKT model of MADX-PTC is right too |
 | 2. Thick elements, methods 4 and 6 | Yoshida schemes: the error decreases at the nominal order 4 and 6 with the slices | same scheme as PTC: observed order 2.8 (method 4) and 2 (method 6) | kicks at the nodes of the rules of Simpson and Boole, with positive weights (`INTER_KTK`): order 2 only | MAD-NG: with 8 slices the error is 4e-15 against 5.5e-11. The method 2 is the same in the three codes |
 | 3. Gap of the dipole fringe (`fint`, `hgap`), off momentum | the vertical kick decreases as `1/(1+delta)`, as the curvature of the particle | the vertical kick grows as `1+delta` | same as MADX-PTC: the gap term is multiplied by `PZ` (`FRINGE_dipoleR`) | MAD-NG off momentum: the integration of the Lorentz force through a soft edge gives its kick to 6e-7, the other scaling has the opposite slope. The three codes are identical on momentum without edge angle |
-| 4. Gradient of a bend in the curved frame | expansion of the multipoles kept to the order `max(damo+1, nmul+2)`, 5 here | truncated at the order 3 by the setup of MAD-X (`sector_nmul = maxnmul+1`) | order 11 by default (`SECTOR_NMUL`) | MAD-NG is closer to the converged solution than MADX-PTC (6.7e-10 against 7.0e-9). PTC alone keeps more terms than both (not run) |
+| 4. Gradient of a bend in the curved frame | keeps the terms of the expansion needed by the amplitude of the orbits to reach the rounding level (up to 22), and at least the order of the map plus one | truncated at the order 3 by the setup of MAD-X (`sector_nmul = maxnmul+1`) | order 11 by default (`SECTOR_NMUL`) | MAD-NG and PTC, at the rounding level. The truncation at 3 of MADX-PTC costs 2e-7 at 2 cm in a small ring (`h = 0.37`), nothing in a large one, and is not enough for a map of order 4 |
 | 5. Thin multipole with an angle (thin bend) | kick of a curved element, with the `pz` of the full momentum | kick with `1+delta`, independent of `px`, `py` | the thin multipole is a plain multipole kick without the terms of the angle (`KICKTR`): these terms come from the conversion of MAD-X | MAD-NG: a chain of thin bends converges to the exact sector bend as `1/N^2`. The codes differ by O(angle^3) |
 | 6. Gradient in the wedge of a pole face rotated by `e` | exact in `e`: `k1 tan(e)` | small angle limit: `k1 e` | small angle limit (`MAD8_WEDGE=.TRUE.`, `wedge_coeff`) | MAD-NG: `k1 tan(e)` is the result of the integration of the Lorentz force. The difference is O(e^3) |
 | 7. Skew gradient `k1s` of a quadrupole | `k1` and `k1s` always combined into one rotated quadrupole | combined only when there is no other multipole, else `k1s` is a field error; `ksl` is ignored | not concerned: it is the conversion of MAD-X | MAD-NG: the thick map contains the full gradient in all cases |
@@ -121,14 +121,30 @@ In a bend with `k1` (and `k1s`), the multipoles are expanded in the curved frame
 `sector_nmul = maxnmul+1` in `ptc_create_universe` (`madx_ptc_module.f90:161`), i.e. 3 here,
 while PTC defaults to `SECTOR_NMUL = 11` (fpp_book `a_scratch_size.f90:212`). MADX-PTC
 corresponds to `secnmul=3` of MAD-NG (agreement 5e-14 for DKD, 1e-12 for TKT up to the
-method 4 on `SBENDfhs` and `RBENDfhs`, with `hgap=0`). The default of MAD-NG keeps more
-terms (`secnmul=-1`: `max(damo+1, nmul+2)`, i.e. 5 here) and is closer to the converged
-solution (`secnmul=12`, TKT method 6, 6 slices, `sbend` with `k1`): error 7.0e-9 with 3
-against 6.7e-10 by default for the amplitude 2e-2 (8.5e-10 against 3.4e-10 for half and
-2.3e-10 against 1.7e-10 for a quarter of the amplitude). The residual difference with the
-default of MAD-NG is 4e-8 on the linear map around a non-zero orbit (none at zero orbit).
-Tests: `SBENDfhs` and `RBENDfhs` use `secnmul=3`, `testCurvedMultipoles` in
-`trackconv.mad`.
+method 4 on `SBENDfhs` and `RBENDfhs`, with `hgap=0`). Each term of the expansion is smaller
+than the previous one by `h r`, the curvature times the amplitude of the orbit. The default
+of MAD-NG (`secnmul=-1`) keeps the terms needed to reach the rounding level for the orbits in
+the element, and at least the order of the damap plus one.
+
+Error of the truncation alone (same integration, TKT method 6, 20 slices, against
+`secnmul=16`), particle at `x = y`:
+
+| `secnmul` | small ring `h = 0.365`, `k1 = -0.11`: 5 mm | 2 cm | 5 cm | large ring `h = 1e-4`, `k1 = 1e-3`: 5 cm | time per pass |
+|---|---|---|---|---|---|
+| 3 (MADX-PTC) | 3.2e-9 | 2.0e-7 | 3.2e-6 | 1.3e-13 | |
+| 4 | 5.3e-12 | 1.4e-9 | 5.4e-8 | 0 | |
+| 5 | 8.8e-15 | 9.0e-12 | 8.9e-10 | 0 | 89 us |
+| 8 | 0 | 6e-18 | 6.4e-15 | 0 | 108 us |
+| 11 (PTC) | 0 | 0 | 7e-18 | 0 | 136 us |
+| default of MAD-NG | 0 | 0 | 7e-18 | 0 | |
+
+A damap of order n at the reference orbit is complete with the terms up to n+1: for the
+order 2 all the truncations above give the same map, for the order 4 the truncations at 3 and
+4 change the coefficients of order 4 and 5 terms or more give the same map. The residual
+difference between MADX-PTC and the default of MAD-NG is 4e-8 on the linear map around a
+non-zero orbit (none at zero orbit).
+Tests: `SBENDfhs` and `RBENDfhs` use `secnmul=3`, `testCurvedMultipoles` in `trackconv.mad`
+(truncation alone: 7.4e-9 at 3, 3.5e-18 by default).
 
 ## 5. Thin multipole with an angle (thin bend)
 
