@@ -1378,13 +1378,15 @@ end
 -- rotated by e, straight frame before the entry, curved (h=b) after, field off the midplane to
 -- order y^2. The sbend (fint = w/(4 hgap)) converges to it for w -> 0: O(w^2) at order 1, O(w)
 -- at order 2 (extent of the fringe of the gradient); 2.5e-2 at order 2 for any w with the small
--- angle limit
-function TestTrackBack:testGradientWedgeField ()
+-- angle limit. Gap term off momentum (dipole alone): the coefficient y pt of py of the sbend,
+-- i.e. the kick in 1/(1+delta), is the one of the field to 6e-7 (-3.86e-3 for w = 0.02; PTC and
+-- MADX-PTC use 1+delta, opposite sign, see twiss_ptc/PTC_DIFFERENCES.md section 3)
+function TestTrackBack:testBendEdgeField ()
   local damap, rkint, monomial in MAD
   local sin, cos, tanh, sqrt in MAD.gmath
   local bm = beam { particle='proton', energy=1 }
-  local b, k, e, hgap, ls = 1/2.737, -0.11, math.rad(30), 0.035, 0.4
-  local function rkmap (w)
+  local b, hgap, ls = 1/2.737, 0.035, 0.4
+  local function rkmap (k, e, w)
     local rho, se, ce, beta = 1/b, sin(e), cos(e), bm.beta
     local function rhs (h)                              -- dz/ds in the frame of curvature h
       return function (s, z)
@@ -1419,7 +1421,7 @@ function TestTrackBack:testGradientWedgeField ()
     local z = rkint.integrate(rhs(0), -ls, 0, damap{nv=6, mo=2}, opt)
     return    rkint.integrate(rhs(b),  0, ls, z, opt)
   end
-  local function ngmap (w, frng, cmap)
+  local function ngmap (k, e, w, frng, cmap)
     local seq = sequence 'seq' { l=2*ls, refer='entry',
       sbend 'b' { at=ls, l=ls, angle=b*ls, k1=k, e1=e, hgap=hgap, fint=w/(4*hgap),
                   fringe=frng, kill_exi_fringe=true } }
@@ -1437,11 +1439,21 @@ function TestTrackBack:testGradientWedgeField ()
     end
     return r
   end
-  local R1, R2 = rkmap(0.02), rkmap(0.01)
+  local k, e = -0.11, math.rad(30)                      -- gradient and rotated face
+  local R1, R2 = rkmap(k, e, 0.02), rkmap(k, e, 0.01)
   for _,c in ipairs{ {fringe.comb, true}, {fringe.bend, false} } do
-    local r1, r2 = resid(R1, ngmap(0.02, c[1], c[2])), resid(R2, ngmap(0.01, c[1], c[2]))
+    local r1 = resid(R1, ngmap(k, e, 0.02, c[1], c[2]))
+    local r2 = resid(R2, ngmap(k, e, 0.01, c[1], c[2]))
     assertTrue(r2[1] < 1e-4 and abs(4*r2[1]-r1[1]) < 1e-5)  -- 6.6e-5, O(w^2)
     assertTrue(r2[2] < 1e-3 and abs(2*r2[2]-r1[2]) < 1e-4)  -- 7.1e-4, O(w)
+  end
+  R1, R2 = rkmap(0, 0, 0.02), rkmap(0, 0, 0.01)         -- dipole alone: gap term vs pt
+  for _,cmap in ipairs{true, false} do
+    local c1, c2 = ngmap(0, 0, 0.02, fringe.bend, cmap)[4]:get'001001',
+                   ngmap(0, 0, 0.01, fringe.bend, cmap)[4]:get'001001'
+    assertAlmostEquals(c1, -3.86e-3, 1e-5)                  -- kick decreasing with delta
+    assertAlmostEquals(c1, R1[4]:get'001001', 1e-6)         -- 5.6e-7
+    assertAlmostEquals(c2, R2[4]:get'001001', 2e-7)         -- 7.0e-8
   end
 end
 
@@ -1455,7 +1467,7 @@ function TestTrackBack:testPoleFaceAngle ()
   local bm = beam { particle='proton', energy=10 }
   local function trk (cls, e1, e2, X0)
     local seq = sequence 'seq' { l=2, refer='entry',
-      cls 'b' { at=0, l=2, angle=0.1, k1=0.3, e1=rad(e1), e2=rad(e2) } }
+      cls 'b' { at=0, l=2, angle=0.1, k1=0.03, e1=rad(e1), e2=rad(e2) } }
     local _, m = track { sequence=seq, beam=bm, X0=X0 }
     return m[1].status
   end
