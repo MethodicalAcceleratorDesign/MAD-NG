@@ -244,6 +244,46 @@ function TestNormal:testKillResonanceWarn ()
   assertTrue(ffi.C.mad_warn_count > nw)
 end
 
+-- terms beyond the orders of the map are unknown: warning and zero (index of nil before for
+-- the tunes vs knobs of a first order map, silent zero otherwise); a term absent within the
+-- orders is zero without warning
+function TestNormal:testTermsBeyondOrders ()
+  local ffi = require 'ffi'
+  local R = matrix(6):eye()
+  rot(R, 1, 0.31, 1, 10, 0.5) ; rot(R, 3, 0.18, 1, 20, -0.7)
+  local function nform (mo, np)
+    local m = damap{nv=6, mo=mo, np=np or 0, po=np and 1, to=np and mo}
+    m:set1(R)
+    if mo > 1 then
+      m.px = m.px - 0.15*(m.x^2 - m.y^2)
+      m.py = m.py + 0.3*m.x*m.y
+    end
+    m.status = 'Mset'
+    local nf = normal(m)
+    return mo > 1 and nf:analyse'all' or nf
+  end
+  local function warns (f)
+    local nw = ffi.C.mad_warn_count
+    local v = f()
+    return v, tonumber(ffi.C.mad_warn_count - nw)
+  end
+  local nf = nform(1, 1)                                   -- first order map with a knob
+  assertEquals({warns(\-> nf:q1{1,'1'})}, {0, 1})
+  nf = nform(2)                                            -- second order map
+  assertEquals({warns(\-> nf:anhx{1,0})}, {0, 1})
+  assertEquals({warns(\-> nf:dq1(2))   }, {0, 1})
+  assertEquals({warns(\-> nf:gnfu'300000')}, {0i, 1})
+  assertEquals({warns(\-> nf:haml'300000')}, {0i, 1})
+  nf = nform(3)                                            -- third order map
+  local v, n = warns(\-> nf:anhx{1,0})
+  assertTrue(v ~= 0) ; assertEquals(n, 0)
+  v, n = warns(\-> nf:gnfu'300000')
+  assertTrue(v ~= 0) ; assertEquals(n, 0)
+  assertEquals({warns(\-> nf:gnfu'110000')}, {0i, 0})      -- kernel: zero, known
+  assertEquals({warns(\-> nf:gnfu'400000')}, {0i, 1})
+  assertEquals({warns(\-> nf:anhx{2,0})}, {0, 1})
+end
+
 -- synchrotron tune against PTC (normal_ref/ring_rf.madx): signed, reversed backward
 function TestNormal:testSynchrotronTune ()
   local beam, sequence, element, twiss in MAD
