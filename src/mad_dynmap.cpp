@@ -689,7 +689,7 @@ inline void rbend_thick (cflw<M> &m, num_t lw, int is)
   mdump(0);
   P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
   P k0q  = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
-  P k0lq = R(m.knl[0])*(lw    * m.edir*m.charge);
+  P k0lq = R(m.knl[0])*lw*m.charge*m.edir; // order of the Lua map
 
   FOR(i,m.npar) {
     M p(m,i);
@@ -926,7 +926,7 @@ inline void quad_kicks (cflw<M> &m, num_t lw, int is)
   if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void quad_thickh (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
   mdump(0);
@@ -989,7 +989,7 @@ inline void quad_thickh (cflw<M> &m, num_t lw, int is)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void quad_kickh (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
@@ -1014,7 +1014,7 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
 
       bxby(m, p.x, p.y, bx, by);
 
-      p.px -= wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) - lh*(dp1 - (p.pt/m.beta));
+      p.px = p.px - wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) + lh*(dp1 - p.pt/m.beta);
       p.py += wchg*(bx*rho - kyl*p.y);
       p.t  -= lh*((1/m.beta+p.pt)/dp1 - 1/m.beta)*p.x;
     }
@@ -1061,7 +1061,7 @@ inline void solen_thick (cflw<M> &m, num_t lw, int is)
 
 // --- eseptum ---
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void esept_thick (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
   if (!m.echarge) return strex_drift<M>(m, lw, is);
@@ -1138,7 +1138,7 @@ inline void rfcav_kick (cflw<M> &m, num_t lw, int is)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
   if (!m.charge) return;
@@ -1230,13 +1230,13 @@ inline void cav_fringe (cflw<M> &m, num_t lw)
 
   mdump(0);
   P w0 = R(m.freq)*twopi_clight;
-  P vl = R(m.volt)/R(m.el)*(0.5*lw*m.edir*m.charge/m.pc);
+  P vl = 0.5*lw/R(m.el)*(m.charge/m.pc)*m.edir*R(m.volt); // order of the Lua map
 
   FOR (i,m.npar) {
     M p(m,i);
     P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
     if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
-      lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
+      lag += m.rfdf[i]*w0*m.rfs/m.beta, w = w0*(1+m.rfdf[i]);
     }
     T s1 = sin(lag - w*p.t);
     T c1 = cos(lag - w*p.t);
@@ -1331,7 +1331,7 @@ inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 }
 #endif
 
-template <typename M, typename P=M::P, typename R=M::R, typename V>
+template <typename M, typename P=M::P, typename R=M::R, typename V> MAD_NOFMA
 inline void mad8_wedge (cflw<M> &m, num_t lw, const V &e)
 {                                   (void)lw;
   if (!(fchk(e, minang) || fchk(m.knl[1], minstr))) return;
@@ -1557,7 +1557,7 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
 }
 #endif
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void qsad_fringe (cflw<M> &m, num_t lw)
 {
   if (!(fchk(m.knl[1], minstr) || fchk(m.ksl[1], minstr))) return;
@@ -1565,7 +1565,7 @@ inline void qsad_fringe (cflw<M> &m, num_t lw)
 
   mdump(0);
   P b2  = sqrt(sqr(R(m.knl[1]))+sqr(R(m.ksl[1])))/R(m.el)*m.edir;
-  P bf1 = (abs(R(m.f1))*R(m.f1)/-24)*b2;
+  P bf1 = -abs(R(m.f1))*R(m.f1)*b2/24;   // order of the Lua map
   P bf2 =               R(m.f2)     *b2*m.sdir;
 
   P a  = -0.5*atan2(R(m.ksl[1]), R(m.knl[1]));
@@ -1653,12 +1653,12 @@ inline void mult_fringe (cflw<M> &m, num_t lw)
       T dux =  j*du, dvx = j*dv;
       T duy = -j*dv, dvy = j*du;
 
-      fx  +=   u*p.x + nf*   v*p.y;
-      fy  +=   u*p.y - nf*   v*p.x;
-      fxx += dux*p.x + nf* dvx*p.y + u;
-      fyy += duy*p.y - nf* dvy*p.x + u;
-      fxy += duy*p.x + nf*(dvy*p.y + v);
-      fyx += dux*p.y - nf*(dvx*p.x + v);
+      fx  = fx  +   u*p.x + nf*   v*p.y;   // order of the Lua map
+      fy  = fy  +   u*p.y - nf*   v*p.x;
+      fxx = fxx + dux*p.x + nf* dvx*p.y + u;
+      fyy = fyy + duy*p.y - nf* dvy*p.x + u;
+      fxy = fxy + duy*p.x + nf*(dvy*p.y + v);
+      fyx = fyx + dux*p.y - nf*(dvx*p.x + v);
       }
     };
 
@@ -1700,7 +1700,7 @@ inline void mult_fringe (cflw<M> &m, num_t lw)
   mdump(1);
 }
 
-template <typename M, typename P=M::P, typename R=M::R>
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void strex_fringe (cflw<M> &m, num_t lw)
 {
   mdump(0);
