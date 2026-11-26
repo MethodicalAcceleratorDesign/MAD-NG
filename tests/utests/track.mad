@@ -3043,6 +3043,81 @@ function TestTrackEdir:testGenmapBacktrack ()
   for _,k in ipairs(co6) do assertAlmostEquals(pb[1][k], Xp[k], eps, k) end
 end
 
+-- genmap is a thin lens (generalises the MAD-X matrix): the map is applied once whatever the
+-- method and nslice (was 1, 2, 4 times with multipoles for the methods 2, 4, 6), between the
+-- two half kicks of its multipoles; l is the length of the layout only. References: the
+-- elements multipole(knl/2), genmap, multipole(knl/2), and the kicks by hand;
+-- edir, sdir, charges +1, -1, +2, -3, particles and damaps, Lua and C++ flows
+function TestTrackEdir:testGenmapThinLens ()
+  local damap, vector in MAD
+  local genmap in element
+  local is_damap in MAD.typeid
+  local k1, k2, s1, s2 = 0.3, 2, -0.1, 1
+  local M = damap {nv=6, mo=2}
+  M.x :set0( 1e-3) ; M.x:set({0,1,0,0,0,0}, 1.5) ; M.x :set({2,0,0,0,0,0},  2  )
+  M.py:set0(-2e-4) ; M.y:set({0,0,0,1,0,0}, 1.5) ; M.px:set({1,0,1,0,0,0}, -0.5)
+  M.t:set({0,0,0,0,0,1}, 0.1)
+  local L = M:copy() ; L.x:set({2,0,0,0,0,0}, 0) ; L.px:set({1,0,1,0,0,0}, 0) -- linear
+  local Xp = {x=1e-3, px=2e-4, y=-1e-3, py=3e-4, t=1e-4, pt=2e-3}
+  local function cpy (p)
+    return is_damap(p) and p:copy() or {x=p.x, px=p.px, y=p.y, py=p.py, t=p.t, pt=p.pt}
+  end
+  local function dif (a, b)
+    local d = 0
+    for _,k in ipairs(co6) do
+      d = max(d, is_damap(a) and (a[k]-b[k]):norm() or abs(a[k]-b[k]))
+    end
+    return d
+  end
+  local function kick (z, w) -- by + i bx = sum (knl + i ksl) (x + i y)^n/n!
+    local x, y = z.x, z.y
+    z.px = z.px - w*(k1*x - s1*y + k2*(x^2-y^2)/2 - s2*x*y)
+    z.py = z.py + w*(k1*y + s1*x + k2*x*y + s2*(x^2-y^2)/2)
+  end
+  local bms = { beam {particle='proton', energy=7}, beam {particle='antiproton', energy=7},
+                beam {particle='utest_gmp2', mass=3.7, charge= 2, energy=20},
+                beam {particle='utest_gmm3', mass=10 , charge=-3, energy=50} }
+  for ib,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do
+    local function seq1 (map)
+      return sequence 'sg' { l=1.5, beam=bm, dir=edir,
+        genmap 'gm' { at=0.75, l=1.5, damap=map, knl={0,k1,k2}, ksl={0,s1,s2} } }
+    end
+    local sg, sl = seq1(M), seq1(L)
+    local s3 = sequence 's3' { l=1.5, beam=bm, dir=edir, refer='centre',
+      multipole 'm1' { at=0   , knl={0,k1/2,k2/2}, ksl={0,s1/2,s2/2} },
+      genmap    'gm' { at=0.75, l=1.5, damap=M },
+      multipole 'm2' { at=1.5 , knl={0,k1/2,k2/2}, ksl={0,s1/2,s2/2} } }
+    for _,X0 in ipairs{Xp, damap {nv=6, mo=2}} do for _,cmap in ipairs{true, false} do
+      local msg = string.format("beam %d, edir %d, %s, cmap %s", ib, edir,
+                                is_damap(X0) and "damap" or "particle", tostring(cmap))
+      local function run (seq, X, dir, method, nslice)
+        local _, m = track { sequence=seq, X0=cpy(X), dir=dir, method=method, nslice=nslice,
+                             cmap=cmap, save=false }
+        return m[1]
+      end
+      local tol = is_damap(X0) and 100*eps or eps/100 -- norm of the coefficients, values
+      local ref = run(sg, X0, 1)
+      for _,method in ipairs{2,4,6,8} do for _,nslice in ipairs{1,3} do -- map applied once
+        assertEquals(dif(run(sg, X0, 1, method, nslice), ref), 0, msg)
+      end end
+      assertTrue(dif(run(s3, X0,  1), ref              ) <= tol, msg) -- as the elements
+      assertTrue(dif(run(s3, X0, -1), run(sg, X0, -1, 6)) <= tol, msg)
+      local hnd = cpy(X0) -- by hand
+      local w = bm.charge*edir/2
+      kick(hnd, w)
+      if is_damap(hnd) then M:compose(hnd, hnd) else
+        local v = vector {hnd.x, hnd.px, hnd.y, hnd.py, hnd.t, hnd.pt}
+        M:eval(v, v) ; for i,k in ipairs(co6) do hnd[k] = v[i] end
+      end
+      kick(hnd, w)
+      assertTrue(dif(hnd, ref) <= tol, msg)
+      -- backward: the inverse (damaps: to the order of the map, particles: linear map)
+      local seq = is_damap(X0) and sg or sl
+      assertTrue(dif(run(seq, run(seq, X0, 1), -1, 4, 2), X0) <= tol, msg)
+    end end
+  end end
+end
+
 function TestTrackBack:testPolygonBoundaries ()
   local vector,_C in MAD
   local marker in element
