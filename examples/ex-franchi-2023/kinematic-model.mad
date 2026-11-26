@@ -1,0 +1,112 @@
+local C,R,K=require 'common',require 'reference',require 'kinematic-reference'
+local sqrt,sin,cos,acos,abs,pi=math.sqrt,math.sin,math.cos,math.acos,math.abs,math.pi
+local atan2=MAD.gmath.atan2
+-- Linear 4D model of the native thin lattice at momentum delta, canonical variables: drifts l/(1+delta),
+-- thin quadrupoles, sextupoles as the gradients K2 x - J2 y (skew K2 y + J2 x) on the orbit
+-- x = x0 + D delta, bends as exp(delta G), G the generator of the kinematic chromatic source.
+-- Eigenmodes by the Edwards-Teng decomposition (Sagan-Rubin): tunes, mode betas, mode phases.
+local M={}
+local function eye () return C.eye() end
+local function blocks (m)
+  return {{m[1][1],m[1][2]},{m[2][1],m[2][2]}},{{m[1][3],m[1][4]},{m[2][3],m[2][4]}},
+         {{m[3][1],m[3][2]},{m[4][1],m[4][2]}},{{m[3][3],m[3][4]},{m[4][3],m[4][4]}}
+end
+local function mul2 (a,b) return {{a[1][1]*b[1][1]+a[1][2]*b[2][1],a[1][1]*b[1][2]+a[1][2]*b[2][2]},
+                                 {a[2][1]*b[1][1]+a[2][2]*b[2][1],a[2][1]*b[1][2]+a[2][2]*b[2][2]}} end
+local function conj2 (a) return {{a[2][2],-a[1][2]},{-a[2][1],a[1][1]}} end -- symplectic conjugate
+local function lin2 (x,a,y,b) return {{x*a[1][1]+y*b[1][1],x*a[1][2]+y*b[1][2]},{x*a[2][1]+y*b[2][1],x*a[2][2]+y*b[2][2]}} end
+local function det2 (a) return a[1][1]*a[2][2]-a[1][2]*a[2][1] end
+
+function M.model (opt, delta)
+  local o=K.optics(opt);local events,len=C.lattice(opt);local p=1+delta
+  local kicks={}
+  for _,e in ipairs(events) do
+    local r
+    if e.kind=='q' then assert(e.l==0,'thin lattice expected')
+      r=eye();r[2][1]=-e.kn;r[2][3]=e.ks;r[4][1]=e.ks;r[4][3]=e.kn
+    elseif e.kind=='sext' then assert(e.l==0,'thin lattice expected')
+      local x,y=K.orbit(o,e.s);local dx,dy=K.dispersion(o,e.s)
+      x,y=x+dx*delta,y+dy*delta
+      local kn,ks=e.kn*x-e.ks*y,e.kn*y+e.ks*x
+      r=eye();r[2][1]=-kn;r[2][3]=ks;r[4][1]=ks;r[4][3]=kn
+    elseif e.kind=='bend' then
+      local ax,ay=e.kn,-e.ks;local d={0,0,0,0}
+      for _,c in ipairs(o.model.events) do if c.kind=='bend' then
+        local u,v=R.response(o.model,e.s,c.s,1),R.response(o.model,e.s,c.s,2)
+        for i=1,4 do d[i]=d[i]+c.kn*u[i]-c.ks*v[i] end
+      end end
+      local P,Q,S=d[2]-ax/2,d[4]-ay/2,ax*d[1]+ay*d[3]
+      local g={{ax*P,S,ay*P,0},{0,-ax*P,0,-ax*Q},{ax*Q,0,ay*Q,S},{0,-ay*P,0,-ay*Q}}
+      local g2=C.mul(g,g);r=eye()
+      for i=1,4 do for j=1,4 do r[i][j]=r[i][j]+delta*g[i][j]+delta^2/2*g2[i][j] end end
+    end
+    if r then kicks[#kicks+1]={s=e.s,r=r} end
+  end
+  local m={len=len}
+  function m.transport (a,b)
+    local r,pos=eye(),a
+    for _,k in ipairs(kicks) do if k.s>=a and k.s<b then
+      local d=eye();d[1][2]=(k.s-pos)/p;d[3][4]=(k.s-pos)/p
+      r=C.mul(k.r,C.mul(d,r));pos=k.s
+    end end
+    local d=eye();d[1][2]=(b-pos)/p;d[3][4]=(b-pos)/p
+    return C.mul(d,r)
+  end
+  function m.turn (s) return C.mul(m.transport(0,s),m.transport(s,len)) end
+  return m
+end
+
+local function modes (t) -- Edwards-Teng: V = [[g I, c],[-c+, g I]], mode matrices, tunes, betas
+  local a,b,c,d=blocks(t);local h=lin2(1,b,1,conj2(c)) -- H = m + n+ (Sagan-Rubin)
+  local tr=a[1][1]+a[2][2]-d[1][1]-d[2][2];local root=sqrt(tr*tr+4*det2(h))
+  local g=sqrt(.5+.5*abs(tr)/root)
+  local cm=lin2(-(tr<0 and -1 or 1)/(g*root),h,0,h);local cp=conj2(cm)
+  local out={g=g,c=cm}
+  local ua=lin2(g*g,a,-g,lin2(1,mul2(b,cp),1,mul2(cm,c)));ua=lin2(1,ua,1,mul2(cm,mul2(d,cp)))
+  local ub=lin2(g*g,d,g,lin2(1,mul2(c,cm),1,mul2(cp,b)));ub=lin2(1,ub,1,mul2(cp,mul2(a,cm)))
+  for mode,u in ipairs{ua,ub} do
+    local mu=acos((u[1][1]+u[2][2])/2);if u[1][2]<0 then mu=2*pi-mu end
+    out[mode]={mu=mu,beta=u[1][2]/sin(mu),alfa=(u[1][1]-u[2][2])/(2*sin(mu))}
+  end
+  return out
+end
+
+local function advance (t, v0, v1, mode) -- mode phase advance through the 4x4 transfer t
+  local a,b,c,d=blocks(t);local g0,c0,g1,c1=v0.g,v0.c,v1.g,v1.c;local cp=conj2(c1);local w
+  if mode==1 then w=lin2(g1*g0,a,-g0,mul2(c1,c));w=lin2(1,w,-g1,mul2(b,conj2(c0)));w=lin2(1,w,1,mul2(c1,mul2(d,conj2(c0))))
+  else w=lin2(g1*g0,d,g0,mul2(cp,b));w=lin2(1,w,g1,mul2(c,c0));w=lin2(1,w,1,mul2(cp,mul2(a,c0))) end
+  local v=atan2(w[1][2],w[1][1]*v0[mode].beta-w[1][2]*v0[mode].alfa)
+  return v<0 and v+2*pi or v
+end
+
+-- delta-derivatives by centred differences of the model, Richardson extrapolated (h, h/2: truncation
+-- h^4 instead of h^2): chromaticities, relative mode betas (lab projection g^2 beta), mode phase
+-- advances from 0 to s
+local function centred (opt, s, h)
+  local v={}
+  for i,delta in ipairs{h,-h} do
+    local m=M.model(opt,delta);local v0,v1=modes(m.turn(0)),modes(m.turn(s))
+    local t=m.transport(0,s)
+    v[i]={q={v0[1].mu/(2*pi),v0[2].mu/(2*pi)},b={v1.g^2*v1[1].beta,v1.g^2*v1[2].beta},
+          f={s>0 and advance(t,v0,v1,1) or 0,s>0 and advance(t,v0,v1,2) or 0}}
+  end
+  local dq,db,df={},{},{}
+  for mode=1,2 do
+    dq[mode]=(v[1].q[mode]-v[2].q[mode])/(2*h)
+    db[mode]=(v[1].b[mode]-v[2].b[mode])/(h*(v[1].b[mode]+v[2].b[mode]))
+    df[mode]=(v[1].f[mode]-v[2].f[mode])/(2*h)
+  end
+  return dq,db,df
+end
+function M.chromatic (opt, s, h)
+  h=h or 2e-5
+  local q1,b1,f1=centred(opt,s,h);local q2,b2,f2=centred(opt,s,h/2)
+  local dq,db,df={},{},{}
+  for mode=1,2 do
+    dq[mode]=(4*q2[mode]-q1[mode])/3
+    db[mode]=(4*b2[mode]-b1[mode])/3
+    df[mode]=(4*f2[mode]-f1[mode])/3
+  end
+  return dq,db,df
+end
+return M
