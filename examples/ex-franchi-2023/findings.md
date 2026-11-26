@@ -201,9 +201,9 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 | `f3000`, complete third order (Strang term of the bend, orbit in the drifts) | 3.9e-4 | 1 | 1.9e-12 (2.0e-12) | 5 |
 | second-order dispersion | 3.4e-4 | 3 | 3.0e-9 to 8.8e-8 | 5 |
 | chromatic coupling `f1001`, `f1010` in `delta` | 1.8e-4 | 2 | 5.9e-9 to 1.3e-7 | 4 |
-| thick lattice (`thick-hardware`): chromaticity, chromatic beta, phase | 1.0e-3, 6.6e-4, 5.4e-3 | 2 | 3.1e-9, 4.8e-9, 1.8e-8 (exact model, one native slice) | 4 |
+| thick lattice (`thick-hardware`): chromaticity, chromatic beta, phase | 1.0e-3, 6.6e-4, 5.4e-3 | 2 | 3.1e-9, 4.8e-9, 1.7e-8 (exact model, one native slice) | 4 |
 | same: second-order dispersion, chromatic coupling | 6.6e-4, 2.9e-4 | 3, 2 | 2.0e-9, 4.0e-10 | 5, 4 |
-| sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
+| sextupole strength fitted on the paper formulas (normal; skew 1.8e-5, no definite order) | 1.25e-3 | 1 | 2.6e-8 (skew 3.6e-8; fit residuals 2.0e-8, order 4) | 3 |
 
 The predictions (`kinematic-reference`) follow from the exact thin bend, rotation `a/2`, kick
 `-a`, rotation `a/2`, with `p0 = sin(a/2)-a`:
@@ -285,12 +285,12 @@ first-order TPSA, second-order dispersion exact from the closed orbit as a TPSA 
 derivatives by Richardson differences (`h` = 5e-4); eigenmodes and f1001, f1010 by Edwards-Teng with
 `R = C+/g` and the formulas of the native optics functions. Measured at `angle = 0.02`:
 
-- paraxial bends against the thick formulas of the paper: chromaticity 1.9e-11, chromatic beta 7.9e-10,
-  phase 4.0e-10, second-order dispersion 2.5e-14, chromatic coupling 5.6e-12, at the three angles
+- paraxial bends against the thick formulas of the paper: chromaticity 3.1e-11, chromatic beta 1.2e-9,
+  phase 6.0e-10, second-order dispersion 1.8e-14, chromatic coupling 5.6e-12, at the three angles
   (model floor; the paper's thick second-order dispersion is exact);
-- native bends against the native lattice with 16 slices per thick element: 2.1e-11, 1.0e-9, 4.4e-10,
-  3.1e-12, 5.4e-12 (floor);
-- native lattice with one slice (the block's setting): 3.1e-9, 4.8e-9, 1.8e-8, 2.0e-9, 4.0e-10, order 4
+- native bends against the native lattice with 16 slices per thick element: 1.9e-11, 1.1e-9, 5.5e-10,
+  1.2e-11, 5.3e-12 (floor: 20 RK4 steps per sextupole, 16 slices per quadrupole in the model);
+- native lattice with one slice (the block's setting): 3.1e-9, 4.8e-9, 1.7e-8, 2.0e-9, 4.0e-10, order 4
   in the angle (5 for the second-order dispersion), the integration error of the native thick elements:
   it converges in the slices with the order of the method (`dq1`, relative to 64 slices: 2.8e-9,
   1.5e-10, 9e-12 for 1, 4, 16 slices with method 2; 2.0e-9, 8e-12 for 1, 4 with method 4).
@@ -300,6 +300,19 @@ curvature `(p^2-py^2)/pz^3` carries `3 px0 D' delta`; with the paraxial quadrupo
 leaves 1.3e-9 in `dq1` against the converged native lattice, order 4 (8.1e-11 at half the angle).
 So the deviations from the paper in the thick lattice are the exact thin bend (kinematic term, exact
 kicks, closed orbit) and the exact kinetic term of the thick elements, nothing else.
+
+Sextupole reconstruction (`sextupoles`): the native lattice is fitted (least squares, two knobs:
+normal and skew sextupole strengths) to targets of the paper at the true strengths (chromaticities,
+second-order dispersion at `b0`). To first order the bias is `-J+ d` and the residual `(I - J J+) d`,
+with `d` = native - paper at the true strengths, predicted by the theory above (chromaticities of the
+4D kinematic model, coupled lattice; second-order dispersion of `kinematic-reference`), and `J` the
+Jacobian of the paper in the two strengths (exact by differences: the paper is linear in them).
+Measured, `angle = 0.02, 0.01, 0.005`: normal bias -1.2468e-3, -6.2768e-4, -3.1457e-4, remainder
+2.6e-8, 3.1e-9, 2.3e-10 (order 3); skew bias -1.82e-5, 2.2e-6, -5.4e-6 (it mixes the order-2
+chromaticity and order-3 second-order dispersion deviations, hence no definite order), remainder
+3.6e-8, 3.8e-9, 5.0e-10 (order 3); the four fit residuals at the solution 2.0e-8, 8.7e-10, 4.0e-11
+(order 4). The order-3 remainder of the bias is the order-4 remainder of `d` over `J` (order 1) and
+the difference of the native and paper Jacobians (relative order 2).
 
 `native-bend` checks the map identities and these predictions; the seven blocks that compare
 native lattices with bends to the paper declare their orders and bounds in `common.laws`

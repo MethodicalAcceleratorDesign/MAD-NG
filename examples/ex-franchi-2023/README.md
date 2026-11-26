@@ -42,7 +42,7 @@ reloaded by the runner. The verifier records the supplied binary and build manif
 | `coupling` | Eq. (10), signs of the skew field, perturbation remainder under halving, TPSA/FD derivatives of both geometric and chromatic coupling RDTs. |
 | `thick` | Closed-form beta integrals, independent Simpson integration, Eq. (C59) and joint thick-skew ORM integrals against mixed TPSA derivatives. |
 | `correction` | Recover an injected normal and skew quadrupole error from 24 ORM observations using `match`. Compare exact TPSA Jacobians with FD+Broyden. Targets come from the independent 4D model. |
-| `sextupoles` | Recover normal/skew sextupole strengths from chromaticities and second-order dispersion using a parametric TPSA Jacobian. Targets are analytic. |
+| `sextupoles` | Recover normal/skew sextupole strengths from chromaticities and second-order dispersion using a parametric TPSA Jacobian. Targets are analytic (paper formulas); the bias of the native fit and its residuals are predicted by least squares, `-J+ d`, from the kinematic deviation `d` (remainder order 3, residuals order 4). |
 | `paper-audit` | Expose the Eq. (9)/(C61) normalization inconsistency and distinguish the joint integral in (C63) from the factorization in (C71). |
 
 Additional blocks extend the physical and algebraic checks:
