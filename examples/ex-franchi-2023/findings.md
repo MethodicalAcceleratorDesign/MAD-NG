@@ -201,6 +201,8 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 | `f3000`, complete third order (Strang term of the bend, orbit in the drifts) | 3.9e-4 | 1 | 1.9e-12 (2.0e-12) | 5 |
 | second-order dispersion | 3.4e-4 | 3 | 3.0e-9 to 8.8e-8 | 5 |
 | chromatic coupling `f1001`, `f1010` in `delta` | 1.8e-4 | 2 | 5.9e-9 to 1.3e-7 | 4 |
+| thick lattice (`thick-hardware`): chromaticity, chromatic beta, phase | 1.0e-3, 6.6e-4, 5.4e-3 | 2 | 3.1e-9, 4.8e-9, 1.8e-8 (exact model, one native slice) | 4 |
+| same: second-order dispersion, chromatic coupling | 6.6e-4, 2.9e-4 | 3, 2 | 2.0e-9, 4.0e-10 | 5, 4 |
 | sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
 
 The predictions (`kinematic-reference`) follow from the exact thin bend, rotation `a/2`, kick
@@ -272,6 +274,33 @@ Projected on mode 1 with the sextupoles, bends `(kn x - ks y)(px^2+py^2)(1/2 + a
 multipole convention `Re[(kn+iks)(x+iy)]`; the other sign of `ks` leaves 5.8e-9 in the coupled
 lattice) and drifts, the remainder of `f3000` is 1.9e-12 (bend alone and with sextupoles),
 2.0e-12 (coupled lattice), order 5: the Strang term is 1.3e-8, the drift term 7.0e-9.
+Thick lattice (`thick-hardware`: thick quadrupoles and sextupoles, vertical bend, skew sextupoles).
+`kinematic-reference` evaluates quadrupoles and sextupoles at one point, so its closed forms do not
+apply. `exact-model` is a 4D model of the same lattice at momentum `delta` from the exact Hamiltonian
+of each element: exact drift; thick quadrupole `-pz + K1 (x^2-y^2)/2` by Strang slices (exact flow
+of the paraxial part, flow of `-pz - (px^2+py^2)/(2p)`); thick sextupole `-pz + Re[(K2+iJ2)(x+iy)^3]/6`
+by RK4; native thin bend (exact half rotations and kick in the tilted frame, equal to the native map
+to 3.5e-18) or the paraxial dipole of the paper. Closed orbit at `delta` by Newton, linear maps from
+first-order TPSA, second-order dispersion exact from the closed orbit as a TPSA in `delta`, the other
+derivatives by Richardson differences (`h` = 5e-4); eigenmodes and f1001, f1010 by Edwards-Teng with
+`R = C+/g` and the formulas of the native optics functions. Measured at `angle = 0.02`:
+
+- paraxial bends against the thick formulas of the paper: chromaticity 1.9e-11, chromatic beta 7.9e-10,
+  phase 4.0e-10, second-order dispersion 2.5e-14, chromatic coupling 5.6e-12, at the three angles
+  (model floor; the paper's thick second-order dispersion is exact);
+- native bends against the native lattice with 16 slices per thick element: 2.1e-11, 1.0e-9, 4.4e-10,
+  3.1e-12, 5.4e-12 (floor);
+- native lattice with one slice (the block's setting): 3.1e-9, 4.8e-9, 1.8e-8, 2.0e-9, 4.0e-10, order 4
+  in the angle (5 for the second-order dispersion), the integration error of the native thick elements:
+  it converges in the slices with the order of the method (`dq1`, relative to 64 slices: 2.8e-9,
+  1.5e-10, 9e-12 for 1, 4, 16 slices with method 2; 2.0e-9, 8e-12 for 1, 4 with method 4).
+
+The exact `-pz` of the thick quadrupoles matters: about the closed orbit `px0` (order 3) its
+curvature `(p^2-py^2)/pz^3` carries `3 px0 D' delta`; with the paraxial quadrupole body the model
+leaves 1.3e-9 in `dq1` against the converged native lattice, order 4 (8.1e-11 at half the angle).
+So the deviations from the paper in the thick lattice are the exact thin bend (kinematic term, exact
+kicks, closed orbit) and the exact kinetic term of the thick elements, nothing else.
+
 `native-bend` checks the map identities and these predictions; the seven blocks that compare
 native lattices with bends to the paper declare their orders and bounds in `common.laws`
 (printed as `LAW` lines in audit mode). All remainders are identical in Lua and C++.

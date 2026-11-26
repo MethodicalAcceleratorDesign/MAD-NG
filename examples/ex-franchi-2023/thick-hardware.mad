@@ -1,15 +1,66 @@
-local C,R,T=require 'common',require 'reference',require 'thick-chromatic-reference'
+local C,R,T,E=require 'common',require 'reference',require 'thick-chromatic-reference',require 'exact-model'
 local optfun,conj,real=MAD.gphys.optfun,MAD.gmath.conj,MAD.gmath.real
--- native thin bends: deviations from the first-order dipole of the paper, see native-bend
+-- native thin bends: deviations from the first-order dipole of the paper, see native-bend.
+-- They are derived with exact-model, a 4D model of the same lattice from the exact Hamiltonian of
+-- each element (thick quadrupoles and sextupoles included): with paraxial bends it gives the thick
+-- formulas of the paper back, with the native bends it gives the native lattice. The remainder is
+-- the integration error of the native thick elements at one slice (order 2 or 4 in the slice
+-- length for method 2 or 4; order 4 in the angle, 5 for d2): with 16 slices, the model floor.
 local laws={['C42 thick sextupole chromaticity']={2,3e-3},['C43 thick chromatic beta']={2,2e-3},
   ['C44 thick chromatic phase']={2,1.5e-2},['thick second-order dispersion']={3,2e-3},
-  ['joint thick chromatic coupling']={2,1e-3}}
+  ['joint thick chromatic coupling']={2,1e-3},
+  ['exact model: thick chromaticity, one slice']={4,6e-9},
+  ['exact model: thick chromatic beta, one slice']={4,1e-8},
+  ['exact model: thick chromatic phase, one slice']={4,4e-8},
+  ['exact model: thick second-order dispersion, one slice']={5,4e-9},
+  ['exact model: thick chromatic coupling, one slice']={4,1e-9}}
+local h=5e-4 -- delta step of the model derivatives (floor: dq 2e-11, beta 1e-9, phase 4e-10)
+local function compare (opt, tw, label, tol) -- native twiss versus the exact model, native bends
+  local beta=C.beam.beta;local dq=E.chromatic(opt,0,false,h)
+  C.near(beta*tw.t.dq1,dq[1],tol[1],label[1])
+  C.near(beta*tw.t.dq2,dq[2],tol[1],label[1])
+  for _,b in ipairs(C.bpm(tw)) do local row=b[2]
+    local _,db,df=E.chromatic(opt,row.s,false,h);local _,d2=E.dispersion(opt,row.s,false)
+    local rd=E.coupling_rdt(opt,row.s,false,h)
+    for p,coord in ipairs{'x','y'} do
+      local value=beta*optfun(row.a,p==1 and 'beta11-000001' or 'beta22-000001')/(p==1 and row.bx or row.by)
+      local phase=beta*2*C.pi*optfun(row.a,p==1 and 'mu1-000001' or 'mu2-000001',tw.start)
+      local n2=2*beta^2*row.a[coord]:get('000002')+beta/C.beam.gamma^2*row.a[coord]:get('000001')
+      local f=beta*optfun(row.a,p==1 and 'f1001-000001' or 'f1010-000001',nil,nil,{beta=beta})
+      C.near(value,db[p],tol[2],label[2]);C.near(phase,df[p],tol[3],label[3])
+      C.near(n2,d2[p],tol[4],label[4]);C.near(f,rd[p],tol[5],label[5])
+    end
+  end
+end
+local function names (suffix)
+  local l={}
+  for i,q in ipairs{'chromaticity','chromatic beta','chromatic phase','second-order dispersion','chromatic coupling'} do
+    l[i]='exact model: thick '..q..', '..suffix
+  end
+  return l
+end
 return function ()
   C.laws(laws,function ()
   local opt={ql=.8,bend=.02,vbend=.003,sext=.8,sskew=.4,sextl=.4}
   local o=R.optics(opt)
+  -- the model with paraxial bends against the thick formulas of the paper (model floor)
+  local pq=E.chromatic(opt,0,true,h);local pred=T.chromatic(o,0,false)
+  for p=1,2 do C.near(pq[p],real(pred.dq[p]),5e-11,'exact model, paraxial bends, versus C42') end
+  for _,b in ipairs(C.bpm(C.twiss(opt,{coupling=true}))) do
+    local s=b[2].s;local v=T.chromatic(o,s,false);local _,db,df=E.chromatic(opt,s,true,h)
+    local _,d2=E.dispersion(opt,s,true);local rd=E.coupling_rdt(opt,s,true,h)
+    for p=1,2 do
+      C.near(db[p],real(v.db[p]),2e-9,'exact model, paraxial bends, versus C43')
+      C.near(df[p],real(v.phase[p]),1e-9,'exact model, paraxial bends, versus C44')
+      C.near(d2[p],real(v.d2[p]),1e-13,'exact model, paraxial bends, versus thick second-order dispersion')
+      C.near(rd[p],-conj(v.rdt[p]),2e-11,'exact model, paraxial bends, versus joint thick chromatic coupling')
+    end
+  end
+  -- native thick elements integrated with 16 slices: the exact model to its floor
+  compare(opt,C.twiss(opt,{method=4,nslice=16,coupling=true}),names('16 slices'),{5e-11,2e-9,1e-9,1e-11,2e-11})
   for _,method in ipairs{2,4} do
     local tw=C.twiss(opt,{method=method,coupling=true})
+    compare(opt,tw,names('one slice'),{5e-11,2e-9,1e-9,5e-13,2e-11})
     local pred=T.chromatic(o,0,false) -- sextupoles use at least method 4
     C.near(C.beam.beta*tw.t.dq1,real(pred.dq[1]),3e-10,'C42 thick sextupole chromaticity x')
     C.near(C.beam.beta*tw.t.dq2,real(pred.dq[2]),3e-10,'C42 thick sextupole chromaticity y')
