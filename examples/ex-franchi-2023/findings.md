@@ -198,6 +198,7 @@ vertical bend of the synthetic lattices is a tilted multipole). Its map is the f
 | chromatic phase | 4.3e-3 | 2 | 2.0e-7 | 4 |
 | same three, coupled lattice (4D model) | 8.1e-4, 6.5e-4, 4.3e-3 | 2 | 3.2e-8, 1.4e-7, 1.7e-7 | 4 |
 | `f3000` (coupled lattice: projected sum) | 3.9e-4 | 1 | 1.0e-8 (7.6e-9) | 3 |
+| `f3000`, complete third order (Strang term of the bend, orbit in the drifts) | 3.9e-4 | 1 | 1.9e-12 (2.0e-12) | 5 |
 | second-order dispersion | 3.4e-4 | 3 | 3.0e-9 to 8.8e-8 | 5 |
 | chromatic coupling `f1001`, `f1010` in `delta` | 1.8e-4 | 2 | 5.9e-9 to 1.3e-7 | 4 |
 | sextupole strength fitted on the paper formulas | 1.25e-3 | 1 | not derived | |
@@ -250,9 +251,27 @@ lattices it reproduces the closed forms above to 2e-10, 4e-9 and 6e-10.
 evaluates the whole sextupole Hamiltonian `Re[(K2+iJ2)(x+iy)^3]/6` on the mode-1 amplitudes
 `x = (A11-iA12)/2`, `y = (A31-iA32)/2` of the native normalizing map (equal to C13 to 1.6e-15
 without coupling). Before it the remainder was 2.1e-5 and scaled as `sskew^2`, independent of the
-vertical bend and of the normal sextupoles; after it 7.6e-9, order 3. The remaining order-3
-`f3000` term (1.0e-8, the same with and without sextupoles, so a property of the bend) is not
-derived.
+vertical bend and of the normal sextupoles; after it 7.6e-9, order 3.
+
+The order-3 `f3000` remainder (1.0e-8, the same with and without sextupoles) has two sources,
+derived and measured separately:
+
+- the native thin bend is a Strang splitting `exp(:B/2:) exp(:A:) exp(:B/2:)`, `A = a x` (kick),
+  `B = -a x pz` (the exact half rotation is the flow of `-(a/2) x pz`: `x pz` and `px^2+pz^2` are
+  invariant). Its generator is `A + B + {A,{A,B}}/12 - {B,{B,A}}/24 + O(a^5)` with
+  `{A,{A,B}} = a^3 x ((1+delta)^2-py^2)/pz^3`, `{B,{B,A}} = a^3 x (pz^2+2px^2)/pz^2`, i.e.
+  `a^3 x (1 + px^2 + py^2)/24` more than the flow of `H`: the constant part is the residual kick
+  `-a^3/24` above, the cubic part adds `a^2/12` to the kinematic `x px^2/2`. Measured: native map
+  minus `exp(:H + Strang:)`, degrees 0 to 3, order 5 (ratio 1/32 at three angles); degree
+  `mo-1` and `mo` of `exppb` are truncated (checked at `mo` 5 and 7);
+- the exact drift `L (1-pz)` has `L p^4/8`; seen from the closed orbit `px0, py0` (order 3) it
+  gives `L (px^2+py^2)(px0 px + py0 py)/2`, with `px`, `py` and their mode-1 amplitudes constant
+  along the drift.
+
+Projected on mode 1 with the sextupoles, bends `(kn x - ks y)(px^2+py^2)(1/2 + a^2/24)` (the
+multipole convention `Re[(kn+iks)(x+iy)]`; the other sign of `ks` leaves 5.8e-9 in the coupled
+lattice) and drifts, the remainder of `f3000` is 1.9e-12 (bend alone and with sextupoles),
+2.0e-12 (coupled lattice), order 5: the Strang term is 1.3e-8, the drift term 7.0e-9.
 `native-bend` checks the map identities and these predictions; the seven blocks that compare
 native lattices with bends to the paper declare their orders and bounds in `common.laws`
 (printed as `LAW` lines in audit mode). All remainders are identical in Lua and C++.

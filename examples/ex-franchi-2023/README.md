@@ -58,7 +58,7 @@ Additional blocks extend the physical and algebraic checks:
 | `second-order` | Native mixed normal/skew generator coefficients, both source orders, coincident sources, both skew signs and canonical energy-linear controls; literal B78 kept as a failing alternative. |
 | `chromatic-brackets` | Public canonical maps and normal forms for all degree pairs contributing to quadratic chromatic terms; source order, signs, tune-denominator derivative and reduced-map control. |
 | `joint-calibration` | Joint recovery of twelve magnetic errors, twelve BPM gains, six BPM rolls, two corrector gains and four corrector rolls from 48 ORM values; plane-gain gauges, weighted full rank and noise projection. |
-| `native-bend` | Native thin bend against the exact flow of `angle*x*(1-pz)` (order 3) and against the paraxial dipole of the paper (order 1, kinematic term). Lattices at three angles: each deviation from the paper has its order (closed orbit 3, dispersion 3, beta 3, chromaticity, chromatic beta and phase 2, `f3000` 1), and the paper corrected by `kinematic-reference` (exact kicks of the bend, closed orbit seen by the quadrupoles and sextupoles, kinematic chromatic source) leaves a remainder of order 4 or 5 (order 3 for `f3000`); the coupled lattice is compared with the 4D model of `kinematic-model` (Edwards-Teng eigenmodes) and its `f3000` with the sextupole Hamiltonian projected on the coupled mode 1. |
+| `native-bend` | Native thin bend against the exact flow of `angle*x*(1-pz)` (order 3) and against the paraxial dipole of the paper (order 1, kinematic term). Lattices at three angles: each deviation from the paper has its order (closed orbit 3, dispersion 3, beta 3, chromaticity, chromatic beta and phase 2, `f3000` 1), and the paper corrected by `kinematic-reference` (exact kicks of the bend, closed orbit seen by the quadrupoles and sextupoles, kinematic chromatic source) leaves a remainder of order 4 or 5 (order 3 for `f3000`); the coupled lattice is compared with the 4D model of `kinematic-model` (Edwards-Teng eigenmodes) and its `f3000` with the sextupole Hamiltonian projected on the coupled mode 1. The native bend is a Strang splitting (term `angle^3*x*(1+px^2+py^2)/24`, map checked at order 5); with it and the closed orbit seen by the exact drifts, `f3000` is complete at third order (remainder order 5). |
 | `distributed-generators` | Distributed thick normal/skew quadratic and cubic generators, combined quadrupole/sextupole fields, exact source integrals and integration-order limits. |
 | `overlapping-sources` | Coincident/partially overlapping finite corrector and quadrupole fields; normal/skew mixed derivatives and convergence at fixed physics. |
 | `paper-integrals` | Literal focusing/defocusing/drift and orthogonal-dispersion expressions from Appendix C versus their defining integrals. |
@@ -113,7 +113,8 @@ a bound and decrease at least with the declared order (2 for chromatic quantitie
 dispersions, 1 for geometric third-order terms and for the sextupole fit). `native-bend`
 derives the term and, with `kinematic-reference`, predicts the closed orbit, first and second-order
 dispersion, beta, chromaticity, chromatic beta and phase, chromatic coupling and `f3000` of the
-native lattices from it; `kinematic-model` gives the same quantities for the coupled lattice from a
+native lattices from it (`f3000` complete with the Strang term of the native bend and the closed
+orbit in the exact drifts); `kinematic-model` gives the same quantities for the coupled lattice from a
 linear 4D model with Edwards-Teng eigenmodes. One-turn maps given to `normal()` start on the closed
 orbit of a Twiss of the same lattice (`common.orbit`).
 They generate off-momentum orbit while keeping the nominal reference orbit zero.
