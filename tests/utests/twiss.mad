@@ -859,7 +859,12 @@ function TestTwiss:testTwissSynchKnob ()
 end
 
 -- equilibrium emittances of the radiating twiss vs PTC (radiation, envelope; no wedges, PTC
--- does not radiate them), else the emittances of the beam
+-- does not radiate them), else the emittances of the beam. The excitation is integrated over
+-- each step by the trapezoidal rule in PTC (stochastic term before and after the step,
+-- radiate_2_probep), as it was in MAD-NG (agreement 2e-7 on ex with the 10 steps of the
+-- reference): 5.5e-4 above the limit of many steps, 9.214355663e-07. MAD-NG adds the end
+-- correction of Euler-Maclaurin (see testTwissEmitSlices): 8.2e-5 above the limit with 10
+-- slices, the rest being the damping of the map
 function TestTwiss:testTwissEmit ()
   local sbend, rfcavity in element
   local els, ang = {}, 2*pi/20
@@ -873,15 +878,47 @@ function TestTwiss:testTwissEmit ()
   local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
   local bm  = beam { particle='positron', energy=1, ex=2e-9, ey=3e-9, et=4e-9 }
   local tw  = twiss { sequence=seq, beam=bm, nslice=10, method=4, radiate=true, info=0 }
-  assertAlmostEquals(tw.ex, 9.219396468e-07, 1e-5*tw.ex) -- PTC emit1
+  assertAlmostEquals(tw.ex, 9.214355663e-07, 1e-4*tw.ex) -- limit of many steps
+  assertAlmostEquals(tw.ex, 9.219396468e-07, 6e-4*tw.ex) -- PTC emit1, 10 steps (trapezoidal)
   assertAlmostEquals(tw.et, 1.212465858e-05, 1e-4*tw.et) -- PTC emit2 (PTC order)
   assertTrue(tw.ey < 1e-30)
   tw = twiss { sequence=seq, beam=bm, nslice=10, method=4, info=0 }
   assertEquals({tw.ex, tw.ey, tw.et}, {2e-9, 3e-9, 4e-9})
 end
 
--- rms beam sizes: equilibrium of the radiating twiss vs PTC (EQUILSIGMA, 5=delta, 6=ct),
--- the same after one turn (damped A), else from the beam (4D: dispersion times sigpt)
+-- slicing of the bends: the excitation of the emittances converges at the fourth order with
+-- the slices (trapezoidal rule with the end correction of Euler-Maclaurin, the correction of
+-- the inner slices cancels), the equilibrium emittance at the second order by the damping of
+-- the map. Error of ex against the limit 9.214355663e-07: 8.4e-3, 2.1e-3, 5.2e-4 for 1, 2, 4
+-- slices (5.5e-2, 1.4e-2, 3.4e-3 with the trapezoidal rule alone); same with the double pass
+function TestTwiss:testTwissEmitSlices ()
+  local sbend, rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  els[#els+1] = rfcavity 'rf' { volt=0.1, harmon=200, lag=0.4, at=100 }
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=1 }
+  local ref = 9.214355663e-07
+  local function ex (n, rad)
+    return twiss { sequence=seq, beam=bm, nslice=n, method=4, radiate=rad, info=0 }.ex
+  end
+  local e1, e2, e4 = ex(1, true), ex(2, true), ex(4, true)
+  assertAlmostEquals(e1, ref, 1e-2*ref) ; assertTrue(e1 > ref*(1+6e-3))
+  assertAlmostEquals(e2, ref, 3e-3*ref)
+  assertAlmostEquals(e4, ref, 6e-4*ref)
+  assertAlmostEquals((e1-ref)/(e2-ref), 4, 0.1)     -- second order left: damping
+  assertAlmostEquals(ex(1, 'damping+'), e1, 1e-12*e1)
+end
+
+-- rms beam sizes: equilibrium of the radiating twiss vs PTC (EQUILSIGMA, 5=delta, 6=ct; PTC
+-- at 10 steps, trapezoidal rule of the excitation: sigx^2, sigpx^2 4e-4 above MAD-NG, see
+-- testTwissEmit), the same after one turn (damped A), else from the beam (4D: dispersion
+-- times sigpt)
 function TestTwiss:testTwissBeamsize ()
   local sbend, rfcavity in element
   local els, ang = {}, 2*pi/20
@@ -899,7 +936,7 @@ function TestTwiss:testTwissBeamsize ()
   local ref = { sigx=1.304427257e-05, sigpx=1.803013656e-07,
                 sigt=1.656993283e-03, sigpt=8.987852907e-08 }
   for k,v in pairs(ref) do
-    assertAlmostEquals(tw[k][1]^2, v, 1e-4*v)
+    assertAlmostEquals(tw[k][1]^2, v, (k:sub(-1) == 'x' and 5e-4 or 1e-4)*v)
     assertAlmostEquals(tw[k][#tw], tw[k][1], 1e-8*tw[k][1])
   end
   assertTrue(tw.sigy[1] < 1e-15)

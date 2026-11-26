@@ -18,6 +18,7 @@ Summary: what each code does, and which one is right (details in the sections).
 | 5. Thin multipole with an angle (thin bend) | kick of a curved element, with the `pz` of the full momentum | kick with `1+delta`, independent of `px`, `py` | the thin multipole is a plain multipole kick without the terms of the angle (`KICKTR`): these terms come from the conversion of MAD-X | MAD-NG: a chain of thin bends converges to the exact sector bend as `1/N^2`. The codes differ by O(angle^3) |
 | 6. Gradient in the wedge of a pole face rotated by `e` | exact in `e`: `k1 tan(e)` | small angle limit: `k1 e` | small angle limit (`MAD8_WEDGE=.TRUE.`, `wedge_coeff`) | MAD-NG: `k1 tan(e)` is the result of the integration of the Lorentz force. The difference is O(e^3) |
 | 7. Skew gradient `k1s` of a quadrupole | `k1` and `k1s` always combined into one rotated quadrupole | combined only when there is no other multipole, else `k1s` is a field error; `ksl` is ignored | not concerned: it is the conversion of MAD-X | MAD-NG: the thick map contains the full gradient in all cases |
+| 8. Equilibrium emittances with radiation, slicing of the bends | excitation integrated over each slice by the trapezoidal rule with its end correction (Euler-Maclaurin): fourth order in the slices | not measured (the reference of the test is PTC) | trapezoidal rule: the stochastic term is added before and after each step (`radiate_2_probep`), second order | MAD-NG: with 1 slice per bend the emittance is 0.8% above the limit of many slices, against 5.5% with the trapezoidal rule; with 10 slices 8e-5 against 5.5e-4. Same limit for both |
 
 Context: `track_ptc.mad` compares the first order maps of MAD-NG (`track`, 1728
 configurations per element: DKD and TKT models, methods 2/4/6, 1-3 slices, 1 and 6500 GeV,
@@ -226,6 +227,33 @@ orbit of 27 mm at the last edge with one slice); with the small angle limit they
     without `ksl`), and changes the result in MAD-NG.
   For the bends, `k1s` is a thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agreed
   to 5e-14 with the small angle wedge of section 6).
+
+## 8. Equilibrium emittances with radiation: integration of the excitation
+
+The equilibrium emittance of a mode is the excitation by the photons accumulated along the
+ring divided by the damping of the one-turn map. The excitation is the integral of
+`F = q |P_k A^-1 d|^2`, the variance `q` of the photon energies per unit length times the
+invariant of the mode `k` given to the kick `d` of the energy. PTC adds the stochastic term
+before and after each integration step (`radiate_2_probep`, `Sh_def_kind.f90:25081`, factor
+`FAC*DS`), i.e. integrates `F` by the trapezoidal rule over each step, as MAD-NG did (agreement
+2e-7 on the emittance with the same 10 steps). MAD-NG adds the end correction of
+Euler-Maclaurin, `-+ l^2/12 F'` at the start and the end of each slice, with `F'` from the
+equations of motion: the kick moves along the body as `A^-1 G d`, `G d = d(z')/dpt`. The
+corrections of the inner slices cancel, the excitation becomes of fourth order in the slices.
+
+Ring of `TestTwiss:testTwissEmit` (20 sbends of 2 m and 18 deg, positrons of 1 GeV, RF), error
+of the horizontal emittance against the limit of many slices, 9.214355663e-07:
+
+| slices per bend | 1 | 2 | 4 | 10 | 20 |
+|---|---|---|---|---|---|
+| trapezoidal rule (PTC, MAD-NG before) | 5.5e-2 | 1.4e-2 | 3.4e-3 | 5.5e-4 | 1.4e-4 |
+| with the end correction (MAD-NG) | 8.4e-3 | 2.1e-3 | 5.2e-4 | 8.2e-5 | 2.0e-5 |
+
+The excitation alone converges as the fourth power (-6.9e-4, -4.3e-5, -2.7e-6, -1.7e-7 for 1,
+2, 4, 8 slices, FODO ring of 40 bends of 9 deg); the error left is the one of the damping of
+the map (damping partition, second order in the slices), which is not corrected. The time of
+twiss is unchanged (one more right-hand side in the linear system already solved at each kick).
+Tests: `testTwissEmit`, `testTwissEmitSlices`, `testTwissBeamsize` in `twiss.mad`.
 
 ## Reproduction
 
