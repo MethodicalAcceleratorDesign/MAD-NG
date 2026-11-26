@@ -38,3 +38,13 @@ ttbar 5D 1.562/1.361/1.201, ttbar 6D 1.891/1.720/1.513, track LHC 0.772/0.547/0.
 twiss LHC 2 knobs order 1 (ng/b20.mad T=knob, old mo=2 / new mo=1) 1.334/0.808/0.757; Q, dQ, q3 identical base = 1.2.
 NF order 4 LHC (b20.mad T=nf, 3 runs) 0.642/0.629/0.667 is JIT warm-up variance: -joff equal (track 0.597/0.599 s),
 15 runs (ng/b24.mad) 1.2 faster (damap track mo=2 best 0.190 -> 0.170 s, mo=4 0.553 -> 0.533 s), normal 200 runs 5.0/5.1 ms.
+
+Speed 2026-11-27, steady state (ng/b10.mad now runs NW=4 warm-up runs then takes the best of NR=4; dev build aa413c5a m2
+vs release 1.1.14 m4, same cases, 5 interleaved rounds, median (min-max) s, load 3.8-6.8):
+twiss LHC 0.691 (0.672-0.741) / 1.016 (0.894-1.220), LCC 5D 1.036 / 1.378, LCC 6D 2.056 / 2.363, ttbar 5D 1.120 / 1.730,
+ttbar 6D 1.423 / 1.675, track LHC 0.305 (0.296-0.311) / 0.446 (0.429-0.566), track ttbar 6D 0.556 / 0.804: ratios 0.65-0.87.
+The figures above this paragraph are not steady state: track was the best of 2 runs and twiss the best of 3 after one
+warm-up run, i.e. JIT warm-up times. Successive runs of the same LHC track: 1.2, 0.52, 0.50, 0.33 then 0.32 s; of the LHC
+twiss: 2.3, 1.1, 0.96, 0.79 then 0.74-0.77 s. The second run moves from 0.45 to 0.86 s for the same binary with the
+directory, the script and the load, so the track LHC 0.540 of 2026-11-17 against 0.670 measured the same way on 2026-11-27
+is not a slowdown: e52e9205 and aa413c5a rebuilt the same day give 0.29-0.34 s in steady state, dev and release builds.

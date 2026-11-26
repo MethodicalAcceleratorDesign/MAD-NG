@@ -21,18 +21,26 @@ else
 end
 local t, res = math.huge
 local OUT = os.getenv("OUT")
+-- steady state: NW runs to warm up the JIT, then the best of NR runs (the first runs of a
+-- track or of a twiss are 2 to 4 times slower and their time moves by 50 % with the conditions)
+local NW, NR = tonumber(os.getenv("NW") or 4), tonumber(os.getenv("NR") or 4)
+local function steady (f)
+  for r=1,NW do f() end
+  for r=1,NR do local t0 = os.clock() ; f() ; t = math.min(t, os.clock()-t0) end
+end
 if T == 'twiss' then
   local NOCAV = os.getenv("NOCAV") == "1"
   local NS, CHROM = tonumber(os.getenv("NS") or 1), os.getenv("CHROM")
-  local tw = twiss { sequence=seq, method=M, nslice=NS, info=0, nocavity=NOCAV, chrom=CHROM }
-  for r=1,3 do local t0 = os.clock() ; tw = twiss { sequence=seq, method=M, nslice=NS, info=0, nocavity=NOCAV, chrom=CHROM } ; t = math.min(t, os.clock()-t0) end ; if OUT then tw:write(OUT, {"name","kind","s","beta11","beta22","dx","mu1","mu2"}) end
+  local tw
+  steady(function () tw = twiss { sequence=seq, method=M, nslice=NS, info=0, nocavity=NOCAV, chrom=CHROM } end) -- 1.1.14 syntax
+  if OUT then tw:write(OUT, {"name","kind","s","beta11","beta22","dx","mu1","mu2"}) end
   local m = tw.__map and tw.__map[#tw] -- not used
   res = string.format("q1=%.10f q2=%.10f q3=%.8f dq1=%.6f dq2=%.6f", tw.q1, tw.q2, tw.q3, tw.dq1, tw.dq2)
 else
   local X0 = {}
   for i=1,100 do local A = tonumber(os.getenv("AMP") or 1e-5) ; X0[i] = {x=A*i, px=0, y=-A*i, py=0, t=0, pt=A*i} end
   local _, mf
-  for r=1,2 do local t0 = os.clock() ; _, mf = track { sequence=seq, X0=X0, method=M, nturn=2, save=false } ; t = math.min(t, os.clock()-t0) end
+  steady(function () _, mf = track { sequence=seq, X0=X0, method=M, nturn=2, save=false } end)
   local p = mf[100]
   res = string.format("lost=%d x100=%.12e px100=%.12e t100=%.12e", 100-mf.npar, p.x, p.px, p.t)
 end
