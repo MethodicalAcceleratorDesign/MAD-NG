@@ -1270,18 +1270,17 @@ function M.rfcav_kick (elm, m, lw, istp) -- [KICKCAV, FEVAL_CAVR?]            --
   local volt, freq, lag, edir, beam in m
   local omega = freq*twopi_clight
   local phase = lag
-  local  wchg = beam.charge/beam.pc
-  local    vl = lw*wchg*edir*volt
+  local    vl = volt*(lw*edir*beam.charge/beam.pc) -- as mad_dynmap.cpp
 
 --  printf('@@ vl=% -.16e, omega=% -.16e, phase=% -.16e, p0c=% -.16e, yl=% -.16e\n',
 --          vl, omega, phase, beam.pc, m.el*lw, beam.beta)
 
   for i=1,m.npar do
     local t, pt, beam, rfdf in m[i]
-    local vl = beam and lw*(beam.charge/beam.pc)*edir*volt or vl
+    local vl = beam and volt*(lw*edir*beam.charge/beam.pc) or vl
     local phase, omega = phase, omega
     if rfdf then -- f' = f(1+rfdf), absolute phase kept
-      phase, omega = phase + rfdf*omega*m.rfs/(beam or m.beam).beta, omega*(1+rfdf)
+      phase, omega = phase + omega*(rfdf*m.rfs/(beam or m.beam).beta), omega*(1+rfdf)
     end
 
     -- energy kick
@@ -1297,26 +1296,26 @@ function M.rfcav_kickn (elm, m, lw, istp) -- [KICKCAV, nmul~=0 or nbsl~=0]    --
   local volt, freq, lag, edir, nbsl, nmul, knl, ksl, beam in m
   local omega = freq*twopi_clight
   local phase = lag
-  local _pc   = 1/beam.pc
+  local pc    = beam.pc
   local chg   = beam.charge
   local bdir  = lw*chg*edir
-  local vl    = bdir*volt
+  local vl    = volt*(bdir/pc) -- scalars grouped as in mad_dynmap.cpp
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam, rfdf in m[i]
     local omega = omega
     local ph = phase
     if rfdf then -- f' = f(1+rfdf), absolute phase kept
-      ph, omega = ph + rfdf*omega*m.rfs/(beam or m.beam).beta, omega*(1+rfdf)
+      ph, omega = ph + omega*(rfdf*m.rfs/(beam or m.beam).beta), omega*(1+rfdf)
     end
     ph = ph - omega*t
     local sa, ca = sin(ph), cos(ph)
-    local _pc, vl, bdir = _pc, vl, bdir
+    local pc, vl, bdir = pc, vl, bdir
     local f = 1
 
     if beam then
-      _pc, bdir = 1/beam.pc, lw*beam.charge*edir
-      vl = bdir*volt
+      pc, bdir = beam.pc, lw*beam.charge*edir
+      vl = volt*(bdir/pc)
     end
 
     if fchk(vl, 0) then
@@ -1325,25 +1324,25 @@ function M.rfcav_kickn (elm, m, lw, istp) -- [KICKCAV, nmul~=0 or nbsl~=0]    --
         local df, r2 = 0, 1
 
         for i=1,nbsl do
-          r2 = -r2*omega^2/(4*(i+1)^2)
-          df =  df + 2*r2*i
+          r2 = -r2*(omega^2/(4*(i+1)^2))
+          df =  df + r2*(i*2)
           r2 =  r2*(x^2+y^2)
           f  =  f + r2
         end
 
-        local c1 = df*vl*_pc*ca/omega
+        local c1 = vl/omega*df*ca
         px = px + x*c1
         py = py + y*c1
       end
 
       -- energy kick
-      pt = pt + f*vl*_pc*sa
+      pt = pt + f*sa*vl
     end
 
     if nmul > 0 then
       local bx, by, byt = bxby(nmul, knl, ksl, x, y)
-      px = px + bdir*_pc*by*ca
-      py = py - bdir*_pc*bx*ca
+      px = px + bdir/pc*by*ca
+      py = py - bdir/pc*bx*ca
 
       by = -knl[nmul]/nmul
       bx = -ksl[nmul]/nmul
@@ -1356,7 +1355,7 @@ function M.rfcav_kickn (elm, m, lw, istp) -- [KICKCAV, nmul~=0 or nbsl~=0]    --
       bx  = y*by + x*bx
       by  = byt
 
-      pt = pt - bdir*_pc*omega*by*sa
+      pt = pt - bdir/pc*omega*by*sa
     end
 
     m[i].px = px
@@ -1821,12 +1820,11 @@ end
 local function adjust_time (m)
   if not fchk(m.el, minlen) then return end
 
-  local Tl = (m.T-m.Tbak)*m.el*m.sdir
-  local beta = m.beam.beta
+  local dT, el, sdir = m.T-m.Tbak, m.el, m.sdir
+  local Tl = dT/m.beam.beta*el*sdir -- scalars grouped as in mad_dynmap.cpp
   for i=1,m.npar do
     local t, beam in m[i]
-    local beta = beam and beam.beta or beta
-    m[i].t = t + Tl/beta -- adjust time of flight
+    m[i].t = t + (beam and dT/beam.beta*el*sdir or Tl) -- adjust time of flight
   end
 end
 
@@ -1845,7 +1843,7 @@ function M.rfcav_fringe (elm, m, lw_) -- [ADJUST_TIME_CAV4, FRINGECAV]        --
 -- print(lw == 1 and 'forward entry' or 'backward exit', 'T=', m.T, elm.totalpath)
     assert(m.Tbak < 0, "inconsistent totalpath when entering rfcavity")
     if m.Tbak == -1 then
-      m.lag = m.lag - m.freq*abs(m.el)*pi_clight/beam.beta -- t=0 => accel=0
+      m.lag = m.lag - m.freq*abs(m.el)*(pi_clight/beam.beta) -- t=0 => accel=0 (as mad_dynmap.cpp)
       m.Tbak, m.T = m.T, 1
     else
       m.Tbak, m.T = m.T, 0
