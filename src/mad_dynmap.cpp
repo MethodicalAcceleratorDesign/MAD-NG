@@ -1068,8 +1068,7 @@ inline void esept_thick (cflw<M> &m, num_t lw, int is)
 
   mdump(0);
   P l  = R(m.el)*lw;
-  P ex = -m.sa*R(m.volt), ey = m.ca*R(m.volt); // field (ex,ey), as the Lua map
-  P kx = ex*m.echarge/m.pc, ky = ey*m.echarge/m.pc; // electric force: no edir
+  P kx = R(m.ex)*m.echarge/m.pc, ky = R(m.ey)*m.echarge/m.pc; // electric force: no edir
 
   FOR (i,m.npar) {
     M p(m,i);
@@ -1100,20 +1099,17 @@ inline void esept_kick (cflw<M> &m, num_t lw, int is)
   if (!m.echarge) return;
 
   mdump(0);
-  P k  = R(m.volt)*(lw*m.echarge/m.pc); // electric force: no edir
-  P kx(k), ky(k);
-  kx = -m.sa*k, ky = m.ca*k;
-  num_t bg2 = sqr(m.betgam);
+  num_t bg2 = sqr(m.betgam), wchg = lw*m.echarge/m.pc; // electric force: no edir
+  P kx = R(m.ex)*wchg, ky = R(m.ey)*wchg;
 
   FOR (i,m.npar) {
     M p(m,i);
     T e1 = 1/m.beta+p.pt;
     T pp = sqrt(sqr(e1) - 1/bg2); // 1+delta
-    T we = e1/pp;
 
-    p.t  += (kx*p.x + ky*p.y)/(bg2*pp*sqr(pp));
-    p.px += kx*we;
-    p.py += ky*we;
+    p.px = p.px + kx*e1/pp;
+    p.py = p.py + ky*e1/pp;
+    p.t  = p.t  + (kx*p.x + ky*p.y)/(bg2*pow(pp,3));
   }
   mdump(1);
 

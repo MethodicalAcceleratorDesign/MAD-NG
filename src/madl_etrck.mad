@@ -140,6 +140,7 @@ struct cflw_r { // must be identical to def in mad_dynmap.cpp with M=par_t !!
 
   // quad, solenoid, multipole, esptum, rfcav
   num_t k1, ks, volt, freq, lag;
+  num_t ex, ey;
   int nbsl;
   num_t rfs;
 
@@ -194,6 +195,7 @@ struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
 
   // quad, solenoid, multipole, esptum, rfcav
   num_t k1, ks, volt, freq, lag;
+  num_t ex, ey;
   int nbsl;
   num_t rfs;
 
@@ -248,6 +250,7 @@ struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
 
   // quad, solenoid, multipole, esptum, rfcav
   tpsa_t *k1, *ks, *volt, *freq, *lag;
+  tpsa_t *ex, *ey;
   int nbsl;
   num_t rfs;
 
@@ -1831,13 +1834,13 @@ end
 local function xflw_esep (m, clr)
   local c = xflw(m)
   if not clr then
-    c.el   = xcpy(c.el  , m.el       )
-    c.volt = xcpy(c.volt, m.volt or 0)
-    c.ca   = xcpy(c.ca  , m.ca   or 0)
-    c.sa   = xcpy(c.sa  , m.sa   or 0)
+    c.el = xcpy(c.el, m.el      )
+    c.ex = xcpy(c.ex, m.eex or 0)
+    c.ey = xcpy(c.ey, m.eey or 0)
     cpy_mult(m,c)
   else
-    c.volt = xcpy(c.volt, 0)
+    c.ex = xcpy(c.ex, 0)
+    c.ey = xcpy(c.ey, 0)
     clr_mult(m,c)
   end
 end
@@ -1857,26 +1860,17 @@ local function track_eseptum (elm, m)
   local thin = l < minlen
   local exl = exl + ex*l
   local eyl = eyl + ey*l
-  local volt, thick
-  if not (is_number(exl) and is_number(eyl)) then
-    -- Keep Cartesian fields for knobs, including a zero nominal field. The
-    -- C flows store ca/sa as scalars; use the regular component map in Lua.
+  local knob = not (is_number(exl) and is_number(eyl))
+  local thick
+  if not knob and not fchk(sqrt(exl^2 + eyl^2)/(thin and 1 or l), minvolt) then
+    thick = thin and strex_kick or strex_drift
+  else -- Cartesian fields (Lua and C++), knobs included, even with a zero nominal field
     m.eex, m.eey = exl*1e-3/(thin and 1 or l), eyl*1e-3/(thin and 1 or l)
     thick = thin and esept_kick or esept_thick
-    if m.cmap then m.cmap, m.xflw, m.lcmap = false, fnil, true end
-  else
-    volt = sqrt(exl^2 + eyl^2)/(thin and 1 or l)
-    if not fchk(volt,minvolt) then
-      thick = thin and strex_kick or strex_drift
-    else
-      local a = atan2(-exl,eyl)
-      m.volt, m.ca, m.sa = volt*1e-3, cos(a), sin(a)
-      thick = thin and esept_kick or esept_thick
-    end
   end
 
   if m.cmap then
-    if m.cmap == 't' and not (is_number(l) and is_number(volt)) then
+    if m.cmap == 't' and (knob or not is_number(l)) then
       m.cmap = 'p'
     end
     m.xflw = xflw_esep
@@ -1890,7 +1884,7 @@ local function track_eseptum (elm, m)
   then track(elm, m, inter, thick, fnil, fnil)
   else track(elm, m, inter, thick, strex_kick, strex_fringe)
   end
-  m.volt, m.eex, m.eey = 0, false, false
+  m.eex, m.eey = false, false
 end
 
 -- rf cavities
