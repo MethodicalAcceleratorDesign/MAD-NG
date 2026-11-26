@@ -38,7 +38,8 @@ extern "C" {
 using namespace mad;
 
 // relative energy lost rfac by the particle of momenta px, py, pt at x, y over
-// the half slice aelw in the field bx, by, bz [1/m], sc = bsol*charge/2:
+// the half slice aelw in the field bx, by, bz [1/m] (the three without edir, only
+// their relative signs matter), sc = bsol*charge/2 (bsol = bz*edir):
 //   rfac = crad (beta0 dp1)^2 (1 + beta0 pt) h2 hlw, dp1 = |p|/p0,
 //   h2   = |B - (B.e) e|^2 charge^2, curvature^2 x dp1^2 (e direction of motion),
 //   hlw  = path/dp1 over aelw, with the reference curvature eh and the wedge of
@@ -104,6 +105,7 @@ inline void srad_damp (cflw<M> &m, int i, num_t aelw, num_t el, num_t e,
   M p(m,i);
   T bx(p.x), by(p.x);
   const num_t sc = 0.5*bsol*m.charge;
+  const num_t bz = bsol*m.edir; // field without edir as bx, by (bsol = ks*edir)
 
   if      (m.snm  > 0) bxbyh(m, p.x, p.y, bx, by);
   else if (m.nmul > 0) bxby (m, p.x, p.y, bx, by);
@@ -119,7 +121,7 @@ inline void srad_damp (cflw<M> &m, int i, num_t aelw, num_t el, num_t e,
   bx /= el, by /= el;
 
   T dp1(p.x), rfac(p.x);
-  if (!srad_rfac(m, bx, by, bsol, sc, p.x, p.y, p.px, p.py, p.pt,
+  if (!srad_rfac(m, bx, by, bz, sc, p.x, p.y, p.px, p.py, p.pt,
                  aelw, e, es, eh, crad, dp1, rfac, out)) {
     out[mad_srad_ndp1] = out[mad_srad_dp1];
     return;
@@ -159,7 +161,7 @@ inline void srad_damp (cflw<M> &m, int i, num_t aelw, num_t el, num_t e,
         py0 = p.py/pfac;
       }
       if (more) {
-        srad_rfac(m, bx, by, bsol, sc, p.x, p.y, px0, py0, pt0,
+        srad_rfac(m, bx, by, bz, sc, p.x, p.y, px0, py0, pt0,
                   aelw, e, es, eh, crad, dp0, rfac, nullptr);
         ptk = pt0;
       }
