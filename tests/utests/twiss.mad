@@ -886,6 +886,101 @@ function TestTwiss:testTwissEmit ()
   assertEquals({tw.ex, tw.ey, tw.et}, {2e-9, 3e-9, 4e-9})
 end
 
+-- closed orbit search of twiss (damaps): stopped when the next step is predicted below 1e-12 by
+-- the quadratic convergence of Newton (cofind copred, law checked on the last three steps), the
+-- one-turn map is tracked from this orbit and measures the step (was one more pass of search to
+-- measure it). Radiation and RF (fixed point with pt ~= 0), orbit kicks with RF (6D) and without
+-- (4D, weak and strong); edir=+-1, sdir=+-1, charge=+-1 and +-2 on equivalent rings (edir=-1:
+-- angles and strengths negated; charge q: strengths and voltage over q). Passes counted by lrad
+-- of a quadrupole. Last: a kick changed after the predicted stop, the one-turn map finds the
+-- orbit open and the search is done again with measured steps
+function TestTwiss:testTwissCofindPredicted ()
+  local sbend, rfcavity, hkicker, vkicker in element
+  local emass in MAD.constant
+  local abs, max in math
+  beam:new_particle{particle='utest_e2p', mass=emass, charge= 2, spin=1/2}
+  beam:new_particle{particle='utest_e2m', mass=emass, charge=-2, spin=1/2}
+  local nc = option.nocharge ; option.nocharge = false -- charge of the beam
+  local bms = {}
+  for i,p in ipairs{'positron', 'electron', 'utest_e2p', 'utest_e2m'} do bms[i] = beam { particle=p, energy=1 } end
+  option.nocharge = nc
+  local npass
+  local function mk (edir, q, rf, kick, hk_) -- k: strengths of the particle of charge q in a ring of direction edir
+    local els, ang, k = {}, edir*2*pi/20, edir/q
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35*k, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, k0=abs(ang)/2*k, at=10*i+1.5 }
+      if kick and i == 1 then els[#els+1] = hkicker 'hk' { kick=hk_ or 2e-4*kick*k, at=14 } end
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35*k, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, k0=abs(ang)/2*k, at=10*i+6.5 }
+      if kick and i == 5 then els[#els+1] = vkicker 'vk' { kick=-1e-4*kick*k, at=59 } end
+    end
+    els[1].lrad = function (s) npass = npass+1 return s.l end
+    if rf then els[#els+1] = rfcavity 'rf' { volt=0.1*k, harmon=200, lag=0.4, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', dir=edir, table.unpack(els) }
+  end
+  local co6, nsav = {'x','px','y','py','t','pt'}, 0
+  for _,c in ipairs{ {'rad', true, true, false}, {'kick6', false, true, 1}, {'kick4', false, false, 1},
+                     {'kick4s', false, false, 50} } do
+    local ref = {}
+    for ib,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local msg = string.format("%s %s edir=%d sdir=%d ", c[1], bm.particle, edir, sdir)
+      local seq = mk(edir, bm.charge, c[3], c[4])
+      -- measured search (cofind alone), its orbit and its number of passes
+      npass = 0
+      local _, mf = cofind { sequence=seq, beam=bm, radiate=c[2], dir=sdir }
+      local nco, X = npass, {}
+      assertEquals(mf[1].status, 'stable', msg)
+      for i,k in ipairs(co6) do X[i] = mf[1][k]:get0() end
+      assertTrue(nco >= 3, msg..'passes of cofind '..nco)
+      if c[1] == 'rad' then assertTrue(abs(X[6]) > 1e-6, msg..'pt '..X[6]) end
+      -- search stopped on the predicted step: same orbit, one pass less or none
+      npass = 0
+      local _, mp = cofind { sequence=seq, beam=bm, radiate=c[2], dir=sdir, copred=1e-12 }
+      local npr = npass
+      assertTrue(npr == nco or npr == nco-1, msg..'passes of the predicted search '..npr)
+      nsav = nsav + nco-npr
+      for i,k in ipairs(co6) do assertAlmostEquals(mp[1][k]:get0(), X[i], 1e-11, msg..'predicted '..k) end
+      -- twiss from the closed orbit (one pass of search), then from zero (predicted search)
+      npass = 0
+      local t0 = twiss { sequence=seq, beam=bm, radiate=c[2], dir=sdir, X0=X }
+      local n0 = npass ; npass = 0
+      local tw = twiss { sequence=seq, beam=bm, radiate=c[2], dir=sdir }
+      assertEquals(npass-n0, npr-1, msg..'passes')
+      for i,k in ipairs(co6) do
+        if not (k == 't' and not c[3]) then assertAlmostEquals(tw[k][1], X[i], 1e-11, msg..k) end
+      end
+      for _,k in ipairs{'q1','q2','q3','dq1','dq2','alfap'} do
+        assertAlmostEquals(tw[k], t0[k], 1e-9*max(1e-3, abs(t0[k])), msg..k)
+      end
+      -- equivalent rings: same tunes for both edir and both signs of the charge
+      local id = (ib+1)/2 - (ib+1)/2 % 1 -- |charge|
+      ref[id] = ref[id] or {}
+      local r = ref[id][sdir] or {tw.q1, tw.q2, abs(tw.q3)}
+      ref[id][sdir] = r
+      assertAlmostEquals(tw.q1, r[1], 1e-9, msg..'q1 of the equivalent rings')
+      assertAlmostEquals(tw.q2, r[2], 1e-9, msg..'q2 of the equivalent rings')
+      assertAlmostEquals(abs(tw.q3), r[3], 1e-9, msg..'q3 of the equivalent rings')
+    end end end
+  end
+  assertTrue(nsav >= 8, 'passes saved '..nsav) -- 12 of the 64 searches, none without copred
+  -- kick changed at the fourth pass, after the predicted stop of the search (three passes)
+  local K = 1e-2
+  local seq = mk(1, 1, false, 50, function () return npass <= 3 and K or K*(1+1e-6) end)
+  npass = 0
+  local tw = twiss { sequence=seq, beam=bms[1] }
+  local n1 = npass ; npass = 10
+  local t1 = twiss { sequence=seq, beam=bms[1] } -- constant kick K*(1+1e-6)
+  assertTrue(n1 > npass-10, 'second search '..n1..' '..npass-10)
+  for i,k in ipairs(co6) do
+    if k ~= 't' then assertAlmostEquals(tw[k][1], t1[k][1], 1e-11, 'second search '..k) end
+  end
+  assertAlmostEquals(tw.q1, t1.q1, 1e-10) ; assertAlmostEquals(tw.q2, t1.q2, 1e-10)
+  npass = 10
+  local t0 = twiss { sequence=mk(1, 1, false, 50, K), beam=bms[1] } -- orbit of the kick K
+  assertTrue(abs(t0.x[1]-t1.x[1]) > 1e-9, 'orbits of the two kicks '..abs(t0.x[1]-t1.x[1]))
+end
+
 -- slicing of the bends: the excitation of the emittances converges at the fourth order with
 -- the slices (trapezoidal rule with the end correction of Euler-Maclaurin, the correction of
 -- the inner slices cancels), the equilibrium emittance at the second order by the damping of
