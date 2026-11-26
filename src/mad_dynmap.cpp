@@ -23,8 +23,7 @@
 
 // --- includes ---------------------------------------------------------------o
 
-#include <type_traits>
-#include "mad_tpsa.hpp"
+#include "mad_dynmap.hpp"
 #include "mad_tmat.hpp"
 
 extern "C" {
@@ -32,128 +31,11 @@ extern "C" {
 #include "mad_cst.h"
 #include "mad_mem.h"
 #include "mad_mat.h"
-#include "mad_dynmap.h"
 }
 
-// --- types ------------------------------------------------------------------o
+// --- types (see mad_dynmap.hpp) ---------------------------------------------o
 
 extern "C" {
-enum { nmul_max=22, snm_max=(nmul_max+1)*(nmul_max+2)/2 };
-}
-
-template <typename M, typename MT=M::MT, typename MP=M::MP>
-struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
-  int knd, dbg;
-  str_t name;
-
-  // beam
-  num_t pc, beta, betgam;
-  int charge, echarge;
-
-  // directions, path
-  int sdir, edir, pdir, T, Tbak;
-
-  // internal sine & cosine
-  num_t sa, ca;
-
-  // assembly body frame (exit position and orientation, sref included)
-  bool asmb;
-  num_t Va[3], Wa[9];
-
-// start of polymorphic section
-
-  // element data
-  MP el, eld, elc, lrad;
-  MP eh, ehd, ang, mang;
-
-  // quad, solenoid, multipole, esptum, rfcav
-  MP k1, ks, volt, freq, lag;
-  int nbsl;
-  num_t rfs;
-
-  // fringes
-  int frng, fmax;
-  MP e, h, a, fint, hgap, f1, f2;
-
-  // patches, misalignments & tilt
-  bool rot, trn;
-  MP dx,   dy,   ds;
-  MP dthe, dphi, dpsi, tlt;
-
-  // multipoles
-  int nmul;
-  MP  knl[nmul_max];
-  MP  ksl[nmul_max];
-
-  // curved multipoles
-  int snm;
-  MP  bfx[snm_max];
-  MP  bfy[snm_max];
-
-  // particles/damaps/parametric_damaps (must be last!!)
-  int npar;
-  MT **par;
-  num_t *rfdf;
-};
-
-struct par_t { // particles
-  // traits
-  using T  = num_t;         // type of variables  in maps (num_t  or tpsa)
-  using P  = num_t;         // type of parameters in maps (num_t  or tpsa)
-  using R  = num_t&;        // type of prms refs  in maps (num_t  or tpsa_ref)
-  using A  = num_t*;        // type of prms array in maps (num_t& or tpsa_refs)
-  using MT = num_t;         // type of variables  in mflw (num_t  or tpsa_t*)
-  using MP = num_t;         // type of parameters in mflw (num_t  or tpsa_t*)
-  // ctor
-  par_t(struct cflw<par_t> &m, int i)
-    : x(m.par[i][0]), px(m.par[i][1]),
-      y(m.par[i][2]), py(m.par[i][3]),
-      t(m.par[i][4]), pt(m.par[i][5]) {}
-  // members
-  num_t &x, &px, &y, &py, &t, &pt;
-};
-
-struct map_t { // damaps
-  // traits
-  using T  = mad::tpsa;     // type of variables  in maps (num_t  or tpsa)
-  using P  = num_t;         // type of parameters in maps (num_t  or tpsa)
-  using R  = num_t&;        // type of prms refs  in maps (num_t  or tpsa_ref)
-  using A  = num_t*;        // type of prms array in maps (num_t& or tpsa_refs)
-  using MT = tpsa_t*;       // type of variables  in mflw (num_t  or tpsa_t*)
-  using MP = num_t;         // type of parameters in mflw (num_t  or tpsa_t*)
-  // ctor
-  map_t(struct cflw<map_t> &m, int i)
-    : x(m.par[i][0]), px(m.par[i][1]),
-      y(m.par[i][2]), py(m.par[i][3]),
-      t(m.par[i][4]), pt(m.par[i][5]) {}
-  // members
-  mad::tpsa_ref x, px, y, py, t, pt;
-};
-
-struct prm_t { // parametric damaps
-  // traits
-  using T  = mad::tpsa;     // type of variables  in maps (num_t  or tpsa)
-  using P  = mad::tpsa;     // type of parameters in maps (num_t  or tpsa)
-  using R  = mad::tpsa_ref; // type of prms refs  in maps (num_t  or tpsa_ref)
-  using A  = mad::tpsa_refs;// type of prms array in maps (num_t& or tpsa_refs)
-  using MT = tpsa_t*;       // type of variables  in mflw (num_t  or tpsa_t*)
-  using MP = tpsa_t*;       // type of parameters in mflw (num_t  or tpsa_t*)
-  // ctor
-  prm_t(struct cflw<prm_t> &m, int i)
-    : x(m.par[i][0]), px(m.par[i][1]),
-      y(m.par[i][2]), py(m.par[i][3]),
-      t(m.par[i][4]), pt(m.par[i][5]) {}
-  // members
-  mad::tpsa_ref x, px, y, py, t, pt;
-};
-
-extern "C" {
-union cflw_x {
-  struct cflw<par_t> rflw;
-  struct cflw<map_t> tflw;
-  struct cflw<prm_t> pflw;
-};
-
 const size_t mad_cflw_rsize = sizeof(struct cflw<par_t>);
 const size_t mad_cflw_tsize = sizeof(struct cflw<map_t>);
 const size_t mad_cflw_psize = sizeof(struct cflw<prm_t>);
@@ -240,54 +122,6 @@ const num_t minstr = mad_cst_MINSTR;
 
 const num_t    pi_clight = mad_cst_PI /mad_cst_CLIGHT;
 const num_t twopi_clight = mad_cst_2PI/mad_cst_CLIGHT;
-
-// --- multipoles -------------------------------------------------------------o
-
-template <typename M, typename T=M::T, typename V, typename R=M::R>
-inline void bxby (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
-{
-  bx = R(m.ksl[m.nmul-1]);
-  by = R(m.knl[m.nmul-1]);
-
-  if (m.nmul > 1) {
-    T byt(by);
-    RFOR(i,m.nmul-1) {
-      byt = by*x - bx*y + R(m.knl[i]);
-      bx  = by*y + bx*x + R(m.ksl[i]);
-      by  = byt;
-    }
-  }
-}
-
-template <typename M, typename T=M::T, typename V, typename R=M::R>
-inline void bxbyh (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
-{
-  T btx(bx), bty(by);
-
-  int k = -1;
-  bx = 0., by = 0.;
-  RFOR(i,m.snm) {
-    btx = 0., bty = 0.;
-
-    RFOR(j,m.snm-i-1) { ++k; // must skip the first iteration
-      btx = (btx + R(m.bfx[k])) * y;
-      bty = (bty + R(m.bfy[k])) * y;
-    }
-
-    ++k;
-    bx = (bx + btx + R(m.bfx[k])) * x;
-    by = (by + bty + R(m.bfy[k])) * x;
-  }
-
-  btx = 0., bty = 0.;
-  RFOR(i,m.snm) { ++k;
-    btx = (btx + R(m.bfx[k])) * y;
-    bty = (bty + R(m.bfy[k])) * y;
-  }
-
-  bx += btx + R(m.bfx[k+1]); // better to enforce associativity in Lua.
-  by += bty + R(m.bfy[k+1]);
-}
 
 // --- patches ----------------------------------------------------------------o
 
