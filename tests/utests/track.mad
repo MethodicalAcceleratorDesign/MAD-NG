@@ -2507,10 +2507,8 @@ function TestTrackRad:testDampingCmap ()
       assertTrue(dif(mc, ml) < 2e-13, msg..'C++ vs Lua '..dif(mc, ml))
       local bc = run(bm[1], mk, 1, 1, edir, -sdir, true, mc:copy())
       assertTrue(dif(bc, damap { nv=6, mo=2 } :set0(X0)) < 2e-12, msg..'inverse')
-      if k ~= 10 then -- solenoid with multipoles: see testSolenoidMultEdir
-        local ec = run(bm[1], mk, -1, 1, -edir, sdir, true)
-        assertTrue(dif(mc, ec) < 1e-14, msg..'edir '..dif(mc, ec))
-      end
+      local ec = run(bm[1], mk, -1, 1, -edir, sdir, true)
+      assertTrue(dif(mc, ec) < 1e-14, msg..'edir '..dif(mc, ec))
       if bm[2] then
         local qc = run(bm[2], mk, 1, -1, edir, sdir, true )
         local ql = run(bm[2], mk, 1, -1, edir, sdir, false)
@@ -2535,6 +2533,50 @@ function TestTrackRad:testDampingCmap ()
     r[i] = m[1]
   end
   assertTrue(dif(r[1], r[2]) < 2e-13, 'knob '..dif(r[1], r[2]))
+end
+
+-- energy radiated per slice = 2/3 r gamma^3 beta^2 (1+beta pt) dp1^3 kappa^2 dl, kappa the curvature
+-- of the trajectory and dl its length (differences of x, y over the slices: error 1.1e-4 for 50
+-- slices, 1/n^2 down to 7e-6 for 200), for edir=+-1, sdir=+-1, charge=+-1 and +-2, particles (Lua
+-- kick) and damaps (C++ kick). Solenoid with multipoles at edir=-1: the kick took bz = ks*edir
+-- with bx, by without edir (loss wrong by a factor 0.005 to 12 in this test)
+function TestTrackRad:testCurvatureLoss ()
+  local damap in MAD
+  local emass in MAD.constant
+  beam:new_particle{particle='utest_e2p', mass=emass, charge= 2, spin=1/2}
+  beam:new_particle{particle='utest_e2m', mass=emass, charge=-2, spin=1/2}
+  local nc = option.nocharge ; option.nocharge = false -- charge of the beam
+  local bms = {}
+  for i,p in ipairs{'positron', 'electron', 'utest_e2p', 'utest_e2m'} do bms[i] = beam { particle=p, energy=20 } end
+  option.nocharge = nc
+  local n, l, X0 = 50, 1, {1e-3, 4e-3, -5e-4, -3e-3, 0, 0}
+  local elms = {
+    \-> quadrupole 'e' { at=0, l=l, k1=0.3, k0=2e-3, k0s=1e-3, fringe=0 },
+    \-> solenoid   'e' { at=0, l=l, ks=0.5, ksl={2e-3}, fringe=0 },
+    \-> solenoid   'e' { at=0, l=l, ks=0.5, knl={2e-3, 0.3}, ksl={-1e-3, 0.1}, fringe=0 },
+  }
+  for k,mk in ipairs(elms) do for _,bm in ipairs(bms) do
+    local fac, b0, ds = 2/3*bm.emrad*bm.gamma^3*bm.beta^2, bm.beta, l/n
+    for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do for _,dm in ipairs{false, true} do
+      local seq = sequence 'seq' { l=l, refer='entry', dir=edir, mk() }
+      local t = track { sequence=seq, beam=bm, X0=dm and damap { nv=6, mo=1 } :set0(X0) or X0, dir=sdir,
+                        radiate=true, nslice=n, save='atbody', observe=0 }
+      assertEquals(#t, n+1) -- $start, slices 1..n-1, $end
+      local x, y, pt = t.x, t.y, t.pt
+      local function pw (i) -- power at row i over fac
+        local d2 = 1 + 2/b0*pt[i] + pt[i]^2
+        local xp , yp  = (x[i+1]-x[i-1])/(2*ds), (y[i+1]-y[i-1])/(2*ds)
+        local xpp, ypp = (x[i+1]-2*x[i]+x[i-1])/ds^2, (y[i+1]-2*y[i]+y[i-1])/ds^2
+        local n2 = 1 + xp^2 + yp^2 -- |r'|^2, r = (x, y, s): kappa^2 dl = |r' x r''|^2/|r'|^5 ds
+        return (xpp^2 + ypp^2 + (xp*ypp-yp*xpp)^2)/(n2^2*sqrt(n2)) * (1+b0*pt[i])*d2*sqrt(d2)
+      end
+      for i=3,n-2 do
+        local r = (pt[i+1]-pt[i])*sdir/(-fac*ds*(pw(i)+pw(i+1))/2)
+        assertAlmostEquals(r, 1, 2e-4, string.format("elm %d %s edir=%d sdir=%d %s row %d",
+                           k, bm.particle, edir, sdir, dm and 'damap' or 'particle', i))
+      end
+    end end end
+  end end
 end
 
 -- damping+ (double pass) = damping: was redoing slices from the exit (zero field, damap x0 alias),
