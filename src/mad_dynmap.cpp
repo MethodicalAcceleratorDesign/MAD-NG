@@ -48,7 +48,7 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
 
   // beam
   num_t pc, beta, betgam;
-  int charge;
+  int charge, echarge;
 
   // directions, path
   int sdir, edir, pdir, T, Tbak;
@@ -1230,11 +1230,11 @@ inline void solen_thick (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void esept_thick (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
+  if (!m.echarge) return strex_drift<M>(m, lw, is);
 
   mdump(0);
   P l  = R(m.el)*lw;
-  P k1 = R(m.volt)*(m.charge/m.pc); // electric force: no edir
+  P k1 = R(m.volt)*(m.echarge/m.pc); // electric force: no edir
   num_t ca = m.ca, sa = m.sa;
 
   FOR (i,m.npar) {
@@ -1273,10 +1273,10 @@ inline void esept_thick (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void esept_kick (cflw<M> &m, num_t lw, int is)
 {
-  if (!m.charge) return;
+  if (!m.echarge) return;
 
   mdump(0);
-  P k  = R(m.volt)*(lw*m.charge/m.pc); // electric force: no edir
+  P k  = R(m.volt)*(lw*m.echarge/m.pc); // electric force: no edir
   P kx(k), ky(k);
   kx = -m.sa*k, ky = m.ca*k;
   num_t bg2 = sqr(m.betgam);
@@ -2582,7 +2582,7 @@ void mad_trk_spdtest (int n, int k)
     .el=1, .eld=1, .elc=0, .lrad=0,
     .eh=0, .ehd=0, .ang=0, .mang=0,
 
-    .pc=1, .beta=1, .betgam=0, .charge=1,
+    .pc=1, .beta=1, .betgam=0, .charge=1, .echarge=1,
 
     .sdir=1, .edir=1, .pdir=0, .T=0, .Tbak=-1,
 
