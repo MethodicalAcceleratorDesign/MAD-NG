@@ -70,7 +70,7 @@ Additional blocks extend the physical and algebraic checks:
 | `coupled-dispersion` | General coupled second-order dispersion and the truncated B-matrix route. |
 | `hamiltonian` | General field coefficients, rigidity/feed-down expansions and chromatic second-order Poisson brackets. |
 | `integrals` | Joint hard-edge polynomial/exponential integrals versus independent Gauss quadrature. |
-| `thick-hardware` | Thick sextupole chromatic functions and finite-corrector ORM derivatives. |
+| `thick-hardware` | Thick sextupole chromatic functions and finite-corrector ORM derivatives. The deviations of the native lattice (thin native bends) from the paper are derived with `exact-model` (4D model from the exact Hamiltonian of each element): paraxial bends give the thick paper formulas back, native bends the native lattice (remainder: integration error of one native slice, order 4 in the angle; 16 slices: the model floor). |
 | `bends` | Sector and combined-function body transport and integration-order checks. |
 | `harmonics` | Actual scalar tracking and simultaneous harmonic fits, independently of the coupling extractor. |
 | `paper-audit-extra` | Reproducible counterexamples for other inconsistent printed formulas. |
@@ -115,7 +115,8 @@ derives the term and, with `kinematic-reference`, predicts the closed orbit, fir
 dispersion, beta, chromaticity, chromatic beta and phase, chromatic coupling and `f3000` of the
 native lattices from it (`f3000` complete with the Strang term of the native bend and the closed
 orbit in the exact drifts); `kinematic-model` gives the same quantities for the coupled lattice from a
-linear 4D model with Edwards-Teng eigenmodes. One-turn maps given to `normal()` start on the closed
+linear 4D model with Edwards-Teng eigenmodes, and `exact-model` for the thick lattice of
+`thick-hardware` from the exact Hamiltonian of each element. One-turn maps given to `normal()` start on the closed
 orbit of a Twiss of the same lattice (`common.orbit`).
 They generate off-momentum orbit while keeping the nominal reference orbit zero.
 Their integrated angles need not sum to `2*pi`; curved-body focusing, survey

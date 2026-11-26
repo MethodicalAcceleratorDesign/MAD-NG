@@ -1,0 +1,229 @@
+local C,KM=require 'common',require 'kinematic-model'
+local sqrt,sin,cos,sinh,cosh,exp in MAD.gmath
+local abs,pi,atan2=math.abs,math.pi,math.atan2
+-- 4D model of the native lattice at momentum delta from the exact Hamiltonian of each element,
+-- canonical x px y py, p = 1+delta, pz = sqrt(p^2-px^2-py^2); thin or thick elements:
+--  drift          H = -pz (exact)
+--  quadrupole     H = -pz + K1 (x^2-y^2)/2, Strang slices of the exact flow of the paraxial part and
+--                 of the remainder -pz - (px^2+py^2)/(2p): about the closed orbit px0 (order 3) the
+--                 exact curvature (p^2-py^2)/pz^3 carries 3 px0 D' delta, a chromatic term of order 4
+--  sextupole      H = -pz + Re[(K2+iJ2)(x+iy)^3]/6, RK4 (thin: kick)
+--  thin bend      exact half rotation, field kick -angle, exact half rotation in the tilted frame
+--                 (native map); paraxial=true: the dipole of the paper, px += kn delta, py -= ks delta
+-- Closed orbit at delta by Newton; linear maps about it from first-order TPSA (algebra only).
+-- Independent of the native tracking: it validates the native lattice against first principles,
+-- and with paraxial bends it gives the paper formulas (thick-chromatic-reference) back.
+local E={}
+local nrk,nquad=40,32 -- RK4 steps per sextupole, Strang slices per quadrupole (measured converged)
+
+local function yrot (z, p, f) -- exact rotation of the frame by f about y (eq. 127 of Forest06)
+  local x,px,y,py=z[1],z[2],z[3],z[4]
+  local pz=sqrt(p^2-px^2-py^2);local d=pz*cos(f)-px*sin(f)
+  return {x*pz/d,px*cos(f)+pz*sin(f),y+x*py*sin(f)/d,py}
+end
+
+local function drift (l)
+  return function (z, p)
+    local pz=sqrt(p^2-z[2]^2-z[4]^2)
+    return {z[1]+l*z[2]/pz,z[2],z[3]+l*z[4]/pz,z[4]}
+  end
+end
+
+local function field (z, k1, j1, k2, j2) -- by, bx: by + i bx = (K1+iJ1)(x+iy) + (K2+iJ2)(x+iy)^2/2
+  local x,y=z[1],z[3]
+  return k1*x-j1*y+(k2*(x^2-y^2)-2*j2*x*y)/2,j1*x+k1*y+(2*k2*x*y+j2*(x^2-y^2))/2
+end
+
+local function body (e, k1, j1, k2, j2) -- thick quadrupole or sextupole: RK4 of the exact H
+  local h=e.l/nrk
+  local function rhs (z, p)
+    local pz=sqrt(p^2-z[2]^2-z[4]^2);local by,bx=field(z,k1,j1,k2,j2)
+    return {z[2]/pz,-by,z[4]/pz,bx}
+  end
+  local function step (z, w, k) local r={};for i=1,4 do r[i]=z[i]+w*k[i] end;return r end
+  return function (z, p)
+    for _=1,nrk do
+      local a=rhs(z,p);local b=rhs(step(z,h/2,a),p);local c=rhs(step(z,h/2,b),p)
+      local d=rhs(step(z,h,c),p);local r={}
+      for i=1,4 do r[i]=z[i]+h*(a[i]+2*b[i]+2*c[i]+d[i])/6 end
+      z=r
+    end
+    return z
+  end
+end
+
+local function kick (k1, j1, k2, j2) -- thin quadrupole or sextupole
+  return function (z, p)
+    local by,bx=field(z,k1,j1,k2,j2);return {z[1],z[2]-by,z[3],z[4]+bx}
+  end
+end
+
+local function quadrupole (e) -- thick normal quadrupole, H = -pz + K1 (x^2-y^2)/2: Strang splitting of the
+  assert(e.ks==0,'normal thick quadrupole expected') -- exact flow of H2 = (px^2+py^2)/(2p) + K1 (x^2-y^2)/2
+  local k1,n=e.kn/e.l,nquad;local h=e.l/n          -- and of V = -pz - (px^2+py^2)/(2p) (momenta only)
+  local function plane (k, p) -- x'' = -k/p x: (x, px) matrix over h
+    local w=sqrt(abs(k)/p)
+    if k>0 then local c,s=cos(w*h),sin(w*h);return c,s/(w*p),-w*p*s,c end
+    if k<0 then local c,s=cosh(w*h),sinh(w*h);return c,s/(w*p),w*p*s,c end
+    return 1,h/p,0,1
+  end
+  local function v (z, p, w) -- flow of V over w: x += w dV/dpx
+    local pz=sqrt(p^2-z[2]^2-z[4]^2)
+    return {z[1]+w*(z[2]/pz-z[2]/p),z[2],z[3]+w*(z[4]/pz-z[4]/p),z[4]}
+  end
+  return function (z, p)
+    local a,b,c,d=plane(k1,p);local e1,f1,g1,h1=plane(-k1,p)
+    for _=1,n do
+      z=v(z,p,h/2)
+      z={a*z[1]+b*z[2],c*z[1]+d*z[2],e1*z[3]+f1*z[4],g1*z[3]+h1*z[4]}
+      z=v(z,p,h/2)
+    end
+    return z
+  end
+end
+
+local function multipole (e) -- integrated strengths kn, ks of order 2 (quadrupole) or 3 (sextupole)
+  local q=e.kind=='q';local l=e.l>0 and e.l or 1
+  local k1,j1,k2,j2=q and e.kn/l or 0,q and e.ks/l or 0,q and 0 or e.kn/l,q and 0 or e.ks/l
+  if e.l==0 then return kick(k1,j1,k2,j2) end
+  if q then return quadrupole(e) end
+  return body(e,k1,j1,k2,j2)
+end
+
+local function bend (e, paraxial)
+  local a=sqrt(e.kn^2+e.ks^2)*(e.kn<0 and -1 or 1)
+  local t=atan2(-e.ks*(e.kn<0 and -1 or 1),abs(e.kn));local c,s=cos(t),sin(t)
+  if paraxial then
+    return function (z, p) return {z[1],z[2]+e.kn*(p-1),z[3],z[4]-e.ks*(p-1)} end
+  end
+  return function (z, p)
+    z={c*z[1]+s*z[3],c*z[2]+s*z[4],c*z[3]-s*z[1],c*z[4]-s*z[2]}
+    z=yrot(z,p,a/2);z[2]=z[2]-a;z=yrot(z,p,a/2)
+    return {c*z[1]-s*z[3],c*z[2]-s*z[4],c*z[3]+s*z[1],c*z[4]+s*z[2]}
+  end
+end
+
+local function elements (opt, paraxial)
+  local events,len=C.lattice(opt);local list,pos={},0
+  for _,e in ipairs(events) do
+    assert(e.s>=pos-1e-12,'overlapping elements')
+    if e.s>pos then list[#list+1]={s=pos,f=drift(e.s-pos)} end
+    local f
+    if     e.kind=='q' or e.kind=='sext' then f=multipole(e)
+    elseif e.kind=='bend' then f=bend(e,paraxial)
+    else assert(e.l==0 and (e.kick or 0)==0,'marker or zero kicker expected') end
+    list[#list+1]={s=e.s,f=f,name=e.name};pos=e.s+e.l
+  end
+  if len>pos then list[#list+1]={s=pos,f=drift(len-pos)} end
+  return list,len
+end
+
+local function jacobian (z) -- z: first-order TPSA
+  local r={};for i=1,4 do r[i]={};for j=1,4 do r[i][j]=z[i]:get(1+j) end end;return r
+end
+
+-- model at momentum delta: closed orbit and linear transfer maps about it (cached per lattice)
+local cache,pcache={},{}
+function E.model (opt, delta, paraxial)
+  local keys={};for k,v in pairs(opt) do keys[#keys+1]=k..'='..tostring(v) end;table.sort(keys)
+  local key=table.concat(keys,',')..';'..tostring(C.bscale)..';'..tostring(paraxial)..';'..string.format('%.17g',delta)
+  if cache[key] then return cache[key] end
+  local list,len=elements(opt,paraxial);local p=1+delta
+  local orbit,maps={},{}
+  local function pass (z0) -- entry orbit and linear map of each element from z0, one-turn map
+    local z,r={z0[1],z0[2],z0[3],z0[4]},C.eye()
+    for k,el in ipairs(list) do
+      orbit[k]={z[1],z[2],z[3],z[4]}
+      if el.f then
+        local d=MAD.damap{nv=4,mo=1};local v=el.f({d[1]+z[1],d[2]+z[2],d[3]+z[3],d[4]+z[4]},p)
+        maps[k]=jacobian(v);z={v[1]:get(1),v[2]:get(1),v[3]:get(1),v[4]:get(1)}
+      else maps[k]=C.eye() end
+      r=C.mul(maps[k],r)
+    end
+    return z,r
+  end
+  local z0={0,0,0,0}
+  for it=1,12 do
+    local z,a=pass(z0);local r={}
+    for i=1,4 do a[i][i]=a[i][i]-1;r[i]=z0[i]-z[i] end
+    local dz=C.solve(a,r);local n=0
+    for i=1,4 do z0[i]=z0[i]+dz[i];n=math.max(n,abs(dz[i])) end
+    if n<1e-17 and it>2 then break end
+    assert(it<12,'closed orbit not converged')
+  end
+  pass(z0)
+  local m={len=len}
+  function m.transport (a, b)
+    local r=C.eye()
+    for k,el in ipairs(list) do if el.s>=a and el.s<b then r=C.mul(maps[k],r) end end
+    return r
+  end
+  function m.turn (s) return C.mul(m.transport(0,s),m.transport(s,len)) end
+  function m.orbit (s) -- closed orbit at an element entry
+    for k,el in ipairs(list) do if el.s>=s then assert(abs(el.s-s)<1e-12,'element entry expected');return orbit[k] end end
+    return orbit[1]
+  end
+  cache[key]=m
+  return m
+end
+function E.clear () cache,pcache={},{} end
+
+-- f1001, f1010 at s from the Edwards-Teng decomposition, R = -A21 A11^-1 = C+/g, with the
+-- conventions of the native optics functions (Calaga, eqs 5, 9, 10)
+function E.coupling (m, s)
+  local v=KM.modes(m.turn(s));local g,c=v.g,v.c
+  local cp={{c[2][2],-c[1][2]},{-c[2][1],c[1][1]}}
+  local r11,r12,r21,r22=cp[1][1]/g,cp[1][2]/g,cp[2][1]/g,cp[2][2]/g
+  local bx,ax,by,ay=v[1].beta,v[1].alfa,v[2].beta,v[2].alfa
+  local sx,sy=sqrt(bx),sqrt(by)
+  local ga={1/sx,0,ax/sx,sx};local gb={sy,0,-ay/sy,1/sy};local r={r22,-r12,-r21,r11}
+  local function mul (a,b) return {a[1]*b[1]+a[2]*b[3],a[1]*b[2]+a[2]*b[4],a[3]*b[1]+a[4]*b[3],a[3]*b[2]+a[4]*b[4]} end
+  local cb=mul(ga,mul(r,gb));for i=1,4 do cb[i]=cb[i]/4 end
+  return cb[2]-cb[3]+1i*(cb[1]+cb[4]),-cb[2]-cb[3]+1i*(cb[1]-cb[4])
+end
+
+-- delta-derivatives, centred differences extrapolated by Richardson (h, h/2)
+local function richardson (fun, h)
+  local function c (h) local a,b=fun(h),fun(-h);local r={};for i=1,#a do r[i]=(a[i]-b[i])/(2*h) end;return r end
+  local a,b=c(h),c(h/2);local r={};for i=1,#a do r[i]=(4*b[i]-a[i])/3 end;return r
+end
+function E.chromatic (opt, s, paraxial, h)
+  return KM.chromatic(opt,s,h,function (opt, delta) return E.model(opt,delta,paraxial) end)
+end
+function E.coupling_rdt (opt, s, paraxial, h)
+  return richardson(function (d) return {E.coupling(E.model(opt,d,paraxial),s)} end,h or 2e-5)
+end
+-- closed orbit as a TPSA in delta (chord Newton with the on-momentum one-turn matrix: one order of
+-- delta per iteration), tracked to s: dispersion and second-order dispersion d2 x/d delta^2, exact
+function E.dispersion (opt, s, paraxial)
+  local m0=E.model(opt,0,paraxial);local list=elements(opt,paraxial)
+  local d=MAD.damap{nv=1,mo=3};local dl=d[1];local p=1+dl
+  local function track (z, b)
+    for _,el in ipairs(list) do if el.s<b and el.f then z=el.f(z,p) end end
+    return z
+  end
+  local z0=pcache[m0] -- parametric closed orbit at s=0, coefficients of 1, delta, delta^2, delta^3
+  if not z0 then
+    local a=m0.turn(0);for i=1,4 do a[i][i]=a[i][i]-1 end
+    local mono={1,dl,dl^2,dl^3};local o=m0.orbit(0);local z={}
+    for i=1,4 do z[i]=dl*0+o[i] end
+    for _=1,6 do
+      local w=track(z,m0.len)
+      for k=1,4 do
+        local r={};for i=1,4 do r[i]=z[i]:get(k)-w[i]:get(k) end
+        local dz=C.solve(a,r);for i=1,4 do z[i]=z[i]+dz[i]*mono[k] end
+      end
+    end
+    local w=track(z,m0.len);local e=0 -- fixed point to order 2 (relative)
+    for i=1,4 do for k=1,3 do e=math.max(e,abs(w[i]:get(k)-z[i]:get(k))/math.max(1,abs(z[i]:get(k)))) end end
+    assert(e<1e-13,string.format('parametric closed orbit not converged (%.3g)',e))
+    z0={};for i=1,4 do z0[i]={z[i]:get(1),z[i]:get(2),z[i]:get(3),z[i]:get(4)} end
+    pcache[m0]=z0
+  end
+  local z={};for i=1,4 do local c=z0[i];z[i]=c[1]+c[2]*dl+c[3]*dl^2+c[4]*dl^3 end
+  z=track(z,s)
+  return {z[1]:get(2),z[3]:get(2)},{2*z[1]:get(3),2*z[3]:get(3)}
+end
+function E.dispersion2 (opt, s, paraxial) local _,d2=E.dispersion(opt,s,paraxial);return d2 end
+E.elements=elements
+return E
