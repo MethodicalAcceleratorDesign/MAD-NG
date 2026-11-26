@@ -138,6 +138,19 @@ Error of the truncation alone (same integration, TKT method 6, 20 slices, agains
 | 11 (PTC) | 0 | 0 | 7e-18 | 0 | 136 us |
 | default of MAD-NG | 0 | 0 | 7e-18 | 0 | |
 
+Terms kept by the default and its time against 11 fixed terms (C++ maps, per bend, default
+settings of track; same ratios with TKT method 6 and 20 slices):
+
+| bend, orbit `x = y` | particle | damap order 2 | damap order 4 | damap order 2, 2 knobs |
+|---|---|---|---|---|
+| LHC-like, `h = 3.6e-4`, `k1 = 1e-5`, `k2 = 1e-3`, 5 mm | 6 terms, 0.51 | 6, 0.52 | 8, 0.64 | 6, 0.49 |
+| FCC-ee-like, `h = 1e-4`, `k1 = 1e-3`, 5 mm | 5 terms, 0.57 | 6, 0.48 | 8, 0.63 | 6, 0.48 |
+| small ring, `h = 0.365`, `k1 = -0.11`, 2 cm | 9 terms, 0.81 | 10, 0.87 | 12, 1.19 | 10, 0.87 |
+
+With the default and with 11 terms the coefficients of the maps are at the rounding level
+(relative error per order below 1e-14 against 22 terms). With 3 terms the relative error of
+the coefficients of order 1 and 2 is 3e-10 and 4e-7 (LHC-like), 7e-6 and 9e-4 (small ring).
+
 A damap of order n at the reference orbit is complete with the terms up to n+1: for the
 order 2 all the truncations above give the same map, for the order 4 the truncations at 3 and
 4 change the coefficients of order 4 and 5 terms or more give the same map. The residual
