@@ -39,7 +39,7 @@ local krad_GeV = 1.0e-16*qelect*clight^2 -- 1e-9/(4pi.epsilon0) qelect
 local kpht_GeV = 2.5e-16*qelect*clight*sqrt1_3/hbar -- photon emission
 
 local update_skip = setkeys {
-  'particle', 'mass', 'charge', 'spin'
+  'particle', 'mass', 'charge', 'spin', 'nchg', 'echarge'
 }
 
 local update_list = setkeys {
@@ -129,9 +129,11 @@ local beam = object 'beam' {
   mass      = particledb.positron.mass,                    -- GeV (m.c^2)   [RO]
   charge    = particledb.positron.charge,                  -- +/- n qelect  [RO]
   spin      = particledb.positron.spin,                    -- +/- n/2       [RO]
+  nchg      = 1,                                           -- |charge| (nocharge) [RO]
+  echarge   = particledb.positron.charge,                  -- electric, beambeam [RO]
   -- electromagnetic radius, average photon emission per radian
-  emrad     = \s -> krad_GeV * s.charge^2/s.mass,          -- m             [RO]
-  aphot     = \s -> kpht_GeV * s.charge^2*s.betgam,        -- rad^-1        [RO]
+  emrad     = \s -> krad_GeV * s.charge^2*s.nchg/s.mass,   -- m             [RO]
+  aphot     = \s -> kpht_GeV * (s.charge*s.nchg)^2*s.betgam, -- rad^-1      [RO]
   -- energy
   energy    = 1,                                           -- GeV           [RW]
   pc        = \s -> sqrt(s.pc2),                           -- GeV           [RU]
@@ -158,19 +160,28 @@ local beam = object 'beam' {
 
 local newidx = getmetatable(beam).__newindex         -- forward to parent
 local eval   = \s,v -> is_function(v) and v(s) or v  -- for proper evaluation
-local chg    = \c   -> option.nocharge and abs(c) or c
+-- option.nocharge: particle of charge q, mass m -> equivalent particle of charge 1 and mass m/|q|
+-- (strengths normalized to P/q as MAD-X), energies per unit charge, nchg = |q| for the radiation,
+-- echarge = sign of q for the electric fields and the beambeam (charge otherwise)
+local nchg   = \c   -> option.nocharge and c ~= 0 and abs(c) or 1
 
 local update = setmetatable({
   -- particle
   particle = \s,_,v -> do v = eval(s,v)
                        assert(particledb[v],"unknown particle")
+                       local mass, charge, spin in particledb[v]
+                       local n = nchg(charge)
                        newidx(s,'particle',v)
-                       newidx(s,'mass'    ,    particledb[eval(s,v)].mass  )
-                       newidx(s,'charge'  ,chg(particledb[eval(s,v)].charge))
-                       newidx(s,'spin'    ,    particledb[eval(s,v)].spin  ) end,
+                       newidx(s,'mass'    ,mass/n)
+                       newidx(s,'charge'  ,option.nocharge and abs(charge)/n or charge)
+                       newidx(s,'nchg'    ,n)
+                       newidx(s,'echarge' ,charge/n)
+                       newidx(s,'spin'    ,spin) end,
   mass   := error(  "mass is readonly, define a new particle"),
   charge := error("charge is readonly, define a new particle"),
   spin   := error(  "spin is readonly, define a new particle"),
+  nchg   := error(  "nchg is readonly, define a new particle"),
+  echarge:= error("echarge is readonly, define a new particle"),
   -- electromagnetic radius, average photon emission per radian
   emrad  := error( "emrad is readonly, define a new particle"),
   aphot  := error( "aphot is readonly, define a new particle"),
@@ -226,7 +237,7 @@ local function setindex (self, key, val)
   if key == 'particle' then -- check before update
     val = eval(self,val)
     local p = particledb[val]
-    assert(not p or self.energy > p.mass, "invalid energy (mass < energy expected)")
+    assert(not p or self.energy > p.mass/nchg(p.charge), "invalid energy (mass < energy expected)")
   end
   newindex(self, key, val)
 end
@@ -268,8 +279,8 @@ end
 do -- sanity checks (beam:25, update:25-3, field_lst:25-7)
   local bn, un, ln = countkeys(beam), countkeys(update), #update_list
 --print(bn, un, ln)
-  assert(bn == 25, "inconsistency detected in beam module")
-  assert(un == 22, "inconsistency detected in beam module")
+  assert(bn == 27, "inconsistency detected in beam module")
+  assert(un == 24, "inconsistency detected in beam module")
   assert(ln == 18, "inconsistency detected in beam module")
 end
 

@@ -24,9 +24,9 @@
 -- locals ---------------------------------------------------------------------o
 
 local assertFalse, assertNil, assertNotNil, assertEquals, assertStrContains,
-      assertErrorMsgContains      in MAD.utest
+      assertErrorMsgContains, assertAlmostEquals in MAD.utest
 
-local beam in MAD
+local beam, option, element, sequence, track, damap in MAD
 
 -- helpers --------------------------------------------------------------------o
 
@@ -108,6 +108,71 @@ function TestBeam:testParticleEvaluation ()
   end)
   assertEquals(calls, 2)
   assertEquals(b.particle, 'proton')
+end
+
+-- option.nocharge: ion (q, m) -> equivalent particle (1, m/|q|), energies per unit charge,
+-- strengths normalized to P/q (MAD-X), radiation of the ion (nchg = |q|)
+function TestBeam:testNoChargeIon ()
+  local m, pc, nc = 3.727378996819726, 2000, option.nocharge
+  local br = beam { particle='he4_utest', mass=m, charge=2, pc=pc }
+  option.nocharge = true
+  local ok, bn = pcall(beam, { particle='he4_utest', pc=pc/2 })
+  option.nocharge = nc
+  assert(ok, bn)
+  assertEquals(bn.charge, 1)
+  assertEquals(bn.nchg  , 2)
+  assertEquals(bn.mass  , m/2)
+  assertAlmostEquals(bn.beta , br.beta , 1e-15)
+  assertAlmostEquals(bn.brho , br.brho , 1e-12)
+  assertAlmostEquals(bn.emrad, br.emrad, 1e-31)
+  assertAlmostEquals(bn.aphot, br.aphot, 1e-12)
+  -- same map with the strengths of the ion (nocharge) or per unit charge (real beam)
+  local function seq (z)
+    return sequence { l=6, refer='entry',
+      element.sbend 'b' { at=0, l=1, angle=0.03, k0=0.03/z, k1=0.2/z, e1=0.01, fringe=3,
+                          hgap=0.03, fint=0.4 },
+      element.quadrupole 'q' { at=1.5, l=0.5, k1=1.2/z, k1s=0.1/z },
+      element.rfcavity   'c' { at=3, l=0.5, volt=500, freq=100, lag=0.1 },
+      element.elseparator 'e' { at=4, l=1, ex=20, ey=10 } }
+  end
+  local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=1e-2, pt=1e-3}
+  local _, mr = track { sequence=seq(2), beam=br, X0=damap{nv=6,mo=2}:set0(X0),
+                        radiate='damping', save=false }
+  local _, mn = track { sequence=seq(1), beam=bn, X0=damap{nv=6,mo=2}:set0(X0),
+                        radiate='damping', save=false }
+  for i=1,6 do assertAlmostEquals((mr[1][i]-mn[1][i]):norm(), 0, 1e-15) end
+end
+
+-- option.nocharge keeps the sign of the charge for the electric fields and the beambeam
+function TestBeam:testNoChargeSign ()
+  local nc = option.nocharge
+  local er = beam { particle='electron', energy=2 }
+  option.nocharge = true
+  local ok, en = pcall(beam, { particle='electron', energy=2 })
+  option.nocharge = nc
+  assert(ok, en)
+  assertEquals(en.charge , 1)
+  assertEquals(en.echarge, -1)
+  assertEquals(en.nchg   , 1)
+  -- real electron: magnetic strengths and RF phase of the electron; nocharge: as MAD-X
+  local function seq (s, lag)
+    return sequence { l=8, refer='entry',
+      element.sbend 'b' { at=0, l=1, angle=0.05, k0=s*0.05, k1=s*0.2, e1=0.02, fringe=3,
+                          hgap=0.03, fint=0.4 },
+      element.quadrupole  'q'  { at=1.5, l=0.5, k1=s*1.2, k1s=s*0.1 },
+      element.rfcavity    'c'  { at=3, l=0.5, volt=5, freq=100, lag=lag },
+      element.elseparator 'e'  { at=4, l=1, ex=2, ey=1 },
+      element.elseparator 'e0' { at=5.5, l=0, exl=0.5, eyl=-0.3 },
+      element.beambeam    'bb' { at=7, sigx=1e-3, sigy=2e-3, npart=1e11, enabled=true } }
+  end
+  local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=1e-2, pt=1e-3}
+  for _,cmap in ipairs{false, true} do
+    local _, mr = track { sequence=seq(-1, 0.6), beam=er, X0=damap{nv=6,mo=2}:set0(X0),
+                          cmap=cmap, save=false }
+    local _, mn = track { sequence=seq( 1, 0.1), beam=en, X0=damap{nv=6,mo=2}:set0(X0),
+                          cmap=cmap, save=false }
+    for i=1,6 do assertAlmostEquals((mr[1][i]-mn[1][i]):norm(), 0, 1e-15) end
+  end
 end
 
 -- end ------------------------------------------------------------------------o
