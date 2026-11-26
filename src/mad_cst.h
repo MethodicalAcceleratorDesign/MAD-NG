@@ -117,7 +117,7 @@ extern const num_t mad_cst_ALPHAEM ;
 // https://physics.nist.gov/cuu/pdf/wall_2018.pdf
 #ifndef P_CLIGHT                                  // Source: CODATA 2018
 #define P_CLIGHT     299792458.0                  // [m/s]   Speed of light in vacuum
-#define P_MU0       (4e-7*M_PI)                   // [T.m/A] Permeability of vacuum
+#define P_MU0        1.25663706212e-6             // [T.m/A] Permeability of vacuum
 #define P_EPSILON0  (1/(P_MU0*P_CLIGHT*P_CLIGHT)) // [F/m]   Permittivity of vacuum
 #define P_QELECT     1.602176634e-19              // [C]     Elementary electric charge
 #define P_HBAR      (6.582119569e-16*1e-9)        // [GeV.s] Reduced Plack's constant
