@@ -158,6 +158,14 @@ local function finish_flow (mflw)
   return tbl, mflw
 end
 
+-- Newton step of the one-turn map m tracked from the orbit X0 (vector, updated by the step unless
+-- singular), O1 the final translation: dx, rank, "stable" (|dx| <= tol), "singular" or nil
+
+local function costep (m, X0, mflw, O1, tol)
+  local X, R, Y = m:get0(), m:get1(), vector(6)
+  return newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,rf_period(mflw)), tol)
+end
+
 -- cofind using jacobian ------------------------------------------------------o
 
 local function cofind_jac (self, mflw)
@@ -334,10 +342,18 @@ end
 
 -- cofind using map -----------------------------------------------------------o
 
+-- copred: Newton converges quadratically, |dx'| = c |dx|^2. The search stops when the next step
+-- is predicted below copred, without the pass that would measure and apply it: the orbit is at
+-- the predicted step of the fixed point and the damap is marked (copred). c is the largest of
+-- the two estimates |dx|/|dxp|^2 of the last three steps: one estimate alone is wrong by orders
+-- of magnitude when the first step is not yet in the quadratic regime (e.g. deltap ~= 0, the
+-- orbit follows the dispersion). The caller must check the marked orbits (see costep and twiss)
+
 local function cofind_map_iter (self, mflw, X0)
-  local coitr, cotol in self
+  local coitr, cotol, copred in self
   local T = rf_period(mflw)
   local n = mflw.npar
+  local dxp, cxp = copred and table.new(0,n), copred and table.new(0,n)
 
   -- save final translation, temporaries
   local O1, X, R, Y = par2vec(self.O1), vector(6), matrix(6), vector(6)
@@ -371,6 +387,13 @@ local function cofind_map_iter (self, mflw, X0)
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
       local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,T), cotol)
+
+      if dxp and not typ then -- predicted stop
+        local d, dp, cp = dx:maxabs(), dxp[m.id], cxp[m.id]
+        local c = dp and d < dp and d/dp^2
+        if c and cp and max(c,cp)*d^2 <= copred then typ, m.copred = "stable", true end
+        dxp[m.id], cxp[m.id] = d, c
+      end
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.id, itr, typ or m.status)
@@ -529,6 +552,7 @@ local cofind = command 'cofind' {
 
   coitr=25,          -- maximum number of iterations                      (cofn)
   cotol=1e-8,        -- closed orbit tolerance (i.e. min |dx|)            (cofn)
+  copred=false,      -- stop if the predicted step is below it (damaps)   (cofn)
   costp=1e-8,        -- relative finite differences step for jacobian     (cofn)
   O1=0,              -- optional final coordinates translation            (cofn)
                      -- particles: O1 and rfdf (RF frequency f(1+rfdf)) override
@@ -546,4 +570,4 @@ local cofind = command 'cofind' {
 } :set_readonly()    -- reference cofind command is readonly
 
 -- end ------------------------------------------------------------------------o
-return { cofind = cofind }
+return { cofind = cofind, __costep = costep }
