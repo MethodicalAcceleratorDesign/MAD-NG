@@ -1068,37 +1068,27 @@ inline void esept_thick (cflw<M> &m, num_t lw, int is)
 
   mdump(0);
   P l  = R(m.el)*lw;
-  P k1 = R(m.volt)*(m.echarge/m.pc); // electric force: no edir
-  num_t ca = m.ca, sa = m.sa;
+  P ex = -m.sa*R(m.volt), ey = m.ca*R(m.volt); // field (ex,ey), as the Lua map
+  P kx = ex*m.echarge/m.pc, ky = ey*m.echarge/m.pc; // electric force: no edir
 
   FOR (i,m.npar) {
     M p(m,i);
-    // srotation
-    T  nx  = ca*p.x  + sa*p.y;
-    T  npx = ca*p.px + sa*p.py;
-    T  ny  = ca*p.y  - sa*p.x;
-    T  npy = ca*p.py - sa*p.px;
+    T  e1 = 1/m.beta+p.pt;
+    T  dp = e1+kx*p.x+ky*p.y;
+    T  lp = l*invsqrt(sqr(dp)-1/sqr(m.betgam)-sqr(p.px)-sqr(p.py));
+    T   z = (sqr(kx)+sqr(ky))*sqr(lp);
+    auto [shc_,chc_] = sincoshq (z);
+    auto [sm_ ,cm_ ] = sincoshmq(z);
+    T shc=shc_, sm=sm_, cm=cm_;
+    T   S = lp*shc, C = sqr(lp)*cm, D = pow(lp,3)*sm;
+    T  kp = kx*p.px+ky*p.py;
+    T  dq = C*dp+D*kp, dpw = C*kp+S*dp;
 
-    T   e1 = 1/m.beta+p.pt;
-    T   dp = e1 + k1*ny;
-    T l_pz = l*invsqrt(sqr(dp) - 1/sqr(m.betgam) - sqr(npx) - sqr(npy));
-    T  arg = k1*l_pz;
-    T  shx = sinhc(arg)*l_pz;
-    T   ch = cosh(arg), sh = sinh(arg);
-    T  chm = sqr(sinh(0.5*arg))*(2/k1);
-    T   dt = chm*npy + sh *ny  + e1*shx;
-    T   yt = ch *ny  + shx*npy + e1*chm;
-    T  pyt = ch *npy + sh*dp;
-
-    nx += npx*l_pz;
-    ny  = yt, npy = pyt;
-
-    // srotation^-1
-    p.x  = ca*nx  - sa*ny;
-    p.px = ca*npx - sa*npy;
-    p.y  = ca*ny  + sa*nx;
-    p.py = ca*npy + sa*npx;
-    p.t  = p.t - dt + (1-m.T)/m.beta*l;
+    p.x  = p.x  + lp*p.px+kx*dq;
+    p.y  = p.y  + lp*p.py+ky*dq;
+    p.px = p.px + kx*dpw;
+    p.py = p.py + ky*dpw;
+    p.t  = p.t  - dpw+(1-m.T)/m.beta*l;
   }
   mdump(1);
 }
@@ -1354,15 +1344,16 @@ inline void mad8_wedge (cflw<M> &m, num_t lw, const V &e)
   // gradient in the wedge of a straight pole face (hard edge limit, exact in e; MAD8 and
   // PTC: small angle limit e, e and 1.25e, 0.75e with the multipole fringe)
   num_t wc = (m.frng & fringe_mult) ? 0.25 : 0;
-  P k1s = R(m.knl[1])/R(m.el)*sin(e)*m.sdir; // kick inverted backward (edir cancels in e*k1)
+  num_t chg = m.charge;
+  P k1s = sin(e)*R(m.knl[1])/R(m.el)*m.sdir; // kick inverted backward (edir cancels in e*k1)
   P ce2 = sqr(cos(e));
-  P  c1 = (ce2+wc)*m.charge*k1s;
-  P  c2 = (1-wc  )*m.charge*k1s;
+  P  c1 = (ce2+wc)*k1s, c2 = (1-wc)*k1s;   // order of the Lua map
+  P cc1 = chg*c1, cc2 = chg*c2, cc22 = chg*c2*2;
 
   FOR (i,m.npar) {
     M p(m,i);
-    p.px +=   c1*sqr(p.x) - c2*sqr(p.y);
-    p.py -= 2*c2*p.x*p.y;
+    p.px = p.px + cc1*sqr(p.x) - cc2*sqr(p.y);
+    p.py = p.py - cc22*p.x*p.y;
   }
   mdump(1);
 }
