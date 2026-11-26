@@ -1517,10 +1517,13 @@ inline void mad8_wedge (cflw<M> &m, num_t lw, const V &e)
   if (!(fchk(e, minang) || fchk(m.knl[1], minstr))) return;
 
   mdump(0);
-  num_t wc = m.frng <= 1 ? 0 : 0.25;
-  P k1e = R(m.knl[1])/R(m.el)*e*m.sdir; // kick inverted backward (edir cancels in e*k1)
-  P  c1 = (1+wc)*m.charge*k1e;
-  P  c2 = (1-wc)*m.charge*k1e;
+  // gradient in the wedge of a straight pole face (hard edge limit, exact in e; MAD8 and
+  // PTC: small angle limit e, e and 1.25e, 0.75e with the multipole fringe)
+  num_t wc = (m.frng & fringe_mult) ? 0.25 : 0;
+  P k1s = R(m.knl[1])/R(m.el)*sin(e)*m.sdir; // kick inverted backward (edir cancels in e*k1)
+  P ce2 = sqr(cos(e));
+  P  c1 = (ce2+wc)*m.charge*k1s;
+  P  c2 = (1-wc  )*m.charge*k1s;
 
   FOR (i,m.npar) {
     M p(m,i);
