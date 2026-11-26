@@ -101,7 +101,33 @@ converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e
 1.3e-5, 3.3e-6 for `N=1,2,4,8`). Tests: `MULT` and `MULTs` are not compared,
 `testThinBendChain` and `testThinBendMap` in `trackconv.mad`.
 
-## 6. Other observations
+## 6. Gradient in the wedge of a pole face (bends with `k1` and `e1`, `e2`)
+
+Between a straight pole face rotated by `e` and the entry (exit) plane of the body, the
+gradient gives, in the frame of the pole face, the kick `px += k1 (A x^2 - B y^2)`,
+`py -= 2 k1 B x y`. PTC (`MAD8_WEDGE`, `wedge_coeff`) uses the small angle limit `A = B = e`,
+and `A = 1.25 e`, `B = 0.75 e` with the multipole fringe. MAD-NG uses the hard edge limit
+exact in `e`: `A = sin(e) cos(e)^2`, `B = sin(e)`, i.e. `k1 tan(e) (x^2 - y^2)`,
+`-2 k1 tan(e) x y` in the frame of the body, and `A = sin(e) (cos(e)^2 + 1/4)`,
+`B = 3/4 sin(e)` with the multipole fringe (which sees the reference `px = sin(e)`).
+
+Checked by the integration of the Lorentz force through a soft edge `k1 x F(d/w)`, `d` the
+distance to the pole face, field off the midplane from Maxwell, kick of order 2 for `w -> 0`
+(`k1 = 1`, body frame, `w = 0.005`):
+
+| e | px/x^2 | px/y^2 | py/xy | k1 tan(e) | k1 e (PTC) |
+|---|---|---|---|---|---|
+| 10 deg | 0.176323 | -0.176331 | -0.352654 | 0.176327 | 0.174533 |
+| 30 deg | 0.577334 | -0.577365 | -1.154701 | 0.577350 | 0.523599 |
+| 45 deg | 0.999958 | -1.000037 | -2.000003 | 1.000000 | 0.785398 |
+
+The codes differ by O(e^3): `A` by `(7/6) e^3`, `B` by `e^3/6`, hence `2 k1 (7/6) e^3 x` per
+edge on the linear map around an orbit `x`. `SBENDfhs` (`k1 = 0.25`, `e = 0.034, 0.030`)
+differs from PTC by up to 2.4e-6 and `RBENDfhs` (`e = 0.072, 0.068`) by up to 2.6e-5 (`c22`,
+orbit of 27 mm at the last edge with one slice); with the small angle limit they agreed to
+5e-14. `TestTrackBack:testGradientWedge` checks the exact law on a bend of vanishing angle.
+
+## 7. Other observations
 
 - The results of PTC differ between MAD-X 5.05.02 (references of 2019) and 5.08.01 for the
   kickers (up to 0.26 on `KICK`), `QUADfh` (1.6e-2) and the bends with `k1`, `k1s` and fringe
@@ -126,8 +152,8 @@ converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e
     another multipole is present;
   - `ksl` on a quadrupole has no effect in PTC through MAD-X (result identical to the case
     without `ksl`), and changes the result in MAD-NG.
-  For the bends, `k1s` is a thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agree
-  to 5e-14).
+  For the bends, `k1s` is a thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agreed
+  to 5e-14 with the small angle wedge of section 6).
 
 ## Reproduction
 
