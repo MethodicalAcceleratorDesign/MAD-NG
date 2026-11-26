@@ -76,11 +76,18 @@ end
 
 -- invariants of the modes of A excited by the photons energy variance (as quantum)
 
-local A1, v0 = matrix(6), \x -> is_number(x) and x or x:get0()
+-- The excitation of the body is integrated by the trapezoidal rule over each slice (half slice
+-- per kick) with the end correction of Euler-Maclaurin, -+l^2/12 F' at the start and the end
+-- of the slice: F = q |P_k A^-1 d|^2 with q uniform in the body, and the kick d moves along the
+-- body as A^-1 G d, G d = d(z')/dpt = g (first order in px, py): fourth order in the slices.
+-- sl = +-l^2/12, + for the kick before its slice (sign of s), h, hs the curvature and 1+h x
 
-local function srad_emit (ems, A, beam, pt, dp1, npx, npy, h2, hlw)
-  pt, dp1, npx, npy, h2, hlw = v0(pt), v0(dp1), v0(npx), v0(npy), v0(h2), v0(hlw)
-  if h2 == 0 then return end
+local A1, B1, v0 = matrix(6), matrix(6,2), \x -> is_number(x) and x or x:get0()
+
+local function srad_emit (ems, A, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs, sl)
+  pt, dp1, npx, npy, npz, h2, hlw, hs =
+    v0(pt), v0(dp1), v0(npx), v0(npy), v0(npz), v0(h2), v0(hlw), v0(hs)
+  if h2 == 0 or hlw == 0 then return end
   local  hkck = sqrt(h2)
   local bet0  = beam.beta
   local gamma = (1 + bet0*pt)*beam.gamma
@@ -89,9 +96,19 @@ local function srad_emit (ems, A, beam, pt, dp1, npx, npy, h2, hlw)
   local    b2 = beta*beta
   local  fcrt = (1 + b2*(0.9 + b2*(scha + b2*schb)))*schk
   local   var = 11/27 * beam.aphot * beta*dp1 * hkck*hlw * ucrit^2 * fcrt -- <u^2> = 11/27 ucrit^2 F
-  local     c = (1/beam.beta + pt)/dp1^2 -- d(px,py)/dpt of the momenta update
-  local     w = A:get1(A1):solve(vector{0, npx*c, 0, npy*c, 0, 1})
-  for k=1,3 do ems[k] = ems[k] + 0.5*var*(w[2*k-1]^2 + w[2*k]^2) end
+  local    ez = 1/bet0 + pt
+  local     c = ez/dp1^2 -- d(px,py)/dpt of the momenta update
+  local     g = hs*ez/npz^3
+  B1:set(2,1,  npx*c) ; B1:set(4,1,  npy*c) ; B1:set(6,1, 1)                 -- d
+  B1:set(1,2, -npx*g) ; B1:set(3,2, -npy*g) ; B1:set(2,2, h*ez/npz)          -- g
+  B1:set(5,2, g*ez - hs/npz)
+  local     w = A:get1(A1):solve(B1)
+  local    cf = sl*var/hlw
+  for k=1,3 do
+    local i, j = 2*k-1, 2*k
+    local wi, wj = w:get(i,1), w:get(j,1)
+    ems[k] = ems[k] + 0.5*var*(wi^2 + wj^2) - cf*(wi*w:get(i,2) + wj*w:get(j,2))
+  end
 end
 
 -- synchrotron radiation ------------------------------------------------------o
@@ -174,7 +191,7 @@ end
 -- radiation kick of particle i over the half slice aelw with pole face e (tan)
 -- returns the momenta before and after for the tapering
 
-local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_)
+local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
   local edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, info in m
   local bsol = (ks or 0)*edir;
 
@@ -215,7 +232,8 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_)
 
     local ems = m.__emit and m.__emit[m[i].id] -- emittances (twiss)
     if ems and rad == "damping" and is_damap(m[i]) then
-      srad_emit(ems, m[i], beam, pt, dp1, npx, npy, h2, hlw)
+      local h = m.eh*edir
+      srad_emit(ems, m[i], beam, pt, dp1, npx, npy, npz, h2, hlw, h, 1+h*x, (sd_ or 1)*aelw^2/3)
     end
 
     local crad = 0
@@ -360,7 +378,8 @@ function M.srad_dampp (elm, m, lw, islc)
 
     local beam in m[i]
     if not (beam and beam.charge == 0) then
-      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, rad, m.clw-(m.redo and lw or 0))
+      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, rad, m.clw-(m.redo and lw or 0),
+                                  m.redo and m.sdir or -m.sdir) -- redo: kick before its slice
       if taper > 0 and ntap <= taper and not m.redo then srad_taper(elm, m, i, dp1, ndp1) end
     end
   end
@@ -368,7 +387,9 @@ end
 
 -- damping synchrotron radiation (single pass)
 
-function M.srad_damp (elm, m, lw, islc)
+-- sd_: -1 for the kick after its slice in s (slices 1..nsl), else before (slices 0..nsl-1)
+
+function M.srad_damp (elm, m, lw, islc, sd_)
 --print("srad_damp:", elm.name, islc, lw, m[1].x, m[1].y)
   if not srad_field(elm, m) then return end
 
@@ -383,11 +404,13 @@ function M.srad_damp (elm, m, lw, islc)
   for i=1,m.npar do
     local beam in m[i]
     if not (beam and beam.charge == 0) then
-      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, m.radiate)
+      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, m.radiate, nil, sd_)
       if taper > 0 and ntap <= taper then srad_taper(elm, m, i, dp1, ndp1) end
     end
   end
 end
+
+M.srad_dampl = \elm,m,lw,islc -> M.srad_damp(elm, m, lw, islc, -1)
 
 -- end ------------------------------------------------------------------------o
 return { synrad = M }
