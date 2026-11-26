@@ -1,10 +1,28 @@
-# Differences between MAD-NG and PTC found with the track tests
+# Differences between MAD-NG, MADX-PTC and PTC found with the track tests
+
+Terminology. **PTC** (PTC/FPP) is the library of E. Forest: the code of the repository
+fpp_book, the only PTC maintained by its author. **MADX-PTC** is the PTC embedded in MAD-X,
+with the setup and the interface of MAD-X (`ptc_create_universe`, `ptc_twiss`, ...): it is not
+the same code nor the same settings. The references of the tests are computed by MAD-X, hence
+every number of this note is a measurement of MADX-PTC (MAD-X 5.08.01); a statement about PTC
+was read in the code of fpp_book (file and routine given), not run. Each difference is
+referred to both when known:
+
+| section | MADX-PTC (measured) | PTC (read in fpp_book) |
+|---|---|---|
+| 1. DKD exit fringe applied twice | yes | not established |
+| 2. KMK scheme of order 2 | yes | yes: `INTER_KTK` (`Sh_def_kind.f90:8305`), weights of Simpson and Boole |
+| 3. gap term of the dipole fringe | yes | yes: `FRINGE_dipoleR` (`Sh_def_kind.f90:5484`), gap term times `PZ` |
+| 4. curved multipoles truncated at 3 | yes, from the setup of MAD-X | no: `SECTOR_NMUL = 11` by default |
+| 5. thin multipole with an angle | yes | not checked |
+| 6. gradient in the wedge of a pole face | yes | yes: `MAD8_WEDGE=.TRUE.`, `wedge_coeff` |
+| 7. other observations | yes | not checked |
 
 Context: `track_ptc.mad` compares the first order maps of MAD-NG (`track`, 1728
 configurations per element: DKD and TKT models, methods 2/4/6, 1-3 slices, 1 and 6500 GeV,
-tilts, total path, with and without orbit, element on/off) with the maps of PTC computed
-by MAD-X 5.08.01 (2022) through `ptc_twiss` (`trackAllKind.madx`, `trackAllKind_macro.madx`,
-references `seqx*.txt`). PTC is used as a comparison, not as an oracle: where both codes
+tilts, total path, with and without orbit, element on/off) with the maps of MADX-PTC
+(MAD-X 5.08.01, 2022, `ptc_twiss`; `trackAllKind.madx`, `trackAllKind_macro.madx`,
+references `seqx*.txt`). MADX-PTC is used as a comparison, not as an oracle: where both codes
 disagree, MAD-NG was checked against a reference converged by slicing (`trackconv.mad`)
 or against the analytic/Hamiltonian expectation. Agreement is at rounding level (1e-13 or
 better) for the drifts, bends (without gap term), cavities, separators, solenoid,
@@ -12,12 +30,6 @@ decapole, dodecapole, and for the quadrupoles, kickers, sextupoles and octupoles
 differences below are removed.
 
 Protons, total energy 1 GeV unless said otherwise (beta = 0.3459).
-
-PTC is here PTC as set up and run by MAD-X (MADX-PTC), which is not PTC alone (fpp_book code):
-section 4 comes from the setup of MAD-X, section 1 was measured through `ptc_twiss` and its
-mechanism is not located in the PTC code (`EDGER`, `fringe_STRAIGHTr` of `Sh_def_kind.f90`), it
-is attributed to MADX-PTC until located; section 6 is PTC itself (`MAD8_WEDGE=.TRUE.`,
-`wedge_coeff`, read in fpp_book).
 
 ## 1. DKD model: the exit fringe of the quadrupoles and kickers is applied twice
 
@@ -32,15 +44,16 @@ the final `x` between `fringe=true` and `fringe=false`; expected `b1*x^2/8 = 2.0
 | TKT (`model=2`) | -8.7e-7 | -2.0833e-4 | +2.0833e-4 |
 
 The exit fringe of the DKD model is twice the expected one, so the net effect is b1 x^2/8
-instead of 0. MAD-NG applying its (symmetric) exit fringe twice reproduces the PTC DKD
+instead of 0. MAD-NG applying its (symmetric) exit fringe twice reproduces the MADX-PTC DKD
 model to 2e-14 on the 1728 configurations of `KICK`, `HKICK`, `VKICK`, `TKICK`, `QUAD`,
-`QUADf` and `QUADs`. The TKT model of PTC agrees with MAD-NG to 1.4e-14 with the fringes.
+`QUADf` and `QUADs`. The TKT model of MADX-PTC agrees with MAD-NG to 1.4e-14 with the fringes.
 Tests: these elements are compared for the TKT model only (`onlymodel=2`).
 
 ## 2. Methods 4, 6 and 8 of the thick elements: the KMK scheme is of order 2
 
-For the TKT model, PTC methods > 2 reproduce the KMK scheme (kicks at the nodes of a
-Boole/Newton-Cotes rule, `KMK[method]` of `madl_symint.mad`) to 2e-14 on the quadrupoles
+For the TKT model, MADX-PTC methods > 2 reproduce the KMK scheme (kicks at the nodes of a
+Boole/Newton-Cotes rule, `KMK[method]` of `madl_symint.mad`; PTC: `INTER_KTK`, kicks of
+weights 1/6, 4/6, 1/6 for the method 4 and 7, 32, 12, 32, 7 over 90 for the method 6) to 2e-14 on the quadrupoles
 (former option `ptcmodel`, removed). Observed order of this scheme (quadrupole
 `k1=0.25`, `l=1.5`, 1 GeV, large orbit, error against a reference converged to 1e-16,
 number of slices 1->2->4->8):
@@ -53,8 +66,8 @@ number of slices 1->2->4->8):
 | KMK 8 | 8 | 2.0, 2.0, 2.0 |
 
 With 8 slices the error of KMK 6 stops at 5.5e-11 against 4e-15 for TKT 6. The
-differences between MAD-NG and PTC for the methods 4 and 6 (2e-5 to 7e-5 on the quadrupoles,
-3e-7 on the sextupoles) are the truncation errors of PTC. The observed orders of the
+differences between MAD-NG and MADX-PTC for the methods 4 and 6 (2e-5 to 7e-5 on the quadrupoles,
+3e-7 on the sextupoles) are the truncation errors of this scheme. The observed orders of the
 schemes of MAD-NG are tested in `trackconv.mad`. Tests: comparison for the method 2 only
 (`onlymethod=2`).
 
@@ -63,21 +76,22 @@ schemes of MAD-NG are tested in `trackconv.mad`. Tests: comparison for the metho
 `sbend`, `l=1.5`, `angle=0.075`, `e1=e2=0`, `fint=0.8`, `hgap=0.05` against `hgap=0`,
 `y=0.01`, vertical kick `dpy` (entry + exit):
 
-| case | PTC | MAD-NG | first order (Forest) |
+| case | MADX-PTC | MAD-NG | first order (Forest) |
 |---|---|---|---|
 | `pt=0` | 3.993662e-6 | 3.993662e-6 | 4.0e-6 |
 | `pt=+0.01` | 4.108e-6 | 3.883e-6 | |
 | `pt=+0.05` | 4.542e-6 | 3.516e-6 | |
 | `pt=-0.05` | 3.369e-6 | 4.727e-6 | |
 
-The ratio PTC/MAD-NG is `(1+delta)^2 = 1+2pt/beta+pt^2` (measured 1.0580, 1.2921 and
+The ratio MADX-PTC/MAD-NG is `(1+delta)^2 = 1+2pt/beta+pt^2` (measured 1.0580, 1.2921 and
 0.7128 for the three values of `pt`, expected 1.0579, 1.2916 and 0.7134). The term
-grows as `1+delta` in PTC and decreases as `1/(1+delta)` in MAD-NG, as the angle
+grows as `1+delta` in MADX-PTC (PTC: the gap term of `FI0` in `FRINGE_dipoleR` is multiplied
+by `PZ`) and decreases as `1/(1+delta)` in MAD-NG, as the angle
 `psi ~ fint*g*h` of the fringe follows the curvature `1/rho = h/(1+delta)` of the particle
 while the kick is normalized to the reference momentum. The dependence on the edge angles
-also differs (`e1=e2=0.2`: PTC 4.340e-6, MAD-NG 4.519e-6; `e1=0.3, e2=-0.3`: PTC 4.982e-6,
+also differs (`e1=e2=0.2`: MADX-PTC 4.340e-6, MAD-NG 4.519e-6; `e1=0.3, e2=-0.3`: MADX-PTC 4.982e-6,
 MAD-NG 5.459e-6; the first order formula `h^2 K1 g (1+sin^2 e)/cos^3 e` gives 4.417e-6 and
-4.988e-6): the first order formula is closer to PTC for large angles, not decided here.
+4.988e-6): the first order formula is closer to MADX-PTC for large angles, not decided here.
 Tests: `SBENDfh` and `RBENDfh` use `hgap=0` (agreement 7e-13), `testBendGap` checks the gap
 term alone for `e=0` and `pt=0`.
 
@@ -85,7 +99,7 @@ term alone for `e=0` and `pt=0`.
 
 In a bend with `k1` (and `k1s`), the multipoles are expanded in the curved frame. MAD-X sets
 `sector_nmul = maxnmul+1` in `ptc_create_universe` (`madx_ptc_module.f90:161`), i.e. 3 here,
-while PTC alone defaults to `SECTOR_NMUL = 11` (fpp_book `a_scratch_size.f90:212`). MADX-PTC
+while PTC defaults to `SECTOR_NMUL = 11` (fpp_book `a_scratch_size.f90:212`). MADX-PTC
 corresponds to `secnmul=3` of MAD-NG (agreement 5e-14 for DKD, 1e-12 for TKT up to the
 method 4 on `SBENDfhs` and `RBENDfhs`, with `hgap=0`). The default of MAD-NG keeps more
 terms (`secnmul=-1`: `max(damo+1, nmul+2)`, i.e. 5 here) and is closer to the converged
@@ -98,7 +112,7 @@ Tests: `SBENDfhs` and `RBENDfhs` use `secnmul=3`, `testCurvedMultipoles` in
 
 ## 5. Thin multipole with an angle (thin bend)
 
-PTC: `px' = px - B(x,y) + knl0*(1+delta) - knl0^2/lrad*x` with `1+delta =
+MADX-PTC: `px' = px - B(x,y) + knl0*(1+delta) - knl0^2/lrad*x` with `1+delta =
 sqrt(1+2pt/beta+pt^2)`, independent of the incoming `px`, `py` (measured: `px=0.1 ->
 px'=0.1` exactly; `x=0.01 -> px'=-3.75e-5 = -knl0^2/lrad*x`; `pt=1e-3 ->
 px'=2.1655e-4 = knl0*(sqrt(1+2pt/beta+pt^2)-1)`, `knl0=0.075`, `lrad=1.5`; the attribute
@@ -113,7 +127,7 @@ converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e
 
 Between a straight pole face rotated by `e` and the entry (exit) plane of the body, the
 gradient gives, in the frame of the pole face, the kick `px += k1 (A x^2 - B y^2)`,
-`py -= 2 k1 B x y`. PTC (`MAD8_WEDGE`, `wedge_coeff`) uses the small angle limit `A = B = e`,
+`py -= 2 k1 B x y`. PTC (`MAD8_WEDGE`, `wedge_coeff`), hence MADX-PTC, uses the small angle limit `A = B = e`,
 and `A = 1.25 e`, `B = 0.75 e` with the multipole fringe. MAD-NG uses the hard edge limit
 exact in `e`: `A = sin(e) cos(e)^2`, `B = sin(e)`, i.e. `k1 tan(e) (x^2 - y^2)`,
 `-2 k1 tan(e) x y` in the frame of the body, and `A = sin(e) (cos(e)^2 + 1/4)`,
@@ -123,7 +137,7 @@ Checked by the integration of the Lorentz force through a soft edge `k1 x F(d/w)
 distance to the pole face, field off the midplane from Maxwell, kick of order 2 for `w -> 0`
 (`k1 = 1`, body frame, `w = 0.005`):
 
-| e | px/x^2 | px/y^2 | py/xy | k1 tan(e) | k1 e (PTC) |
+| e | px/x^2 | px/y^2 | py/xy | k1 tan(e) | k1 e (PTC, MADX-PTC) |
 |---|---|---|---|---|---|
 | 10 deg | 0.176323 | -0.176331 | -0.352654 | 0.176327 | 0.174533 |
 | 30 deg | 0.577334 | -0.577365 | -1.154701 | 0.577350 | 0.523599 |
@@ -131,41 +145,41 @@ distance to the pole face, field off the midplane from Maxwell, kick of order 2 
 
 The codes differ by O(e^3): `A` by `(7/6) e^3`, `B` by `e^3/6`, hence `2 k1 (7/6) e^3 x` per
 edge on the linear map around an orbit `x`. `SBENDfhs` (`k1 = 0.25`, `e = 0.034, 0.030`)
-differs from PTC by up to 2.4e-6 and `RBENDfhs` (`e = 0.072, 0.068`) by up to 2.6e-5 (`c22`,
+differs from MADX-PTC by up to 2.4e-6 and `RBENDfhs` (`e = 0.072, 0.068`) by up to 2.6e-5 (`c22`,
 orbit of 27 mm at the last edge with one slice); with the small angle limit they agreed to
 5e-14. `TestTrackBack:testGradientWedge` checks the exact law on a bend of vanishing angle.
 
 ## 7. Other observations
 
-- The results of PTC differ between MAD-X 5.05.02 (references of 2019) and 5.08.01 for the
+- The results of MADX-PTC differ between MAD-X 5.05.02 (references of 2019) and 5.08.01 for the
   kickers (up to 0.26 on `KICK`), `QUADfh` (1.6e-2) and the bends with `k1`, `k1s` and fringe
   (1.3e-3); the references of this directory were regenerated with 5.08.01 (CODATA 2018,
   `pmass=0.93827208816`). With the mass of CODATA 2014 the differences on the drifts are
   1.6e-7 instead of 3.6e-6 on `c56`: the old references were computed with another mass.
-- Skew quadrupole strength `k1s` (maintainer's note): PTC treats `k1s` as a field error
+- Skew quadrupole strength `k1s` (maintainer's note): MADX-PTC treats `k1s` as a field error
   (`a2` component); a true skew quadrupole needs a tilt. MAD-NG combines `k1` and `k1s`
   into one `k1 = sqrt(k1^2+k1s^2)` and a tilt for the thick map (`quad_thicks`), in all
   cases, which is expected to be more accurate. The MAD-X conversion does the same
   combination only when the element has no other multipole component. Measured with MAD-X
   5.08.01 (`ptc_twiss`, TKT, method 2, 1 slice, no fringe, `x=3e-3 px=-2e-4 y=-2e-3
   py=3e-4`, quadrupole `l=1.5`, `k1=0.25`, `k1s=-0.2`):
-  - alone: PTC gives exactly (difference 0.0) the result of a quadrupole with
+  - alone: MADX-PTC gives exactly (difference 0.0) the result of a quadrupole with
     `k1=sqrt(0.25^2+0.2^2)` and `tilt=-0.5*atan2(k1s,k1)`, and differs by 9e-4 from the
-    quadrupole without `k1s`; the final `px`, `py` of PTC and MAD-NG are identical to 12
+    quadrupole without `k1s`; the final `px`, `py` of MADX-PTC and MAD-NG are identical to 12
     digits (`-5.697867154988e-04`, `-1.336470101890e-03`), which is why `QUADs` agrees to
     2e-14;
   - with a sextupole component `knl={0,0,0.01}`: MAD-NG changes the final `px` by 1.2e-8
-    (the size of the sextupole kick) whereas PTC changes it by 6.5e-5 (`py`: 5.3e-5 against
+    (the size of the sextupole kick) whereas MADX-PTC changes it by 6.5e-5 (`py`: 5.3e-5 against
     6.0e-8), consistent with `k1s` being handled as a field error by the conversion when
     another multipole is present;
-  - `ksl` on a quadrupole has no effect in PTC through MAD-X (result identical to the case
+  - `ksl` on a quadrupole has no effect in MADX-PTC through MAD-X (result identical to the case
     without `ksl`), and changes the result in MAD-NG.
   For the bends, `k1s` is a thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agreed
   to 5e-14 with the small angle wedge of section 6).
 
 ## Reproduction
 
-`ptc_twiss` of one element with the PTC settings of `trackAllKind_macro.madx`:
+`ptc_twiss` of one element with the MADX-PTC settings of `trackAllKind_macro.madx`:
 
 ```
 beam, particle=proton, energy=1;
