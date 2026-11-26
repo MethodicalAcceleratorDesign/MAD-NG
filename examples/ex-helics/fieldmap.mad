@@ -1,0 +1,165 @@
+-- HeLICS dipole field map: midplane By(x,s) in the Frenet-Serret frame of the sbend
+-- (straight outside the magnetic length, curvature h=angle/l inside), normalized by
+-- the rigidity (B/Brho, 1/m). Field off the midplane from Maxwell in curved coordinates,
+-- body tracked by rkint (Runge-Kutta) in the MAD-NG coordinates (x,px,y,py,t,pt).
+
+local matrix, vector in MAD
+local is_damap in MAD.typeid
+local sqrt in MAD.gmath
+local floor in math
+
+local M = {}
+
+-- field sources: fm:field0(x,s) returns the midplane field b0=By(x,0,s) and its derivatives
+-- b0, dx b0, dxx b0, ds b0, dss b0 at the map position s (0 at the magnet center)
+
+-- 1) csv field map (x,y,s,Bx,By,Bs), y=0 only, grid in x and s; filename.gz read with gzip -dc
+function M.csv (filename, deg)
+  local f = filename:match("%.gz$") and io.popen("gzip -dc '"..filename.."'") or io.open(filename)
+  assert(f, "cannot open "..filename)
+  f:read("*l") f:read("*l")
+  local X, S, B = {}, {}, {}
+  for l in f:lines() do
+    local x, y, s, bx, by, bs = l:match("([^,]+),([^,]+),([^,]+),([^,]+),([^,]+),([^,]+)")
+    x, y, s, by = tonumber(x), tonumber(y), tonumber(s), tonumber(by)
+    assert(y == 0 and tonumber(bx) == 0 and tonumber(bs) == 0, "midplane map expected")
+    X[x], S[s] = true, true
+    B[s] = B[s] or {} ; B[s][x] = by
+  end
+  f:close()
+  local function keys (t) local r = {} for k in pairs(t) do r[#r+1] = k end table.sort(r) return r end
+  local xs, ss = keys(X), keys(S)
+  local nx, ns = #xs, #ss
+  local s0, hs = ss[1], ss[2]-ss[1] -- nominal step (1 mm, one shorter step at the center)
+
+  -- least squares polynomial in x of degree deg at each s: By = sum_k a_k(s) x^k
+  local nd = deg or 6
+  local xm = xs[nx]
+  local V = matrix(nx, nd+1)
+  for i=1,nx do for k=0,nd do V:set(i, k+1, (xs[i]/xm)^k) end end
+  local P = (V:t()*V):inv()*V:t()
+  local a, res = {}, 0
+  for k=0,nd do a[k] = vector(ns) end
+  local b = vector(nx)
+  for j=1,ns do
+    local row = B[ss[j]]
+    for i=1,nx do b[i] = row[xs[i]] end
+    local c = P*b
+    for k=0,nd do a[k][j] = c[k+1]/xm^k end
+    local r = V*c-b
+    res = math.max(res, r:norm()/math.sqrt(nx))
+  end
+
+  -- natural cubic splines in s of each a_k (non uniform knots): second derivatives d2[k]
+  local d2 = {}
+  for k=0,nd do
+    local y, m, c, d = a[k], vector(ns), vector(ns), vector(ns)
+    c[1], d[1] = 0, 0 -- Thomas algorithm, m[1] = m[ns] = 0
+    for j=2,ns-1 do
+      local h0, h1 = ss[j]-ss[j-1], ss[j+1]-ss[j]
+      local r = 6*((y[j+1]-y[j])/h1 - (y[j]-y[j-1])/h0)
+      local w = 2*(h0+h1) - h0*c[j-1]
+      c[j] = h1/w
+      d[j] = (r - h0*d[j-1])/w
+    end
+    for j=ns-1,2,-1 do m[j] = d[j] - c[j]*m[j+1] end
+    d2[k] = m
+  end
+
+  return { xs=xs, ss=ss, s0=s0, hs=hs, ns=ns, nd=nd, a=a, d2=d2, xmax=xm, fitres=res,
+           smin=ss[1], smax=ss[ns], scale=1, field0=M.csv_field0 }
+end
+
+-- a_k(s), a_k'(s), a_k''(s) at s (zero outside the map)
+local function coefs (fm, s)
+  local ss, s0, hs, ns, nd, a, d2 in fm
+  if s < ss[1] or s >= ss[ns] then return nil end
+  local j = math.min(math.max(floor((s-s0)/hs)+1, 1), ns-1)
+  while s < ss[j] do j = j-1 end
+  while s >= ss[j+1] do j = j+1 end
+  local hs = ss[j+1]-ss[j]
+  local B = (s-ss[j])/hs
+  local A = 1-B
+  local f, f1, f2 = {}, {}, {}
+  for k=0,nd do
+    local y0, y1, m0, m1 = a[k][j], a[k][j+1], d2[k][j], d2[k][j+1]
+    f [k] = A*y0 + B*y1 + ((A^3-A)*m0 + (B^3-B)*m1)*hs^2/6
+    f1[k] = (y1-y0)/hs - (3*A^2-1)/6*hs*m0 + (3*B^2-1)/6*hs*m1
+    f2[k] = A*m0 + B*m1
+  end
+  return f, f1, f2
+end
+
+function M.csv_field0 (fm, x, s)
+  local f, f1, f2 = coefs(fm, s)
+  if not f then return 0, 0, 0, 0, 0 end
+  local nd, scale in fm
+  local b, bx, bxx, bs, bss = f[nd], nd*f[nd], nd*(nd-1)*f[nd], f1[nd], f2[nd]
+  for k=nd-1,0,-1 do -- Horner
+    b, bs, bss = b*x + f[k], bs*x + f1[k], bss*x + f2[k]
+    if k >= 1 then bx  = bx *x + k*f[k] end
+    if k >= 2 then bxx = bxx*x + k*(k-1)*f[k] end
+  end
+  return scale*b, scale*bx, scale*bxx, scale*bs, scale*bss
+end
+
+-- 2) Xsuite BFieldExpansion pieces (json2mad.py): By = b1 + b2 x + b3 x^2/2,
+-- quartic polynomials of the local position in each piece, map centered on the magnet
+function M.splines (data)
+  local p, s = data.pieces, 0
+  for i=1,#p do s = s + p[i].l end
+  local s0 = -s/2
+  for i=1,#p do p[i].s0 = s0 ; s0 = s0 + p[i].l end
+  return { pieces=p, smin=-s/2, smax=s/2, scale=1, field0=M.spl_field0 }
+end
+
+local function poly (c, u) -- value, first and second derivatives
+  local f, f1, f2 = c[5], 4*c[5], 12*c[5]
+  for k=4,1,-1 do
+    f = f*u + c[k]
+    if k >= 2 then f1 = f1*u + (k-1)*c[k] end
+    if k >= 3 then f2 = f2*u + (k-1)*(k-2)*c[k] end
+  end
+  return f, f1, f2
+end
+
+function M.spl_field0 (fm, x, s)
+  local p = fm.pieces
+  if s < fm.smin or s >= fm.smax then return 0, 0, 0, 0, 0 end
+  local i = 1
+  while i < #p and s >= p[i].s0+p[i].l do i = i+1 end
+  local pc, u = p[i], s-p[i].s0
+  local f1, d1, e1 = poly(pc.b1, u)
+  local f2, d2, e2 = poly(pc.b2, u)
+  local f3, d3, e3 = poly(pc.b3, u)
+  local scale in fm
+  return scale*(f1 + f2*x + f3*x^2/2), scale*(f2 + f3*x), scale*f3,
+         scale*(d1 + d2*x + d3*x^2/2), scale*(e1 + e2*x + e3*x^2/2)
+end
+
+-- body derivative dz/du for rkint.body, u in [0,1] over the element of length l
+-- starting at the map position elm.fm_s0 with curvature elm.fm_h in the field elm.fm
+-- (x outward, y up, s forward; px' = h pz + hs (py/pz bs - by), py' = hs (bx - px/pz bs))
+function M.rhs (elm, u, z, beam)
+  local l, s0, h, fm = elm.l, elm.fm_s0, elm.fm_h, elm.fm
+  local s = s0 + u*l
+  local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+  local beta, chg = beam.beta, beam.charge
+  local b0, b0x, b0xx, b0s, b0ss = fm:field0(x, s)
+  local hs = 1 + h*x
+  local y2 = y^2
+  local bx = chg*(y*b0x)
+  local bs = chg*(y*b0s/hs)
+  local by = chg*(b0 - y2/2*(b0xx + h/hs*b0x + b0ss/hs^2))
+  local pz = sqrt(1 + 2*pt/beta + pt^2 - px^2 - py^2)
+  local r = is_damap(z) and z:same() or vector(6)
+  r[1] = l*hs*px/pz
+  r[2] = l*(h*pz + hs*(py/pz*bs - by))
+  r[3] = l*hs*py/pz
+  r[4] = l*hs*(bx - px/pz*bs)
+  r[5] = l*(1/beta - hs*(1/beta+pt)/pz)
+  r[6] = 0*pt
+  return r
+end
+
+return M

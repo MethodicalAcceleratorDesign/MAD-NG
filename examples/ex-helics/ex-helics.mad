@@ -1,0 +1,249 @@
+-- time ../../src/mad ex-helics.mad [nslice-factor] > ex-helics.out 2>&1
+-- HeLICS helium synchrotron (NIMMS, S. Van der Schueren 2025): dipole fringe field models
+-- vs tracking through the field map of the combined function dipoles (Runge-Kutta, rkint)
+--   hard edge : MAD-X lattice HeLICS.seq/.str, sbend e1=e2=30 deg, k1=-0.11, fint=0.42, hgap=35mm
+--   field map : fieldmap_FS.csv.gz (reference) and the Xsuite BFieldExpansion splines of
+--               HeLICS_lattice_fieldmap.json (HeLICS_splines.mad, from json2mad.py)
+-- each model is rematched as in the study: qf_k1, qd_k1 -> Qx=2.4, Qy=1.15, qb_k1 -> D=0 in the
+-- straight sections. Checks of the fringe maps vs Runge-Kutta: check-edge.mad (edge of a
+-- combined function sbend), check-qsad.mad (quadrupole soft fringe f1, f2).
+-- MAD-NG 1.2.0 (RK8 converged: factor 2 changes the strengths < 4e-7, dQ/ddelta < 3e-5):
+--   csv exit orbit unscaled x=-5.35e-05 px=-3.72e-05 -> scale 0.999971974
+--   Xsuite splines exit orbit unscaled x=8.5e-09 px=1.6e-08 (already rescaled in the study)
+--   rematched (qf_k1, qd_k1, qb_k1)          dQ1/ddelta dQ2/ddelta  beta-beating vs hard edge
+--   field map Xsuite splines 2.7707116 -3.0495739 2.8066901  -2.30444 -3.09663  0.98% 0.63%
+--   field map csv            2.7716213 -3.0494542 2.8079503  -2.30064 -3.09563  0.97% 0.63%
+--   Xsuite line (json)       2.7706860 -3.0495546 2.8066901
+--   hard edge fint=0.42      2.7705960 -3.0470170 2.8067819
+--     gradient wedge exact (sin e, cos^2 e)     -2.30036 -3.09776 (0c0ecb9c; nocharge 491ba520: same)
+--     before, small angle e (MAD8, PTC 1.25e,.75e) -2.24693 -3.10928 (PTC -2.24481 -3.10640)
+--     Xsuite full model (e, e/2 with mult. fringe) -2.29187 -3.04249
+-- MAD-NG takes about 2.5 min (RK8 of damaps of order 2 through the field map, Lua maps), the
+-- results are checked
+
+local beam, twiss, match, track, sequence, element, symint, rkint, option in MAD
+local printf, assertf in MAD.utility
+local fringe in element.flags
+local fm = require 'fieldmap'
+
+local nsf = tonumber(arg and arg[1]) or 1 -- refinement factor of the RK steps
+
+--#############################################################################
+--######## lattice and beam                                            ########
+--#############################################################################
+
+MADX:load("HeLICS.str")
+MADX:load("HeLICS.seq")
+MADX.voltage = 0 -- RF off: 4D optics
+
+local ring = MADX.he_ring
+-- helium 4 ion (Xsuite particle_ref): mass 3727.378996819726 MeV, charge 2, pc 386.6460395151985 MeV.
+-- Strengths and charge (sources: MAD-X git 0df6d256, PTC fpp_book, MAD-NG 1.2.0):
+--   MAD-X twiss, track: k = qG/P0 (normalized to the rigidity P0/q of the ion); the magnetic kicks
+--     and the RF (volt/pc) ignore the charge (only the sign bv); the charge enters the elseparator
+--     (q V/pc), the radiation (arad ~ q^2/m) and the beambeam
+--   MADX-PTC: charge 1 by default (ptc_setswitch, nocharge=true), the beam charge with
+--     nocharge=false (since 2023); PTC multiplies the kicks by dir*charge
+--   Xsuite: strengths normalized to P0/q0 of particle_ref (q0=2)
+--   MAD-NG: k = eG/P0 (per unit charge), every kick x charge as PTC: magnetic k q, electric and RF
+--     q V/pc, beambeam, radiation q^2/m; sbend k0 defaults to angle/l, i.e. for a unit charge
+-- A MAD-X lattice of ions (Z, M, E) is used unchanged with the equivalent beam (1, M/Z, E/Z): same
+-- beta, gamma, P0/q, hence same orbits and maps (checked: sbend with k1 and fringe, quadrupole,
+-- sextupole, rfcavity, elseparator, map order 3 identical to the real beam with strengths/Z), except
+-- the radiation (mean loss / Z, photons / Z^2: negligible here) and the energies per particle
+-- (beam.energy, pc per unit charge). The real beam (Z, M, E) needs every magnetic strength / Z,
+-- k0 = angle/(l Z) of the sbends included, volt and ex unchanged. option.nocharge (491ba520) gives
+-- this equivalent particle from the real one: charge 1, mass M/|Z|, nchg=|Z|, energy and pc per
+-- unit charge (input and output), the radiation of the ion; the sign of Z is removed for the
+-- magnetic kicks and the RF (as MAD-X), kept for the elseparator and the beambeam (echarge).
+local nocharge = option.nocharge
+option.nocharge = true
+local hebeam = beam { particle="he4", mass=3.727378996819726, charge=2,
+                      pc=0.3866460395151985/2 } -- pc per unit charge
+option.nocharge = nocharge
+assertf(hebeam.charge == 1 and hebeam.nchg == 2 and hebeam.echarge == 1,
+        "nocharge: equivalent particle expected")
+ring.beam = hebeam
+
+local phi, mb_len = MADX.phi, MADX.mb_len
+local lfr = 0.327 -- straight part of the field map on each side of the magnetic length (Xsuite line)
+
+--#############################################################################
+--######## field map sequence: straight - curved - straight RK bodies   ########
+--#############################################################################
+
+local csv = fm.csv("fieldmap_FS.csv.gz", 6)
+local spl = fm.splines(dofile("HeLICS_splines.mad"))
+printf("csv map: %d x %d points, polynomial fit in x rms residual %.1e, s in [%.5f,%.5f]\n",
+       #csv.xs, csv.ns, csv.fitres, csv.smin, csv.smax)
+printf("Xsuite splines: %d pieces, s in [%.5f,%.5f]\n", #spl.pieces, spl.smin, spl.smax)
+
+symint.DKD.rk8 = rkint.body(fm.rhs, {order=8})
+
+local nsl_fr, nsl_mb = 40*nsf, 400*nsf -- RK8 steps (8 mm, 7 mm)
+
+local function rkelems (name, field)
+  local fi = element.quadrupole (name..'_FI') { l=lfr, k1=0, fringe=0, model='DKD', method='rk8',
+                     nslice=nsl_fr, fm=field, fm_s0=-mb_len/2-lfr, fm_h=0 }
+  local mb = element.sbend (name) { l=mb_len, angle=phi, k1=0, e1=0, e2=0, fringe=0,
+                     model='DKD', method='rk8', nslice=nsl_mb, fm=field, fm_s0=-mb_len/2,
+                     fm_h=phi/mb_len }
+  local fo = element.quadrupole (name..'_FO') { l=lfr, k1=0, fringe=0, model='DKD', method='rk8',
+                     nslice=nsl_fr, fm=field, fm_s0=mb_len/2, fm_h=0 }
+  return fi, mb, fo
+end
+
+-- starts at LSSC (center of the first straight, as the Xsuite line): the field map of MB1A
+-- extends before the start of the MAD-X sequence
+local function fmseq (field, name)
+  local elems = { l=ring.l, refer='entry', name=name }
+  local s0, L = ring:spos(ring:index_of('LSSC')), ring.l
+  local list = {}
+  for i,e in ring:iter() do
+    local s = ring:spos(i)
+    if s >= s0 then list[#list+1] = {e, s-s0} end
+  end
+  for i,e in ring:iter() do
+    local s = ring:spos(i)
+    if s < s0 then list[#list+1] = {e, s-s0+L} end
+  end
+  local items = {}
+  local function add (e, at) items[#items+1] = { e, at, (e.l or 0) > 0 and 1 or 0, #items } end
+  for _,es in ipairs(list) do
+    local e, s = es[1], es[2]
+    if e.kind == 'sbend' then
+      local fi, mb, fo = rkelems(e.name, field)
+      add(fi, s-lfr) ; add(mb, s) ; add(fo, s+mb_len)
+    elseif e.kind ~= 'drift' then
+      add(e, s)
+    end
+  end
+  table.sort(items, \a,b -> do -- by position, thin before thick, then input order
+    if math.abs(a[2]-b[2]) > 1e-12 then return a[2] < b[2] end
+    if a[3] ~= b[3] then return a[3] < b[3] end
+    return a[4] < b[4]
+  end)
+  local send = -1 -- markers inside a field map piece are dropped (START_HE, SSS1, END_HE)
+  for _,it in ipairs(items) do
+    local e, at = it[1], it[2]
+    if at >= send - 1e-12 or (e.l or 0) > 0 then
+      elems[#elems+1] = e { at=at }
+      if (e.l or 0) > 0 then send = at + e.l end
+    end
+  end
+  local seq = sequence(elems)
+  seq.beam = hebeam
+  return seq
+end
+
+-- one magnet alone (straight-curved-straight), for the reference orbit
+local function onemb (field)
+  local fi, mb, fo = rkelems('MB', field)
+  return sequence 'onemb' { l=mb_len+2*lfr, refer='entry', fi {at=0}, mb {at=lfr},
+                            fo {at=lfr+mb_len}, beam=hebeam }
+end
+
+--#############################################################################
+--######## field scaling: no closed orbit at the exit (as in the study) ########
+--#############################################################################
+
+local function exit_orbit (field)
+  local _, m = track { sequence=onemb(field), X0={0,0,0,0,0,0}, cmap=false, save=false }
+  return m[1].x, m[1].px
+end
+
+for _,f in ipairs{ {'csv', csv}, {'Xsuite', spl} } do
+  local field = f[2]
+  local x0, px0 = exit_orbit(field)
+  field.scale = 1.001
+  local x1, px1 = exit_orbit(field)
+  local scale = 1 - 0.001*px0/(px1-px0) -- linear in the scale
+  field.scale = scale
+  local x2, px2 = exit_orbit(field)
+  printf("%-6s exit orbit unscaled x=% .3e px=% .3e, scale=%.9f -> x=% .3e px=% .3e\n",
+         f[1], x0, px0, scale, x2, px2)
+end
+
+--#############################################################################
+--######## models, optics and rematching                               ########
+--#############################################################################
+
+local knobs = { 'qf_k1', 'qd_k1', 'qb_k1' }
+local k_str = {} for i,k in ipairs(knobs) do k_str[i] = MADX[k] end      -- HeLICS.str
+local k_xs  = dofile("HeLICS_splines.mad").var                          -- Xsuite field map line
+local function setk (k) for i,n in ipairs(knobs) do MADX[n] = k[i] or k[n] end end
+local function getk () local k = {} for i,n in ipairs(knobs) do k[i] = MADX[n] end return k end
+
+local function optics (m)
+  local t = twiss { sequence=m.seq, dpder=true, cmap=m.cmap, nslice=m.nslice, implicit=false }
+  return t, t.q1, t.q2, t.dq1, t.dq2 -- chromaticities of the normal form, dpder: dQ/ddelta
+end
+
+local function rematch (m)
+  local status, fmin, ncall = match {
+    command := twiss { sequence=m.seq, cmap=m.cmap, nslice=m.nslice, implicit=false },
+    variables = { { var='MADX.qf_k1' }, { var='MADX.qd_k1' }, { var='MADX.qb_k1' } },
+    equalities = {
+      { expr = \t -> t.q1 - 2.4  , name='q1' },
+      { expr = \t -> t.q2 - 1.15 , name='q2' },
+      { expr = \t -> t.QF2B.dx   , name='dx', kind='dispersion' },
+    },
+    objective = { fmin=1e-12 }, maxcall=100, info=0,
+  }
+  assertf(fmin < 1e-10, "%s: rematch failed (%s, fmin=%.1e)", m.name, status, fmin)
+  return ncall
+end
+
+local function hardedge (name, fint, frng)
+  return { name=name, seq=ring, cmap=false, nslice=8, setup = \ -> do
+    MADX.fint = fint
+    MADX.mba.fringe, MADX.mbb.fringe = frng, frng
+  end }
+end
+
+local models = {
+  hardedge('hard edge fint=0'          , 0   , fringe.bend),
+  hardedge('hard edge (default)'       , 0.42, fringe.bend),
+  hardedge('hard edge + mult. fringe'  , 0.42, fringe.comb),
+  { name='field map Xsuite splines', seq=fmseq(spl, 'he_spl'), cmap=false, setup=\->() },
+  { name='field map csv'           , seq=fmseq(csv, 'he_csv'), cmap=false, setup=\->() },
+}
+
+local ref -- optics of the reference (MAD-NG default) for the beta-beating
+printf("\n%-30s %10s %10s %9s %9s | %10s %10s %10s %9s %9s %7s %7s\n", 'model (strengths .str)',
+       'Q1', 'Q2', 'dQ1/dd', 'dQ2/dd', 'qf_k1', 'qd_k1', 'qb_k1', 'dQ1/dd', 'dQ2/dd', 'dbx/bx', 'dby/by')
+for _,m in ipairs(models) do
+  m.setup()
+  setk(k_str)
+  local t0 = os.clock()
+  local _, q1, q2, dq1, dq2 = optics(m)
+  m.ncall = rematch(m)
+  local t, mq1, mq2, mdq1, mdq2 = optics(m)
+  m.k, m.t, m.dq1, m.dq2 = getk(), t, mdq1, mdq2
+  ref = ref or (m.name:match('default') and m) or nil
+  local bbx, bby = 0, 0
+  if ref then
+    local name, kind = t:getcol'name', t:getcol'kind'
+    for i=1,#t do
+      local j = ref.t:index_of(name[i])
+      if j and (kind[i] == 'monitor' or kind[i] == 'quadrupole' or kind[i] == 'marker')
+         and not name[i]:match('^%$') and not name[i]:match('_F[IO]$') then
+        bbx = math.max(bbx, math.abs(t.beta11[i]/ref.t.beta11[j]-1))
+        bby = math.max(bby, math.abs(t.beta22[i]/ref.t.beta22[j]-1))
+      end
+    end
+  end
+  printf("%-30s %10.6f %10.6f %9.5f %9.5f | %10.7f %10.7f %10.7f %9.5f %9.5f %7.4f %7.4f (%d calls, %.0fs)\n",
+         m.name, q1, q2, dq1, dq2, m.k[1], m.k[2], m.k[3], mdq1, mdq2, bbx, bby, m.ncall, os.clock()-t0)
+end
+printf("%-30s %10s %10s %9s %9s | %10.7f %10.7f %10.7f\n", 'Xsuite field map line (json)',
+       '', '', '', '', k_xs.qf_k1, k_xs.qd_k1, k_xs.qb_k1)
+
+-- checks: MAD-NG on the Xsuite splines reproduces the Xsuite rematched strengths, the hard edge
+-- model reproduces the chromaticity of the field map (csv)
+local mspl, mcsv, mhe = models[4], models[5], models[2]
+for i,n in ipairs(knobs) do
+  assertf(math.abs(mspl.k[i]/k_xs[n]-1) < 2e-5, "%s: %.7f vs Xsuite %.7f", n, mspl.k[i], k_xs[n])
+end
+assertf(math.abs(mhe.dq1-mcsv.dq1) < 2e-3 and math.abs(mhe.dq2-mcsv.dq2) < 5e-3,
+        "hard edge chromaticity %.5f %.5f vs field map %.5f %.5f", mhe.dq1, mhe.dq2, mcsv.dq1, mcsv.dq2)
