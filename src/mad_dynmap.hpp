@@ -68,6 +68,7 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
 
   // quad, solenoid, multipole, esptum, rfcav
   MP k1, ks, volt, freq, lag;
+  MP ex, ey; // eseptum field
   int nbsl;
   num_t rfs;
 

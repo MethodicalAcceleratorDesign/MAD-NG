@@ -3597,6 +3597,56 @@ function TestTrackPhysicalKnobs:testElementsLuaCBitParity ()
  end
 end
 
+-- elseparator with knobs on ex, ey, exl, l (parameters of the damaps): tracked by the C++ maps
+-- (flow 'p'; the Lua maps were used, counted here by atdebug), Lua = C++ bit for bit, and the
+-- derivatives vs the knob equal the centred differences of the numbers (h^2 law, 4e-7 for 1e-3);
+-- thick, thin, zero nominal field, multipoles, edir, sdir, charges +1, -1, +2, -3
+function TestTrackPhysicalKnobs:testSeparatorKnobs ()
+ local track, sequence, beam, damap, element in MAD
+ local assertEquals, assertTrue in MAD.utest
+ local abs, max in math
+ local cases = {
+  \k -> { l=1, ex=\->5+k, ey=-3 },   \k -> { l=1, ex=5, ey=\->-3+k },
+  \k -> { l=1, ex=\->k  , ey= 0 },   \k -> { l=\->1+k, ex=5, ey=-3 },
+  \k -> { l=0, exl=\->5+k, eyl=-3 }, \k -> { l=1, ex=\->5+k, ey=-3, knl={0, 0.2, 1} },
+ }
+ local beams = {
+  { particle='proton', energy=0.95 }, { particle='antiproton', energy=2 },
+  { particle='utest_skp2', mass=3.7, charge=2, energy=20 },
+  { particle='utest_skm3', mass=10, charge=-3, energy=50 },
+ }
+ local X0 = {x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=1e-5, pt=2e-4}
+ local co = {'x','px','y','py','t','pt'}
+ local nlua
+ local function dbg (elm, m, s) if s == 'elsep_thick:0' or s == 'elsep_kick:0' then nlua = nlua+1 end end
+ for ib,bs in ipairs(beams) do
+  local b = beam(bs)
+  for ic,c in ipairs(cases) do for _,dir in ipairs{1,-1} do for _,edir in ipairs{1,-1} do
+   local msg = string.format("beam %d case %d sdir=%d edir=%d", ib, ic, dir, edir)
+   local function run (k, X, cm)
+    local seq = sequence 's' { l=3, refer='entry', dir=edir, element.elseparator 'l' (c(k)) { at=0.5 } }
+    local _, m = track { sequence=seq, beam=b, X0=X, cmap=cm, dir=dir, nslice=2, method=4,
+                         atdebug=dbg, save=false }
+    return m[1]
+   end
+   local function knob (cm)
+    local X = damap{nv=6, mo=2, np=1, po=1}:set0(X0)
+    nlua = 0 ; return run(X[7], X, cm)
+   end
+   local dl = knob(false) ; assertTrue  (nlua > 0, msg)  -- Lua maps
+   local dc = knob(true ) ; assertEquals(nlua, 0 , msg)  -- C++ maps
+   local h, n, e = 1e-3, 0, 0
+   local p, m = run(h, X0, false), run(-h, X0, false)
+   for i,k in ipairs(co) do
+    if (dl[i]-dc[i]):norm() ~= 0 then n = n+1 end
+    local fd = (p[k]-m[k])/(2*h)
+    e = max(e, abs(fd - dc[i]:get{0,0,0,0,0,0,1})/max(abs(fd), 1e-6))
+   end
+   assertEquals(n, 0, msg) ; assertTrue(e < 2e-6, msg)
+  end end end
+ end
+end
+
 -- rfcavity: Lua maps = C++ maps bit for bit, thin and thick, Bessel terms, multipoles, lag ~= 0,
 -- both edir, both sdir, both signs of the charge. Thin with Bessel were apart by the order of the
 -- scalar products in Lua (1e-17), thick by a fused multiply-add of the lag shift in C++ (1e-16)
