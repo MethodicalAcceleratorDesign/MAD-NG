@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cctype>
 #include "mad_dynmap.hpp"
+#include "mad_tmat.hpp" // MAD_NOFMA
 
 extern "C" {
 #include "mad_synrad.h"
@@ -98,7 +99,7 @@ inline bool srad_rfac (const cflw<M> &m, const T &bx, const T &by, num_t bz, num
 // momenta with a solenoid). Backward (sdir < 0), the kick is the exact inverse
 // of the forward one: its input momenta by fixed point on the forward kick.
 
-template <typename M, typename T=M::T>
+template <typename M, typename T=M::T> MAD_NOFMA // scalar dp1, ndp1 (tapering) as the Lua map
 inline void srad_damp (cflw<M> &m, int i, num_t aelw, num_t el, num_t e,
                        num_t es, num_t eh, num_t bsol, num_t crad, num_t *out)
 {
