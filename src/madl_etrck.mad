@@ -1324,8 +1324,8 @@ local function grd_method (elm, m, method, l, mth_, n0_, kck_)
     if not (grdelm == elm and grdmth == method and grdnsl == nsl) then
       grdelm, grdmth, grdnsl = elm, method, nsl
       warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for "
-         .."method %d (first such element, reported once)",
-           elm.kind, elm.name, phi, grdmax[method], method)
+         .."method %d (k1: local gradient of the kicks at %g m; first such element, reported once)",
+           elm.kind, elm.name, phi, grdmax[method], method, rref)
     end
   end
   return method
@@ -1555,8 +1555,16 @@ local function track_quadrupole (elm, m)
   local no_k1  = not fchk(knl[2], minstr)
   local no_k1s = not fchk(ksl[2], minstr)
   local no_ang = not (fchk(angle , minang) or fchk(knl[1], minstr))
-  local inter  = TKT[method]
   local fringe, thick, kick = strex_fringe
+  local inter
+
+  -- minimum method: multipoles (sextupole or higher) with the gradient, 6 at least, then on the
+  -- phase of their local gradient (the gradient of the quadrupole is exact or the model asked)
+  if no_k1 and no_k1s and no_ang then -- no gradient (below minstr): a straight element
+    method = grd_method(elm, m, method, l, nil, 3, true)
+  elseif m.nmul >= 3 then
+    method = grd_method(elm, m, method, l, 6, 3)
+  end
 
   if model == 'DKD' or no_k1 and no_k1s and no_ang then
     inter, thick, kick = DKD[method], strex_drift, strex_kick
@@ -1574,6 +1582,7 @@ local function track_quadrupole (elm, m)
     if fabs(angle) > minang then fringe = curex_fringe end
     thick, kick = quad_thickh, quad_kickh
   end
+  inter = inter or TKT[method]
 
   if m.cmap then
     if m.cmap == 't' and not (is_number(angle)  and is_number(l) and
@@ -1899,8 +1908,10 @@ local function track_solenoid (elm, m)
   local thick, kick, fringe
 
   if no_ksi then
+    method = grd_method(elm, m, method, l, nil, 2, true) -- as the other straight elements
     thick, kick, fringe = strex_drift, strex_kick , strex_fringe
   else
+    if m.nmul >= 1 then method = grd_method(elm, m, method, l, 6, 2) end -- multipoles around the exact map
     m.ks = ksi/l
     local sfrng = elm.sol_fringe or elm.m1 ~= 0 or elm.m2 ~= 0 or elm.p0 ~= 0 or elm.s0 ~= 0 -- else hard edge (identity)
     thick, kick, fringe = solen_thick, strex_kick, sfrng and solen_fringe or strex_fringe
@@ -1967,7 +1978,8 @@ local function track_eseptum (elm, m)
 
   -- multipoles: Yoshida as the other thick elements, order of the method in the slices (the kicks
   -- at the nodes of Boole around the exact map, KMK, are of order 2 whatever the method)
-  local inter = thin and thinonly or m.nmul == 0 and thickonly or TKT[elm.method or m.method]
+  local inter = thin and thinonly or m.nmul == 0 and thickonly or
+                TKT[grd_method(elm, m, elm.method or m.method, l, 6, 2)] -- 6 at least
   local track = is_nil(elm[1]) and trackelm or tracksub
   if thin
   then track(elm, m, inter, thick, fnil, fnil)
