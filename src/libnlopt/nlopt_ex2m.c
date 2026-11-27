@@ -1,7 +1,7 @@
 /* NLOPT from MAD C interface
 compile & run:
 gcc -std=c99 -Wall -W -pedantic -O3 nlopt_ex2m.c mad_log.c ../mad_nlopt.c \
-    -o nlopt_ex2m -I.. -I../../lib/nlopt/src/api/ ../../bin/macosx/libnlopt.a
+    -o nlopt_ex2m -I.. -I../../lib/nlopt/src/api/ ../../bin/macos/libnlopt.a
 ./nlopt_ex2m [algorithm]
 
 output:

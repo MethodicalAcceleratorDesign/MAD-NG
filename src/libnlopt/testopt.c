@@ -1,7 +1,7 @@
 /* compile & run:
 gcc -std=c99 -Wall -W -pedantic -O3 testfuncs.c testopt.c -o nlopt_test \
     -I../../lib/nlopt/build/ -I../../lib/nlopt/src/util/ \
-    -I../../lib/nlopt/src/api/ ../../bin/macosx/libnlopt.a
+    -I../../lib/nlopt/src/api/ ../../bin/macos/libnlopt.a
 ./nlopt_test [OPTIONS]
 */
 
