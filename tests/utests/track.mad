@@ -1992,8 +1992,8 @@ function TestTrackBack:testBendNoFieldNamedMethod ()
     for _,mth in ipairs{'teapot2', 'simple', 'collim'} do
       local _, a = track { sequence=seq, beam=beam, X0=X0, method=mth, save=false }
       local _, b = track { sequence=seq, beam=beam, X0=X0, method=mth, save=false, model='DKD' }
-      for _,k in ipairs{'x','px','y','py','t','pt'} do assertEquals(a[1][k], b[1][k]) end
-    end
+      for _,k in ipairs{'x','px','y','py','t','pt'} do assertAlmostEquals(a[1][k], b[1][k], 1e-15) end
+    end -- same splitting (curved drift, kicks of the gradient), exact body of Sagan vs curved drift
   end
 end
 
@@ -2197,20 +2197,41 @@ function TestTrackBack:testMinimumMethodRF ()
   end
 end
 
--- bends of zero field or curvature below 1e-6 (drift-kick imposed): the method follows the dipole
--- kick per slice theta, order 2 below 1e-7 (theta^2 l/12 < 1e-15 l, was 4), 4 above or with
--- multipoles (as before, method of the element included), 6 above 1 mrad (was 4: 3.3e-7 at 2 mrad)
-function TestTrackBack:testMinimumMethodWeakBend ()
-  for _,kind in ipairs{'sbend','rbend'} do for _,cm in ipairs{false,true} do
-    local o = {cmap=cm}
-    assertEquals(methodUsed(kind, {angle=1e-9}, o), '2')                      -- matched weak field
-    assertEquals(methodUsed(kind, {angle=1e-9, k0=1e-7}, o), '2')
-    assertEquals(methodUsed(kind, {angle=1e-9, k0=1e-6}, o), '2,4')           -- 4, element method too
-    assertEquals(methodUsed(kind, {angle=1e-9, k0=2e-3}, o), '6')             -- strong kick
-    assertEquals(methodUsed(kind, {angle=1e-9, k0=2e-3, nslice=4}, o), '2,4') -- per slice
-    assertEquals(methodUsed(kind, {angle=1e-9, k2=1}, o), '6')                -- combined functions
-    assertEquals(methodUsed(kind, {angle=1e-9}, {cmap=cm, method=6}), '6')    -- higher kept
-  end end
+-- exact bodies of bends at weak field: the maps of Forest divide by the dipole kick (2e-17/|k0 l| on
+-- damaps, 2e-9 for k0=1e-8 in a curvature 1e-2, not caught by the former switch to drift-kick on
+-- |h| < 1e-6); below 1e-3 of kick (or reference angle) the map of Sagan, regular: no switch to
+-- drift-kick nor raise of the method any more (element method kept), Lua = C++
+function TestTrackBack:testBendBodyWeakField ()
+  local damap in MAD
+  local ky = {'x','px','y','py','t','pt'}
+  local X0 = {1e-3, 1e-5, -1e-3, -1e-5, 1e-4, 1e-4}
+  local bm = beam { particle='proton', energy=450 }
+  local function run (kind, a, X, cm, dir)
+    local e = { at=0, l=1, fringe=0, kill_ent_fringe=true, kill_exi_fringe=true }
+    for k,v in pairs(a) do e[k] = v end
+    local _, f = track { sequence=sequence { l=1, refer='entry', element[kind](e) }, beam=bm,
+                         X0=X, cmap=cm, dir=dir, save=false }
+    return f[1]
+  end
+  local D = \ -> damap{nv=6, mo=2}:set0(X0)
+  local function dif (a, b) local d = 0 for _,k in ipairs(ky) do d = math.max(d, (a[k]-b[k]):norm()) end return d end
+  for _,c in ipairs{ {'sbend', {angle=1e-9}}, {'sbend', {angle=1e-6, k0=2e-6}}, {'sbend', {angle=1e-2, k0=1e-8}},
+                     {'sbend', {angle=1e-2, k0=0}}, {'rbend', {angle=1e-8, true_rbend=true}},
+                     {'rbend', {angle=1e-4, k0=0, true_rbend=true}} } do
+    local r = {} for k,v in pairs(c[2]) do r[k] = v end r.model, r.method, r.nslice = 'DKD', 8, 64
+    local ref = run(c[1], r, D(), false)
+    for _,cm in ipairs{false,true} do
+      local a = run(c[1], c[2], D(), cm)
+      assertTrue(dif(a, ref) < 2e-13, c[1]..' accuracy')                    -- reference floor
+      assertTrue(dif(run(c[1], c[2], a, cm, -1), D()) < 1e-14, c[1]..' back')
+      assertEquals(methodUsed(c[1], c[2], {cmap=cm}), '2,4,6,8')            -- exact body
+    end
+    local a, b = run(c[1], c[2], D(), false), run(c[1], c[2], D(), true)
+    for _,k in ipairs(ky) do assertEquals((a[k]-b[k]):norm(), 0, c[1]..' Lua = C++ '..k) end
+  end
+  for _,kind in ipairs{'sbend','rbend'} do                                   -- combined functions
+    assertEquals(methodUsed(kind, {angle=1e-9, k2=1}), '6')
+  end
 end
 
 -- dipole fringe, knob on hgap (or fint) of zero nominal value: the Lua map tested the tpsa

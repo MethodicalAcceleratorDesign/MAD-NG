@@ -600,10 +600,65 @@ inline void curex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
 // --- sbend ---
 
+// exact bodies of bends: the maps of Forest (SSEC, SPAR) divide by the dipole kick and lose digits
+// as 2e-17/|k0 l|, the map of Sagan is regular: the latter below bend_kmin of bending angle per step
+// (kick k0 l lw, or the angle of the reference for a sector body), as the Lua maps
+const num_t bend_kmin = 1e-3;
+
+// --- bend without singularity ---
+
+// exact body of a bend, regular at zero field and at zero curvature (D. Sagan, Bmad, exact
+// sector bend), written without the angles of the particle (see the Lua map bend_thick_ds: same
+// operations in the same order, bit identical); 8 costly operations per particle
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
+inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
+{                                              (void)is;
+  mdump(0);
+  P L     = R(m.el)*lw;
+  P ld    = (fval(m.eld) ? R(m.eld) : R(m.el))*lw; // length of the reference (true rbend: arc)
+  P g     = R(m.eh)*m.edir;
+  P theta = g*L;
+  P k0q   = R(m.knl[0])/R(m.el)*m.edir*m.charge;
+  P th2   = sqr(theta);
+  auto [sinc_th_, cos_th_] = sincosq (th2); // sinc(theta), cos(theta)
+  auto [sncm_th_, cosm_th] = sincosmq(th2); // _, (cos(theta)-1)/theta^2
+  P sinc_th = sinc_th_, cos_th = cos_th_;   (void)sncm_th_;
+  P sin_th  = theta*sinc_th;
+  P Lsc     = L*sinc_th;                    // chord of the reference
+  P gLsc    = g*Lsc;
+  P xc      = sqr(L)*g*cosm_th;             // shift of x by the curvature
+  num_t sgn = lw < 0 ? -1 : 1;
+  bool  xi1 = !fchk(k0q, minstr);           // first form of xi whatever cos(phi)
+
+  FOR(i,m.npar) {
+    M p(m,i);
+    T pw2 = 1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.py);
+    T pz  = sqrt(pw2 - sqr(p.px));
+    T cpp = cos_th*pz - sin_th*p.px;        // pw cos(phi)
+    T spp = sin_th*pz + cos_th*p.px;        // pw sin(phi)
+    T ah  = Lsc + gLsc*p.x;                 // (1+g x) L sinc(theta)
+    T alp = (2*spp - k0q*ah)*ah;            // pw alpha
+    T rt  = sqrt(sqr(cpp) + k0q*alp);
+    T xi  = xi1 || fval(cpp) > 0 ? alp/(rt + cpp) : (rt - cpp)/k0q;
+    T A   = sgn*(Lsc + p.x*sin_th);         // -lcv
+    T r2  = sqr(A) + sqr(xi);
+    T _r  = invsqrt(r2);
+    T thh = theta + atan2(p.px*A - sgn*pz*xi, pz*A + sgn*p.px*xi); // phi - sgn psi
+    T q   = sgn*r2*_r*invsqrt(pw2)/sinc(thh);                    // path length / pw
+
+    p.x  = p.x*cos_th + xc + xi;
+    p.px = ((2*sgn)*xi*A*cpp - (sqr(A) - sqr(xi))*spp)*sqr(_r);
+    p.y += p.py*q;
+    p.t  = p.t - (1/m.beta+p.pt)*q + (1-m.T)/m.beta*ld;
+  }
+  mdump(1);
+}
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick (cflw<M> &m, num_t lw, int is)
-{                                            (void)is;
-  if (!m.charge || !fchk(R(m.knl[0]), 0.0)) return curex_drift<M>(m, lw, is);
+{
+  if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < bend_kmin ||
+      std::abs(fval(R(m.eh))*fval(R(m.el))*lw) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld  = R(m.el)*lw;
@@ -683,8 +738,8 @@ inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void rbend_thick (cflw<M> &m, num_t lw, int is)
-{                                            (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
+{
+  if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;

@@ -39,7 +39,11 @@
 local M = {}
 
 -- settings
-local bend_exact = false -- true [Sagan]
+-- exact bodies of bends: the maps of Forest (SSEC, SPAR) divide by the dipole kick and lose digits
+-- as 2e-17/|k0 l| (damaps order 2 at 1 mm: 2e-13 at 1e-4, 2e-9 for k0=1e-8 in a curvature 1e-2),
+-- the map of Sagan is regular but 1.2 to 1.8 times slower: the latter below bend_kmin of bending
+-- angle per step (kick k0 l lw, or the angle of the reference for a sector body)
+local bend_kmin = 1e-3
 
 --[=[
 Notes about directions and quantities:
@@ -676,11 +680,17 @@ end
 
 -- [SAGAN] exact singularity-free dipole body ---------------------------------o
 
-local function bend_thick_ds (elm, m, lw, istp)
+local function bend_thick_ds (elm, m, lw, istp) -- exact, regular at zero field and curvature
   m.atdebug(elm, m, 'bend_thick:0')
 
-  local el, eh, edir, knl, beam in m
+  -- D. Sagan (Bmad) exact sector bend, written without the angles of the particle: with pw the
+  -- transverse momentum, phi = theta + asin(px/pw) and psi the angle of the chord, pw cos(phi),
+  -- pw sin(phi) are products, the half angle phi - psi of the chord is one atan2 (difference of two
+  -- angles) and pw sin(phi - 2 psi) is algebraic; pw cancels in xi (exact identities, 8 costly
+  -- operations per particle instead of 15)
+  local el, eld, eh, edir, knl, beam in m
   local L     = el*lw
+  local ld    = (eld or el)*lw          -- length of the reference (true rbend: arc)
   local g     = eh*edir
   local theta = g*L
   local k0    = knl[1]/el*edir
@@ -689,54 +699,40 @@ local function bend_thick_ds (elm, m, lw, istp)
   local th2 = (theta*theta)
   local sinc_th, cos_th = sincosq(th2)  -- sinc(theta), cos(theta)
   local _, cosm_th      = sincosmq(th2) -- _, (cos(theta)-1)/theta^2
-  local sin_th          = theta*sinc_th
-  local cosc_th         = -cosm_th      -- (1-cos(theta))/theta^2
-
-  local sgn = lw < 0 and -1 or 1
+  local sin_th = theta*sinc_th
+  local Lsc    = L*sinc_th              -- chord of the reference
+  local gLsc   = g*Lsc
+  local xc     = (L*L)*g*cosm_th        -- shift of x by the curvature
+  local sgn    = lw < 0 and -1 or 1
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta0
     local k0q  = beam and k0*beam.charge or k0*m.beam.charge
 
-    local relp = 1/beta + pt
-    local pw2  = 1 + 2/beta*pt + (pt*pt) - (py*py)
-    local pw   = sqrt(pw2)
-
-    -- phi = theta + asin(px/pw), but use atan2 for branch consistency.
-    local pz0  = sqrt(pw2 - (px*px))
-    local phi0 = atan2(px, pz0)
-    local phi  = theta + phi0
-
-    local gp   = k0q / pw
-    local h    = 1 + g*x
-    local cp   = cos(phi)
-    local sp   = sin(phi)
-
-    local ahelp = h*L*sinc_th
-    local alpha = 2*h*sp*L*sinc_th - gp*(ahelp*ahelp)
-    local root  = sqrt((cp*cp) + gp*alpha)
-
+    local pw2 = 1 + 2/beta*pt + (pt*pt) - (py*py)
+    local pz  = sqrt(pw2 - (px*px))
+    local cpp = cos_th*pz - sin_th*px   -- pw cos(phi)
+    local spp = sin_th*pz + cos_th*px   -- pw sin(phi)
+    local ah  = Lsc + gLsc*x            -- (1+g x) L sinc(theta)
+    local alp = (2*spp - k0q*ah)*ah     -- pw alpha
+    local rt  = sqrt((cpp*cpp) + k0q*alp)
     local xi
-    if not fchk(gp, minstr) or fval(cp) > 0 then
-      xi = alpha/(root + cp)
+    if not fchk(k0q, minstr) or fval(cpp) > 0 then
+      xi = alp/(rt + cpp)
     else
-      xi = (root - cp)/gp
+      xi = (rt - cpp)/k0q
     end
+    local A   = sgn*(Lsc + x*sin_th)    -- -lcv
+    local r2  = (A*A) + (xi*xi)
+    local _r  = invsqrt(r2)
+    local thh = theta + atan2(px*A - sgn*pz*xi, pz*A + sgn*px*xi) -- phi - sgn psi
+    local q   = sgn*r2*_r*invsqrt(pw2)/sinc(thh)                  -- path length / pw
 
-    local lcv   = -sgn*(L*sinc_th + x*sin_th)
-    local thp   = 2*(phi - sgn*atan2(xi, -lcv))
-    local Lp    = sgn*sqrt((lcv*lcv) + (xi*xi))/sinc(thp/2)
-
-    local nx  = x*cos_th - (L*L)*g*cosc_th + xi
-    local npx = pw*sin(phi - thp)
-    local ny  = y + py*Lp/pw
-    local nt  = t - relp*Lp/pw + (1-m.T)/beta*L
-
-    m[i].x  = nx
-    m[i].px = npx
-    m[i].y  = ny
-    m[i].t  = nt
+    m[i].x  = x*cos_th + xc + xi
+    m[i].px = ((2*sgn)*xi*A*cpp - ((A*A) - (xi*xi))*spp)*(_r*_r)
+    m[i].y  = y + py*q
+    m[i].t  = t - (1/beta+pt)*q + (1-m.T)/beta*ld
   end
 
   m.atdebug(elm, m, 'bend_thick:1')
@@ -765,9 +761,13 @@ local function curex_drift0 (elm, m, lw, i, ld, ca, sa, sa2, rho)
 end
 
 local function sbend_thick (elm, m, lw, istp) -- [SSEC]                       -- checked
+  local el, eh, edir, knl, beam in m
+  if fabs(fval(knl[1])*lw*beam.charge) < bend_kmin or fabs(fval(eh)*fval(el)*lw) < bend_kmin then
+    return bend_thick_ds(elm, m, lw, istp)
+  end
+
   m.atdebug(elm, m, 'sbend_thick:0')
 
-  local el, eh, edir, knl, beam in m
   local ld, ang, rho, k0 = el*lw, eh*el*lw*edir, 1/eh*edir, knl[1]/el*edir
   local beta, k0q = beam.beta, k0*beam.charge
   local ca, sa, sa2 = cos(ang), sin(ang), sin(ang/2)
@@ -810,7 +810,8 @@ local function sbend_thick (elm, m, lw, istp) -- [SSEC]                       --
   m.atdebug(elm, m, 'sbend_thick:1')
 end
 
-M.sbend_thick = bend_exact and bend_thick_ds or sbend_thick
+M.bend_thick_ds = bend_thick_ds -- regular at zero field and curvature (Lua and C++)
+M.sbend_thick   = sbend_thick   -- bend_thick_ds below bend_kmin
 M.sbend_kick  = \el,m,lw,istp -> M.curex_kick(el,m,lw,istp,true) ;            -- checked
 
 -- TKT [INTER_STREX] ----------------------------------------------------------o
@@ -832,9 +833,13 @@ local function strex_drift0 (elm, m, lw, i, l, ld)                            --
 end
 
 local function rbend_thick (elm, m, lw, istp) -- [SPAR]                       -- checked
+  local el, eld, edir, knl, beam in m
+  if fabs(fval(knl[1])*lw*beam.charge) < bend_kmin then
+    return bend_thick_ds(elm, m, lw, istp)
+  end
+
   m.atdebug(elm, m, 'rbend_thick:0')
 
-  local el, eld, edir, knl, beam in m
   local l, ld, k0 = el*lw, (eld or el)*lw, knl[1]/el*edir
   local beta, k0q, k0lq = beam.beta, k0*beam.charge, knl[1]*lw*beam.charge*edir
 
@@ -873,7 +878,7 @@ local function rbend_thick (elm, m, lw, istp) -- [SPAR]                       --
   m.atdebug(elm, m, 'rbend_thick:1')
 end
 
-M.rbend_thick = bend_exact and bend_thick_ds or rbend_thick
+M.rbend_thick = rbend_thick -- bend_thick_ds below bend_kmin
 M.rbend_kick  = \el,m,lw,istp -> M.strex_kick(el,m,lw,istp,true)              -- checked
 
 -- TKT [INTER_TKTF] -----------------------------------------------------------o
