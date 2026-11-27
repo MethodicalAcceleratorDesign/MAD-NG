@@ -28,20 +28,19 @@
 
 // --- interface --------------------------------------------------------------o
 
-// damping kick of the damap i (0-based) over the half slice aelw [m] at a slice
-// boundary with pole face e (tan) and side es (+1 entry, -1 exit, 0 none).
-// el  : length of the multipoles strengths (knl/el is the field)
-// eh  : curvature of the reference, bsol: solenoid strength (ks*edir)
-// crad: 2/3 r gamma^3 (classical radius r of the beam particle)
-// out : scalar parts before the kick of dp1, h2, npx, npy, npz, hlw (see below)
-//       and of dp1 after the kick (h2 = 0: no radiation, others not set)
+// damping kick of the damaps at the slice boundary is (0..nsl) of a step of
+// weight lw (standard interface of the maps, see mad_dynmap.h), attributes of
+// the flow m (parameters in 'p'): lrad, el, eld (straight bend), eh, mang, pdir,
+// ks, the multipoles, and the radiation attributes set by the Lua:
+// e1, e2: pole faces, nsl: number of slices, crad: 2/3 r gamma^3 (classical
+// radius r of the beam particle), srad: npar x mad_srad_nout outputs or NULL,
+// the scalar parts before the kick of dp1, h2, npx, npy, npz, hlw and of dp1
+// after the kick (h2 = 0: no radiation, others not set)
 enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
        mad_srad_npy, mad_srad_npz , mad_srad_hlw, mad_srad_nout };
 
-void mad_trk_srad_damp_t (mflw_t *m, int i, num_t aelw, num_t el, num_t e,
-                          num_t es, num_t eh, num_t bsol, num_t crad, num_t out[]);
-void mad_trk_srad_damp_p (mflw_t *m, int i, num_t aelw, num_t el, num_t e,
-                          num_t es, num_t eh, num_t bsol, num_t crad, num_t out[]);
+void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is);
+void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is);
 
 // --- end --------------------------------------------------------------------o
 

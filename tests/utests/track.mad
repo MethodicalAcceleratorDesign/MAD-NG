@@ -3747,6 +3747,63 @@ function TestTrackPhysicalKnobs:testRadiationLuaCBitParity ()
  end
 end
 
+-- radiation damping with knobs (parameters of the damaps) on angle, l, e1, e2, k1, k2, ks, knl: kick in
+-- C++ (flow 'p', attributes read from the flow; was the Lua kick but for the multipoles), Lua = C++ bit
+-- for bit, derivatives vs the knob = centred differences; sdir, edir, charges +1, -1, -2, +3
+function TestTrackPhysicalKnobs:testRadiationKnobs ()
+ local track, sequence, beam, damap, element in MAD
+ local assertEquals, assertTrue in MAD.utest
+ local fringe in element.flags
+ local E = element
+ local abs, max in math
+ local cases = { -- element with the knobs k[1], k[2] (parameters of the damaps), nominal value of k[1]
+  { \k -> E.sbend      { l=1.9, angle=\->0.027+k[1], k1=0.011, e1=0.006, e2=0.009 } },
+  { \k -> E.sbend      { l=1.9, angle=0.027, k1=\->0.011+k[2], e1=\->0.006+k[1], e2=\->0.009+k[2] } },
+  { \k -> E.sbend      { l=\->1.9+k[1], angle=0.027, k1=0.011, k2=\->0.4+k[2], fringe=fringe.comb } },
+  { \k -> E.rbend      { l=1.9, angle=\->0.027+k[1], true_rbend=true, k1=0.009 } },
+  { \k -> E.rbend      { l=1.9, angle=0.027, e1=\->0.003+k[1], k1=0.009 } },
+  { \k -> E.quadrupole { l=1.1, k1=\->0.31+k[1], k1s=0.04, k2=\->1.1+k[2] } },
+  { \k -> E.sextupole  { l=0.4, k2=\->11.3+k[1], k2s=1.3 } },
+  { \k -> E.solenoid   { l=1.5, ks=\->0.19+k[1], knl={0,0.013} } },
+  { \k -> E.multipole  { knl=\->{0.0019+k[1], 0.011, 0.2+k[2]}, angle=0.0019, lrad=0.4 } },
+ }
+ local beams = {
+  beam { particle='positron', energy=120 }, beam { particle='electron', energy=45.6 },
+  beam { particle='utest_km2', mass=0.001, charge=-2, energy=60 },
+  beam { particle='utest_kp3', mass=0.0008, charge=3, energy=30 },
+ }
+ local X0 = {x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=1e-5, pt=2e-4}
+ local co = {'x','px','y','py','t','pt'}
+ for ic,c in ipairs(cases) do for ib,b in ipairs(beams) do for _,dir in ipairs{1,-1} do
+  local msg = string.format("case %d beam %d sdir=%d", ic, ib, dir)
+  local refl = (ic+ib) % 2 == 0 -- edir = -1
+  local function run (X, k, cmap)
+   local seq = sequence 's' { l=4, refer='entry', c[1](k) { at=0.5 } }
+   if refl then seq = seq:reflect() end
+   local _, mf = track { sequence=seq, beam=b, X0=X, cmap=cmap, dir=dir, nslice=2, save=false, radiate='damping' }
+   return mf
+  end
+  local Xl = damap{nv=6, mo=2, np=2, po=2}:set0(X0)
+  local Xc = damap{nv=6, mo=2, np=2, po=2}:set0(X0)
+  local ml = run(Xl, {Xl[7], Xl[8]}, false)
+  local mc = run(Xc, {Xc[7], Xc[8]}, true )
+  assertTrue((mc.__sradn or 0) > 0 and not ml.__sradn, msg..' kick in C++') -- the C++ kick was used
+  local n = 0
+  for i=1,6 do if (ml[1][i]-mc[1][i]):norm() ~= 0 then n = n+1 end end
+  assertEquals(n, 0, msg..' Lua = C++')
+  if dir > 0 and ib <= 2 then -- derivative vs the first knob = centred difference of the numbers
+   -- (h^2 law: 4.7e-6 for h = 1e-4 on the angle, the loss goes as angle^2; 4.7e-8 for 1e-5)
+   local h = 1e-4
+   local mp, mm = run({X0}, {h, 0}, false), run({X0}, {-h, 0}, false)
+   for i,v in ipairs(co) do
+    local d  = mc[1][v]:get(8)
+    local fd = (mp[1][v] - mm[1][v])/(2*h)
+    assertTrue(abs(d-fd) <= 1e-5*max(abs(d), abs(fd), 1e-3), msg..' d'..v..'/dk')
+   end
+  end
+ end end end
+end
+
 -- elseparator with knobs on ex, ey, exl, l (parameters of the damaps): tracked by the C++ maps
 -- (flow 'p'; the Lua maps were used, counted here by atdebug), Lua = C++ bit for bit, and the
 -- derivatives vs the knob equal the centred differences of the numbers (h^2 law, 4e-7 for 1e-3);
