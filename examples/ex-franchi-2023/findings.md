@@ -70,24 +70,39 @@ point is explicitly saved. Methods 2 and 4 are checked with Lua and C++.
 The API bridge between the linear RDT derivative and the full generator agrees
 to about 2e-12; this bridge uses native lower-order inputs.
 
-A separate magnetic-source prediction agrees to about 3e-12 in the `paper`
-reference control. This control uses native isolated bend maps with nonlinear
-transverse monomials and nominal offsets removed; energy dependence is retained.
-It is a 4D coasting model for testing the magnetic Hamiltonian assumptions,
-not a proposed change to production physics or a 6D canonical completion.
-The prediction checks geometric source sums and mixed Green-function dispersion
-separately before comparing the full chromatic generator.
+The lattice is the native one: no element is replaced. The paper B77 (magnetic
+skew sources: probe, sextupoles with the vertical orbit and mixed dispersion)
+differs from the native B77 by 3.42e-6 in 1001 (of 0.108) and 4.30e-8 in 1010,
+for both integration orders. `lhc-native-reference` derives the terms that the
+magnetic model leaves out from the exact Hamiltonians of MAD-NG, expanded to
+second order about the chromatic closed orbit (the vertical orbit is of order
+j, the probe strength):
 
-The original full model retains a complex B77 remainder of about 3.42e-6 in
-1001 and 4.30e-8 in 1010, for both integration orders. Removing the nonlinear
-bend contributions greatly reduces it. This exposes a model boundary; it does
-not prove a production bug or a paper typo. Full curvilinear kinetic and fringe
-contributions remain to be included in an independent analytic prediction.
+- bend body `h*py(delta)/pz*x*py`, from `-(1+h*x)*pz`: 1.03e-6 in 1001;
+- bend hard edges `b0*y(delta)/pz*px*y`, from the PTC fringe
+  `b0*px*y^2/(2*pz*cos(e)^2)` (`b0=+k0` at the entry, `-k0` at the exit; rbends
+  are sbends with `e+angle/2`): 2.41e-6;
+- kinetic coupling `px(delta)*py(delta)/pz^3*px*py` in every element: 4.2e-10.
+  It is of order j only through the nominal closed orbit of 3.4e-8 m, made by
+  the rbends of the lattice file (`k0*l-angle` about 1e-10, predicted to 8e-7);
+  with `k0=angle/l` the orbit and this term vanish.
+
+Each term `c(delta)*X*Y` adds `c(0)` to the geometric coupling and
+`c'(0)*value+c(0)*value'` to B77. The paper plus these terms gives B77 to
+2.8e-11 (method 2) and 2.6e-11 (method 4), 1.3e-12 in 1010; without the orbit,
+1.1e-11. The same terms predict the full generator (4e-11), the geometric
+coupling (1e-13) and, with `x0*dG/ddelta` of the probe on the orbit, the mixed
+dispersion (6e-17). Their cubic parts (`h*x*(px^2+py^2)/2`, the edge term and
+the kinetic feed-down `px0*px*(px^2+py^2)/2`) bring the cubic generators from
+4.1e-4 to 1.3e-8 relative (3.6e-9 without the orbit). These two last remainders
+are measured, not derived. The kinetic integral needs the optics inside the
+quadrupoles: they are integrated with 8 slices (Simpson); with one slice their
+integration error on this term is 1.5e-10 (method 2, order 2 in the slices).
 
 ## Verification strength
 
 The default 37 blocks make 19,128 comparisons across both engines; the optional
-LHC case adds 168. Four fresh processes repeat the suite with JIT on/off.
+LHC case adds 144. Four fresh processes repeat the suite with JIT on/off.
 Nine deliberately injected defects are rejected for the intended reason in
 each engine. Exported native columns agree bit for bit between Lua and C++;
 the audited LHC native values do so with JIT on and off separately.
@@ -333,10 +348,9 @@ translation `py -> py+e*delta*dpy` produces the quadratic chromatic term
 position-only magnetic error Hamiltonian, even if its linear optics includes
 curvature focusing. The native model should retain it.
 
-The full LHC magnetic-B77 remainder is therefore kept as a model-domain diagnostic.
-The sector control establishes an additional physical mechanism; it does not
-claim that this single term numerically explains the entire LHC/fringe remainder.
-Completing that numerical decomposition is beyond the paper's magnetic model.
+On the full LHC this term is the bend body part of the B77 deviation from the
+paper (see the frozen LHC reference above), with the bend edges and the kinetic
+coupling of the closed orbit: all three are derived and asserted there.
 
 ## Numbered coverage closed
 

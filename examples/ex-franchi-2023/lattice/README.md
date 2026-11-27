@@ -17,8 +17,5 @@ python3 reference_data.py --output /tmp/franchi-lhc
 MAD_FRANCHI_LHC=/tmp/franchi-lhc /path/to/mad ex-franchi-2023.mad lhc-chromatic-basis cpp
 ```
 
-The full model retains the original element maps. The separate `paper` control
-replaces bends with transversely linear native maps and sets their nominal
-transverse offsets to zero. It retains their energy dependence. This is a 4D
-coasting control of the magnetic Hamiltonian approximation; it is not a proposal
-to change MAD-NG's physical model or a 6D canonical completion of those maps.
+The benchmark runs the native lattice only (no element replaced); the deviation
+from the paper is derived in `lhc-native-reference.mad` (see `findings.md`).

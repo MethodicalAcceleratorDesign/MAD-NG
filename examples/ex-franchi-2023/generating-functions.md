@@ -132,12 +132,10 @@ normalization point must be explicitly saved before comparing coefficients.
 
 ## Frozen LHC reference
 
-`lhc-chromatic-basis` retains the original native physical model and a named
-magnetic reference control. The latter replaces all bends by cached native
-isolated-element maps, discarding transverse monomials above degree one and
-nominal transverse offsets. Full energy dependence is retained. Its transverse
-map defines a 4D coasting control; the retained time coordinate is not claimed
-to complete a canonical 6D map.
+`lhc-chromatic-basis` runs the native lattice only. The terms that the magnetic
+Hamiltonian of B77 leaves out (bend body and hard edges, kinetic coupling of the
+nominal closed orbit) are derived in `lhc-native-reference` and added to the
+paper prediction; see `findings.md` for their sizes and the remainders.
 
 The global native Taylor map is centered on the physical nominal closed orbit.
 Raw complex mode waves from the public Twiss normalizer, with the initial mode
@@ -145,9 +143,7 @@ phase removed, supply optical kernels without subtracting large unwrapped
 phases. Thick sextupoles use midpoint quadrature for method 2 and two-point
 Gauss quadrature for the cubic Taylor sector of method 4.
 
-Both models check the common-frame API bridge using native lower-order inputs.
-Only the magnetic reference control asserts an independent source-sum prediction
-of the full mixed generator: geometric coupling/cubic sources and mixed
-Green-function dispersion are checked separately. The full-model magnetic B77
-remainder is reported explicitly. Curvilinear kinetic and fringe contributions
-are not silently absorbed into the reference or called paper typos.
+The common-frame API bridge uses native lower-order inputs. The independent
+source-sum prediction of the full mixed generator (paper plus native terms) is
+asserted with the geometric coupling, the cubic sources and the mixed
+Green-function dispersion checked separately.

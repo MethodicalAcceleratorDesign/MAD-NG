@@ -123,8 +123,7 @@ def main():
                     if block in counts and counts[block]!=record['checks']:raise RuntimeError('check counts differ between runs: '+block)
                     counts[block]=record['checks'];record['metrics']=relevant
                 if args.lhc:
-                    expected={(series,obs,x) for series in ['lhc-basis-api','lhc-basis-paper'] for obs in range(1,5) for x in range(1,5)}
-                    expected|={('lhc-basis-generator',obs,x) for obs in range(1,5) for x in [2,4]}
+                    expected={(series,obs,x) for series in ['lhc-basis-api','lhc-basis-paper','lhc-basis-generator'] for obs in range(1,5) for x in [1,2]}
                     if set(values)!=expected:raise RuntimeError('incomplete LHC values')
                     machine_values[jit,engine]=values
                     if len(coefficients)<100:raise RuntimeError('missing LHC cell map coefficients')
