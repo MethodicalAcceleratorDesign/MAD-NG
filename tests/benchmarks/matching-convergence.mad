@@ -1,0 +1,46 @@
+--[=[
+  Summarize native match logs (info >= 2); no physics evaluation or convergence inference.
+  usage: mad matching-convergence.mad <log> [--output <file.json>]
+  (JSON written by MAD.json: sorted keys, indent 2, NaN/Infinity as Python)
+]=]
+
+local log, output = arg[1], nil
+assert(log, "usage: mad matching-convergence.mad <log> [--output <file.json>]")
+for i=2,#arg do if arg[i] == '--output' then output = arg[i+1] end end
+
+local json in MAD
+
+local f = assert(io.open(log)) ; local text = f:read'*a' ; f:close()
+local runs, run, name = {}, nil, log:match('([^/]*)$'):gsub('%.[^.]*$', '')
+for line in (text .. '\n'):gmatch('(.-)\r?\n') do
+  name = line:match('%*%*%* Running (%S+) %*%*%*') or name
+  local c, t, fv, fs, cc = line:match('^ncall=(%d+) %[([%d.]+)s%], fval=([^,]+), fstp=([^,]+), ccnt=(%d+)%.')
+  if c then
+    c = tonumber(c)
+    if run == nil or c <= run.evaluations[#run.evaluations].call then
+      run = { name=name, evaluations={}, final=json.null } ; runs[#runs+1] = run
+    end
+    local e = run.evaluations
+    e[#e+1] = { call=c, CPU_seconds=tonumber(t), cost=tonumber(fv), step=fs, violations=tonumber(cc) }
+  end
+  local c2, t2, b, fb, _, st = line:match('^ncall=(%d+) %[([%d.]+)s%], fbst%[(%d+)%]=([^,]+), fstp=([^,]+), status=([%w_]+)%.')
+  if c2 and run then
+    run.final = { calls=tonumber(c2), CPU_seconds=tonumber(t2), best_call=tonumber(b), best_cost=tonumber(fb), status=st }
+  end
+end
+for _,r in ipairs(runs) do
+  local mc, mv = math.huge, math.huge
+  for _,v in ipairs(r.evaluations) do mc, mv = math.min(mc, v.cost), math.min(mv, v.violations) end
+  r.minimum_observed_cost, r.minimum_observed_violations = mc, mv
+  if r.final ~= json.null then
+    local best
+    for _,v in ipairs(r.evaluations) do if v.call == r.final.best_call then best = v break end end
+    r.final.best_violations = best and best.violations or json.null
+  end
+end
+local path = log:sub(1,1) == '/' and log or MAD.env.currpath:gsub('/$', '') .. '/' .. log
+local result = { log=path,
+  qualification='Native summaries only. Observed minima need not be the point selected by bstra; final contains the optimizer-reported best point/status. Calls include line-search trials, not outer iterations.',
+  runs=runs }
+local s = json.encode(result, {indent=2, allow_nan=true}) .. '\n'
+if output then local o = assert(io.open(output, 'w')) ; o:write(s) ; o:close() else io.write(s) end

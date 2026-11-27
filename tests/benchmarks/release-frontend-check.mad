@@ -1,0 +1,64 @@
+--[=[
+  Check the MAD command-line error propagation (exit status) of a separately built executable.
+  usage: mad release-frontend-check.mad <mad-executable>   (a release binary: modules embedded,
+  -E ignores the environment), fails on the first unexpected status
+  (MAD-NG version of release-frontend-check.py; POSIX shell: env, redirections)
+]=]
+
+local exe = assert(arg[1], "usage: mad release-frontend-check.mad <mad-executable>")
+if exe:sub(1,1) ~= '/' then exe = MAD.env.currpath .. '/' .. exe end
+local dir = exe:match('^(.*)/[^/]*$')
+
+local function q (s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+
+local function writefile (name, s)
+  local f = assert(io.open(name, 'w')) ; f:write(s) ; f:close()
+end
+local function readfile (name)
+  local f = io.open(name) ; if not f then return '' end
+  local s = f:read'*a' ; f:close() ; return s
+end
+
+local tmp = os.tmpname() -- base name of the temporary files
+local inp, out, err = tmp..'.in', tmp..'.out', tmp..'.err'
+
+-- run exe -q args with source on stdin and env {var=val or false (unset)}, returns status, stdout
+local function run (args, source, env, cmd)
+  local e = { 'env -u LUA_INIT -u MAD_INIT' }
+  for k,v in pairs(env or {}) do e[#e+1] = v and k .. '=' .. q(v) or '-u ' .. k end
+  writefile(inp, source or '')
+  local a = {} for i,s in ipairs(args) do a[i] = q(s) end
+  local _, _, status = os.execute(string.format('%s %s -q %s < %s > %s 2> %s',
+                         table.concat(e, ' '), cmd or q(exe), table.concat(a, ' '), inp, out, err))
+  return status, readfile(out)
+end
+
+local results = {}
+local function check (name, args, source, status, env, absent, cmd)
+  local s, o = run(args, source, env, cmd)
+  results[#results+1] = string.format('%-34s status %d', name, s)
+  if s ~= (status or 0) then
+    error(string.format("%s: status %d (%d expected): %s", name, s, status or 0, readfile(err)))
+  end
+  if absent and o:find(absent, 1, true) then error(name .. ': unexpected output ' .. o) end
+end
+
+check('stdin success'      , {}    , "assert(1+2 == 3)\n")
+check('stdin runtime error', {}    , "error('audit failure')\n", 1)
+check('stdin syntax error' , {}    , "local = 1\n", 1)
+check('explicit stdin error', {'-'} , "error('audit failure')\n", 1)
+check('plain Lua stdin error', {'-M'}, "error('audit failure')\n", 1)
+check('chunk error', {'-e', "error('audit failure')"}, nil, 1)
+writefile(tmp..'.mad', "error('audit failure')\n")
+check('script error', {tmp..'.mad'}, nil, 1)
+local init = { LUA_INIT="package.preload.madl_main=function() error('audit initialization failure') end" }
+check('initialization error', {'-e', "print('unexpected continuation')"}, nil, 1, init, 'unexpected continuation')
+check('ignore initialization environment', {'-E', '-e', 'assert(MAD)'}, nil, 0, init)
+check('oversized home path', {'-e', 'assert(MAD)'}, nil, 1, { HOME=('x'):rep(8192) })
+-- argv[0] 'mad' found through a long PATH (progpath from the search path)
+check('long search path', {'-e', "assert(MAD.env.progpath ~= '')"}, nil, 0,
+      { PATH=(('x'):rep(100)..':'):rep(60) .. dir }, nil, 'mad')
+
+for _,f in ipairs{tmp, inp, out, err, tmp..'.mad'} do os.remove(f) end
+for _,r in ipairs(results) do print(r) end
+print(#results .. ' cases OK')

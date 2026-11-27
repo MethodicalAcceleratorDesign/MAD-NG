@@ -1,0 +1,142 @@
+--[=[
+  Run the EXAMPLES of the help pages and compare the printed lines with the expected outputs
+  given in comments (a DIFF can be a comment that describes instead of giving the output).
+  usage: mad help_examples.mad <dump> <mad> <workdir>
+         dump from: mad -e "help('**', 'dump.txt')"
+  status per example: OK, DIFF (numbers differ), WARN (warning printed), ERROR (status or
+  traceback), TIMEOUT (300 s, only where the command timeout exists)
+  (MAD-NG version of help_examples.py)
+]=]
+
+local dump, mad, wd = arg[1], arg[2], arg[3]
+assert(dump and mad and wd, "usage: mad help_examples.mad <dump> <mad> <workdir>")
+local function abs (p) return p:sub(1,1) == '/' and p or MAD.env.currpath .. '/' .. p end
+mad, wd = abs(mad), abs(wd)
+
+local function readfile (name)
+  local f = io.open(name) ; if not f then return '' end
+  local s = f:read'*a' ; f:close() ; return s
+end
+local function writefile (name, s)
+  local f = assert(io.open(name, 'w')) ; f:write(s) ; f:close()
+end
+local function split (s) -- lines, an empty last one if s ends with \n
+  local t = {} for l in (s .. '\n'):gmatch('(.-)\n') do t[#t+1] = l end return t
+end
+local function strip (s) return (s:gsub('^%s+', ''):gsub('%s+$', '')) end
+local function q (s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+
+-- word boundaries of \b(printf|print|io\.write)\s*[("'] and \b(printf|print)\b
+local function isword (c) return c ~= '' and c:find('^[%w_]') ~= nil end
+local function hascall (l)
+  for _,n in ipairs{'printf', 'print', 'io.write'} do
+    local i = 1
+    while true do
+      local a, b = l:find(n, i, true) ; if not a then break end
+      if not isword(l:sub(a-1, a-1)) and l:sub(b+1):find('^%s*[%("\']') then return true end
+      i = a+1
+    end
+  end
+  return false
+end
+local function hasprint (l)
+  return l:find('%f[%w_]printf?%f[^%w_]') ~= nil
+end
+
+-- numbers of [-+]?\d+\.?\d*(?:[eE][-+]?\d+)?
+local function nums (s)
+  local t, i = {}, 1
+  while true do
+    local a, b = s:find('[-+]?%d+%.?%d*', i) ; if not a then break end
+    local _, d = s:find('^[eE][-+]?%d+', b+1) ; if d then b = d end
+    t[#t+1], i = s:sub(a, b), b+1
+  end
+  return t
+end
+
+-- sections: "\n<num> <name>\n[=-]+\n" headers, body up to the next header
+local L, secs = split(readfile(dump)), {}
+local function ishead (i)
+  if i < 2 or i+1 >= #L or not L[i+1]:find('^[=-]+$') then return end
+  local num, name = L[i]:match('^(%d[%d%.]*) ([^\n]+)$')
+  if num and not num:find('%.%.') and not num:find('%.$') then return num, name end
+end
+for i=2,#L-1 do
+  local num, name = ishead(i)
+  if num then secs[#secs+1] = { num=num, name=name, first=i+2 } end
+end
+for k,s in ipairs(secs) do s.last = (secs[k+1] and secs[k+1].first-3) or #L end
+
+-- timeout command if any
+local tcmd = ''
+for _,c in ipairs{'timeout', 'gtimeout'} do
+  if os.execute('command -v ' .. c .. ' > /dev/null 2>&1') then tcmd = c .. ' 300 ' ; break end
+end
+
+local res = {}
+for _,sec in ipairs(secs) do
+  local bl = {} for i=sec.first,sec.last do bl[#bl+1] = L[i] end
+  local k0, k1
+  for k=1,#bl-1 do if bl[k] == 'EXAMPLES' then k0 = k ; break end end
+  if k0 then
+    k1 = #bl+1
+    for m=k0+2,#bl-1 do if bl[m]:find('^[A-Z][A-Z ]+$') then k1 = m ; break end end
+    local cl = {}
+    for m=k0+1,k1-1 do cl[#cl+1] = bl[m]:sub(1,2) == '  ' and bl[m]:sub(3) or bl[m] end
+    local code = table.concat(cl, '\n')
+    if code:find('%S') and not code:find('^%s*%-%-') then
+      local exp = {}
+      for j,l in ipairs(cl) do
+        if hascall(l) then
+          local c = l:match('%-%-%s*(.*)$')
+          if c and not l:find('["\'].*%-%-.*["\']') then exp[#exp+1] = strip(c)
+          elseif cl[j+1] and cl[j+1]:find('^%s*%-%-') and not hasprint(cl[j+1]) then
+            exp[#exp+1] = strip(cl[j+1]:match('^%s*%-%-%s*(.*)$'))
+          else exp[#exp+1] = false
+          end
+        end
+      end
+      local f = wd .. '/ex_' .. sec.num:gsub('%.', '_') .. '.mad'
+      writefile(f, code .. '\n')
+      local _, _, rc = os.execute(string.format('cd %s && %s%s -q %s > %s.out 2> %s.err',
+                                                q(wd), tcmd, q(mad), q(f), q(f), q(f)))
+      local out, err = readfile(f .. '.out'), readfile(f .. '.err')
+      os.remove(f .. '.out') ; os.remove(f .. '.err')
+      if tcmd ~= '' and rc == 124 then
+        res[#res+1] = { sec.num, sec.name, 'TIMEOUT', {} }
+      else
+        local status = 'OK'
+        if rc ~= 0 or err:lower():find('traceback', 1, true) or out:lower():find('traceback', 1, true) then
+          status = 'ERROR'
+        elseif out:find('warning:', 1, true) or err:find('warning:', 1, true) then
+          status = 'WARN'
+        end
+        local outl = {}
+        for _,l in ipairs(split(out)) do if l:find('%S') then outl[#outl+1] = l end end
+        local mism = {}
+        for k,e in ipairs(exp) do
+          if e and k <= #outl then
+            local en, an = nums(e), nums(outl[k])
+            local same = true
+            for i=1,#en do if en[i] ~= an[i] then same = false end end
+            if #en > 0 and not same then
+              mism[#mism+1] = string.format("expected '%s' got '%s'", e, outl[k])
+            end
+          end
+        end
+        if #mism > 0 and status == 'OK' then status = 'DIFF' end
+        if status == 'ERROR' or status == 'WARN' then mism[#mism+1] = split(strip(err))[1] end
+        res[#res+1] = { sec.num, sec.name, status, mism }
+      end
+    end
+  end
+end
+
+local nok = 0
+for _,r in ipairs(res) do
+  if r[3] ~= 'OK' then
+    print(string.format('%-8s %-30s %s | %s', r[1], r[2], r[3], table.concat(r[4], ' || '):sub(1,300)))
+  else nok = nok+1
+  end
+end
+print('examples: ' .. #res .. ' OK: ' .. nok)

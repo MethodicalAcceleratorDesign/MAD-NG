@@ -1,0 +1,154 @@
+--[=[
+  Strict check of the Fortran bind(C) declarations of src/libgtpsa/gtpsa.f90 against the C
+  prototypes of src/mad_{mono,desc,tpsa,ctpsa}.h: names, number of arguments, kinds, by value
+  or by reference, arrays, result types (ABI equivalence of the mapping in gtpsa.f90).
+  usage: mad tests/tools/gtpsa-f90-check.mad [file.f90]   (from the repository root)
+  VERBOSE=1: one line per checked function
+  (MAD-NG version of gtpsa-f90-check.py)
+]=]
+
+local src = 'src/'
+local function readfile (name)
+  local f = assert(io.open(name)) ; local s = f:read'*a' ; f:close() ; return s
+end
+local function strip (s) return (s:gsub('^%s+', ''):gsub('%s+$', '')) end
+local function words (s) local t = {} for w in s:gmatch('%S+') do t[#t+1] = w end return t end
+local function count (s, c) return select(2, s:gsub(c, '')) end
+
+local f90 = readfile(arg[1] or src .. 'libgtpsa/gtpsa.f90')
+local hdr = ''
+for _,h in ipairs{'mad_mono.h', 'mad_desc.h', 'mad_tpsa.h', 'mad_ctpsa.h'} do
+  hdr = hdr .. readfile(src .. h) .. '\n'
+end
+hdr = hdr:gsub('//[^\n]*', ''):gsub('/%*.-%*/', '')
+
+-- C scalar kinds (ABI) and Fortran kinds
+local ckind = { idx_t='i32', ssz_t='i32', int='i32', int32_t='i32', u32_t='i32',
+                ord_t='i8', log_t='b', num_t='f64', double='f64', cpx_t='c128', char='chr' }
+local fkind = { c_idx_t='i32', c_ssz_t='i32', c_int='i32', c_int32_t='i32', c_ord_t='i8',
+                c_signed_char='i8', c_bool='b', c_num_t='f64', c_double='f64', c_cpx_t='c128',
+                c_double_complex='c128', c_char='chr' }
+local opaque = { tpsa_t=true, ctpsa_t=true, desc_t=true, void=true, FILE=true }
+
+local function cparam (p)
+  p = strip(p)
+  if p == '' or p == 'void' then return nil end
+  p = p:gsub('const', ' ')
+  local arr = count(p, '%[')
+  p = p:gsub('%[[^%]]*%]', '')
+  local ptr = count(p, '%*') + arr
+  local typ = words(p:gsub('%*', ' '))[1]
+  if typ == 'str_t' then return { 'str', 0 } end
+  if typ == 'ptr_t' then return { 'ptr', 1 } end
+  if opaque[typ]    then return { 'ptr', ptr } end   -- ptr: 1 = object, 2 = array of objects
+  assert(ckind[typ], 'unknown C type ' .. tostring(typ))
+  return { ckind[typ], ptr }
+end
+
+local function cret (t)
+  t = strip(t:gsub('const', ' '))
+  local ptr = count(t, '%*') ; t = strip(t:gsub('%*', ' '))
+  if t == 'void' and ptr == 0 then return nil end
+  if t == 'str_t' then return { 'ptr', 1 } end
+  if opaque[t]    then return { 'ptr', ptr } end
+  return { ckind[t], ptr }
+end
+
+-- C prototypes: [type] mad_name(args); the first declaration of a name wins
+local proto = {}
+for pre, name, args in hdr:gmatch('([%w_%s%*]+)%f[%w_](mad_[%w_]+)%s*(%b())%s*;') do
+  local ret = strip(pre:match('([^\n]*)$'))
+  local list = {} for a in (args:sub(2,-2) .. ','):gmatch('([^,]*),') do list[#list+1] = a end
+  if not proto[name] then proto[name] = { ret, list } end
+end
+
+local bad, nchk, verbose = {}, 0, os.getenv('VERBOSE')
+local function badf (name, msg) bad[#bad+1] = name .. ' ' .. msg end
+local function repr (t) return '(' .. table.concat(t, ', ') .. ')' end
+local function fdrepr (fd) return string.format("('%s', '%s', %s, %s)", fd[1], fd[2], fd[3] and 'True' or 'False', fd[4] and 'True' or 'False') end
+local function cprepr (cp) return string.format("('%s', %d)", cp[1], cp[2]) end
+
+-- Fortran interfaces: subroutine|function mad_name(args) [result(r)] bind(C[, name="..."]) ... end
+local L = {} for l in (f90 .. '\n'):gmatch('(.-)\n') do L[#L+1] = l end
+local i = 1
+while i <= #L do
+  local kind, name, args, tail = L[i]:match('^%s*(%a+) (mad_[%w_]+)%(([^)]*)%)(.*)$')
+  local res, cname
+  if kind == 'subroutine' or kind == 'function' then
+    res = tail:match('^ result%(([%w_]+)%)')
+    local rest = res and tail:gsub('^ result%([%w_]+%)', '') or tail
+    if rest:find('^ bind%(C%)') then cname = false
+    else cname = rest:match('^ bind%(C, *name="([%w_]+)"%)') end
+  end
+  if (kind == 'subroutine' or kind == 'function') and cname ~= nil and i > 1 then
+    local j = i+1
+    while j <= #L and not L[j]:find('^%s*end ' .. kind) do j = j+1 end
+    local body = {} for k=i+1,j-1 do body[#body+1] = L[k] end
+    i = j
+    if not cname then -- not bound to libc (fopen, ...)
+      local alist = {} for a in (args .. ','):gmatch('([^,]*),') do a = strip(a) if a ~= '' then alist[#alist+1] = a end end
+      local decl = {}
+      for _,l in ipairs(body) do
+        l = l:match('^([^!]*)')
+        local base, k, attrs, names = l:match('^%s*(%a+)%(([%w_]+)%)([^:]*)::(.*)$')
+        if base == 'integer' or base == 'real' or base == 'complex' or base == 'logical'
+        or base == 'character' or base == 'type' then
+          for nm, a in names:gmatch('([%w_]+)(%(?%*?%)?)') do
+            decl[nm] = { base, k, attrs:find('value', 1, true) ~= nil, a == '(*)' }
+          end
+        end
+      end
+      nchk = nchk+1
+      if verbose then print('check', name, kind, #alist) end
+      local p = proto[name]
+      if not p then badf(name, 'no C prototype')
+      else
+        local cr, cps = p[1], {}
+        for _,a in ipairs(p[2]) do local c = cparam(a) if c then cps[#cps+1] = c end end
+        if #cps ~= #alist then badf(name, string.format('arg count %d vs %d', #alist, #cps))
+        else
+          local function ok (fd, cp)
+            local base, k, val = fd[1], fd[2], fd[3]
+            local ct, ptr = cp[1], cp[2]
+            if ct == 'str' then -- const char*: character(c_char) :: s(*) or type(c_ptr), value
+              return (base == 'character' and k == 'c_char' and not val) or (base == 'type' and k == 'c_ptr' and val)
+            end
+            if ct == 'ptr' then
+              if ptr == 1 then return base == 'type' and k == 'c_ptr' and val end
+              return base == 'type' and k == 'c_ptr' and not val -- array of objects (by reference)
+            end
+            if ptr == 0 then return val and fkind[k] == ct and base ~= 'type' end
+            -- pointer to scalar or array: same kind by reference, or c_ptr by value (optional NULL)
+            return (not val and fkind[k] == ct and base ~= 'type') or (base == 'type' and k == 'c_ptr' and val)
+          end
+          for n,a in ipairs(alist) do
+            if not decl[a] then badf(name, 'undeclared ' .. a)
+            elseif not ok(decl[a], cps[n]) then
+              badf(name, string.format('%s: fortran %s, C %s', a, fdrepr(decl[a]), cprepr(cps[n])))
+            end
+          end
+          local crt = cret(cr)
+          if kind == 'subroutine' then
+            if crt ~= nil then badf(name, 'subroutine but C returns ' .. cr) end
+          elseif crt == nil then badf(name, 'function but C returns void')
+          else
+            local fd = decl[res]
+            if not fd then badf(name, 'undeclared result')
+            else
+              local base, k = fd[1], fd[2]
+              local ct, ptr = crt[1], crt[2]
+              local good
+              if ct == 'ptr' or ptr ~= 0 then good = base == 'type' and k == 'c_ptr'
+              else good = fkind[k] == ct end
+              if not good then badf(name, string.format('result: fortran %s, C %s', fdrepr(fd), cr)) end
+            end
+          end
+        end
+      end
+    end
+  end
+  i = i+1
+end
+for _,b in ipairs(bad) do print(b) end
+if verbose then print(nchk .. ' checked') end
+print(#bad .. ' mismatches')
