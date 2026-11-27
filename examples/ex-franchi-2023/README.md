@@ -25,9 +25,9 @@ Argument 2 selects `both` (default), `lua` or `cpp`.
 A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
-The current evidence uses an isolated executable built from committed source
-snapshot `53669336`. It includes the four corrections in [findings.md](findings.md).
-Its source manifest and binary remain outside the repository. Re-running with a
+The current evidence (`verify.py --lhc`, 2026-11-27) uses the MAD-NG 1.2 release
+candidate, source `41ab247a`, binary SHA-256 `a52810d981d07fd8...`. It includes the
+four corrections in [findings.md](findings.md). Its binary remains outside the repository. Re-running with a
 different executable tests that executable: no project source modules are
 reloaded by the runner. The verifier records the supplied binary and build manifest.
 
@@ -275,9 +275,9 @@ The default reference workflow excludes real machines. Add `--lhc` explicitly
 only when proceeding to that separate application.
 
 The recommended two-command workflow above runs the numerics once and renders
-all figures from the certified exports. The 37 default blocks make 9,564
+all figures from the certified exports. The 37 default blocks make 11,440
 comparisons per engine (the blocks under `common.laws` run at three angles); `--lhc` adds 72
-chromatic-basis and 80 body/cell comparisons, for 9,716 in each of four fresh processes. Comparison
+chromatic-basis and 80 body/cell comparisons, for 11,592 in each of four fresh processes. Comparison
 counts include lower-order and structural checks. Nine negative controls must
 fail for the intended reason in each engine, including an omitted canonical
 time kick. A passing suite with missing BPM rows is explicitly rejected.
@@ -329,8 +329,8 @@ supplied; the named reference lattices are the accepted substitutes.
 compositions, and a 106.897 m B1 cell with its original fringes for 6D
 symplecticity and backward tracking. The complete native cell coefficients
 through degree four (including a sextupole knob) agree bit for bit between Lua
-and C++ with either JIT setting. The private release-validation binary was built
-from snapshot `891d7404`; no production changes were required for these additions.
+and C++ with either JIT setting. They are part of the `verify.py --lhc` evidence above;
+no production changes were required for these additions.
 
 [lie-tracking/README.md](lie-tracking/README.md) supplies the separate 146-check
 ATS slides 19-26 audit, its illustrated renderer, the LHC normalization scales,
