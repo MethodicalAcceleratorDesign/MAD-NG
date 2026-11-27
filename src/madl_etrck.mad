@@ -145,6 +145,11 @@ struct cflw_r { // must be identical to def in mad_dynmap.cpp with M=par_t !!
   int nbsl;
   num_t rfs;
 
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
+
   // fringes
   int frng, fmax;
   num_t e, h, a, fint, hgap, f1, f2;
@@ -206,6 +211,11 @@ struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
   int nbsl;
   num_t rfs;
 
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
+
   // fringes
   int frng, fmax;
   num_t e, h, a, fint, hgap, f1, f2;
@@ -266,6 +276,11 @@ struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
   tpsa_t *ex, *ey;
   int nbsl;
   num_t rfs;
+
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
 
   // fringes
   int frng, fmax;
@@ -1921,10 +1936,13 @@ local function xflw_cav (m, clr)
     c.volt = xcpy(c.volt, m.volt)
     c.freq = xcpy(c.freq, m.freq)
     c.lag  = xcpy(c.lag , m.lag )
+    c.nrfp = m.pnl and m.nmul or 0
+    for i=1,c.nrfp do c.pnl[i-1], c.psl[i-1] = m.pnl[i], m.psl[i] end
     cpy_mult(m,c)
   else
     c.volt = xcpy(c.volt, 0)
     c.freq = xcpy(c.freq, 0)
+    c.nrfp = 0
     clr_mult(m,c)
   end
 end
@@ -1952,6 +1970,28 @@ local function track_rfcavgen (elm, m, crab)
   m.Tbak = elm.no_cavity_totalpath and -2 or -1
   m.rfs  = m.T == 0 and m.spos or 0 -- particles rfdf: lag ramp in relative time
 
+  -- RF multipoles (one element for rfcavity, rfmultipole, crabcavity, as the cavity of PTC): knl, ksl
+  -- are physical strengths (as volt, 1/pc in the map) with the phase of the voltage, the multipoles
+  -- having the sign of the static multipole at lag = 1/2. pnl, psl [2 pi]: phases per order instead
+  -- (absent orders: 0), sign of the static multipole at 0. knorm (MADX environment): knl, ksl are
+  -- normalised strengths as for a multipole (MAD-X), times pc of the beam
+  local pnl, psl, phnum = elm.pnl, elm.psl, true
+  if pnl or psl then
+    m.pnl, m.psl = m.__pnl or {}, m.__psl or {}
+    m.__pnl, m.__psl = m.pnl, m.psl
+    for i=1,m.nmul do -- kept as offsets to the phase of the voltage
+      m.pnl[i], m.psl[i] = twopi*(pnl and pnl[i] or 0) - m.lag, twopi*(psl and psl[i] or 0) - m.lag
+      phnum = phnum and is_number(m.pnl[i]) and is_number(m.psl[i])
+    end
+  else
+    m.pnl, m.psl = nil, nil
+  end
+  if elm.knorm then
+    local knl, ksl, nmul in m
+    local pc = m.beam.pc
+    for i=1,nmul do knl[i], ksl[i] = pc*knl[i], pc*ksl[i] end
+  end
+
   local inter  = l < minlen and thinonly or DKD[elm.method or m.method]
   local kick   = m.nmul+m.nbsl == 0 and rfcav_kick or rfcav_kickn
   local thick  = l < minlen and kick or strex_drift
@@ -1963,11 +2003,12 @@ local function track_rfcavgen (elm, m, crab)
       m.cmap = 'p'
     end
     m.xflw = xflw_cav
+    if not phnum then m.cmap, m.xflw, m.lcmap = false, fnil, true end -- phases as tpsa: Lua maps
   end
 
   local track = is_nil(elm[1]) and trackelm or tracksub
   track(elm, m, inter, thick, kick, fringe)
-  m.volt, m.freq = 0, 0
+  m.volt, m.freq, m.pnl, m.psl = 0, 0, nil, nil
 end
 
 local function track_rfcavity (elm, m)

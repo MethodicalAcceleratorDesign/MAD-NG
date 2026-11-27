@@ -1177,7 +1177,7 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
       p.pt += f*sa*vl;
     }
 
-    if (m.nmul > 0) {
+    if (m.nmul > 0 && !m.nrfp) { // one phase for the voltage and the multipoles (PTC KICKCAVR)
       T bx(p.x), by(bx), byt(bx);
       bxby(m, p.x, p.y, bx, by);
 
@@ -1196,6 +1196,26 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
       by  = byt;
 
       p.pt -= wchg/m.pc*w*by*sa;
+    } else
+    if (m.nmul > 0) { // phases per order: pnl, psl are their offsets to the phase of the voltage,
+                      // sign of the static multipole at phase 0; the one phase above is the
+                      // offset pi. Kicks from the potential Re sum (k sin)(x+iy)^n/n
+      T bx(p.x), by(bx), ux(bx), uy(bx), byt(bx), an(bx), as(bx);
+      bx = 0., by = 0., ux = 0., uy = 0.;
+      RFOR(i,m.nmul) {
+        an = m.pnl[i] + ph, as = m.psl[i] + ph;
+        byt = p.x*by - p.y*bx + R(m.knl[i])*cos(an);
+        bx  = p.y*by + p.x*bx + R(m.ksl[i])*cos(as);
+        by  = byt;
+        byt = p.x*uy - p.y*ux + R(m.knl[i])*sin(an)/(i+1);
+        ux  = p.y*uy + p.x*ux + R(m.ksl[i])*sin(as)/(i+1);
+        uy  = byt;
+      }
+      byt = p.x*uy - p.y*ux;
+
+      p.px -= wchg/m.pc*by;
+      p.py += wchg/m.pc*bx;
+      p.pt -= wchg/m.pc*w*byt;
     }
   }
   mdump(1);

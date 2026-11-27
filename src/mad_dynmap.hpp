@@ -72,6 +72,11 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
   int nbsl;
   num_t rfs;
 
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
+
   // fringes
   int frng, fmax;
   MP e, h, a, fint, hgap, f1, f2;
