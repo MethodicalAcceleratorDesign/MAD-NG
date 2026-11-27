@@ -216,16 +216,16 @@ def main():
         summary.append(dict(case='canonical-tracking',observable=obs,max_residual=max(r[3] for r in selected(cases['canonical-tracking']['cpp'],obs))))
     render('20-canonical-tracking',commands)
     if args.lhc:
-        ticks='("M2 full" 1,"M2 paper" 2,"M4 full" 3,"M4 paper" 4)'
+        ticks='("method 2" 1,"method 4" 2)'
         comparison('21-lhc-basis-api','LHC: common-frame API bridge (native lower-order inputs)',
                    'lhc-basis-api',list(enumerate(labels,1)),'Unconverted linear RDT',
-                   axis='Physical model / magnetic reference control',span='0.7:4.3',ticks=ticks)
-        comparison('22-lhc-b77-models','LHC B77: full native physics versus 4D magnetic reference control',
-                   'lhc-basis-paper',list(enumerate(labels,1)),None,
-                   axis='Physical model / magnetic reference control',span='0.7:4.3',ticks=ticks)
-        comparison('23-lhc-generator','LHC magnetic reference control: independent full-generator prediction',
-                   'lhc-basis-generator',list(enumerate(labels,1)),'Unconverted B77',
-                   axis='4D coasting control; bends transversely linearized',span='1.7:4.3',ticks=ticks)
+                   axis='Integration method of the native lattice',span='0.7:2.3',ticks=ticks)
+        comparison('22-lhc-b77-models','LHC B77: native physics versus the paper, and versus the paper plus native terms',
+                   'lhc-basis-paper',list(enumerate(labels,1)),'Paper plus native bends and orbit',
+                   axis='Integration method of the native lattice',span='0.7:2.3',ticks=ticks)
+        comparison('23-lhc-generator','LHC: full-generator prediction with the native bend and orbit terms',
+                   'lhc-basis-generator',list(enumerate(labels,1)),'Paper prediction alone',
+                   axis='Integration method of the native lattice',span='0.7:2.3',ticks=ticks)
 
     joint=figures/'joint-calibration-cpp.tsv';joint_lua=figures/'joint-calibration-lua.tsv'
     commands=['set multiplot layout 2,2 rowsfirst title "Joint magnetic/instrument fit: 48 observations, 36 anchored parameters" font ",12" margins 0.13,0.97,0.10,0.91 spacing 0.13,0.12',
@@ -319,9 +319,9 @@ def main():
     findings_text=(root/'findings.md').read_text()
     if not args.lhc:
         findings_text=re.sub(r'## Frozen LHC reference and model boundary\n.*?(?=## Verification strength)', '',findings_text,flags=re.S)
-        findings_text=re.sub(r'The full LHC magnetic-B77 remainder.*?beyond the paper\'s magnetic model\.',
+        findings_text=re.sub(r'On the full LHC this term.*?asserted there\.',
             'This report validates the simple reference machine and isolated canonical controls. Real-machine applications are deferred.',findings_text,flags=re.S)
-        findings_text=findings_text.replace('the optional\nLHC case adds 168. ', '')
+        findings_text=findings_text.replace('the optional\nLHC case adds 144. ', '')
         findings_text=findings_text.replace(';\nthe audited LHC native values do so with JIT on and off separately', '')
         findings_text=findings_text.replace('synthetic and frozen LHC references provide the accepted figure substitutes', 'synthetic reference lattices provide the figure substitutes used here')
     lines=findings_text.splitlines();i=0
@@ -363,8 +363,8 @@ def main():
         '19: independent B77-to-generator prediction in four thin lattices, both skew signs. '
         '20: six-coordinate Poisson brackets and native forward/backward tracking; five cases include thick magnets, a TPSA knob, combined fields and dipole faces/fringes. '
         '21: LHC API consistency after a common-frame conversion, using native lower-order inputs. '
-        '22: the magnetic B77 prediction agrees in its reference-model control; the full physical model retains a visible remainder. '
-        '23: independent magnetic source sums predict the full generator in that control. The transversely linearized bends are a 4D coasting reference, not a 6D canonical model. '
+        '22: the paper B77 differs from the native LHC by 3.42e-6 (f1001); the native bend body, bend edges and kinetic coupling of the nominal closed orbit, derived from the exact Hamiltonians, account for it to 3e-11. '
+        '23: the full generator is predicted by the paper sources plus the same native terms. '
         '24: joint magnetic and instrument reconstruction; indices 1-6 are normal and 7-12 skew integrated quadrupole errors [1/m], 13-24 BPM gains, 25-30 BPM rolls [rad], 31-32 corrector gains, and 33-36 corrector rolls [rad]. One corrector gain per plane is fixed; heterogeneous weights and inverse-weight noise are used. '
         '25: distributed generators and overlapping source integrals converge at the stated integration orders; nslice is used solely to verify convergence. '
         '26: symmetric corrector probes cancel the first-order sextupole bias. '

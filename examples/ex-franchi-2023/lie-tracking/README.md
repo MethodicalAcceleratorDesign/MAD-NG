@@ -64,9 +64,10 @@ The independent body Hamiltonian comparisons explicitly disable fringes.
 
 The complete parent run contains 6,443 comparisons per engine (6,279 reference,
 84 LHC chromatic-generator comparisons, 80 LHC body/cell comparisons), plus the
-146 standalone Lie diagnostics. The magnetic B77 remainder on the full LHC is
-kept visible; the paper-model control is separate and is not a proposed change
-to the production magnets. The known constant-field Lie limitation remains an
+146 standalone Lie diagnostics. The magnetic B77 deviation on the full LHC is
+now derived (native bend body, bend edges and kinetic coupling of the closed
+orbit, `lhc-native-reference`); the former paper-model control with linearized
+bends is removed, and these counts date from before that change. The known constant-field Lie limitation remains an
 explicit expected-limitation diagnostic, not a correctness pass.
 
 After the parent `verify.py --lhc` and `report-extra.py --lhc --reuse-data`, and

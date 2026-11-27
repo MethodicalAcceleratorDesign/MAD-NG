@@ -1,0 +1,132 @@
+-- LHC chromatic basis: the native terms that the magnetic model of the paper (B77, skew sources
+-- of lhc-basis-reference) leaves out, derived from the exact Hamiltonians of MAD-NG:
+--   sector bend body  H = -(1+h x) pz + k0 (x + h x^2/2),  pz = sqrt((1+delta)^2-px^2-py^2)
+--   drift, quadrupole H = -pz + k1 (x^2-y^2)/2
+--   bend hard edge    H = b0 px y^2/(2 pz cos^2 e)  (PTC fringe, leading order; b0 = +k0 entry, -k0 exit)
+-- The coupled part of the quadratic Hamiltonian about the chromatic closed orbit z(delta) (the
+-- vertical orbit is of order j, the skew probe strength) gives at order j delta:
+--   body     h py(delta)/pz x py         (curvature with the vertical orbit slope)
+--   edge     b0 y(delta)/pz px y         (fringe with the vertical orbit)
+--   kinetic  px(delta) py(delta)/pz^3 px py  everywhere (the nominal closed orbit x0 makes it O(j))
+-- Each term c(delta) X Y adds c(0) to the geometric coupling and c'(0) value + c(0) value' to B77.
+-- The cubic terms h x (px^2+py^2)/2 and b0 px y^2/(2 cos^2 e) add to the cubic generators.
+local exp,conj,real in MAD.gmath
+local pi=math.pi
+-- f1001/f1010 of the integrated Hamiltonian X Y and its delta derivative at fixed coefficient
+local function term(data,k,X,dX,Y,dY)
+  local sign=k==1 and -1 or 1
+  local q,qp=data.q[1]+sign*data.q[2],data.dq[1]+sign*data.dq[2]
+  X,dX=conj(X),conj(dX);if sign==1 then Y,dY=conj(Y),conj(dY) end
+  local r=exp(2i*pi*q);local dr=2i*pi*qp*r
+  local n=r*X*Y;local dn=r*(2i*pi*qp*X*Y+dX*Y+X*dY)
+  return -n/(4*(1-r)),-dn/(4*(1-r))-n*dr/(4*(1-r)^2)
+end
+-- closed-orbit Green function from src to row in plane p, and its delta derivative
+local function green(data,row,src,p,momentum)
+  local phase,dphase=2*pi*data.q[p],2*pi*data.dq[p]
+  local z,dz=row.u[p],row.du[p];if momentum then z,dz=row.p[p],row.dp[p] end
+  local a,da=src.u[p],src.du[p]
+  local w=(row.s<src.s and 1 or 0)-1/2
+  local E=exp(1i*w*phase);local n=z*conj(a)*E
+  local dn=(dz*conj(a)+z*conj(da)+1i*w*dphase*z*conj(a))*E
+  local s=2*math.sin(phase/2);local ds=math.cos(phase/2)*dphase
+  return real(n)/s,real(dn)/s-real(n)*ds/s^2
+end
+-- product of linear forms (h+, h- coefficients of each wave) -> coefficients of the monomials
+local function product(waves)
+  local out={['0000']=1+0i}
+  for _,v in ipairs(waves) do
+    local w,plane=v[1],v[2];local nxt={}
+    for key,c in pairs(out) do
+      for side=0,1 do
+        local b={key:byte(1,4)};for i=1,4 do b[i]=b[i]-48 end
+        local i=2*plane-1+side;b[i]=b[i]+1
+        local kk=table.concat(b);nxt[kk]=(nxt[kk] or 0i)+c*(side==0 and w or conj(w))/2
+      end
+    end
+    out=nxt
+  end
+  return out
+end
+return function(data)
+  local q,rows=data.q,data.rows
+  local res={geometric={0i,0i},linear={0i,0i},body={0i,0i},edge={0i,0i},kinetic={0i,0i},cubic={}}
+  local function add(part,k,c0,c1,X,dX,Y,dY,w)
+    local v,d=term(data,k,X,dX,Y,dY);w=w or 1
+    res.geometric[k]=res.geometric[k]+w*c0*v
+    res.linear[k]=res.linear[k]+w*(c1*v+c0*d);res[part][k]=res[part][k]+w*(c1*v+c0*d)
+  end
+  local function cubic(c,waves) -- H.field convention of the cubic generators: -H
+    for key,v in pairs(product(waves)) do res.cubic[key]=(res.cubic[key] or 0i)-c*v end
+  end
+  local function mode(w,p) return exp(2i*pi*q[p])*conj(w) end
+  for _,row in ipairs(rows) do if (row.kind=='sbend' or row.kind=='rbend') and row.slc<0 then
+    local entry=row.slc==-1
+    local e=(entry and row.e1 or row.e2) or 0
+    if row.kind=='rbend' and not row.straight then e=e+row.angle/2 end -- rbend = sbend with e+angle/2
+    local b0=(entry and 1 or -1)*row.k0/math.cos(e)^2
+    local y0,dy0=row.orbit_e[3],row.de[3]-row.orbit_e[3] -- y/pz and its delta derivative
+    for k=1,2 do add('edge',k,b0*y0,b0*dy0,row.p[1],row.dp[1],row.u[2],row.du[2]) end
+    cubic(b0/2,{{mode(row.p[1],1),1},{mode(row.u[2],2),2},{mode(row.u[2],2),2}})
+    if entry then -- body: drift waves from the entry (weak focusing h^2 l^2 = 2.6e-5 neglected)
+      local h,l=row.angle/row.l,row.l
+      local X=l*row.u[1]+l^2/2*row.p[1];local dX=l*row.du[1]+l^2/2*(row.dp[1]-row.p[1])
+      local py0,dpy0=row.orbit_e[4],row.de[4]-row.orbit_e[4]
+      for k=1,2 do add('body',k,h*py0,h*dpy0,X,dX,row.p[2],row.dp[2]) end
+      local xm,pxm,pym=mode(row.u[1]+l/2*row.p[1],1),mode(row.p[1],1),mode(row.p[2],2)
+      cubic(h*l/2,{{xm,1},{pxm,1},{pxm,1}});cubic(h*l/2,{{xm,1},{pym,2},{pym,2}})
+    end
+  end end
+  -- kinetic coupling px py/pz^3 along the orbit (and its cubic part): Simpson on the quadrupole slices, trapezoid
+  -- elsewhere (drifts: constant integrand, exact)
+  local function kinetic(row,k)
+    local px0,py0=row.orbit[2],row.orbit_e[4]
+    local c0,c1=px0*py0,row.d[2]*py0+px0*row.de[4]-3*px0*py0
+    local v,d=term(data,k,row.p[1],row.dp[1],row.p[2],row.dp[2])
+    return c0*v,c1*v+c0*d
+  end
+  local i=1
+  while i<#rows do
+    local j=i;while j<#rows and rows[j+1].name==rows[i].name do j=j+1 end
+    local pts={};for m=i,j do if #pts==0 or rows[m].s>pts[#pts].s then pts[#pts+1]=rows[m] end end
+    local n=#pts-1;local simpson=rows[i].kind=='quadrupole' and n==data.nquad and n%2==0
+    for m,row in ipairs(pts) do
+      local w
+      if n==0 then w=0
+      elseif simpson then local h=(pts[n+1].s-pts[1].s)/n;w=h/3*((m==1 or m==n+1) and 1 or (m%2==0 and 4 or 2))
+      else w=((m>1 and row.s-pts[m-1].s or 0)+(m<=n and pts[m+1].s-row.s or 0))/2 end
+      if w~=0 then for k=1,2 do
+        local g,b=kinetic(row,k)
+        res.geometric[k]=res.geometric[k]+w*g;res.linear[k]=res.linear[k]+w*b;res.kinetic[k]=res.kinetic[k]+w*b
+      end
+        -- cubic part of (px^2+py^2)^2/8 about the orbit: px0 px (px^2+py^2)/2
+        local px,py=mode(row.p[1],1),mode(row.p[2],2)
+        cubic(w*row.orbit[2]/2,{{px,1},{px,1},{px,1}});cubic(w*row.orbit[2]/2,{{px,1},{py,2},{py,2}})
+      end
+    end
+    if j<#rows and rows[j+1].s>pts[#pts].s then -- gap between two saved elements (none expected)
+      local a,b=rows[j],rows[j+1];local ds=b.s-a.s
+      for k=1,2 do local ga,la=kinetic(a,k);local gb,lb=kinetic(b,k)
+        res.geometric[k]=res.geometric[k]+ds*(ga+gb)/2;res.linear[k]=res.linear[k]+ds*(la+lb)/2
+        res.kinetic[k]=res.kinetic[k]+ds*(la+lb)/2 end
+    end
+    i=j+1
+  end
+  -- mixed dispersion: the skew probe on the nominal orbit x0 adds x0 dG/ddelta to the Green response
+  local origin,probe=rows[1],rows[data.probe]
+  res.dispersion={}
+  for p=1,2 do
+    local o=probe.orbit[3-2*(p-1)]*data.strength
+    local _,dg=green(data,origin,probe,p);local _,dgp=green(data,origin,probe,p,true)
+    res.dispersion[2*p-1],res.dispersion[2*p]=o*dg,o*dgp
+  end
+  -- nominal orbit x0: residual kicks angle-k0 l of the rbends of the lattice file, at mid body
+  res.orbit={0,0}
+  for _,row in ipairs(rows) do if row.kind=='rbend' and row.slc==-1 then
+    local l=row.l;local mid={s=row.s+l/2,u={row.u[1]+l/2*row.p[1]},du={row.du[1]}}
+    local th=row.angle-row.k0*l
+    res.orbit[1]=res.orbit[1]+th*green(data,origin,mid,1)
+    res.orbit[2]=res.orbit[2]+th*green(data,origin,mid,1,true)
+  end end
+  return res
+end
