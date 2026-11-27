@@ -134,9 +134,9 @@ def main():
             completed,log=run('guards-'+engine,['-q',str(root/'sensitivity.mad'),'selfcheck',engine])
             if completed.returncode or 'GUARDS PASS' not in completed.stdout:raise RuntimeError('guard self-check failed: '+str(log))
             faults={'missing-bpm':'BPM coverage','phase-sign':'horizontal phase: error',
-                    'energy-scale':'Eq. 24 dispersion x: error','skew-sign':'Eq. 10 f1001: error',
-                    'linear-kick':'linear turn map: error','missing-sextupole':'B71/C13 native gnfu 300000: error',
-                    'frame-term':'B77 intrinsic generator after frame conversion: error',
+                    'energy-scale':'Eq. 24 dispersion x: deviation','skew-sign':'Eq. 10 f1001: error',
+                    'linear-kick':'linear turn map: error','missing-sextupole':'B70/C13 native haml 100101: deviation',
+                    'frame-term':'B77 full generator after frame conversion at the closed orbit: deviation',
                     'orbit-term':'B80-B88 nonlinear chromatic generator: error',
                     'time-kick':'6D symplecticity through degree three: error'}
             for fault,expected in faults.items():
