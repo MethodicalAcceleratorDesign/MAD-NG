@@ -1,0 +1,70 @@
+--[=[
+  Compare the explicit MAD FFI prototypes of src/madl_cmad.mad with their native header
+  declarations src/*.h (return type and argument types, names and whitespace ignored).
+  usage: mad release-abi-check.mad [repo]   (default repo: .), fails on a mismatch
+  (MAD-NG version of release-abi-check.py)
+]=]
+
+local root = (arg[1] or '.') .. '/src/'
+local filesys in MAD
+
+local function readfile (name)
+  local f = assert(io.open(name)) ; local s = f:read'*a' ; f:close() ; return s
+end
+
+local function trim (s) return (s:gsub('^%s+', ''):gsub('%s+$', '')) end
+
+-- declarations at the start of a line: [const] type[*...] mad_name(args); (comments removed)
+local function extract (s)
+  s = ('\n' .. s):gsub('/%*.-%*/', ''):gsub('//[^\n]*', '')
+  local t = {}
+  for pre, name, args in s:gmatch('\n([^\n;{}]-)(mad_[%w_]+)%s*(%b())%s*;') do
+    local ret = pre:match('^%s*(const%s+[%w_]+[%s%*]-)%s+$') or pre:match('^%s*([%w_]+[%s%*]-)%s+$')
+    if ret and not ret:find('[;{}]') and not args:sub(2,-2):find('[;{}]') then
+      t[name] = { trim(ret), args:sub(2,-2) }
+    end
+  end
+  return t
+end
+
+local function normarg (a)
+  a = trim(a):gsub('%f[%w_]restrict%f[^%w_]', '')
+  a = a:gsub('[%w_]+%s*(%[[^%]]*%][%[%]%w_%s]*)$', function (b) return ('*'):rep(select(2, b:gsub('%[', ''))) end)
+  if a:sub(-1) ~= '*' and a ~= 'void' then a = a:gsub('[%w_]+$', '') end
+  a = a:gsub('%s+', '')
+  for _,n in ipairs{'matrix', 'cmatrix', 'imatrix'} do
+    a = a:gsub('struct' .. n .. '_%*', 'struct' .. n .. '*')
+  end
+  return a
+end
+
+local function norm (v)
+  local args = {}
+  for a in (v[2] .. ','):gmatch('([^,]*),') do args[#args+1] = normarg(a) end
+  return v[1]:gsub('%s+', '') .. '(' .. table.concat(args, ',') .. ')'
+end
+
+local h = {}
+for f in filesys.dir(root) do
+  if f:match('%.h$') then for k,v in pairs(extract(readfile(root .. f))) do h[k] = v end end
+end
+local ffi = extract(readfile(root .. 'madl_cmad.mad'))
+
+local n, matched, diffs, missing = 0, 0, {}, {}
+for name, v in pairs(ffi) do
+  n = n+1
+  if h[name] then
+    matched = matched+1
+    if norm(v) ~= norm(h[name]) then diffs[#diffs+1] = { name, norm(v), norm(h[name]) } end
+  else missing[#missing+1] = name
+  end
+end
+table.sort(diffs, \a,b -> a[1] < b[1]) ; table.sort(missing)
+
+print(string.format('ffi_prototypes: %d', n))
+print(string.format('matched: %d', matched))
+print(string.format('differences: %d', #diffs))
+for _,d in ipairs(diffs) do print('  ' .. d[1], 'ffi: ' .. d[2], 'header: ' .. d[3]) end
+print(string.format('without_header: %d', #missing))
+for _,m in ipairs(missing) do print('  ' .. m) end
+if #diffs > 0 or #missing > 0 then error('C/FFI prototype mismatch') end

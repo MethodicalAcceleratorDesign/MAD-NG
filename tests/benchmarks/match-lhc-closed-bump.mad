@@ -1,0 +1,68 @@
+--[=[
+  Prepare the LHC B2 closed-phase-bump diagnostic: a private B2 case of ex-lhc-f2002.mad
+  (sequence/data files remain in its example directory).
+  usage: mad match-lhc-closed-bump.mad <source.mad> --output <file.mad>
+  (MAD-NG version of match-lhc-closed-bump.py, same output)
+]=]
+
+local CAPTURE = [[local b2_initial_twiss=twiss{sequence=lhcb2,method=4,save=true,observe=1}
+local b2_initial_q1=b2_initial_twiss.q1%1
+local b2_initial_q2=b2_initial_twiss.q2%1
+
+]]
+local CLOSE = [[do
+local X=damap{nv=6,np=2,mo=1,po=1,vn={'x','px','y','py','t','pt','kf','kd'}}
+MADX.kqtf_a81b2=MADX.kqtf_a81b2+X.kf
+MADX.kqtd_a81b2=MADX.kqtd_a81b2+X.kd
+lhcb2:cycle('IP1')
+local function tunes()
+ local _,flow=track{sequence=lhcb2,method=4,X0=X,save=false}
+ return normal(flow[1])
+end
+local qx,qy=b2_initial_q1,b2_initial_q2
+local status,F,ncall=match{
+ command=tunes,
+ jacobian=function(nf,_,J)
+  J:set(1,1,nf:q1{1,1} or 0);J:set(1,2,nf:q1{1,2} or 0)
+  J:set(2,1,nf:q2{1,1} or 0);J:set(2,2,nf:q2{1,2} or 0)
+ end,
+ variables={{name='kf',var='MADX.kqtf_a81b2',min=-.01,max=.01},{name='kd',var='MADX.kqtd_a81b2',min=-.01,max=.01}},
+ equalities={{name='q1',expr=function(nf)return nf:q1{1}-qx end,tol=1e-10},{name='q2',expr=function(nf)return nf:q2{1}-qy end,tol=1e-10}},
+ maxcall=20,info=1
+}
+print('CLOSED BUMP RESULT',status,F,ncall)
+MADX.kqtf_a81b2=MADX.kqtf_a81b2:get0()
+MADX.kqtd_a81b2=MADX.kqtd_a81b2:get0()
+print('CLOSED BUMP STRENGTHS',string.format('%.17g',MADX.kqtf_a81b2),string.format('%.17g',MADX.kqtd_a81b2))
+local tw=twiss{sequence=lhcb2,method=4,save=true,observe=1}
+print('CLOSED BUMP TWISS',string.format('%.15g',tw.q1),string.format('%.15g',tw.q2),string.format('%.15g',tw['IP5'].mu1),string.format('%.15g',tw['IP5'].mu2))
+assert(status=='FMIN' and abs(tw.q1-62-qx)<1e-9 and abs(tw.q2-60-qy)<1e-9)
+
+end
+
+]]
+
+local src, output = arg[1], nil
+for i=2,#arg do if arg[i] == '--output' then output = arg[i+1] end end
+assert(src and output, "usage: mad match-lhc-closed-bump.mad <source.mad> --output <file.mad>")
+
+-- replace the only occurrence of old (plain text) by new
+local function once (s, old, new)
+  local a, b = s:find(old, 1, true)
+  assert(a and not s:find(old, b+1, true), "expected one occurrence of " .. old)
+  return s:sub(1, a-1) .. new .. s:sub(b+1)
+end
+
+local f = assert(io.open(src)) ; local s = f:read'*a' ; f:close()
+s = once(s, "for _,bn in ipairs{'b1','b2'} do", "for _,bn in ipairs{'b2'} do")
+-- \bmaxcall\s*=\s*(?:250|100)\b followed by \s*,\s*info\s*=\s*4\b: once, set to 100
+local n = 0
+s = s:gsub("%f[%w_]maxcall%s*=%s*(%d+)%f[^%w_](%s*,%s*info%s*=%s*4)%f[^%w_]", function (v, rest)
+  if v == '250' or v == '100' then n = n+1 ; return 'maxcall=100' .. rest end
+end)
+assert(n == 1, 'expected one matching call budget')
+if not s:find('B2 phase bump tune closure failed', 1, true) then
+  s = once(s, '-- Phase change', CAPTURE .. '-- Phase change')
+  s = once(s, '-- knobs families and sectors names', CLOSE .. '-- knobs families and sectors names')
+end
+local o = assert(io.open(output, 'w')) ; o:write(s) ; o:close()

@@ -122,7 +122,7 @@ At budget2000 the corrected corpus gives Jacobian plain/Hermite 29/30 roots,
 1710/993 calls; LMDIF 29/30 roots, 921/2051 calls. This supersedes the old totals.
 
 Whole-example comparison (writes only into --out, use a private executable):
-  python3 tests/benchmarks/broad_examples.py --repo /absolute/repo \
+  mad tests/benchmarks/broad_examples.mad --repo /absolute/repo \
     --mad /absolute/private/mad --out /absolute/private/results --timeout 180
 The runner copies example input directories, preserves original assertions and
 settings, alternates variant order, and saves logs/results.json after each run.

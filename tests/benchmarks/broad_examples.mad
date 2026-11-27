@@ -1,0 +1,238 @@
+--[=[
+  Run every example that calls match, in a copy of its directory, with the benchmark hook
+  example-curvature-run.mad in the modes plain and interpolated; results.json in <out>.
+  usage: mad broad_examples.mad --repo <repo> --mad <mad> --out <dir> [--timeout <s>]
+         [--maxcall <n>] [--resume] [--retry-timeouts] [--select <text>]
+  --timeout needs the command timeout (GNU coreutils: timeout or gtimeout)
+  (results.json written by MAD.json)
+]=]
+
+local ffi, bit = require 'ffi', require 'bit'
+local filesys in MAD
+local band, bor, bxor, bnot, rshift, ror, tobit = bit.band, bit.bor, bit.bxor, bit.bnot, bit.rshift, bit.ror, bit.tobit
+
+-- arguments ------------------------------------------------------------------o
+local a = { maxcall=100 }
+do local i = 1
+  while i <= #arg do
+    local k = arg[i]:match('^%-%-(.*)$') ; assert(k, 'invalid argument ' .. arg[i])
+    if k == 'resume' or k == 'retry-timeouts' then a[k] = true ; i = i+1
+    else a[k] = assert(arg[i+1], 'missing value of --' .. k) ; i = i+2 end
+  end
+end
+assert(a.repo and a.mad and a.out, 'usage: mad broad_examples.mad --repo <repo> --mad <mad> --out <dir> ...')
+a.maxcall, a.timeout = tonumber(a.maxcall), a.timeout and tonumber(a.timeout)
+if a.maxcall < 0 or a.timeout and a.timeout <= 0 then error('maxcall must be nonnegative and timeout positive') end
+
+-- helpers --------------------------------------------------------------------o
+local function q (s) return "'" .. s:gsub("'", "'\\''") .. "'" end
+local function abspath (p)
+  if p:sub(1,1) ~= '/' then p = MAD.env.currpath:gsub('/$', '') .. '/' .. p end
+  local h = io.popen('cd ' .. q(p:match('^(.*)/[^/]*$') or '/') .. ' && pwd -P') ; local d = h:read'*l' ; h:close()
+  return d and (d:gsub('/$', '') .. '/' .. p:match('([^/]*)$')):gsub('/%.$', '') or p
+end
+local function readfile (name)
+  local f = io.open(name, 'rb') ; if not f then return nil end
+  local s = f:read'*a' ; f:close() ; return s
+end
+local function writefile (name, s) local f = assert(io.open(name, 'wb')) ; f:write(s) ; f:close() end
+local function popen (cmd) local h = io.popen(cmd) ; local s = h:read'*a' ; h:close() ; return s end
+local function lines (s) local t = {} for l in s:gmatch('[^\n]+') do t[#t+1] = l end return t end
+local function splitlines (s) -- as str.splitlines (no last empty line)
+  local t = {} for l in (s:gsub('\r\n', '\n') .. '\n'):gmatch('(.-)\n') do t[#t+1] = l end
+  if s == '' or s:sub(-1) == '\n' then t[#t] = nil end
+  return t
+end
+
+-- monotonic wall clock (seconds)
+local now
+if jit.os == 'Windows' then
+  ffi.cdef 'int QueryPerformanceCounter(int64_t*); int QueryPerformanceFrequency(int64_t*);'
+  local c, f = ffi.new 'int64_t[1]', ffi.new 'int64_t[1]' ; ffi.C.QueryPerformanceFrequency(f)
+  now = function () ffi.C.QueryPerformanceCounter(c) ; return tonumber(c[0]) / tonumber(f[0]) end
+else
+  ffi.cdef 'struct mad_bex_ts { long s, ns; }; int clock_gettime(int, struct mad_bex_ts*);'
+  local ts, id = ffi.new 'struct mad_bex_ts', jit.os == 'OSX' and 6 or 1 -- CLOCK_MONOTONIC
+  now = function () ffi.C.clock_gettime(id, ts) ; return tonumber(ts.s) + tonumber(ts.ns)*1e-9 end
+end
+
+-- sha256 (FIPS 180-4) of a string, hex digest
+local K = { 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+  0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+  0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+  0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+  0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+  0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+  0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+  0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 }
+local function sha256 (msg)
+  local n = #msg
+  local pad = 64 - (n + 9) % 64 ; if pad == 64 then pad = 0 end
+  local nb = n*8
+  msg = msg .. '\128' .. ('\0'):rep(pad) .. string.char(0, 0, 0, 0,
+        math.floor(nb / 2^24) % 256, math.floor(nb / 2^16) % 256, math.floor(nb / 2^8) % 256, nb % 256)
+  local H = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 }
+  local W = {}
+  for c=1,#msg,64 do
+    for i=0,15 do
+      local b1, b2, b3, b4 = msg:byte(c+4*i, c+4*i+3)
+      W[i] = tobit(b1*2^24 + b2*2^16 + b3*2^8 + b4)
+    end
+    for i=16,63 do
+      local w15, w2 = W[i-15], W[i-2]
+      local s0 = bxor(ror(w15, 7), ror(w15, 18), rshift(w15, 3))
+      local s1 = bxor(ror(w2, 17), ror(w2, 19), rshift(w2, 10))
+      W[i] = tobit(W[i-16] + s0 + W[i-7] + s1)
+    end
+    local A, B, C, D, E, F, G, Hh = H[1], H[2], H[3], H[4], H[5], H[6], H[7], H[8]
+    for i=0,63 do
+      local S1 = bxor(ror(E, 6), ror(E, 11), ror(E, 25))
+      local ch = bxor(band(E, F), band(bnot(E), G))
+      local t1 = tobit(Hh + S1 + ch + K[i+1] + W[i])
+      local S0 = bxor(ror(A, 2), ror(A, 13), ror(A, 22))
+      local mj = bxor(band(A, B), band(A, C), band(B, C))
+      local t2 = tobit(S0 + mj)
+      Hh, G, F, E, D, C, B, A = G, F, E, tobit(D + t1), C, B, A, tobit(t1 + t2)
+    end
+    H[1], H[2], H[3], H[4] = tobit(H[1]+A), tobit(H[2]+B), tobit(H[3]+C), tobit(H[4]+D)
+    H[5], H[6], H[7], H[8] = tobit(H[5]+E), tobit(H[6]+F), tobit(H[7]+G), tobit(H[8]+Hh)
+  end
+  local r = {} for i=1,8 do r[i] = bit.tohex(H[i], 8) end
+  return table.concat(r)
+end
+
+-- shortest decimal as Python repr(float)
+local function repr (x)
+  if x ~= x then return 'NaN' elseif x == 1/0 then return 'Infinity' elseif x == -1/0 then return '-Infinity' end
+  if x == math.floor(x) and math.abs(x) < 1e16 then return string.format('%.1f', x) end
+  for p=1,17 do local s = string.format('%.' .. p .. 'g', x) if tonumber(s) == x then return s end end
+end
+
+-- JSON of MAD (Python json format: sorted keys, indent 2); obj and arr only document the shape
+local json in MAD
+local null = json.null
+local function obj (_, t) return t end
+local function arr (t) return t end
+local function same (x, y) -- deep equality of decoded JSON values
+  if type(x) ~= 'table' or type(y) ~= 'table' then return x == y end
+  for k,v in pairs(x) do if not same(v, y[k]) then return false end end
+  for k in pairs(y) do if x[k] == nil then return false end end
+  return true
+end
+
+-- copy a directory tree (links followed), without __pycache__, __tmp, .git and dangling links
+local function copytree (src, dst, dangling)
+  filesys.mkdir(dst)
+  for name in filesys.dir(src) do
+    if name ~= '.' and name ~= '..' and name ~= '__pycache__' and name ~= '__tmp' and name ~= '.git' then
+      local s, d = src .. '/' .. name, dst .. '/' .. name
+      local mode = filesys.attributes(s, 'mode')
+      if not mode then dangling[#dangling+1] = s -- dangling link
+      elseif mode == 'directory' then copytree(s, d, dangling)
+      else writefile(d, readfile(s)) end
+    end
+  end
+end
+local function mkdirs (p) os.execute('mkdir -p ' .. q(p)) end
+
+-- setup ----------------------------------------------------------------------o
+local r, out, mad = abspath(a.repo), abspath(a.out), abspath(a.mad)
+mkdirs(out)
+local hook = abspath((arg[0]:match('^(.*)/') or '.') .. '/example-curvature-run.mad')
+local files = lines(popen('cd ' .. q(r) .. [=[ && git grep -l -E 'match[[:space:]]*\{' -- 'examples/*.mad' 'examples/**/*.mad']=]))
+local cases = arr{}
+for _,f in ipairs(files) do
+  local dir, stem = f:match('^(.*)/([^/]*)%.mad$')
+  if dir:match('([^/]*)$') == 'ex-franchi-2023' then
+    cases[#cases+1] = obj({'path', 'args', 'source'}, { path=dir .. '/ex-franchi-2023.mad', args=arr{stem, 'both'}, source=f })
+  else
+    cases[#cases+1] = obj({'path', 'args', 'source'}, { path=f, args=arr{}, source=f })
+  end
+end
+local ssha = {} for _,f in ipairs(files) do ssha[f] = sha256(readfile(r .. '/' .. f)) end
+local manifest = obj({'head', 'binary', 'binary_sha256', 'timeout', 'maxcall', 'cases', 'script_sha256', 'runs'}, {
+  head=popen('cd ' .. q(r) .. ' && git rev-parse HEAD'):match('%S+'), binary=mad, binary_sha256=sha256(readfile(mad)),
+  timeout=a.timeout or null, maxcall=a.maxcall, cases=cases, script_sha256=ssha, runs=arr{} })
+local result = out .. '/results.json'
+if a.resume and readfile(result) then
+  local previous = json.decode(readfile(result), {null=null})
+  if (previous.maxcall or 0) ~= a.maxcall then error('cannot resume: changed maxcall') end
+  for _,k in ipairs{'binary_sha256', 'script_sha256', 'cases'} do
+    if not same(previous[k], manifest[k]) then error('cannot resume: changed ' .. k) end
+  end
+  previous.resume_heads = previous.resume_heads or arr{}
+  previous.resume_heads[#previous.resume_heads+1] = manifest.head
+  previous.runs = previous.runs or {}
+  manifest = previous
+end
+local completed = {}
+for _,x in ipairs(manifest.runs) do
+  if not (a['retry-timeouts'] and x.timeout) then completed[x.case .. '\0' .. x.mode] = true end
+end
+local function save ()
+  writefile(out .. '/results.tmp', json.encode(manifest, {indent=2, allow_nan=true}) .. '\n')
+  os.rename(out .. '/results.tmp', result)
+end
+save()
+
+local tcmd = ''
+if a.timeout then
+  for _,c in ipairs{'timeout', 'gtimeout'} do
+    if os.execute('command -v ' .. c .. ' > /dev/null 2>&1') then tcmd = string.format('%s -k 3 %s ', c, repr(a.timeout)) ; break end
+  end
+  assert(tcmd ~= '', '--timeout needs the command timeout or gtimeout')
+end
+
+-- runs -----------------------------------------------------------------------o
+local dangling = {}
+for n,case in ipairs(cases) do
+  if not a.select or case.source:find(a.select, 1, true) then
+    for _,mode in ipairs((n-1) % 2 == 0 and {'plain', 'interpolated'} or {'interpolated', 'plain'}) do
+      if not completed[case.source .. '\0' .. mode] then
+        local tree = out .. '/' .. mode
+        local directory = case.path:match('^(.*)/[^/]*$')
+        local dest = tree .. '/' .. directory
+        if not filesys.attributes(dest) then
+          mkdirs(dest:match('^(.*)/[^/]*$'))
+          copytree(r .. '/' .. directory, dest, dangling)
+        end
+        if directory:match('([^/]*)$') == 'ex-lhc-omc-rdts' and not filesys.attributes(tree .. '/examples/ex-lhc') then
+          copytree(r .. '/examples/ex-lhc', tree .. '/examples/ex-lhc', dangling)
+        end
+        if #dangling > 0 then -- recorded only if any (as the Python version)
+          manifest.dangling_input_links = manifest.dangling_input_links or {}
+          for _,l in ipairs(dangling) do table.insert(manifest.dangling_input_links, l) end
+          dangling = {}
+        end
+        local attempt = 0
+        for _,x in ipairs(manifest.runs) do if x.case == case.source and x.mode == mode then attempt = attempt+1 end end
+        local suffix = attempt > 0 and '-retry-' .. attempt or ''
+        local log = string.format('%s/%02d-%s-%s%s.log', out, n-1, case.source:match('([^/]*)%.mad$'), mode, suffix)
+        local args = {} for i,s in ipairs(case.args) do args[i] = q(s) end
+        local cmd = string.format('cd %s && env EXAMPLE_CURVATURE=%s EXAMPLE_MAXCALL=%d PATH=%s %s%s -q %s %s %s > %s 2>&1',
+          q(dest), mode, a.maxcall, q('/opt/local/bin:' .. (os.getenv('PATH') or '')), tcmd, q(mad), q(hook),
+          q(case.path:match('([^/]*)$')), table.concat(args, ' '), q(log))
+        local start = now()
+        local _, _, code = os.execute(cmd)
+        local wall = now() - start
+        local timedout = tcmd ~= '' and (code == 124 or code == 137)
+        local text = readfile(log) or ''
+        local rows, tl = arr{}, splitlines(text)
+        for _,x in ipairs(tl) do
+          if x:sub(1, 14) == 'EXAMPLE MATCH\t' then
+            local f = arr{} for c in (x .. '\t'):gmatch('([^\t]*)\t') do f[#f+1] = c end
+            rows[#rows+1] = f
+          end
+        end
+        local tail = arr{} for i=math.max(1, #tl-7),#tl do tail[#tail+1] = tl[i] end
+        manifest.runs[#manifest.runs+1] = obj({'case', 'mode', 'returncode', 'timeout', 'time_limit', 'wall',
+                                               'matches', 'complete', 'log', 'tail'}, {
+          case=case.source, mode=mode, returncode=code, timeout=timedout, time_limit=a.timeout or null, wall=wall,
+          matches=rows, complete=text:find('EXAMPLE DONE\t', 1, true) ~= nil, log=log, tail=tail })
+        save()
+        print(n, #cases, case.source, mode, code, timedout and 'timeout' or '', #rows, repr(tonumber(string.format('%.2f', wall))))
+        io.stdout:flush()
+      end
+    end
+  end
+end

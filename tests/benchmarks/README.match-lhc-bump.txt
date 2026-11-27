@@ -50,7 +50,7 @@ and data files. Use a separate executable: no rebuild or owner file modification
 Let bench be the absolute path of this benchmark directory, source the original
 ex-lhc-f2002.mad, and private_mad the frozen/private executable.
 
-  python3 "$bench/match-lhc-closed-bump.py" "$source" --output review-b2-closed-bump.mad
+  "$private_mad" "$bench/match-lhc-closed-bump.mad" "$source" --output review-b2-closed-bump.mad
   "$private_mad" "$bench/match-lhc-cycle-invariants.mad" review-b2-closed-bump.mad
 
 The generator accepts the two-beam example and changes the beam loop and main
