@@ -2082,6 +2082,55 @@ function TestTrackBack:testWigglerMethod ()
   end
 end
 
+-- minimum method (numeric method of the command; method of the element kept): the method used is
+-- identified by the equality of the result with the one of that method set on the element
+local function methodUsed (kind, a, o)
+  local ky = {'x','px','y','py','t','pt'}
+  local function run (a)
+    local e = { at=0, l=1 } for k,v in pairs(a) do e[k] = v end
+    local t = { sequence=sequence { l=1, refer='entry', element[kind](e) }, save=false,
+                beam=beam { particle='proton', energy=450 },
+                X0={{x=1e-3, px=1e-4, y=-1e-3, py=5e-5, t=0, pt=1e-3}} }
+    for k,v in pairs(o or {}) do t[k] = v end
+    local _, f = track(t)
+    return f[1]
+  end
+  local f, r = run(a), {}
+  for _,meth in ipairs{2,4,6,8} do
+    local b = {} for k,v in pairs(a) do b[k] = v end b.method = meth
+    local g, same = run(b), true
+    for _,k in ipairs(ky) do if f[k] ~= g[k] then same = false end end
+    if same then r[#r+1] = meth end
+  end
+  return table.concat(r, ',')
+end
+
+-- straight elements: 4 with a multipole of order 2 or higher in the kicks (was: sextupoles and
+-- higher only), 6 for a dipole kick above 1 mrad per slice (path length error theta^2 l/12 with
+-- method 2), then 6, 8 on the phase per slice of the local gradient at 1 mm (was: 4 whatever
+-- the strength of the sextupole)
+function TestTrackBack:testMinimumMethodStraight ()
+  for _,cm in ipairs{false,true} do
+    local o = {cmap=cm}
+    assertEquals(methodUsed('kicker'   , {hkick=1e-4}, o), '2')                   -- standard
+    assertEquals(methodUsed('kicker'   , {hkick=2e-3}, o), '6')                   -- strong
+    assertEquals(methodUsed('kicker'   , {hkick=8e-4, vkick=8e-4}, o), '6')
+    assertEquals(methodUsed('kicker'   , {hkick=2e-3, nslice=4}, o), '2')         -- per slice
+    assertEquals(methodUsed('hkicker'  , {kick=2e-3}, o), '6')
+    assertEquals(methodUsed('tkicker'  , {vkick=2e-3}, o), '6')
+    assertEquals(methodUsed('kicker'   , {hkick=1e-4, knl={0,0.01}}, o), '4')     -- combined
+    assertEquals(methodUsed('kicker'   , {hkick=1e-4, knl={0,0.1}}, o), '6')      -- phi = 0.32
+    assertEquals(methodUsed('sextupole', {k2=1}, o), '4')                         -- standard
+    assertEquals(methodUsed('sextupole', {k2=100}, o), '6')                       -- phi = 0.32
+    assertEquals(methodUsed('sextupole', {k2=300}, o), '8')                       -- phi = 0.55
+    assertEquals(methodUsed('sextupole', {k2=100, nslice=2}, o), '4')             -- per slice
+    assertEquals(methodUsed('octupole' , {k3=100}, o), '4')
+    assertEquals(methodUsed('octupole' , {k3=1e5}, o), '6')                       -- phi = 0.22
+    assertEquals(methodUsed('sextupole', {k2=1}, {cmap=cm, method=6}), '6')       -- higher kept
+    assertEquals(methodUsed('quadrupole', {k1=0.1, model='DKD'}, o), '2')         -- see quadrupole
+  end
+end
+
 -- dipole fringe, knob on hgap (or fint) of zero nominal value: the Lua map tested the tpsa
 -- against 0 (always true) and inverted it (error inv(0)); as the C++ map, no SAD term at zero gap
 function TestTrackBack:testBendFringeZeroGapKnob ()
