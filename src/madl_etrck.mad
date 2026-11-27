@@ -1331,6 +1331,25 @@ local function grd_method (elm, m, method, l, mth_, n0_, kck_)
   return method
 end
 
+-- RF elements (rare; the kicks depend on the time, which runs along the body): method 4 at least,
+-- 6 when a slice is longer than 1/8 of the RF wavelength (10 MV/m at 400 MHz, 1 slice of
+-- lambda/8: 3e-8 with method 2, 2e-10 with 4; lambda/4: 6e-9 with 4, 1e-11 with 6); beyond
+-- lambda/2 per slice only the slices help. With no_cavity_totalpath the time is relative in the
+-- body: a cavity without multipoles is then exact at 1 slice with method 2 (1e-16), unchanged, and
+-- the wavelength does not matter. Same rules as grd_method for the methods kept
+local rfmax = 1/8
+
+local function rf_method (elm, m, method, l)
+  local rel = elm.no_cavity_totalpath
+  if elm.method or not grdmax[method] or method >= 6 or rel and m.nmul == 0 then return method end
+  if method < 4 then method = 4 end
+  if rel then return method end
+  local nsl, wmx, slc = get_slicing(elm, m, 1)
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  if m.freq*fabs(fval(l))*wmx > rfmax*m.beam.beta*clight then method = 6 end
+  return method
+end
+
 local function track_sbend (elm, m, e1_, e2_)
   get_mult(elm, m, 6)
 
@@ -2056,7 +2075,9 @@ local function track_rfcavgen (elm, m, crab)
     for i=1,nmul do knl[i], ksl[i] = pc*knl[i], pc*ksl[i] end
   end
 
-  local inter  = l < minlen and thinonly or DKD[elm.method or m.method]
+  local method = elm.method or m.method
+  if l >= minlen and (fchk(m.volt, 0) or m.nmul > 0) then method = rf_method(elm, m, method, l) end
+  local inter  = l < minlen and thinonly or DKD[method]
   local kick   = m.nmul+m.nbsl == 0 and rfcav_kick or rfcav_kickn
   local thick  = l < minlen and kick or strex_drift
   local fringe = l < minlen and fnil or rfcav_fringe
