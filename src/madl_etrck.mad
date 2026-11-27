@@ -1351,6 +1351,32 @@ local function rf_method (elm, m, method, l)
   return method
 end
 
+-- bends of zero field or curvature below 1e-6: the exact map loses digits in the damaps (order 2:
+-- 3e-11 at h=1e-6, 7e-9 at 1e-10, 1e-5 at 1e-12; particles error ~h from 1e-10), the body is
+-- integrated by drift-kick (DKD). The error of DKD is set by the dipole kick per slice theta =
+-- |k0 l q| w (w: weight of the longest slice): theta^2 l/12 at order 2, 0.04 theta^4 l at order 4
+-- (path length; measured 8.3e-14 at theta=1e-6, 4e-14 at 1e-3 with method 4). Hence: order 2 below
+-- dkmin (theta^2 l/12 < 1e-15 l: order 2 = order 4 to rounding, e.g. a weak dipole with a matched
+-- field), method 4 above or with multipoles of order >= 2 (as before), 6 above kckmax (as the
+-- straight elements; method of the command only). A numeric method of the element is raised to
+-- 4 too (as before: the model is imposed), a named method is kept. m.nmul is not yet adjusted
+-- here (get_mult n=6), the multipoles are tested one by one (patch of the MANUAL thread, USER)
+local dkmin = 1e-7
+
+local function weak_bend_method (elm, m, method)
+  if not is_number(method) then return method end
+  local knl, ksl, mul = m.knl, m.ksl, false
+  for i=2,m.nmul do
+    if fchk(knl[i],0) or fchk(ksl[i],0) then mul = true ; break end
+  end
+  local nsl, wmx, slc = get_slicing(elm, m, 1)
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local kck = sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*fabs(m.beam.charge)*wmx -- longest slice
+  if mul or kck > dkmin then method = max(method, 4) end
+  if kck > kckmax and not elm.method then method = max(method, 6) end
+  return method
+end
+
 local function track_sbend (elm, m, e1_, e2_)
   get_mult(elm, m, 6)
 
@@ -1385,7 +1411,7 @@ local function track_sbend (elm, m, e1_, e2_)
 
   -- validity for length or strength are too small
   if not fchk(knl[1], minstr) or fabs(m.eh) < 1e-6 then
-    model, method = 'DKD', is_number(method) and max(method,4) or method -- named method kept
+    model, method = 'DKD', weak_bend_method(elm, m, method)
   end
 
   m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD')
@@ -1492,7 +1518,7 @@ local function track_rbend (elm, m)
 
   -- validity for length or strength are too small
   if not fchk(knl[1], minstr) or fabs(m.ehd) < 1e-6 then
-    model, method = 'DKD', is_number(method) and max(method,4) or method -- named method kept
+    model, method = 'DKD', weak_bend_method(elm, m, method)
   end
 
   method = grd_method(elm, m, method, l, m.nmul >= 2 and 6 or nil) -- combined functions: 6 at least
