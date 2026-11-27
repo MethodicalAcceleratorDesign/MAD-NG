@@ -1572,6 +1572,32 @@ inline void bend_fringe_coefficients (const T &dpp, const X &px, const Y &py,
   *kz = fi1*tfac*xp*_pz2 + fi2*tfac*yp*_pz2 - fi3*tfac*_pz;
 }
 
+// hard edge (fh = 0, no SAD term): fi0 = atan(u), tan(fi0) = u and b0/cos(fi0)^2 = b0 (1+u^2)
+// exactly, the coefficients without atan, cos, tan; u = tan(fi0) (same as the Lua map)
+template <typename T, typename X, typename Y, typename P>
+inline void bend_fringe_hard (const T &dpp, const X &px, const Y &py, const P &b0, const T &tfac,
+                              T &u, T *kx=nullptr, T *ky=nullptr, T *kz=nullptr)
+{
+  T   pz = sqrt(dpp - sqr(px) - sqr(py));
+  T  _pz = 1/pz;
+  T   xp = px*_pz, yp = py*_pz;
+  T  yp2 = 1+sqr(yp);
+  T _yp2 = 1/yp2;
+  u = xp*_yp2;
+  if (kx == nullptr) return;
+
+  T xyp = xp*yp;
+  T fi1 = b0*_yp2;
+  T fi2 = -2*b0*xyp*sqr(_yp2);
+  *kx = (fi1*(1+sqr(xp)) + fi2*xyp)*_pz;
+  *ky = (fi1*xyp + fi2*yp2)*_pz;
+  *kz = (fi1*xp + fi2*yp)*(tfac*sqr(_pz));
+}
+
+inline bool fnul (num_t a) { return a == 0; }
+template <class A>
+inline bool fnul (const mad::tpsa_base<A> &a) { return a.isnul(); }
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
 inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated strength of the field
 {
@@ -1584,6 +1610,43 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
   P fsad(fh);
 
   if (fval(fh)) fsad=1/(36*fh); else fsad = 0.;
+
+  if (fnul(fh)) { // hard edge
+    FOR (i,m.npar) {
+      M p(m,i);
+      T  dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
+      T tfac = -1/m.beta - p.pt;
+      T u(p.x), kx(p.x), ky(p.x), kz(p.x);
+
+      if (m.sdir == 1) {
+        bend_fringe_hard<T>(dpp, p.px, p.py, b0, tfac, u, &kx, &ky, &kz);
+        T y  = 2*p.y / (1 + sqrt(1-2*ky*p.y));
+        T y2 = sqr(y);
+
+        p.x  += 0.5*kx*y2;
+        p.py -= b0*u*y;
+        p.t  += 0.5*kz*y2;
+        p.y   = y;
+      } else { // need to reverse y-dependence
+        T y2 = sqr(p.y);
+
+        bend_fringe_hard<T>(dpp, p.px, p.py, b0, tfac, u);
+        for (int it = 0; it < 2; it++) {
+          T npy = p.py + b0*u*p.y;
+          bend_fringe_hard<T>(dpp, p.px, npy, b0, tfac, u);
+        }
+        T npy = p.py + b0*u*p.y;
+        bend_fringe_hard<T>(dpp, p.px, npy, b0, tfac, u, &kx, &ky, &kz);
+
+        p.x  -= 0.5*kx*y2;
+        p.py += b0*u*p.y;
+        p.t  -= 0.5*kz*y2;
+        p.y  -= y2*ky/2;
+      }
+    }
+    mdump(1);
+    return;
+  }
 
   FOR (i,m.npar) {
     M p(m,i);
