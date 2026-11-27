@@ -1517,14 +1517,14 @@ inline void bend_fringe_coefficients (const T &dpp, const X &px, const Y &py,
   *kz = fi1*tfac*xp*_pz2 + fi2*tfac*yp*_pz2 - fi3*tfac*_pz;
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
-inline void bend_fringe (cflw<M> &m, num_t lw)
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
+inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated strength of the field
 {
-  if (!fchk(m.knl[0], minang)) return;
+  if (!fchk(k0l, minang)) return;
 
   mdump(0);
   P fh = 2*R(m.fint)*R(m.hgap);
-  P b0 = R(m.knl[0])/abs(R(m.el))*(lw*m.sdir*m.edir*m.charge);
+  P b0 = k0l/abs(R(m.el))*(lw*m.sdir*m.edir*m.charge);
   P c2 = fh*b0;
   P fsad(fh);
 
@@ -1574,6 +1574,12 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
     }
   }
   mdump(1);
+}
+
+template <typename M, typename R=M::R>
+inline void bend_fringe (cflw<M> &m, num_t lw)
+{
+  bend_fringe<M>(m, lw, R(m.knl[0]));
 }
 #endif
 
@@ -1752,6 +1758,24 @@ inline void strex_fringe (cflw<M> &m, num_t lw)
   mdump(1);
 }
 
+// pole face of a wiggler, normal to the axis: step knl[0], ksl[0] of the dipole field (strength
+// after the face minus before, along s); the dipole fringe acts in the plane normal to the field
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
+inline void wigl_fringe (cflw<M> &m, num_t lw)
+{
+  if (!(m.frng & fringe_bend)) return;
+  if (!fchk(m.ksl[0], minang)) { bend_fringe<M>(m, m.sdir*lw); return; }
+
+  mdump(0);
+  P a = -atan2(R(m.ksl[0]), R(m.knl[0]));
+  P k = sqrt(sqr(R(m.knl[0])) + sqr(R(m.ksl[0])));
+  P b = -a;
+  srotation  <M>(m, a);
+  bend_fringe<M>(m, m.sdir*lw, k);
+  srotation  <M>(m, b);
+  mdump(1);
+}
+
 template <typename M, typename R=M::R>
 inline void curex_fringe (cflw<M> &m, num_t lw)
 {
@@ -1843,6 +1867,10 @@ void mad_trk_rfcav_fringe_r (mflw_t *m, num_t lw) {
   assert(m && tolower(m->rflw.knd) == 'r');
   rfcav_fringe<par_t>(m->rflw, lw);
 }
+void mad_trk_wigl_fringe_r (mflw_t *m, num_t lw) {
+  assert(m && tolower(m->rflw.knd) == 'r');
+  wigl_fringe<par_t>(m->rflw, lw);
+}
 
 void mad_trk_strex_fringe_t (mflw_t *m, num_t lw) {
   assert(m && tolower(m->tflw.knd) == 't');
@@ -1856,6 +1884,10 @@ void mad_trk_rfcav_fringe_t (mflw_t *m, num_t lw) {
   assert(m && tolower(m->tflw.knd) == 't');
   rfcav_fringe<map_t>(m->tflw, lw);
 }
+void mad_trk_wigl_fringe_t (mflw_t *m, num_t lw) {
+  assert(m && tolower(m->tflw.knd) == 't');
+  wigl_fringe<map_t>(m->tflw, lw);
+}
 
 void mad_trk_strex_fringe_p (mflw_t *m, num_t lw) {
   assert(m && tolower(m->pflw.knd) == 'p');
@@ -1868,6 +1900,10 @@ void mad_trk_curex_fringe_p (mflw_t *m, num_t lw) {
 void mad_trk_rfcav_fringe_p (mflw_t *m, num_t lw) {
   assert(m && tolower(m->pflw.knd) == 'p');
   rfcav_fringe<prm_t>(m->pflw, lw);
+}
+void mad_trk_wigl_fringe_p (mflw_t *m, num_t lw) {
+  assert(m && tolower(m->pflw.knd) == 'p');
+  wigl_fringe<prm_t>(m->pflw, lw);
 }
 
 // --- patches ---
