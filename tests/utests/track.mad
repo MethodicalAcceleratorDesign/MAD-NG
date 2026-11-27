@@ -2013,6 +2013,51 @@ function TestTrackBack:testWiggler ()
   end end end
 end
 
+-- wiggler pole faces: the dipole fringe of the steps of the field at the hard edges of the poles
+-- was missing, hence no focusing along the field (M43 = 0 for hkick, -int k0^2 ds expected).
+-- Reference independent of the maps: Lorentz force integrated (RK4) in a Maxwellian field with
+-- tanh edges of width d, By = b - y^2 b''/2, Bs = y b' (2 hgap fint = d/2), converged to 1e-14
+function TestTrackBack:testWigglerPoleFaces ()
+  local wiggler in element
+  local damap in MAD
+  local bm = beam { particle='electron', energy=3 }
+  local ky = {'x','px','y','py','t','pt'}
+  local function run (a, cm, X0, dir)
+    local o = { at=0, l=1, hkick=2e-3, npole=10 } for k,v in pairs(a) do o[k] = v end
+    local seq = sequence { l=1, refer='entry', wiggler 'w' (o) }
+    local _, f = track { sequence=seq, beam=bm, X0=X0 or damap{nv=6, mo=2}, cmap=cm, dir=dir, save=false }
+    return f[1]
+  end
+  local m43 = \m -> m.py:get{0,0,1,0,0,0}
+  local m21 = \m -> m.px:get{1,0,0,0,0,0}
+  local foc, wp = 0, {0.25, 0.75} -- -int k0^2 ds over the poles (thin estimate)
+  for j=1,10 do foc = foc - ((wp[j] or wp[11-j] or 1)*2e-3/0.1)^2*0.1 end
+  local ref = { [4e-3]=-2.6739126483e-04, [1e-3]=-2.8434015127e-04 } -- RK4, by edge width d
+  for _,cm in ipairs{false,true} do
+    assertEquals      (m43(run({fringe=0}, cm)), 0)                -- no face: no focusing (old)
+    assertAlmostEquals(m43(run({}, cm)), foc, 2e-8)                -- hard edges
+    for d,v in pairs(ref) do                                       -- edges of width d
+      assertAlmostEquals(m43(run({hgap=d/2, fint=0.5}, cm)), v, 1e-11, 'd='..d)
+    end
+    local v = run({hkick=0, vkick=2e-3}, cm)                       -- horizontal field
+    assertAlmostEquals(m21(v), m43(run({}, cm)), 1e-15)
+    assertAlmostEquals(m43(v), 0, 1e-15)
+    local a = run({hkick=1.5e-3, vkick=-1e-3, hgap=1e-3, fint=0.4, fintx=0.7}, cm)
+    local b = run({hkick=math.sqrt(1.5e-3^2+1e-3^2), tilt=math.atan2(-1e-3,1.5e-3), hgap=1e-3, fint=0.4, fintx=0.7}, cm)
+    for _,k in ipairs(ky) do assertTrue((a[k]-b[k]):norm() < 1e-14, 'tilt '..k) end -- field plane
+    local r = run({hkick=1.5e-3, vkick=-1e-3, hgap=1e-3, fint=0.4, fintx=0.7}, cm, a, -1)
+    local I = damap{nv=6, mo=2}
+    for _,k in ipairs(ky) do assertTrue((r[k]-I[k]):norm() < 1e-14, 'back '..k) end
+  end
+  for _,o in ipairs{ {}, {vkick=1e-3, hgap=1e-3, fint=0.4}, {hkick=0, vkick=-2e-3} } do -- Lua = C++
+    local X = \ -> damap{nv=6, mo=3}:set0{1e-3,2e-4,-2e-3,1e-4,1e-3,2e-3}
+    for _,dir in ipairs{1,-1} do
+      local a, b = run(o, false, X(), dir), run(o, true, X(), dir)
+      for _,k in ipairs(ky) do assertEquals((a[k]-b[k]):norm(), 0, 'parity '..k) end
+    end
+  end
+end
+
 -- straight_field: thick multipoles with an angle are bends with a straight (rbend) or a curved
 -- (sbend) field, true_rbend is its alias (MAD-X, backward compatibility); survey consistent
 function TestTrackBack:testStraightField ()

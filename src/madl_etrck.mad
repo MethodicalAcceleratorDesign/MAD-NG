@@ -61,6 +61,7 @@ local frame, frame_add                                             in MAD.dynmap
 
 -- straight elements (DKD)
 local strex_drift, strex_kick             , strex_fringe           in MAD.dynmap
+local wigl_fringe                                              in MAD.dynmap
 local              strex_kickhs                                    in MAD.dynmap
 
 -- curved elements (DKD)
@@ -362,6 +363,7 @@ local maps = {
     [strex_kick  ] = _C.mad_trk_strex_kick_r  ,
     [strex_kickhs] = _C.mad_trk_strex_kickhs_r,
     [strex_fringe] = _C.mad_trk_strex_fringe_r,
+    [wigl_fringe ] = _C.mad_trk_wigl_fringe_r ,
     [curex_drift ] = _C.mad_trk_curex_drift_r ,
     [curex_kick  ] = _C.mad_trk_curex_kick_r  ,
     [curex_fringe] = _C.mad_trk_curex_fringe_r,
@@ -410,6 +412,7 @@ local maps = {
     [strex_kick  ] = _C.mad_trk_strex_kick_t  ,
     [strex_kickhs] = _C.mad_trk_strex_kickhs_t,
     [strex_fringe] = _C.mad_trk_strex_fringe_t,
+    [wigl_fringe ] = _C.mad_trk_wigl_fringe_t ,
     [curex_drift ] = _C.mad_trk_curex_drift_t ,
     [curex_kick  ] = _C.mad_trk_curex_kick_t  ,
     [curex_fringe] = _C.mad_trk_curex_fringe_t,
@@ -458,6 +461,7 @@ local maps = {
     [strex_kick  ] = _C.mad_trk_strex_kick_p  ,
     [strex_kickhs] = _C.mad_trk_strex_kickhs_p,
     [strex_fringe] = _C.mad_trk_strex_fringe_p,
+    [wigl_fringe ] = _C.mad_trk_wigl_fringe_p ,
     [curex_drift ] = _C.mad_trk_curex_drift_p ,
     [curex_kick  ] = _C.mad_trk_curex_kick_p  ,
     [curex_fringe] = _C.mad_trk_curex_fringe_p,
@@ -1768,6 +1772,31 @@ local function track_wiggler (elm, m)
   -- entry, each pole of length l/np with the kicks hkick, vkick and multipoles knl, ksl (x np
   -- for their fractional lengths); slices are numbered over the body, pole boundaries saved once
   for i=2,m.nmul do knl[i], ksl[i] = knl[i]*np, ksl[i]*np end
+  local function kpole (j) -- dipole strengths of the pole j
+    local w = j <= nw and wpole[j] or j > np-nw and wpole[np-j+1] or 1
+    if j%2 == 0 then w = -w end
+    return w*k0l*np, w*k0sl*np
+  end
+
+  -- pole faces (hard edges normal to the axis): dipole fringe of the step of the field, the
+  -- source of the vertical focusing -int k0^2 ds of a wiggler; entry and exit faces by the
+  -- fringe of the element (first and last pole), faces between the poles j and j+1 below
+  local frng = ftst(fcut(m.fringe, elm.fringe), fringe.bend) and wigl_fringe or fnil
+  local jc -- current pole
+  local function face (j)
+    local kn1, ks1 = kpole(j)
+    local kn2, ks2 = kpole(j+1)
+    knl[1], ksl[1] = kn2-kn1, ks2-ks1
+    m:xflw(false)
+    if m.cmap then
+      local c, f = xflw(m), m.frng
+      c.frng, c.fint = f.frng, xcpy(c.fint, f.fint)
+      maps[m.cmap][wigl_fringe](xflw_(m), 1)
+    else
+      wigl_fringe(elm, m, 1, true)
+    end
+  end
+
   local function inter (elm, m, lw, thick, kick)
     local fsl, j, first, initial = m.atslice, nil, nil, true
     local pos = m.sdir > 0 and m.clw or 1+m.clw
@@ -1792,9 +1821,9 @@ local function track_wiggler (elm, m)
                           or (j == 1 and fin or max(fval(fin),(j-1)/np))
       -- Preserve a parametric end point when it lies before the next pole.
       if fval(stop) == fval(fin) then stop = fin end
-      local w = j <= nw and wpole[j] or j > np-nw and wpole[np-j+1] or 1
-      if j%2 == 0 then w = -w end
-      knl[1], ksl[1], first = w*k0l*np, w*k0sl*np, true
+      if frng ~= fnil and jc and jc ~= j then face(min(jc,j)) end
+      knl[1], ksl[1] = kpole(j)
+      jc, first = j, true
       m:xflw(false)
       inter0(elm,m,stop-pos,thick,kick)
       pos = stop
@@ -1802,8 +1831,10 @@ local function track_wiggler (elm, m)
     m.nsl, m.atslice = np*m.nsl, fsl
   end
 
+  knl[1], ksl[1] = kpole(m.sdir > 0 and 1 or np) -- pole of the first face
+
   local track = is_nil(elm[1]) and trackelm or tracksub
-  track(elm, m, inter, strex_drift, strex_kick, fnil)
+  track(elm, m, inter, strex_drift, strex_kick, frng)
 end
 
 -- solenoid
