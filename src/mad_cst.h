@@ -120,13 +120,13 @@ extern const num_t mad_cst_ALPHAEM ;
 #define P_MU0        1.25663706212e-6             // [T.m/A] Permeability of vacuum
 #define P_EPSILON0  (1/(P_MU0*P_CLIGHT*P_CLIGHT)) // [F/m]   Permittivity of vacuum
 #define P_QELECT     1.602176634e-19              // [C]     Elementary electric charge
-#define P_HBAR      (6.582119569e-16*1e-9)        // [GeV.s] Reduced Plack's constant
-#define P_AMASS     (931.49410242   *1e-3)        // [GeV]   Unified atomic mass
-#define P_EMASS     (0.51099895000  *1e-3)        // [GeV]   Electron energy-mass
-#define P_PMASS     (938.27208816   *1e-3)        // [GeV]   Proton energy-mass
-#define P_NMASS     (939.56542052   *1e-3)        // [GeV]   Neutron energy-mass
-#define P_MUMASS    (105.6583755    *1e-3)        // [GeV]   Muon energy-mass
-#define P_DEUMASS   (1875.61294257  *1e-3)        // [GeV]   Deuteron energy-mass
+#define P_HBAR       6.582119569509066e-25        // [GeV.s] Reduced Plack's constant, h/(2 pi e) exact
+#define P_AMASS      0.93149410242                // [GeV]   Unified atomic mass
+#define P_EMASS      0.51099895000e-3             // [GeV]   Electron energy-mass
+#define P_PMASS      0.93827208816                // [GeV]   Proton energy-mass
+#define P_NMASS      0.93956542052                // [GeV]   Neutron energy-mass
+#define P_MUMASS     0.1056583755                 // [GeV]   Muon energy-mass
+#define P_DEUMASS    1.87561294257                // [GeV]   Deuteron energy-mass
 #define P_ERADIUS    2.8179403262e-15             // [m]     Classical electron radius
 #define P_ALPHAEM    7.2973525693e-3              //         Fine-structure constant
 #endif
