@@ -1325,64 +1325,6 @@ function TestTrackBack:testBendGradientMethod ()
   end
 end
 
--- rfmultipole: knl, ksl are normalised strengths as for a multipole (MAD-X track, HL-LHC crab cavity
--- multipoles): kick = static multipole kick * cos(lag - w t). It was +knl/pc*cos (opposite sign, knl
--- taken as a voltage: the PTC cavity kick, as MADX-PTC with the same knl). Reference: MAD-X 5.09.01
--- track of a thin rfmultipole knl={0,1e-3}, 400 MHz, protons pc=450; sdir, edir, charges +1, -1, +2, -3,
--- particles and damaps, Lua = C++, particle with its own beam, symplectic map
-function TestTrackBack:testRfmultipoleNormalised ()
-  local damap, matrix in MAD
-  local rfmultipole, multipole in MAD.element
-  local abs = math.abs
-  local v = \a -> type(a) == 'number' and a or a:get0()
-  local bp = beam { particle='proton', pc=450 }
-  local ref = { { t=0   , px=-1e-06          , py=5e-07          , pt=0               },
-                { t=1e-2, px=-9.964880045e-07, py=4.982440023e-07, pt=2.632453756e-10 } }
-  for _,cmap in ipairs{false, true} do for _,r in ipairs(ref) do
-    local seq = sequence { l=2, refer='centre', rfmultipole { at=1, lrad=0, volt=0, freq=400, lag=0, knl={0,1e-3} } }
-    local X0 = {x=1e-3, px=0, y=5e-4, py=0, t=r.t, pt=0}
-    local _, f = track { sequence=seq, beam=bp, X0=cmap and damap{nv=6,mo=1}:set0(X0) or X0, cmap=cmap, save=false }
-    assertAlmostEquals(v(f[1].px), r.px, 1e-15) ; assertAlmostEquals(v(f[1].py), r.py, 1e-15)
-    assertAlmostEquals(v(f[1].pt), r.pt, 1e-19)
-  end end
-  local beams = { bp, beam { particle='antiproton', pc=450 }, beam { particle='electron', energy=45.6 },
-                  beam { particle='utest_rfp2', mass=3.7, charge=2, energy=20 },
-                  beam { particle='utest_rfm3', mass=10, charge=-3, energy=50 } }
-  local k = { knl={1e-4, 2e-3, 0.1}, ksl={2e-4, 1e-3} }
-  local X0 = {x=1e-3, px=1e-5, y=5e-4, py=-2e-5, t=0, pt=1e-4}
-  local function run (elm, b, dir, refl, X, cmap)
-    local seq = sequence { l=2, refer='centre', elm { at=1 } }
-    if refl then seq = seq:reflect() end
-    local _, f = track { sequence=seq, beam=b, X0=X, dir=dir, cmap=cmap, save=false }
-    return f[1]
-  end
-  for ib,b in ipairs(beams) do for _,dir in ipairs{1,-1} do for _,refl in ipairs{false,true} do
-    local msg = string.format("beam %d sdir=%d reflect=%s", ib, dir, tostring(refl))
-    -- thin, lag = 0, t = 0: the static multipole (cos = 1, pt kick ~ 0)
-    local s = run(multipole   { knl=k.knl, ksl=k.ksl }, b, dir, refl, X0)
-    local r = run(rfmultipole { knl=k.knl, ksl=k.ksl, volt=0, freq=400, lag=0 }, b, dir, refl, X0)
-    -- (after the drift t ~ pt l/(beta gamma)^2 at the element: cos - 1 ~ 3e-10 for the slow beams)
-    for _,c in ipairs{'x','px','y','py'} do assertAlmostEquals(r[c], s[c], 1e-12, msg..' '..c) end
-    assertAlmostEquals(r.pt, s.pt, 1e-9, msg..' pt')
-    -- thick with voltage and phase: damaps, Lua = C++, symplectic
-    local e = \-> rfmultipole { l=0.5, volt=3, freq=400, lag=0.2, knl=k.knl, ksl=k.ksl }
-    local X1 = {x=1e-3, px=1e-5, y=5e-4, py=-2e-5, t=3e-3, pt=1e-4}
-    local dl = run(e(), b, dir, refl, damap{nv=6, mo=2}:set0(X1), false)
-    local dc = run(e(), b, dir, refl, damap{nv=6, mo=2}:set0(X1), true )
-    local n = 0 ; for i=1,6 do if (dl[i]-dc[i]):norm() ~= 0 then n = n+1 end end
-    assertEquals(n, 0, msg..' Lua = C++')
-    local R, J = dl:get1(), matrix(6):zeros()
-    for i=1,3 do J:set(2*i-1,2*i,1) ; J:set(2*i,2*i-1,-1) end
-    assertTrue((R:t()*J*R - J):norm() < 1e-14, msg..' symplectic')
-  end end end
-  -- particle with its own beam: strengths normalised to that beam, as for a multipole
-  local bo = beams[4]
-  local Xo = {x=1e-3, px=1e-5, y=5e-4, py=-2e-5, t=0, pt=1e-4, beam=bo}
-  local s = run(multipole   { knl=k.knl, ksl=k.ksl }, bp, 1, false, Xo)
-  local r = run(rfmultipole { knl=k.knl, ksl=k.ksl, volt=0, freq=400, lag=0 }, bp, 1, false, Xo)
-  for _,c in ipairs{'x','px','y','py'} do assertAlmostEquals(r[c], s[c], 1e-12, 'own beam '..c) end
-end
-
 -- frngmax of the command had no effect on thick elements: their class defined frngmax=2,
 -- which always won (elm.frngmax or m.frngmax); the element value still wins when set
 function TestTrackBack:testFrngmaxCommand ()
@@ -1768,7 +1710,7 @@ end
 
 -- kicks scale with the charge (strengths per unit charge): Pb82+ with strengths/82 = a beam of
 -- charge 1, mass/82, energy/82 (same q/p, beta); thick quadrupoles and thin solenoids used |charge|=1;
--- electric fields and RF voltages are physical fields, not scaled (rfmultipole knl: strengths)
+-- electric fields and RF (volt, rfmultipole knl in MV) are physical fields, not scaled
 function TestTrackBack:testIonCharge ()
   local E, Z = element, 82
   local mk = {
@@ -1795,7 +1737,7 @@ function TestTrackBack:testIonCharge ()
     \s -> E.elseparator{ at=0, l=1, ex=2, ey=-1 },
     \s -> E.rfcavity   { at=0, l=0.5, volt=5, freq=400, lag=0.1 },
     \s -> E.rfcavity   { at=0, volt=5, freq=400, lag=0.1 },
-    \s -> E.rfmultipole{ at=0, volt=2, freq=400, lag=0.1, knl={0.01*s, 0.05*s}, ksl={0.01*s} },
+    \s -> E.rfmultipole{ at=0, volt=2, freq=400, lag=0.1, knl={0.01, 0.05}, ksl={0.01} },
     \s -> E.crabcavity { at=0, volt=2, freq=400, lag=0.1 },
   }
   local b1 = beam { particle='pbq1' , mass=193.7/Z, charge=1, energy=7000   }
