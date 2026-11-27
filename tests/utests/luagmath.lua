@@ -558,6 +558,30 @@ function TestLuaGmath:testFloor()
   assertNaN( floor(nan) )
 end
 
+function TestLuaGmath:testFloorCeilSignOfZero()
+  -- compiled code keeps the sign of zero as the interpreter does (arm64: the JIT
+  -- narrowed floor(-0) and ceil(-0.5) to the integer 0, lib/luajit lj_ffrecord.c)
+  local floor, ceil = math.floor, math.ceil
+  local v = {-0.0, -0.5, 0.0, 0.5, 1.5, -1.5, -0.25, 3}
+  local nf, nc = 0, 0
+  for k=1,200 do
+    for i=1,#v do
+      local x = v[i]
+      local f, c = floor(x), ceil(x)
+      if f == 0 and (1/f < 0) ~= (1/x < 0)           then nf = nf+1 end -- sign of x
+      if c == 0 and 1/c > 0 and (x < 0 or 1/x < 0) then nc = nc+1 end -- -0 unless x = +0
+    end
+  end
+  assertEquals( nf, 0 )
+  assertEquals( nc, 0 )
+  local n = 0
+  for i=1,100 do
+    if 1/floor(-0.0) > 0 then n = n+1 end
+    if 1/ceil (-0.5) > 0 then n = n+1 end
+  end
+  assertEquals( n, 0 )
+end
+
 function TestLuaGmath:testLog()
   -- also used/tested in testExp
   for _,x in ipairs(values.num) do
