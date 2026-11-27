@@ -1274,26 +1274,46 @@ local function add_kstr (elm, knl, ksl, l)
   end
 end
 
--- bends with multipoles (gradient or higher): they are integrated by thin kicks (TKT, DKD), there
--- is no thick combined-function map. The numeric method of the command is raised to 4 at least,
--- as for sextupoles (a k2 in a 14.3 m bend at 1 slice: 7e-2 of its effect with method 2, 3e-4 with
--- method 4), then, with phi = sqrt(|k1|)*l/nslice the gradient phase per slice, to the first of
--- 4, 6, 8 with phi below its bound (element method, named methods and nslice kept); warning if
--- method 8 is not enough (first such element of the command, not repeated for the same element
--- and setting). At the bounds the error of the linear map of one slice against the matrix of a
--- sector with gradient is 3e-5 to 4e-5 (lengths in units of the slice length; R12 grows with it).
+-- minimum method. The thin kicks (TKT, DKD) are exact for a dipole kick in a drift only, up to the
+-- path length. The numeric method of the command is raised (method of the element and named
+-- methods kept, nslice kept):
+-- - to mth (4 or 6) for the elements that ask for it: sextupoles and higher, rare elements with
+--   their own kicks, multipoles around an exact map (quadrupole, solenoid, separator);
+-- - to 4 at least when the kicks hold a multipole of order n0 (2: gradient) or higher (a k2 in a
+--   14.3 m bend at 1 slice: 7e-2 of its effect with method 2, 3e-4 with method 4);
+-- - to 6 at least for a dipole kick above kckmax per slice (kck_: path length error of a kick
+--   theta over l, theta^2 l/12 with method 2, 0.04 theta^4 l with method 4);
+-- - then, with phi = sqrt(|G|)*l/nslice the phase per slice of the local gradient of the kicks,
+--   G = sum (n-1) |k(n-1)|/(n-1)! rref^(n-2) at the reference amplitude rref (an amplitude is
+--   needed: a pure sextupole has no scale of its own), to the first of 4, 6, 8 with phi below its
+--   bound; warning if method 8 is not enough (first such element of the command, not repeated
+--   for the same element and setting). At the bounds the error of the linear map of one slice
+--   against the matrix of a sector with gradient is 3e-5 to 4e-5 (lengths in units of the slice
+--   length; R12 grows with it).
 -- The slices are those of the integrators (symint get_slicing: number, weights or generator); with
--- weights, phi is the phase of the longest slice
+-- weights, phi and the kick are those of the longest slice
 local grdmax = { 0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7 }
+local rref   = 1e-3 -- reference amplitude [m] of the local gradient
+local kckmax = 1e-3 -- dipole kick [rad] per slice
 local grdelm, grdmth, grdnsl
 
-local function grd_method (elm, m, method, l)
-  if m.nmul < 2 or elm.method or not grdmax[method] then return method end
-  if method < 4 then method = 4 end
+local function grd_method (elm, m, method, l, mth_, n0_, kck_)
+  if elm.method or not grdmax[method] then return method end
+  local n0, nmul, knl, ksl, chg = n0_ or 2, m.nmul, m.knl, m.ksl, fabs(m.beam.charge)
+  local kck = kck_ and nmul >= 1 and sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*chg or 0
+  local mth = mth_ or nmul >= n0 and 4
+  if not mth and kck <= kckmax then return method end       -- exact but the path length
+  if mth and method < mth then method = mth end
+  if nmul < n0 and kck <= kckmax then return method end
   local nsl, wmx, slc = get_slicing(elm, m, 1) -- slices of the whole body, wmx: largest weight
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
-  local k1l = sqrt(fval(m.knl[2])^2 + fval(m.ksl[2])^2)*fabs(m.beam.charge) -- |k1 l| seen by the beam
-  local phi = sqrt(k1l*fabs(fval(l)))*wmx
+  if kck*wmx > kckmax and method < 6 then method = 6 end
+  if nmul < n0 then return method end
+  local gl, r = 0, rref^(n0-2) -- |G l| seen by the beam
+  for n=n0,nmul do
+    gl, r = gl + (n-1)*sqrt(fval(knl[n])^2 + fval(ksl[n])^2)*r, r*rref
+  end
+  local phi = sqrt(gl*chg*fabs(fval(l)))*wmx
   if phi <= grdmax[method] then return method end
   for mth=method+2-method%2,8,2 do
     if phi <= grdmax[mth] then return mth end
@@ -1591,12 +1611,12 @@ function track_strexgen (elm, m, mth_) -- see fwd decl
 
   local model  = elm.model  or m.model
   local method = elm.method or m.method
-  if not elm.method and mth_ and is_number(method) and method < mth_ then method = mth_ end -- raise command numeric method only
   local inter, thick, kick, fringe
 
   if l < minlen then
     inter, thick, kick, fringe = thinonly, strex_kick, fnil, fnil
   else
+    method = grd_method(elm, m, method, l, mth_, 2, true) -- minimum method: multipoles, strong kick
     inter, thick, kick, fringe = DKD[method], strex_drift, strex_kick, strex_fringe
   end
 
