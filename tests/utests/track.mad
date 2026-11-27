@@ -1325,6 +1325,91 @@ function TestTrackBack:testBendGradientMethod ()
   end
 end
 
+-- RF elements unified (one element as the cavity of PTC): rfmultipole = rfcavity, crabcavity = the
+-- dipole strength knl[1] = volt at lag - 1/4; knl, ksl physical (1/pc in the map). Phases per order
+-- pnl, psl [2 pi]: sign of the static multipole at 0, absent orders 0, default (none given) the
+-- phase of the voltage + 1/2 (PTC). MADX.rfmultipole: normalised knl, ksl (knorm), pnl, psl of MAD-X:
+-- reference MAD-X 5.09.01 track, thin rfmultipole volt=8, lag=0.1, 75 MHz, 3 orders normal and
+-- skew, pnl ~= psl ~= lag, protons pc=450. sdir, edir, charges +1, -1, +2, -3, Lua = C++, symplectic
+function TestTrackBack:testRfElementsUnified ()
+  local damap, matrix in MAD
+  local rfcavity, rfmultipole, crabcavity, multipole in MAD.element
+  local abs = math.abs
+  local v = \a -> type(a) == 'number' and a or a:get0()
+  local co = {'x','px','y','py','t','pt'}
+  local bp = beam { particle='proton', pc=450 }
+  local function run (elm, b, X, dir, refl, cmap)
+    local seq = sequence { l=2, refer='centre', elm { at=1 } }
+    if refl then seq = seq:reflect() end
+    local _, f = track { sequence=seq, beam=b, X0=X, dir=dir, cmap=cmap, save=false }
+    return f[1]
+  end
+  -- MAD-X track
+  local mx = \-> MADX.rfmultipole { lrad=0, volt=8, freq=75, lag=0.1, knl={0.5e-3,5e-3,-50e-3},
+                   ksl={0.3e-3,-2e-3,20e-3}, pnl={0.05,0.15,0.3}, psl={0.2,0.07,0.33} }
+  local ref = {
+    { {x=1e-3, px=0, y=-5e-4, py=0, t=2e-3, pt=0},
+      {0.0005219466327, -0.0004780580617, -0.0004096986575, 9.030222927e-05, 0.001999881698, 9.938000677e-06} },
+    { {x=-2e-3, px=1e-5, y=1e-3, py=-2e-5, t=-5e-2, pt=1e-4},
+      {-0.002438391277, -0.0004484407146, 0.00103597673, 5.598102635e-05, -0.05000010142, 0.0001125874626} },
+  }
+  for _,cmap in ipairs{false, true} do for i,r in ipairs(ref) do
+    local p = run(mx(), bp, cmap and damap{nv=6, mo=1}:set0(r[1]) or r[1], 1, false, cmap)
+    for k,c in ipairs(co) do assertAlmostEquals(v(p[c])/r[2][k], 1, 2e-9, 'MAD-X '..i..' '..c) end
+  end end
+
+  local beams = { bp, beam { particle='antiproton', pc=450 }, beam { particle='electron', energy=45.6 },
+                  beam { particle='utest_rfp2', mass=3.7, charge=2, energy=20 },
+                  beam { particle='utest_rfm3', mass=10, charge=-3, energy=50 } }
+  local X0 = {x=1e-3, px=1e-5, y=5e-4, py=-2e-5, t=3e-3, pt=1e-4}
+  local at = { l=0.5, volt=3, freq=400, lag=0.2, knl={1e-4,2e-3,0.1}, ksl={2e-4,1e-3} }
+  local function mk (cls, more)
+    local a = {} ; for k,x in pairs(at) do a[k] = x end
+    for k,x in pairs(more or {}) do a[k] = x end
+    return cls(a)
+  end
+  for ib,b in ipairs(beams) do for _,dir in ipairs{1,-1} do for _,refl in ipairs{false,true} do
+    local msg = string.format("beam %d sdir=%d reflect=%s", ib, dir, tostring(refl))
+    -- rfmultipole = rfcavity (bit for bit)
+    local c, m = run(mk(rfcavity), b, X0, dir, refl), run(mk(rfmultipole), b, X0, dir, refl)
+    for _,k in ipairs(co) do assertEquals(m[k], c[k], msg..' '..k) end
+    -- phases per order at lag + 1/2: the default single phase
+    local h = at.lag + 0.5
+    local e = run(mk(rfmultipole, {pnl={h,h,h}, psl={h,h}}), b, X0, dir, refl)
+    for _,k in ipairs(co) do assertAlmostEquals(e[k], c[k], 1e-15, msg..' pnl=lag+1/2 '..k) end
+    -- crabcavity(volt, lag) = dipole strength volt at pnl = lag + 1/4
+    local cc = run(crabcavity  { l=0.5, volt=3, freq=400, lag=0.2 }, b, X0, dir, refl)
+    local cr = run(rfmultipole { l=0.5, volt=0, freq=400, knl={3e-3}, pnl={0.2+0.25} }, b, X0, dir, refl)
+    for _,k in ipairs(co) do assertAlmostEquals(cr[k], cc[k], 1e-15, msg..' crab '..k) end
+    -- static multipole at phase 0: physical strength pc*k, and normalised strength (MADX)
+    local Xs = {x=1e-3, px=1e-5, y=5e-4, py=-2e-5, t=0, pt=1e-4}
+    local k, pk = {1e-4,2e-3,0.1}, {1e-4*b.pc, 2e-3*b.pc, 0.1*b.pc}
+    local sm = run(multipole { knl=k }, b, Xs, dir, refl)
+    local sp = run(rfmultipole { volt=0, freq=400, knl=pk, pnl={} }, b, Xs, dir, refl)
+    local sn = run(MADX.rfmultipole { volt=0, freq=400, knl=k }, b, Xs, dir, refl)
+    for _,c in ipairs{'x','px','y','py'} do -- (cos - 1 ~ 3e-10 for the slow beams after the drift)
+      assertAlmostEquals(sp[c], sm[c], 1e-12, msg..' static '..c)
+      assertAlmostEquals(sn[c], sm[c], 1e-12, msg..' static MADX '..c)
+    end
+    -- phases per order: damaps, Lua = C++, symplectic
+    local g = \-> mk(rfmultipole, {pnl={0.05,0.15,0.3}, psl={0.2,0.07}})
+    local dl = run(g(), b, damap{nv=6, mo=2}:set0(X0), dir, refl, false)
+    local dc = run(g(), b, damap{nv=6, mo=2}:set0(X0), dir, refl, true )
+    local n = 0 ; for i=1,6 do if (dl[i]-dc[i]):norm() ~= 0 then n = n+1 end end
+    assertEquals(n, 0, msg..' Lua = C++')
+    local R, J = dl:get1(), matrix(6):zeros()
+    for i=1,3 do J:set(2*i-1,2*i,1) ; J:set(2*i,2*i-1,-1) end
+    assertTrue((R:t()*J*R - J):norm() < 1e-14, msg..' symplectic')
+  end end end
+  -- a phase as a parameter of the damap: Lua maps, scalar part of the result with the number
+  local X = damap{nv=6, mo=2, np=1, po=1}:set0(X0)
+  local q = X[7]
+  local dp = run(mk(rfmultipole, {pnl=\-> {0.05+q,0.15,0.3}, psl={0.2,0.07}}), bp, X, 1, false, true)
+  local dn = run(mk(rfmultipole, {pnl={0.05,0.15,0.3}, psl={0.2,0.07}}), bp, X0, 1, false)
+  for _,k in ipairs(co) do assertAlmostEquals(dp[k]:get0(), dn[k], 1e-15, 'knob on pnl '..k) end
+  assertTrue(abs(dp.px:get(8)) > 0)
+end
+
 -- frngmax of the command had no effect on thick elements: their class defined frngmax=2,
 -- which always won (elm.frngmax or m.frngmax); the element value still wins when set
 function TestTrackBack:testFrngmaxCommand ()
