@@ -91,6 +91,12 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
   MP  bfx[snm_max];
   MP  bfy[snm_max];
 
+  // synchrotron radiation (mad_synrad.cpp): pole faces, slices, Lienard factor, outputs
+  MP     e1, e2;
+  int    nsl;
+  num_t  crad;
+  num_t *srad;
+
   // particles/damaps/parametric_damaps (must be last!!)
   int npar;
   MT **par;

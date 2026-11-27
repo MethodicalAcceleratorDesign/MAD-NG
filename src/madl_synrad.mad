@@ -18,7 +18,8 @@
   Purpose:
   - Provide routines for synchrotron radiation, adapted from MAD-X.
   - The damping kick of the damaps is in C++ (mad_synrad.cpp) when the element
-    is tracked by the C++ maps (cmap), same physics as srad_kick below.
+    is tracked by the C++ maps (cmap, parameters in the 'p' flow), same physics
+    as srad_kick below.
 
   References:
   - A. Latina, Review of Synchrotron Radiation Effects in MAD-X.
@@ -48,16 +49,14 @@ ffi.cdef [[
 enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
        mad_srad_npy, mad_srad_npz , mad_srad_hlw, mad_srad_nout };
 
-void mad_trk_srad_damp_t (union cflw_x *m, int i, num_t aelw, num_t el, num_t e,
-                          num_t es, num_t eh, num_t bsol, num_t crad, num_t out[]);
-void mad_trk_srad_damp_p (union cflw_x *m, int i, num_t aelw, num_t el, num_t e,
-                          num_t es, num_t eh, num_t bsol, num_t crad, num_t out[]);
+void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is);
+void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is);
 ]]
 
 local cdamp = { t = _C.mad_trk_srad_damp_t, p = _C.mad_trk_srad_damp_p }
 local cflw  = { t = 'tflw' , p = 'pflw'  }
 local cflw_ = { t = 'tflw_', p = 'pflw_' }
-local cout  = ffi.new('num_t[?]', _C.mad_srad_nout)
+local nout  = _C.mad_srad_nout
 local o_dp1, o_ndp1, o_h2, o_npx, o_npy, o_npz, o_hlw =
   _C.mad_srad_dp1, _C.mad_srad_ndp1, _C.mad_srad_h2 , _C.mad_srad_npx,
   _C.mad_srad_npy, _C.mad_srad_npz , _C.mad_srad_hlw
@@ -223,47 +222,10 @@ local function srad_inv (m, bet0, chg, bx, by, bz, bsol, x, y, pt, px, py, ndp1,
   return pt, px, py, rfac
 end
 
--- damping kick of damap i in C++ (see srad_kick), nil if the element is not tracked
--- by the C++ maps or if one of its attributes is a tpsa (the multipoles excepted)
-
-local function srad_kickc (m, i, aelw, e, es, sd_)
-  local cmap, nmul, snm, eh, ks, edir in m
-  local c    = m[cflw[cmap]]
-  local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
-  local bsol = (ks or 0)*edir
-
-  if c.nmul ~= nmul or c.snm ~= snm or not (
-     is_number(aelw) and is_number(e ) and is_number(eh) and
-     is_number(el  ) and is_number(bsol)) then return end
-
-  local beam, bg = m.beam, c.betgam -- one beam for the C++ maps (see sync_cbeam)
-  if m.__sradb ~= beam or m.__sradg ~= bg then -- Lienard: 2/3 r gamma^3, once per beam
-    m.__sradb, m.__sradg, m.__sradc = beam, bg, 2/3 * beam.emrad * beam.gamma^3
-  end
-
-  local ems = m.__emit and m.__emit[m[i].id] -- emittances (twiss)
-  local pt, x
-  if ems then pt, x = m[i].pt:get0(), m[i].x:get0() ; m[i]:get1(A1) end
-
-  cdamp[cmap](m[cflw_[cmap]], i-1, aelw, el, e, es, eh, bsol, m.__sradc, cout)
-
-  if ems and cout[o_h2] ~= 0 then
-    local h = eh*m.edir
-    srad_emit(ems, A1, beam, pt, cout[o_dp1], cout[o_npx], cout[o_npy], cout[o_npz],
-              cout[o_h2], cout[o_hlw], h, 1+h*x, (sd_ or 1)*(aelw*aelw)/3)
-  end
-  return cout[o_dp1], cout[o_ndp1]
-end
-
 -- radiation kick of particle i over the half slice aelw with pole face e (tan)
 -- returns the momenta before and after for the tapering
 
 local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
-  if m.cmap and rad == "damping" and m.info < 3 and is_damap(m[i]) then
-    local dp1, ndp1 = srad_kickc(m, i, aelw, e, es, sd_)
-    if dp1 then return dp1, ndp1 end
-  end
-
   local edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, info in m
   local bsol = (ks or 0)*edir;
 
@@ -407,6 +369,68 @@ local function srad_field (elm, m)
   return nmul ~= 0 or snm ~= 0 or (ks or 0)*edir ~= 0
 end
 
+-- damping kick of the damaps in C++ (see srad_kick): the C++ flow of the element,
+-- nil if it is not tracked by the C++ maps (multipoles not in the flow, step of
+-- tpsa weight, pole face a tpsa in the 't' flow, debug info >= 3)
+
+local function xcpy (a, b)
+      if is_number(a) then return b
+  elseif is_number(b) then _C.mad_tpsa_setval(a,b) return a
+  else                     _C.mad_tpsa_copy  (b,a) return a
+  end
+end
+
+local function srad_cflw (elm, m, lw)
+  local cmap = m.cmap
+  if not (cmap and m.info < 3 and is_number(lw) and m.beam.charge ~= 0) then return end
+  local c = m[cflw[cmap]]
+  if c.nmul ~= m.nmul or c.snm ~= m.snm then return end
+  local e1, e2 = m.e1 or elm.e1 or 0, m.e2 or elm.e2 or 0
+  if cmap == 't' and not (is_number(e1) and is_number(e2)) then return end
+  c.e1, c.e2 = xcpy(c.e1, e1), xcpy(c.e2, e2)
+  return c
+end
+
+-- damping kick of the damaps in C++ at the slice boundary ib of the step lw:
+-- emittances (twiss) and tapering from the outputs (scalars before the kick)
+
+local A1s, pt0s, x0s = {}, {}, {}
+
+local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
+  local beam, bg, npar = m.beam, c.betgam, m.npar -- one beam for the C++ maps (see sync_cbeam)
+  if m.__sradb ~= beam or m.__sradg ~= bg then -- Lienard: 2/3 r gamma^3, once per beam
+    m.__sradb, m.__sradg, m.__sradc = beam, bg, 2/3 * beam.emrad * beam.gamma^3
+  end
+  if (m.__sradn or 0) < npar then -- outputs, npar x nout scalars
+    m.__srado, m.__sradn = ffi.new('num_t[?]', npar*nout), npar
+  end
+  c.nsl, c.crad, c.srad = m.nsl, m.__sradc, m.__srado
+
+  local ems = m.__emit -- emittances (twiss): linear part, pt and x before the kick
+  if ems then
+    for i=1,npar do
+      if ems[m[i].id] then
+        A1s[i] = A1s[i] or matrix(6)
+        pt0s[i], x0s[i] = m[i].pt:get0(), m[i].x:get0() ; m[i]:get1(A1s[i])
+      end
+    end
+  end
+
+  cdamp[m.cmap](m[cflw_[m.cmap]], lw, ib)
+
+  local o = m.__srado
+  for i=1,npar do
+    local k = (i-1)*nout
+    local em = ems and ems[m[i].id]
+    if em and o[k+o_h2] ~= 0 then
+      local h = m.eh*m.edir
+      srad_emit(em, A1s[i], beam, pt0s[i], o[k+o_dp1], o[k+o_npx], o[k+o_npy], o[k+o_npz],
+                o[k+o_h2], o[k+o_hlw], h, 1+h*x0s[i], (sd_ or 1)*(aelw*aelw)/3)
+    end
+    if tap then srad_taper(elm, m, i, o[k+o_dp1], o[k+o_ndp1]) end
+  end
+end
+
 -- damping synchrotron radiation (double pass): radiate at slice entry then
 -- redo the slice from the radiated entry, finally radiate at slice exit.
 
@@ -435,9 +459,24 @@ function M.srad_dampp (elm, m, lw, islc)
 
   local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   local aelw = abs(el*lw)*0.5
-  local e, es = srad_face(elm, m, m.redo and islc-m.sdir or islc) -- boundary: entry if redo
-  local rad = m.radiate:sub(1,-2) -- remove '+'
+  local ib   = m.redo and islc-m.sdir or islc -- boundary: entry if redo
+  local rad  = m.radiate:sub(1,-2) -- remove '+'
   local ntap, taper in m
+
+  local c = rad == "damping" and srad_cflw(elm, m, lw)
+  if c then -- C++ maps (damaps only)
+    if m.redo then -- go back to entry (all particles are redone)
+      for i=1,m.npar do
+        local x0, px0, y0, py0, t0, pt0 in m[i]
+        m[i].x, m[i].px, m[i].y, m[i].py, m[i].t, m[i].pt = x0, px0, y0, py0, t0, pt0
+      end
+    end
+    srad_dampc(elm, m, c, lw, ib, aelw, m.redo and m.sdir or -m.sdir,
+               taper > 0 and ntap <= taper and not m.redo)
+    return
+  end
+
+  local e, es = srad_face(elm, m, ib)
 
 --  printf("srad_dampp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
 --                elm.name,  elm.lrad,      lw,    islc, e)
@@ -467,8 +506,15 @@ function M.srad_damp (elm, m, lw, islc, sd_)
 
   local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   local aelw = abs(el*lw)*0.5
-  local e, es = srad_face(elm, m, islc)
   local ntap, taper in m
+
+  local c = m.radiate == "damping" and srad_cflw(elm, m, lw)
+  if c then -- C++ maps (damaps only)
+    srad_dampc(elm, m, c, lw, islc, aelw, sd_, taper > 0 and ntap <= taper)
+    return
+  end
+
+  local e, es = srad_face(elm, m, islc)
 
 --printf("srad_damp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
 --             elm.name,  elm.lrad,      lw,    islc, e)
