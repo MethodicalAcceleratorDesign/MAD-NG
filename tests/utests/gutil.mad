@@ -971,6 +971,76 @@ function TestGutil:testJsonWriteInvalid()
   assertEquals(res, val)
 end
 
+-- JSON as Python json (Xsuite exchange format): sorted keys, indent, NaN/Infinity, null, {}
+-- (expected strings from Python 3 json.dumps(sort_keys=True, ...))
+
+function TestGutil:testJsonSortedShortest()
+  local json in MAD
+  assertEquals(json.encode {b=1, a=2, c={3, 'x'}}, '{"a":2,"b":1,"c":[3,"x"]}')
+  assertEquals(json.encode({0.1, 1/3, 1e300, -2.5e-8, 7000.000000000001, 3}, {short=true}),
+               '[0.1,0.3333333333333333,1e+300,-2.5e-08,7000.000000000001,3]')
+  assertEquals(json.encode {0.1, 3}, '[0.10000000000000001,3]')     -- default %.17g
+  -- no digit lost in both forms
+  for _,v in ipairs {0.1, 1/3, pi, 2^-1074, 1.7976931348623157e308, 7000.000000000001} do
+    assertEquals(json.decode(json.encode({v}, {short=true}))[1], v)
+  end
+end
+
+function TestGutil:testJsonIndent()
+  local json in MAD
+  local val = { b={1, 2, {x=1}}, a='x', c={} }
+  assertEquals(json.encode(val, {indent=2}),
+    '{\n  "a": "x",\n  "b": [\n    1,\n    2,\n    {\n      "x": 1\n    }\n  ],\n  "c": []\n}')
+  assertEquals(json.encode(val, {indent='\t'}), json.encode(val, {indent=2}):gsub('  ', '\t'))
+end
+
+function TestGutil:testJsonNaN()
+  local json in MAD
+  local t = json.decode '[NaN, Infinity, -Infinity, 1]'
+  assertTrue(t[1] ~= t[1]) ; assertEquals(t[2], 1/0) ; assertEquals(t[3], -1/0) ; assertEquals(t[4], 1)
+  assertEquals(json.encode(t, {allow_nan=true}), '[NaN,Infinity,-Infinity,1]')
+  assertErrorMsgContains("unexpected number value", json.encode, t)
+  assertErrorMsgContains("invalid literal 'Nan'", json.decode, '[Nan]')
+end
+
+function TestGutil:testJsonStrict()
+  local json in MAD
+  -- valid JSON numbers, surrogate pairs
+  local t = json.decode '[0, -0.5, 1E+2, 1e-7, 0e1, -0.0e-0, 10, 1.25]'
+  assertEquals(t, {0, -0.5, 100, 1e-7, 0, -0, 10, 1.25})
+  assertEquals(json.decode '"\\ud83d\\ude00"', '\240\159\152\128') -- U+1F600 in UTF-8
+  -- refused as Python json: leading zero, 1., hexadecimal, trailing comma; lone surrogate
+  for _,s in ipairs{'01', '1.', '1.e5', '0x10', '.5', '+1', '[1,]', '{"a":1,}', '[1 2]',
+                    '"\\ud83d"', '"\\ude00"', '"\\ud83d\\u0041"'} do
+    assertError(json.decode, s)
+  end
+end
+
+function TestGutil:testJsonNullEmptyObject()
+  local json in MAD
+  local s = '{"a":null,"b":[null,2],"c":{},"d":[]}'
+  local t = json.decode(s)                    -- null is nil (holes)
+  assertNil(t.a) ; assertNil(t.b[1]) ; assertEquals(t.b[2], 2)
+  t = json.decode(s, {null=json.null})        -- null kept
+  assertEquals(t.a, json.null) ; assertEquals(t.b[1], json.null)
+  assertTrue(json.is_object(t.c)) ; assertFalse(json.is_object(t.d))
+  assertEquals(json.encode(t), s)
+  assertEquals(json.encode {e=json.object(), f={}}, '{"e":{},"f":[]}')
+  assertEquals(tostring(json.null), 'null')
+end
+
+function TestGutil:testJsonXsuite()
+  local json in MAD
+  -- a line in the format of Xsuite (Python json.dumps(line, indent=1, sort_keys=True))
+  local s = '{\n "__class__": "Line",\n "element_names": [\n  "mult.1"\n ],\n "elements": {\n  "mult.1": {\n   "__class__": "Multipole",\n   "_name": "mult.1",\n   "extra": {},\n   "hxl": 0.0021,\n   "inv_factorial_order": 0.5,\n   "knl": [\n    0.0021,\n    0.013,\n    0.3\n   ],\n   "ksl": [\n    0,\n    0,\n    0\n   ],\n   "length": 0.5,\n   "order": 2,\n   "radiation_flag": false,\n   "rot_s_rad": null,\n   "shift_x": NaN\n  }\n },\n "metadata": {}\n}'
+  local line = json.decode(s, {null=json.null})
+  local m = line.elements[line.element_names[1]]
+  assertEquals(m.__class__, 'Multipole') ; assertEquals(m.knl[3], 0.3) ; assertTrue(m.shift_x ~= m.shift_x)
+  assertEquals(json.encode(line, {indent=1, allow_nan=true, short=true}), s)
+  assertEquals(json.encode(line, {allow_nan=true, short=true}),
+    '{"__class__":"Line","element_names":["mult.1"],"elements":{"mult.1":{"__class__":"Multipole","_name":"mult.1","extra":{},"hxl":0.0021,"inv_factorial_order":0.5,"knl":[0.0021,0.013,0.3],"ksl":[0,0,0],"length":0.5,"order":2,"radiation_flag":false,"rot_s_rad":null,"shift_x":NaN}},"metadata":{}}')
+end
+
 -- performance test suite -----------------------------------------------------o
 
 Test_Gutil = {}

@@ -1,0 +1,53 @@
+--[=[
+  JSON exchange with Xsuite (Python json format): read a line saved by Xsuite (line.to_json),
+  inspect and change it, write it back in the same format, export MAD-NG data for Python.
+  The line is the HeLICS lattice of ../ex-helics (Xsuite, indent=1, NaN and null inside).
+  Python reads the files written here with json.load (the line in the format of line.to_json).
+]=]
+
+local json     in MAD
+local printf   in MAD.utility
+
+-- read the Xsuite line: keep JSON null (json.null), NaN is read as nan
+local line = json.read('../ex-helics/HeLICS_lattice_fieldmap.json', {null=json.null})
+local elms, names = line.elements, line.element_names
+
+-- inspect: elements per class and total length along the line
+local count, len = {}, 0
+for _,n in ipairs(names) do
+  local e = elms[n]
+  count[e.__class__] = (count[e.__class__] or 0) + 1
+  len = len + (e.length or 0)
+end
+local cls = {} for c in pairs(count) do cls[#cls+1] = c end table.sort(cls)
+for _,c in ipairs(cls) do printf("%-16s %3d\n", c, count[c]) end
+printf("elements %d, length %.10g m\n", #names, len)
+-- BFieldExpansion 180, Cavity 1, Device 9, Drift 26, Marker 6, Multipole 1, Quadrupole 15,
+-- Sextupole 3; elements 241, length 35.19707819 m
+
+-- change the knob of the focusing quadrupoles and write the line back (Xsuite format)
+local var = line._var_management_data.var_values
+printf("qf_k1 %.17g, qd_k1 %.17g\n", var.qf_k1, var.qd_k1)
+-- qf_k1 2.7706859663390397, qd_k1 -3.0495545925910363
+var.qf_k1 = var.qf_k1 * 1.01
+json.write('HeLICS_qf101.json', line, {indent=1, allow_nan=true, short=true}) -- as Xsuite
+
+-- read back: the values are recovered exactly, null and {} are kept
+local back = json.read('HeLICS_qf101.json', {null=json.null})
+assert(back._var_management_data.var_values.qf_k1 == var.qf_k1)
+assert(back._extra_config._radiation_model == json.null)
+assert(json.is_object(back._extra_config.twiss_default))
+print("round trip OK")                                     -- round trip OK
+
+-- export MAD-NG data for Python: positions and lengths of the quadrupoles along the line
+local s, quads = 0, {}
+for _,n in ipairs(names) do
+  local e = elms[n]
+  if e.__class__ == 'Quadrupole' then
+    quads[#quads+1] = { name=n, s=s, length=e.length, k1=e.k1 }
+  end
+  s = s + (e.length or 0)
+end
+json.write('HeLICS_quads.json', { source='HeLICS (Xsuite)', quadrupoles=quads }, {indent=2})
+printf("%d quadrupoles, first %s at s=%.6g m\n", #quads, quads[1].name, quads[1].s)
+-- 15 quadrupoles, first qd1b at s=1.075 m
