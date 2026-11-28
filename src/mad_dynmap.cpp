@@ -2539,6 +2539,22 @@ void mad_trk_slice_kmk (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int or
   }
 }
 
+// --- track one Gauss-Legendre slice -----------------------------------------o
+
+// coefficients of the Yoshida composition of Gauss-Legendre steps (glk_coef in
+// madl_symint.mad): n kicks k[0..n-1] between the n+1 drifts d[0..n]
+
+void mad_trk_slice_glk (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int n,
+                        const num_t *d, const num_t *k)
+{
+  int s = m->rflw.sdir; // this is above polymorphic data, hence same for all
+
+  FOR(j,n) {
+    thick(m, lw*d[j], (2*j-n  )*s);
+     kick(m, lw*k[j], (2*j-n+1)*s);
+  } thick(m, lw*d[n], n*s);
+}
+
 // --- track one Teapot slice -------------------------------------------------o
 
 const struct {
