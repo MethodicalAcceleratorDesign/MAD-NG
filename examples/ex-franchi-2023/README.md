@@ -26,7 +26,7 @@ A failed numerical comparison or an unconverged fit exits with an error.
 The runner writes diagnostics to stdout and creates no output files.
 
 The current evidence (`verify.py --lhc`, 2026-11-27) uses the MAD-NG 1.2 release
-candidate, source `2f7188ce`, binary SHA-256 `fe684c09d2a6fec3...`. It includes the
+candidate, source `e486488f`, binary SHA-256 `5c0d9ad2dfad436b...`. It includes the
 four corrections in [findings.md](findings.md). Its binary remains outside the repository. Re-running with a
 different executable tests that executable: no project source modules are
 reloaded by the runner. The verifier records the supplied binary and build manifest.
