@@ -111,8 +111,8 @@ extern const num_t mad_cst_ALPHAEM ;
 // --- physics constants ------------------------------------------------------o
 
 #define P_MINLEN    1e-10  // [m]   Minimum tolerance on lengths
-#define P_MINANG    1e-10  // [rad] Minimum tolerance on angles
-#define P_MINSTR    1e-10  // [1/m] Minimum tolerance on strengths
+#define P_MINANG    1e-15  // [rad] Minimum tolerance on angles
+#define P_MINSTR    1e-15  // [1/m] Minimum tolerance on strengths
 
 // https://physics.nist.gov/cuu/pdf/wall_2018.pdf
 #ifndef P_CLIGHT                                  // Source: CODATA 2018
