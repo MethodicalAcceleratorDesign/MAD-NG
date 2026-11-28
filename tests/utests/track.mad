@@ -1248,9 +1248,10 @@ function TestTrackBack:testChangeNrj ()
 end
 
 -- sbend, rbend with multipoles: they are integrated by thin kicks; the numeric method of the command
--- is raised to 4 at least (as for sextupoles; a bend with k2 only stayed at method 2), then (nslice
--- kept) until the linear map agrees with the matrix of a sector with gradient, x'' + (h^2+k1) x = 0,
--- y'' - k1 y = 0 (default method 2: 5e-2 for a PS half unit)
+-- is raised to 4 (gradient or higher: exact linear optics), then (nslice kept) on the phase of the
+-- local gradient, until the linear map agrees with the matrix of a sector with gradient,
+-- x'' + (h^2+k1) x = 0, y'' - k1 y = 0 (default method 2: 5e-2 for a PS half unit); no minimum by
+-- class (USER; was 6 for combined functions: 4 to 6 not significant, HL-LHC dq1 unchanged)
 function TestTrackBack:testBendGradientMethod ()
   local damap in MAD
   local sin, cos, sinh, cosh, sqrt, abs, max = math.sin, math.cos, math.sinh, math.cosh, math.sqrt, math.abs, math.max
@@ -1281,22 +1282,22 @@ function TestTrackBack:testBendGradientMethod ()
       local _, R8 = err(k1, cmap, nil, {method=8, nslice=1}) -- same as the command method 8, nslice 1
       assertEquals(R, R8)
     end
-    assertTrue(err(0.057019/16, cmap) < 1e-4)                -- phi = 0.131: method 6 (at least)
-    assertTrue(err(3e-5, cmap) < 1e-4)                        -- phi = 0.012: method 6 (at least)
-    local _, Ra = err(3e-5, cmap) ; local _, Rb = err(3e-5, cmap, {method=6})
+    assertTrue(err(0.057019/16, cmap) < 1e-4)                -- phi = 0.131: method 4
+    assertTrue(err(3e-5, cmap) < 1e-4)                        -- phi = 0.012: 4 (gradient)
+    local _, Ra = err(3e-5, cmap) ; local _, Rb = err(3e-5, cmap, {method=4})
     assertEquals(Ra, Rb)
     local _, Rc = err(3e-5, cmap, {method=2})                 -- element method kept
     assertTrue(Ra ~= Rc)
-    local function xk2 (elm, cmd)                             -- k2 only (no k1): method 6, combined
+    local function xk2 (elm, cmd)                             -- k2 only (no k1): phi = 0.070, method 4
       local e = {l=l, angle=angle, k2=1, at=0} ; for k,v in pairs(elm or {}) do e[k] = v end
       local c = {sequence=sequence {l=l, refer='entry', sbend(e)}, beam=bm, cmap=cmap, save=false,
                  X0={x=1e-2, px=1e-4, y=5e-3, py=-1e-4, t=0, pt=1e-3}}
       for k,v in pairs(cmd or {}) do c[k] = v end
       local _, f = track(c) ; return f[1].x
     end
-    assertEquals(xk2(), xk2(nil, {method=6}))
-    assertEquals(xk2(), xk2({method=6}))
-    assertTrue(xk2() ~= xk2({method=4}))
+    assertEquals(xk2(), xk2(nil, {method=4}))
+    assertEquals(xk2(), xk2({method=4}))
+    assertTrue(xk2() ~= xk2({method=6}))
     assertTrue(abs(xk2() - xk2({method=2})) > 1e-7)
     assertTrue(abs(xk2() - xk2(nil, {method=8, nslice=8})) < 2e-7)
     local n = ffi.C.mad_warn_count                            -- element and named methods kept
@@ -2106,10 +2107,11 @@ local function methodUsed (kind, a, o)
   return table.concat(r, ',')
 end
 
--- straight elements: 4 with a multipole of order 2 or higher in the kicks (was: sextupoles and
--- higher only), 6 for a dipole kick above 1 mrad per slice (path length error theta^2 l/12 with
--- method 2), then 6, 8 on the phase per slice of the local gradient at 1 mm (was: 4 whatever
--- the strength of the sextupole)
+-- straight elements: 4 with a gradient or a higher multipole in the kicks (the integrands of the
+-- linear optics, int K beta ds, int k2 D beta ds, are of degree 2 and 3 in the body: exact with
+-- method 4; HL-LHC dq1 3.5e-4 off with method 2), 6 for a dipole kick above 1 mrad per slice (path
+-- length error theta^2 l/12 with method 2), then 6, 8 on the phase per slice of the local
+-- gradient at 1 mm; no minimum by class of element (USER)
 function TestTrackBack:testMinimumMethodStraight ()
   for _,cm in ipairs{false,true} do
     local o = {cmap=cm}
@@ -2132,9 +2134,10 @@ function TestTrackBack:testMinimumMethodStraight ()
   end
 end
 
--- multipoles around an exact map (quadrupole, solenoid, separator): method 6 at least (USER),
--- then 8 on the phase of their local gradient at 1 mm; the pure elements keep the method of the
--- command (a quadrupole with k1 + k2 = 1 at 1 slice, 1 mm: 8.5e-9 with method 2, 6.3e-14 with 6)
+-- multipoles around an exact map (quadrupole, solenoid, separator): on the phase of the local
+-- gradient of their kicks at 1 mm plus the focusing of the map (the kicks do not commute with it:
+-- a quadrupole with k1=0.1 + k2=1 at 1 slice, 1 mm: 8.5e-9 with method 2, 6.3e-14 with 6); the
+-- pure elements keep the method of the command (was: 6 at least)
 function TestTrackBack:testMinimumMethodCombined ()
   for _,cm in ipairs{false,true} do
     local o = {cmap=cm}
@@ -2148,7 +2151,7 @@ function TestTrackBack:testMinimumMethodCombined ()
     assertEquals(methodUsed('quadrupole' , {k2=1}, o), '4')                            -- a sextupole
     assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}}, {cmap=cm, method=8}), '8')
     assertEquals(methodUsed('solenoid'   , {ks=0.3, knl={0,0.05}}, o), '6')
-    assertEquals(methodUsed('solenoid'   , {ks=0.3, knl={1e-4}}, o), '6')
+    assertEquals(methodUsed('solenoid'   , {ks=0.3, knl={1e-4}}, o), '4')              -- phi = 0.15
     assertEquals(methodUsed('solenoid'   , {ks=0.3, knl={0,0.3}}, o), '8')             -- phi = 0.55
     assertEquals(methodUsed('solenoid'   , {ks=0, knl={0,0.01}}, o), '4')              -- no solenoid
     assertEquals(methodUsed('elseparator', {ex=2, knl={0,0.05}}, o), '6')
@@ -2156,9 +2159,10 @@ function TestTrackBack:testMinimumMethodCombined ()
   end
 end
 
--- rare elements with their own kicks: wire and ackickers at method 4 at least (their classes
--- forced method 2: at 1 slice 1.5e-9 and 3.3e-8, 1.8e-13 and 7e-15 with method 4); wiggler poles
--- as kickers: 6 above 1 mrad per slice, their multipoles on the phase per pole
+-- rare elements with their own kicks, as the others (no minimum by class, USER): wire, gradient of
+-- its 1/r field at the orbit: 4 (exact linear optics), then the phase (here 0.010); AC dipole, a
+-- uniform kick (6.7e-4 < 1 mrad: method 2, path length error 3.3e-8); wiggler poles as kickers
+-- (6 above 1 mrad per slice), their multipoles as the straight elements
 function TestTrackBack:testMinimumMethodRare ()
   local w = {current=100, xma=1e-2, yma=-5e-3, l_phy=1, l_int=1, kckorbit=true}
   local a = {volt=1, freq=0.1, lag=0.1, ramp={0,1,10,20}}
@@ -2166,12 +2170,12 @@ function TestTrackBack:testMinimumMethodRare ()
     local o = {cmap=cm}
     assertEquals(methodUsed('wire'     , w, o), '4')
     assertEquals(methodUsed('wire'     , w, {cmap=cm, method=6}), '6')
-    assertEquals(methodUsed('hackicker', a, o), '4')
-    assertEquals(methodUsed('vackicker', a, o), '4')
-    assertEquals(methodUsed('wiggler'  , {hkick=5e-4}, o), '4')
+    assertEquals(methodUsed('hackicker', a, o), '2')
+    assertEquals(methodUsed('vackicker', a, o), '2')
+    assertEquals(methodUsed('wiggler'  , {hkick=5e-4}, o), '2')
     assertEquals(methodUsed('wiggler'  , {hkick=2e-3}, o), '6')
     assertEquals(methodUsed('wiggler'  , {hkick=8e-4, vkick=8e-4}, o), '6')
-    assertEquals(methodUsed('wiggler'  , {hkick=2e-3, nslice=4}, o), '4')
+    assertEquals(methodUsed('wiggler'  , {hkick=2e-3, nslice=4}, o), '2')
     assertEquals(methodUsed('wiggler'  , {hkick=5e-4, knl={0,0.02}}, o), '4')
     assertEquals(methodUsed('wiggler'  , {hkick=5e-4, knl={0,1}}, o), '6')   -- phi = 0.32 per pole
   end
@@ -2266,7 +2270,7 @@ function TestTrackBack:testBendBodyWeakField ()
     for _,k in ipairs(ky) do assertEquals((a[k]-b[k]):norm(), 0, c[1]..' Lua = C++ '..k) end
   end
   for _,kind in ipairs{'sbend','rbend'} do                                   -- combined functions
-    assertEquals(methodUsed(kind, {angle=1e-9, k2=1}), '6')
+    assertEquals(methodUsed(kind, {angle=1e-9, k2=1}), '4')              -- phi = 0.032
   end
 end
 
@@ -2817,7 +2821,7 @@ end
 function TestTrackRad:testDampingSolenoid ()
   local solenoid in element
   local bm = beam { particle='positron', energy=50 }
-  for _,c in ipairs{ {{ks=0.5}, {'px','py'}}, {{ks=0.5, knl={0,0.2}}, {'pt'}} } do
+  for _,c in ipairs{ {{ks=0.5}, {'px','py'}}, {{ks=0.5, knl={0,0.2}, method=8}, {'pt'}} } do -- body: 8
     local function run (ns)
       local a = {at=0, l=2, nslice=ns} for k,v in pairs(c[1]) do a[k] = v end
       local _, m = track { sequence=sequence { l=2, refer='entry', solenoid 's' (a) }, beam=bm,
