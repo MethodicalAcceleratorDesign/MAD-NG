@@ -42,3 +42,11 @@ MANUAL (refman/help) documented all of them.
    Validate on the emit ring, testTwissEmit ring, FCC-ee vs slice limits, and measure the cost.
 4. Long validation (29 examples, Intel chain, madchain on Mac) on the user's signal; then release (user).
 Open: R5 LuaJIT crash on Intel (24/11) not reproduced; ex-lhc-f2002 timing; testTwissEdirEquivElec flaky.
+
+## Profile of the radiation cost (done 2026-11-28, HEAD, FCC-ee Z, median of 5, 2 rounds)
+cofind 0.157-0.172 s -> 0.572-0.611 s with radiation (x3.6: about 3-4 Newton passes instead of 1, the closed orbit
+is non-zero with the energy sawtooth); ONE damap turn 0.160-0.172 -> 0.153-0.177 s (the damping kicks cost nothing
+measurable); twiss 0.751-0.884 -> 1.560-1.683 s (+0.81 s = cofind +0.43 s + about +0.38 s in the twiss pass, i.e. the
+excitation accumulation srad_emit per kick: get1 + A1:solve + Van Loan/E-M, about 2.3 damap turns).
+Targets: (a) cofind with radiation: better start (orbit of the previous search, or predicted stop copred), fewer passes;
+(b) srad_emit: avoid per-kick 6x6 get1/solve (accumulate in the propagated frame, or cache per element).
