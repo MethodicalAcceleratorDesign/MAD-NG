@@ -603,7 +603,8 @@ inline void curex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 // exact bodies of bends: the maps of Forest (SSEC, SPAR) divide by the dipole kick and lose digits
 // as 2e-17/|k0 l|, the map of Sagan is regular: the latter below bend_kmin of bending angle per step
 // (kick k0 l lw, or the angle of the reference for a sector body), as the Lua maps
-const num_t bend_kmin = 1e-3;
+const num_t bend_kmin  = 1e-3; // sector body (SSEC)
+const num_t rbend_kmin = 1e-5; // straight body (SPAR)
 
 // --- bend without singularity ---
 
@@ -657,6 +658,7 @@ inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick (cflw<M> &m, num_t lw, int is)
 {
+  if (!fchk(R(m.knl[0]), 0.0)) return curex_drift<M>(m, lw, is); // no field: curved drift
   if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < bend_kmin ||
       std::abs(fval(R(m.eh))*fval(R(m.el))*lw) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
 
@@ -739,7 +741,8 @@ inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void rbend_thick (cflw<M> &m, num_t lw, int is)
 {
-  if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
+  if (!fchk(R(m.knl[0]), 0.0)) return strex_drift<M>(m, lw, is); // no field: drift
+  if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < rbend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
@@ -1255,16 +1258,27 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
     if (m.nmul > 0) { // phases per order: pnl, psl are their offsets to the phase of the voltage,
                       // sign of the static multipole at phase 0; the one phase above is the
                       // offset pi. Kicks from the potential Re sum (k sin)(x+iy)^n/n
-      T bx(p.x), by(bx), ux(bx), uy(bx), byt(bx), an(bx), as(bx);
+      T bx(p.x), by(bx), ux(bx), uy(bx), byt(bx), an(bx);
       bx = 0., by = 0., ux = 0., uy = 0.;
       RFOR(i,m.nmul) {
-        an = m.pnl[i] + ph, as = m.psl[i] + ph;
-        byt = p.x*by - p.y*bx + R(m.knl[i])*cos(an);
-        bx  = p.y*by + p.x*bx + R(m.ksl[i])*cos(as);
-        by  = byt;
-        byt = p.x*uy - p.y*ux + R(m.knl[i])*sin(an)/(i+1);
-        ux  = p.y*uy + p.x*ux + R(m.ksl[i])*sin(as)/(i+1);
-        uy  = byt;
+        if (i < m.nmul-1) { // Horner products (zero at the top order)
+          byt = p.x*by - p.y*bx;
+          bx  = p.y*by + p.x*bx;
+          by  = byt;
+          byt = p.x*uy - p.y*ux;
+          ux  = p.y*uy + p.x*ux;
+          uy  = byt;
+        }
+        if (fchk(R(m.knl[i]), 0.0)) { // zero orders: no phase, no kick
+          an  = m.pnl[i] + ph;
+          by += R(m.knl[i])*cos(an);
+          uy += R(m.knl[i])*sin(an)/(i+1);
+        }
+        if (fchk(R(m.ksl[i]), 0.0)) {
+          an  = m.psl[i] + ph;
+          bx += R(m.ksl[i])*cos(an);
+          ux += R(m.ksl[i])*sin(an)/(i+1);
+        }
       }
       byt = p.x*uy - p.y*ux;
 
@@ -1614,6 +1628,7 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
   if (fnul(fh)) { // hard edge
     FOR (i,m.npar) {
       M p(m,i);
+      if constexpr (std::is_same<T,num_t>::value) if (p.y == 0) continue; // no effect: factor y
       T  dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
       T tfac = -1/m.beta - p.pt;
       T u(p.x), kx(p.x), ky(p.x), kz(p.x);
@@ -1650,6 +1665,7 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
 
   FOR (i,m.npar) {
     M p(m,i);
+    if constexpr (std::is_same<T,num_t>::value) if (p.y == 0) continue; // no effect: factor y
     T   dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
     T  relp = invsqrt(dpp);
     T  tfac = -1/m.beta - p.pt;
