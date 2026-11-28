@@ -1298,9 +1298,10 @@ local rref   = 1e-3 -- reference amplitude [m] of the local gradient
 local kckmax = 1e-3 -- dipole kick [rad] per slice
 local grdelm, grdmth, grdnsl
 
-local function grd_method (elm, m, method, l, mth_, n0_, kck_)
+local function grd_method (elm, m, method, l, mth_, n0_, kck_, scl_)
   if elm.method or not grdmax[method] then return method end
-  local n0, nmul, knl, ksl, chg = n0_ or 2, m.nmul, m.knl, m.ksl, fabs(m.beam.charge)
+  local n0, nmul, knl, ksl = n0_ or 2, m.nmul, m.knl, m.ksl
+  local chg = fabs(m.beam.charge)*(scl_ or 1) -- scl_: physical strengths (RF: 1/pc)
   local kck = kck_ and nmul >= 1 and sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*chg or 0
   local mth = mth_ or nmul >= n0 and 4
   if not mth and kck <= kckmax then return method end       -- exact but the path length
@@ -1332,25 +1333,21 @@ local function grd_method (elm, m, method, l, mth_, n0_, kck_)
   return method
 end
 
--- RF elements (rare; the kicks depend on the time, which runs along the body): method 4 at least,
--- 6 when a slice is longer than 1/8 of the RF wavelength (10 MV/m at 400 MHz, 1 slice of
--- lambda/8: 3e-8 with method 2, 2e-10 with 4; lambda/4: 6e-9 with 4, 1e-11 with 6, measured with
--- the Yoshida kicks: the coupling of the time and the energy). The Gauss-Legendre kicks (symint
--- GLK) integrate the phase running in each slice, whatever its length. With no_cavity_totalpath the
--- time is relative in the body: a cavity without multipoles is then exact at 1 slice with method 2
--- (1e-16), unchanged, and the wavelength does not matter. Same rules as grd_method for the methods
--- kept
-local rfmax = 1/8
-
+-- RF elements (rare): the kicks depend on the time, which runs along the body with the reference
+-- velocity (phase 2 pi f l/(beta c) over the body). The Gauss-Legendre kicks (symint GLK) integrate
+-- this oscillation exactly whatever the length of the slices. What remains is the coupling of the
+-- drifts and the kicks inside a slice (double commutators of the splitting), reduced by the N
+-- kicks of the slice (as N slices): for the energy kick it goes with the slip of the time of flight
+-- with the energy, 1/(beta gamma)^2, and the method is kept (USER: raised only for a significant
+-- gain; 10 MV/m, 400 MHz, 1 slice, methods 2/4/6: 450 GeV at the rounding for all; 1 GeV kinetic,
+-- 1.46 lambda: 7.2e-9/1.3e-9/7.6e-10, lambda/16: 1.9e-11/4.6e-13/2.6e-16; 3 to 6 times the cost
+-- for 4 and 6; Yoshida kicks at method 6 for 1.46 lambda: 1.3e-6 and 3.1e-4). The transverse
+-- multipoles couple with the transverse drift as the static ones: rules of grd_method on their
+-- strengths over pc (rfmultipole knl={0,5}, 1 GeV, 1 slice of lambda/16: 2.2e-6 with method 2,
+-- 1.1e-8 with 4). With no_cavity_totalpath the time is relative in the body (no oscillation)
 local function rf_method (elm, m, method, l)
-  local rel = elm.no_cavity_totalpath
-  if elm.method or not grdmax[method] or method >= 6 or rel and m.nmul == 0 then return method end
-  if method < 4 then method = 4 end
-  if rel then return method end
-  local nsl, wmx, slc = get_slicing(elm, m, 1)
-  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
-  if m.freq*fabs(l)*wmx > rfmax*m.beam.beta*clight then method = 6 end
-  return method
+  if m.nmul == 0 then return method end
+  return grd_method(elm, m, method, l, nil, 2, true, 1/m.beam.pc)
 end
 
 local function track_sbend (elm, m, e1_, e2_)
