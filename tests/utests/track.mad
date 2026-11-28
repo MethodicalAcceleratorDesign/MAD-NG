@@ -3087,7 +3087,10 @@ function TestTrackRad:testQuantumDamap ()
   assertTrue(mf[1].pt:get0() < 0)
 end
 
--- taper: the tapering cancels the energy sawtooth orbit; select was ignored (read as selector)
+-- taper: the tapering cancels the energy sawtooth orbit but the sawtooth inside the elements (one
+-- ktap per element): 6.286e-6 left, the limit of the slices, at 1 slice with the end correction of
+-- the damping (R27; the trapezoidal rule gave 1.6e-10 at 1 slice, 6.26e-6 at 16); select was
+-- ignored (read as selector)
 function TestTrackRad:testTaper ()
   local taper, cofind in MAD
   local rfcavity in element
@@ -3112,7 +3115,7 @@ function TestTrackRad:testTaper ()
   local x0 = maxx()
   taper { sequence=seq, taper=true, info=0 }
   local x1 = maxx()
-  assertTrue(x0 > 1e-3 and x1 < 1e-7, 'orbit '..x0..' -> '..x1)
+  assertTrue(x0 > 1e-3 and math.abs(x1/6.286e-6-1) < 1e-2, 'orbit '..x0..' -> '..x1)
   taper { sequence=seq, clear=true, select={pattern='^q'} }
   local nq, nb = 0, 0
   for _,e in seq:iter() do
@@ -4607,9 +4610,12 @@ function TestTrackBack:testChangeNrjAttachedBeam ()
   end
 end
 
+-- loss of a damap at zero orbit in a quadrupole (x^2 term of pt): 4 int_0^L cos^2(sqrt(2q) s) ds
+-- within the remainder of Euler-Maclaurin L h^4/720 max|f^(4)| (trapezoidal rule with the end
+-- correction of the damping, R27; was the trapezoidal rule, 3e-3 off at 1 slice)
 function TestTrackBack:testRadiationAtZeroField ()
   local damap in MAD
-  local cosrt in MAD.gmath
+  local cosrt, sincrt in MAD.gmath
   local bm=beam{particle='electron',energy=1}
   for _,rad in ipairs{'damping','damping+'} do for _,cm in ipairs{false,true} do
     for _,particle in ipairs{'electron','positron'} do
@@ -4618,10 +4624,10 @@ function TestTrackBack:testRadiationAtZeroField ()
         local seq=sequence{l=.1,refer='entry',element.quadrupole{at=0,l=.1,k1=2}}
         local _,m=track{sequence=seq,beam=bm,X0=damap{xy=3},cmap=cm,nslice=n,
                         radiate=rad,save=false}
-        local sum=.5+.5*cosrt(bm.charge*2*.1^2)^2
-        for i=1,n-1 do sum=sum+cosrt(bm.charge*2*(.1*i/n)^2)^2 end
-        local want=-(2/3*bm.emrad*bm.gamma^3*bm.beta^2)*4*.1/n*sum
-        assertAlmostEquals(m[1].pt:get('200000'),want,1e-18)
+        local C, L, h = 2/3*bm.emrad*bm.gamma^3*bm.beta^2, .1, .1/n
+        local want=-C*4*L/2*(1+sincrt(8*bm.charge*L^2))
+        local tol = C*4*L*h^4/720*32*cosrt(-8*L^2) -- |f^(4)| <= 32 cosh(2 sqrt(2) L)
+        assertAlmostEquals(m[1].pt:get('200000'),want,tol)
       end
     end
     local X=damap{nv=6,mo=1,np=1,po=2,pn={'k'}}

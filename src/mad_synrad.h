@@ -39,8 +39,8 @@
 enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
        mad_srad_npy, mad_srad_npz , mad_srad_hlw, mad_srad_nout };
 
-void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is);
-void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is);
+void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is, int sd);
+void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd);
 
 // --- end --------------------------------------------------------------------o
 
