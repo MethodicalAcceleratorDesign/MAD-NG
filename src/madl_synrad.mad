@@ -126,7 +126,16 @@ local function srad_gv (h, hs, ez, npx, npy, npz, jc)
   B1:set(6,jc+1, 0)
 end
 
-local function srad_emit (ems, A1, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs, sl)
+local CV, GV = matrix(12), matrix(6)
+
+-- gradient of the body for the excitation: edir chg k1, k1 = knl[2] over the body length
+local function srad_kq (m, chg)
+  if m.nmul < 2 then return 0 end
+  local el = m.ehd and fabs(m.el) or fabs(m.lrad)
+  return m.edir*chg*fval(m.knl[2])/el
+end
+
+local function srad_emit (ems, A1, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs, sl, kq)
   pt, dp1, npx, npy, npz, h2, hlw, hs =
     v0(pt), v0(dp1), v0(npx), v0(npy), v0(npz), v0(h2), v0(hlw), v0(hs)
   if h2 == 0 or hlw == 0 then return end
@@ -140,21 +149,35 @@ local function srad_emit (ems, A1, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs,
   local   var = 11/27 * beam.aphot * beta*dp1 * hkck*hlw * (ucrit*ucrit) * fcrt -- <u^2> = 11/27 ucrit^2 F
   local    ez = 1/bet0 + pt
   local     c = ez/(dp1*dp1) -- d(px,py)/dpt of the momenta update
-  local     g = hs*ez/npz^3
-  B1:set(2,1,  npx*c) ; B1:set(4,1,  npy*c) ; B1:set(6,1, 1)                 -- d
-  B1:set(1,2, -npx*g) ; B1:set(3,2, -npy*g) ; B1:set(2,2, h*ez/npz)          -- g
-  B1:set(5,2, g*ez - hs/npz) ; B1:set(4,2, 0) ; B1:set(6,2, 0)
-  srad_gv(h, hs, ez, npx, npy, npz, 2)                                      -- G^2 e_pt
-  srad_gv(h, hs, ez, npx, npy, npz, 3)                                      -- G^3 e_pt
-  local     w = A1:solve(B1)
-  local    cf = sl*var/hlw
-  local   cf3 = (sl < 0 and -sl*sl or sl*sl)/5*var/hlw -- l^4/720 F^(3), F^(3) = -q (3 w2.w3 + w1.w4)
+  local  aelw = sqrt(3*abs(sl)) -- half slice integrated by this kick, after (sl > 0) or before it
+  local    sg = sl < 0 and 1 or -1 -- Gs = -sign(sl) G
+  -- G, the linear field of the body at the orbit (curvature h, hs = 1+h x, gradient kq)
+  local q, a = hs/(npz*npz*npz), h/npz
+  GV:zeros()
+  GV:set(1,1, a*npx) ; GV:set(1,2, q*(npz*npz+npx*npx)) ; GV:set(1,4, q*npx*npy) ; GV:set(1,6, -q*npx*ez)
+  GV:set(2,1, -h*h-(kq or 0)) ; GV:set(2,2, -a*npx) ; GV:set(2,4, -a*npy) ; GV:set(2,6, a*ez)
+  GV:set(3,1, a*npy) ; GV:set(3,2, q*npx*npy) ; GV:set(3,4, q*(npz*npz+npy*npy)) ; GV:set(3,6, -q*npy*ez)
+  GV:set(4,3, kq or 0)
+  GV:set(5,1, -a*ez) ; GV:set(5,2, -q*ez*npx) ; GV:set(5,4, -q*ez*npy) ; GV:set(5,6, -q*(npz*npz-ez*ez))
+  -- W = int_0^aelw y y^T du, y = exp(Gs u) d (Van Loan: exp [[-Gs, d d^T],[0, Gs^T]] aelw)
+  local d = { 0, npx*c, 0, npy*c, 0, 1 }
+  CV:zeros()
+  for i=1,6 do for j=1,6 do
+    local g = sg*GV:get(i,j)
+    CV:set(i, j, -g*aelw) ; CV:set(6+j, 6+i, g*aelw) ; CV:set(i, 6+j, d[i]*d[j]*aelw)
+  end end
+  local E = CV:mexp()
+  local W = matrix(6)
+  for i=1,6 do for j=1,6 do
+    local s = 0
+    for k=1,6 do s = s + E:get(6+k, 6+i)*E:get(k, 6+j) end -- E22^T E12
+    W:set(i, j, s)
+  end end
+  local Y = A1:solve(A1:solve(W):t()) -- A1^-1 W A1^-T
+  local cf = 0.5*var/hlw*(hlw/aelw) -- per unit s
   for k=1,3 do
     local i, j = 2*k-1, 2*k
-    local wi, wj = w:get(i,1), w:get(j,1)
-    local vi, vj = w:get(i,2), w:get(j,2)
-    ems[k] = ems[k] + 0.5*var*(wi*wi + wj*wj) - cf*(wi*vi + wj*vj)
-                    + cf3*(3*(vi*w:get(i,3) + vj*w:get(j,3)) + wi*w:get(i,4) + wj*w:get(j,4))
+    ems[k] = ems[k] + cf*(Y:get(i,i) + Y:get(j,j))
   end
 end
 
@@ -488,7 +511,7 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
     if ems and rad == "damping" and is_damap(m[i]) then
       local h = m.eh*edir
       srad_emit(ems, m[i]:get1(A1), beam, ptz, dpz or dp1, npx, npy, npz, h2, hlw, h, 1+h*x,
-                sd*(aelw*aelw)/3)
+                sd*(aelw*aelw)/3, srad_kq(m, chg))
     end
     if dpz then m[i].t = t end -- backward correction (emittances at input)
 
@@ -657,7 +680,7 @@ local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
     if em and o[k+o_h2] ~= 0 then
       local h = m.eh*m.edir
       srad_emit(em, A1s[i], beam, pt0s[i], o[k+o_dp1], o[k+o_npx], o[k+o_npy], o[k+o_npz],
-                o[k+o_h2], o[k+o_hlw], h, 1+h*x0s[i], (sd_ or 1)*(aelw*aelw)/3)
+                o[k+o_h2], o[k+o_hlw], h, 1+h*x0s[i], (sd_ or 1)*(aelw*aelw)/3, srad_kq(m, beam.charge))
     end
     if tap then srad_taper(elm, m, i, o[k+o_dp1], o[k+o_ndp1]) end
   end
