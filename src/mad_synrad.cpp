@@ -151,12 +151,52 @@ inline void bxbyh_d (const cflw<M> &m, const V &x, const V &y,
 }
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-MAD_NOFMA // dx = dy = 0, dt from the velocity only (see srad_dcor in madl_synrad.mad)
-inline void srad_dcor (const cflw<M> &m, num_t crad, num_t eg, const V &x, const V &px,
-                       const V &py, const V &pt, const T &bx, const T &by, const T &bxx,
-                       const T &byx, const T &bxy, const T &byy, const P &w,
-                       T &dpx, T &dpy, T &dt, T &dpt)
+MAD_NOFMA // solenoid, kinetic momenta (see srad_dcors in madl_synrad.mad)
+inline void srad_dcors (const cflw<M> &m, num_t crad, num_t eg, const V &x, const V &y,
+                        const V &px, const V &py, const V &pt, const T &bx, const T &by,
+                        const P &bz, const P &sc, const T &bxx, const T &byx, const T &bxy,
+                        const T &byy, const P &w, T &dpx, T &dpy, T &dt, T &dpt)
 {
+  const num_t bet0 = m.beta;
+  const int   edir = m.edir, chg = m.charge, qe = edir*chg;
+  T qx (px + sc*y);
+  T qy (py - sc*x);
+  T d2 (1 + (2/bet0)*pt + sqr(pt));
+  T pz (sqrt(d2 - sqr(qx) - sqr(qy)));
+  T _pz(1/pz);
+  T u  (_pz*(_pz*_pz));
+  T a  ((crad*(bet0*bet0))*(1 + bet0*pt)*(chg*chg));
+  T bn (bx*qx + by*qy + bz*pz);
+  T g  (d2*(sqr(bx) + sqr(by) + sqr(bz)) - sqr(bn));
+  T fx ((2*sc)*(qy*_pz) - qe*by); // q' along the body
+  T fy (qe*bx - (2*sc)*(qx*_pz));
+  T bzp(bz*_pz);
+  T Rk (a*g*_pz);
+  T rf (a*((g*qx*u - 2*bn*(bx - bzp*qx)*_pz)*fx + (g*qy*u - 2*bn*(by - bzp*qy)*_pz)*fy));
+  if (m.nmul > 1 || m.snm > 0) { // gradient
+    T gx(2*d2*(bx*bxx + by*byx) - 2*bn*(bxx*qx + byx*qy));
+    T gy(2*d2*(bx*bxy + by*byy) - 2*bn*(bxy*qx + byy*qy));
+    rf += a*(gx*qx + gy*qy)*(_pz*_pz);
+  }
+  T wc (w*((1/bet0 + pt)/d2));
+  dpx = -wc*(qx*rf + Rk*fx);
+  dpy = -wc*(qy*rf + Rk*fy);
+  dt  = (w*eg)*(Rk*_pz)/d2;
+  dpt = -w*rf;
+}
+
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
+MAD_NOFMA // dx = dy = 0, dt from the velocity only (see srad_dcor in madl_synrad.mad)
+inline void srad_dcor (const cflw<M> &m, num_t crad, num_t eg, const V &x, const V &y,
+                       const V &px, const V &py, const V &pt, const T &bx, const T &by,
+                       const P &bz, const P &sc, const T &bxx, const T &byx, const T &bxy,
+                       const T &byy, const P &w, T &dpx, T &dpy, T &dt, T &dpt)
+{
+  if (fchk(sc, 0.0)) {
+    srad_dcors(m, crad, eg, x, y, px, py, pt, bx, by, bz, sc, bxx, byx, bxy, byy, w,
+               dpx, dpy, dt, dpt);
+    return;
+  }
   const num_t bet0 = m.beta;
   const int   edir = m.edir, chg = m.charge;
   P h(R(m.eh)*edir);
@@ -193,11 +233,13 @@ inline void srad_dcor (const cflw<M> &m, num_t crad, num_t eg, const V &x, const
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 MAD_NOFMA
-inline void srad_dcorr (cflw<M> &m, M &p, const P &el, const P &aelw, int sd)
+inline void srad_dcorr (cflw<M> &m, M &p, const P &el, const P &aelw, int sd,
+                        const P &bz, const P &sc)
 {
   T bx(p.x), by(p.x), bxx(p.x), byx(p.x), bxy(p.x), byy(p.x);
-  if (m.snm > 0) bxbyh_d(m, p.x, p.y, bx, by, bxx, byx, bxy, byy);
-  else           bxby_d (m, p.x, p.y, bx, by, bxx, byx, bxy, byy);
+  if      (m.snm  > 0) bxbyh_d(m, p.x, p.y, bx, by, bxx, byx, bxy, byy);
+  else if (m.nmul > 0) bxby_d (m, p.x, p.y, bx, by, bxx, byx, bxy, byy);
+  else                 bx = 0., by = 0., bxx = 0., byx = 0., bxy = 0., byy = 0.; // solenoid
   bx /= el, by /= el, bxx /= el, byx /= el, bxy /= el, byy /= el;
 
   T dpx(p.x), dpy(p.x), dt(p.x), dpt(p.x);
@@ -205,7 +247,7 @@ inline void srad_dcorr (cflw<M> &m, M &p, const P &el, const P &aelw, int sd)
   const num_t eg = 1/sqr(m.betgam);
 
   if (m.sdir > 0) {
-    srad_dcor(m, m.crad, eg, p.x, p.px, p.py, p.pt, bx, by, bxx, byx, bxy, byy, w,
+    srad_dcor(m, m.crad, eg, p.x, p.y, p.px, p.py, p.pt, bx, by, bz, sc, bxx, byx, bxy, byy, w,
               dpx, dpy, dt, dpt);
     p.t += dt, p.px += dpx, p.py += dpy, p.pt += dpt;
     return;
@@ -216,7 +258,7 @@ inline void srad_dcorr (cflw<M> &m, M &p, const P &el, const P &aelw, int sd)
   const int nmax = std::max(10, (int)p.pt.mo()+1);
   bool more = true;
   for (int n=0; more && n < nmax; ++n) {
-    srad_dcor(m, m.crad, eg, p.x, p.px, p.py, p.pt, bx, by, bxx, byx, bxy, byy, w,
+    srad_dcor(m, m.crad, eg, p.x, p.y, p.px, p.py, p.pt, bx, by, bz, sc, bxx, byx, bxy, byy, w,
               dpx, dpy, dt, dpt);
     dpx = px0-dpx, dpy = py0-dpy, dpt = pt0-dpt;
     more = !(mad_tpsa_equ(dpx.ptr(), p.px.ptr(), 1e-17) &&
@@ -271,9 +313,9 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd)
     M p(m,i);
     num_t *out = m.srad ? m.srad + i*mad_srad_nout : lout;
     T bx(p.x), by(p.x);
-    bool cor = ((is == 0 && sd > 0) || (is == m.nsl && sd < 0)) && !fchk(bsol, 0.0) && // end cor.
-               (m.snm > 0 || m.nmul > 0);  // (ends of a body, sd = 0: thin, no solenoid; inner
-                                           // boundaries: opposite weights, net O(R^2))
+    bool cor = ((is == 0 && sd > 0) || (is == m.nsl && sd < 0)) &&    // end correction (ends
+               (m.snm > 0 || m.nmul > 0 || fchk(bsol, 0.0));      // of a body, sd = 0: thin;
+                                       // inner boundaries: opposite weights, net O(R^2))
 
     if      (m.snm  > 0) bxbyh(m, p.x, p.y, bx, by);
     else if (m.nmul > 0) bxby (m, p.x, p.y, bx, by);
@@ -291,7 +333,7 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd)
     num_t dpz = 0;
     if (cor && m.sdir < 0) { // correction removed before the backward kick, at the input point
       dpz = std::sqrt(1 + (2/m.beta)*p.pt[0] + p.pt[0]*p.pt[0]); // input (tapering, emittances)
-      srad_dcorr(m, p, el, aelw, sd);
+      srad_dcorr(m, p, el, aelw, sd, bz, sc);
     }
 
     T dp1(p.x), rfac(p.x);
@@ -320,7 +362,7 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd)
       out[mad_srad_ndp1] = ndp1[0];
 
       if (cor) { // correction after the forward kick, at the output point
-        srad_dcorr(m, p, el, aelw, sd);
+        srad_dcorr(m, p, el, aelw, sd, bz, sc);
         out[mad_srad_ndp1] = std::sqrt(1 + (2/m.beta)*p.pt[0] + p.pt[0]*p.pt[0]); // tapering
       }
 
