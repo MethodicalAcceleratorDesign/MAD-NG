@@ -38,6 +38,7 @@ local ffi = require 'ffi'
 
 local _C, warn, vector, matrix, option    in MAD
 local abs, sqrt, tan, rand, randp, fchk   in MAD.gmath
+local fabs, fval                          in MAD.gmath
 local is_damap, is_number                 in MAD.typeid
 local printf                              in MAD.utility
 local hbar, clight                        in MAD.constant
@@ -368,6 +369,22 @@ local function srad_cst (m, beam)
   return m.__sradlc, m.__sradlg, m.__sradlb0
 end
 
+-- significance of the end correction of the damping (USER: applied only for a significant gain):
+-- it changes the damping of the body by phi^2/12 (testTwissEmit ring, bending angle 0.31 per
+-- slice: 8.4e-3 on ex), phi^2 = (k0 ls)^2 + |k1| ls^2 + (ks ls/2)^2 the phase of the body over the
+-- slice ls (bending angle, gradient, solenoid focusing); applied above 1e-6 (FCC-ee dipoles,
+-- angle 2.1e-3 per slice: 3.6e-7, ex changed by 6.4e-7 for +15-20% of time)
+local radcmin = 12e-6 -- 12 x 1e-6
+
+local function srad_csig (m, aelw)
+  local el, chg = m.ehd and fabs(m.el) or fabs(m.lrad), fabs(m.beam.charge)
+  local ls, nmul, knl, ksl = 2*fval(aelw), m.nmul, m.knl, m.ksl
+  local k0 = nmul >= 1 and fabs(knl[1])/el*chg or 0
+  local k1 = nmul >= 2 and sqrt(fval(knl[2])^2 + fval(ksl[2])^2)/el*chg or 0
+  local ks = fabs(m.ks or 0)*chg/2
+  return (k0*ls)^2 + k1*ls*ls + (ks*ls)^2 >= radcmin
+end
+
 -- radiation kick of particle i over the half slice aelw with pole face e (tan)
 -- returns the momenta before and after for the tapering
 
@@ -387,7 +404,7 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
   -- with their gradient for the end correction of the damping (ends of a body; the two kicks of
   -- an inner boundary have opposite weights: their net correction is O(R^2))
   local sd = sd_ or 1
-  local cor = rad == "damping" and not (m.thin or option.noradcor) and
+  local cor = rad == "damping" and m.sradcor and not (m.thin or option.noradcor) and
               (islc == 0 and sd > 0 or islc == m.nsl and sd < 0)
   local bx, by, bz, bxx, byx, bxy, byy = 0, 0, ks or 0, 0, 0, 0, 0
   if snm > 0 then
@@ -607,7 +624,8 @@ local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
     end
   end
 
-  cdamp[m.cmap](m[cflw_[m.cmap]], lw, ib, (m.thin or option.noradcor) and 0 or sd_ or 1) -- 0: none
+  cdamp[m.cmap](m[cflw_[m.cmap]], lw, ib, (m.thin or option.noradcor or not m.sradcor) and 0 or
+                                         sd_ or 1) -- 0: no end correction
 
   local o = m.__srado
   for i=1,npar do
@@ -651,6 +669,7 @@ function M.srad_dampp (elm, m, lw, islc)
   local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   local aelw = abs(el*lw)*0.5
   local ib   = m.redo and islc-m.sdir or islc -- boundary: entry if redo
+  m.sradcor  = srad_csig(m, aelw)
   local rad  = m.radiate:sub(1,-2) -- remove '+'
   local ntap, taper in m
 
@@ -699,6 +718,7 @@ function M.srad_damp (elm, m, lw, islc, sd_)
   local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   local aelw = abs(el*lw)*0.5
   local ntap, taper in m
+  m.sradcor  = srad_csig(m, aelw)
 
   local c = m.radiate == "damping" and srad_cflw(elm, m, lw)
   if c then -- C++ maps (damaps only)
