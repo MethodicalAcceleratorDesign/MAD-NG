@@ -629,7 +629,7 @@ inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
   P gLsc    = g*Lsc;
   P xc      = sqr(L)*g*cosm_th;             // shift of x by the curvature
   num_t sgn = lw < 0 ? -1 : 1;
-  bool  xi1 = !fchk(k0q, minstr);           // first form of xi whatever cos(phi)
+  bool  xi1 = mad::fabs(k0q) <= minstr;       // first form of xi: second undefined at zero field
 
   FOR(i,m.npar) {
     M p(m,i);
@@ -658,9 +658,9 @@ inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick (cflw<M> &m, num_t lw, int is)
 {
-  if (!fchk(R(m.knl[0]), 0.0)) return curex_drift<M>(m, lw, is); // no field: curved drift
-  if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < bend_kmin ||
-      std::abs(fval(R(m.eh))*fval(R(m.el))*lw) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
+  if (!fchk(R(m.knl[0]), minstr)) return curex_drift<M>(m, lw, is); // no field: curved drift
+  if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < bend_kmin ||
+      mad::fabs(R(m.eh))*mad::fabs(R(m.el))*std::abs(lw) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld  = R(m.el)*lw;
@@ -741,8 +741,8 @@ inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void rbend_thick (cflw<M> &m, num_t lw, int is)
 {
-  if (!fchk(R(m.knl[0]), 0.0)) return strex_drift<M>(m, lw, is); // no field: drift
-  if (std::abs(fval(R(m.knl[0]))*lw*m.charge) < rbend_kmin) return bend_thick_ds<M>(m, lw, is);
+  if (!fchk(R(m.knl[0]), minstr)) return strex_drift<M>(m, lw, is); // no field: drift
+  if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < rbend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
@@ -810,7 +810,7 @@ template <typename T>
 inline void quad_coefficients (const T &rho, const T &a, int mo,
                               T &c0, T &c1, T &s0, T &s1)
 {
-  if (std::abs(fval(rho)) >= 1e-6) {
+  if (mad::fabs(rho) >= 1e-6) {
     T z = sqrt(rho);
     auto [sf_,cf_] = sincosq (z);
     auto [sd_,cd_] = sincoshq(z);
@@ -1269,12 +1269,12 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
           ux  = p.y*uy + p.x*ux;
           uy  = byt;
         }
-        if (fchk(R(m.knl[i]), 0.0)) { // zero orders: no phase, no kick
+        if (fchk(R(m.knl[i]), minstr)) { // zero orders: no phase, no kick
           an  = m.pnl[i] + ph;
           by += R(m.knl[i])*cos(an);
           uy += R(m.knl[i])*sin(an)/(i+1);
         }
-        if (fchk(R(m.ksl[i]), 0.0)) {
+        if (fchk(R(m.ksl[i]), minstr)) {
           an  = m.psl[i] + ph;
           bx += R(m.ksl[i])*cos(an);
           ux += R(m.ksl[i])*sin(an)/(i+1);
@@ -1608,10 +1608,6 @@ inline void bend_fringe_hard (const T &dpp, const X &px, const Y &py, const P &b
   *kz = (fi1*xp + fi2*yp)*(tfac*sqr(_pz));
 }
 
-inline bool fnul (num_t a) { return a == 0; }
-template <class A>
-inline bool fnul (const mad::tpsa_base<A> &a) { return a.isnul(); }
-
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
 inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated strength of the field
 {
@@ -1623,12 +1619,12 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
   P c2 = fh*b0;
   P fsad(fh);
 
-  if (fval(fh)) fsad=1/(36*fh); else fsad = 0.;
+  if (mad::fabs(fh) > minlen) fsad=1/(36*fh); else fsad = 0.; // undefined at zero
 
-  if (fnul(fh)) { // hard edge
+  if (!fchk(fh, minlen)) { // hard edge (unless a parameter)
     FOR (i,m.npar) {
       M p(m,i);
-      if constexpr (std::is_same<T,num_t>::value) if (p.y == 0) continue; // no effect: factor y
+      if (!fchk(p.y, minlen)) continue; // no effect: every term has a factor y
       T  dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
       T tfac = -1/m.beta - p.pt;
       T u(p.x), kx(p.x), ky(p.x), kz(p.x);
@@ -1665,7 +1661,7 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
 
   FOR (i,m.npar) {
     M p(m,i);
-    if constexpr (std::is_same<T,num_t>::value) if (p.y == 0) continue; // no effect: factor y
+    if (!fchk(p.y, minlen)) continue; // no effect: every term has a factor y
     T   dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
     T  relp = invsqrt(dpp);
     T  tfac = -1/m.beta - p.pt;
