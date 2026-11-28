@@ -658,7 +658,7 @@ inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick (cflw<M> &m, num_t lw, int is)
 {
-  if (!fchk(R(m.knl[0]), minstr)) return curex_drift<M>(m, lw, is); // no field: curved drift
+  if (!fchk(R(m.knl[0]), minang)) return curex_drift<M>(m, lw, is); // no field (k0 l: angle)
   if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < bend_kmin ||
       mad::fabs(R(m.eh))*mad::fabs(R(m.el))*std::abs(lw) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
 
@@ -741,7 +741,7 @@ inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void rbend_thick (cflw<M> &m, num_t lw, int is)
 {
-  if (!fchk(R(m.knl[0]), minstr)) return strex_drift<M>(m, lw, is); // no field: drift
+  if (!fchk(R(m.knl[0]), minang)) return strex_drift<M>(m, lw, is); // no field (k0 l: angle)
   if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < rbend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
@@ -1269,12 +1269,13 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
           ux  = p.y*uy + p.x*ux;
           uy  = byt;
         }
-        if (fchk(R(m.knl[i]), minstr)) { // zero orders: no phase, no kick
+        num_t tol = i ? minstr : minang; // k0 l: angle, higher orders: strengths
+        if (fchk(R(m.knl[i]), tol)) { // zero orders: no phase, no kick
           an  = m.pnl[i] + ph;
           by += R(m.knl[i])*cos(an);
           uy += R(m.knl[i])*sin(an)/(i+1);
         }
-        if (fchk(R(m.ksl[i]), minstr)) {
+        if (fchk(R(m.ksl[i]), tol)) {
           an  = m.psl[i] + ph;
           bx += R(m.ksl[i])*cos(an);
           ux += R(m.ksl[i])*sin(an)/(i+1);
@@ -1342,7 +1343,7 @@ inline void cav_fringe (cflw<M> &m, num_t lw)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
 inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 {                                  (void)lw;
-  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minstr))) return;
+  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minang))) return; // k0 l: angle
 
   mdump(0);
   P k0hq = R(m.knl[0])/R(m.el)*(0.5*h*m.sdir*m.edir*m.charge);
@@ -1371,7 +1372,7 @@ inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
 inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 {                                  (void)lw;
-  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minstr))) return;
+  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minang))) return; // k0 l: angle
 
   mdump(0);
   P k0hq = R(m.knl[0])/R(m.el)*(0.5*h*m.sdir*m.edir*m.charge);
@@ -1460,7 +1461,7 @@ template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typenam
 inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
 {                                   (void)lw;
   if (!fchk(e, minang)) return;
-  if (mad::fabs(m.knl[0]) < minstr) return yrotation<M>(m,m.sdir,-e);
+  if (mad::fabs(m.knl[0]) < minang) return yrotation<M>(m,m.sdir,-e); // k0 l: angle
 
   mdump(0);
   P b1 = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
