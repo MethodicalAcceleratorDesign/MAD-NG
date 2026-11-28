@@ -42,8 +42,10 @@ local M = {}
 -- exact bodies of bends: the maps of Forest (SSEC, SPAR) divide by the dipole kick and lose digits
 -- as 2e-17/|k0 l| (damaps order 2 at 1 mm: 2e-13 at 1e-4, 2e-9 for k0=1e-8 in a curvature 1e-2),
 -- the map of Sagan is regular but 1.2 to 1.8 times slower: the latter below bend_kmin of bending
--- angle per step (kick k0 l lw, or the angle of the reference for a sector body)
-local bend_kmin = 1e-3
+-- angle per step (kick k0 l lw, or the angle of the reference for a sector body); no field: the
+-- exact drifts
+local bend_kmin  = 1e-3 -- sector body (SSEC)
+local rbend_kmin = 1e-5 -- straight body (SPAR: no loss measured down to 1e-5, one digit at 1e-8)
 
 --[=[
 Notes about directions and quantities:
@@ -762,6 +764,7 @@ end
 
 local function sbend_thick (elm, m, lw, istp) -- [SSEC]                       -- checked
   local el, eh, edir, knl, beam in m
+  if not fchk(knl[1], 0) then return M.curex_drift(elm, m, lw, istp) end -- no field: curved drift
   if fabs(fval(knl[1])*lw*beam.charge) < bend_kmin or fabs(fval(eh)*fval(el)*lw) < bend_kmin then
     return bend_thick_ds(elm, m, lw, istp)
   end
@@ -834,7 +837,8 @@ end
 
 local function rbend_thick (elm, m, lw, istp) -- [SPAR]                       -- checked
   local el, eld, edir, knl, beam in m
-  if fabs(fval(knl[1])*lw*beam.charge) < bend_kmin then
+  if not fchk(knl[1], 0) then return M.strex_drift(elm, m, lw, istp) end -- no field: drift
+  if fabs(fval(knl[1])*lw*beam.charge) < rbend_kmin then
     return bend_thick_ds(elm, m, lw, istp)
   end
 
@@ -1365,17 +1369,17 @@ function M.rfcav_kickn (elm, m, lw, istp) -- [KICKCAV, nmul~=0 or nbsl~=0]    --
       else -- phases per order: pnl, psl are their offsets to the phase of the voltage (which follows
            -- the transit time of a thick cavity), sign of the static multipole at phase 0; the one
            -- phase above is the offset pi. Kicks from the potential Re sum (k sin)(x+iy)^n/n
-      local bx, by, ux, uy, byt = 0, 0, 0, 0
+      local bx, by, ux, uy = 0, 0, 0, 0
       for i=nmul,1,-1 do
-        local an, as = pnl[i] + ph, psl[i] + ph
-        byt = x*by - y*bx + knl[i]*cos(an)
-        bx  = y*by + x*bx + ksl[i]*cos(as)
-        by  = byt
-        byt = x*uy - y*ux + knl[i]*sin(an)/i
-        ux  = y*uy + x*ux + ksl[i]*sin(as)/i
-        uy  = byt
+        if i < nmul then -- Horner products (zero at the top order)
+          by, bx = x*by - y*bx, y*by + x*bx
+          uy, ux = x*uy - y*ux, y*uy + x*ux
+        end
+        local kn, ks = knl[i], ksl[i] -- zero orders: no phase, no kick
+        if fchk(kn, 0) then local an = pnl[i] + ph ; by = by + kn*cos(an) ; uy = uy + kn*sin(an)/i end
+        if fchk(ks, 0) then local as = psl[i] + ph ; bx = bx + ks*cos(as) ; ux = ux + ks*sin(as)/i end
       end
-      byt = x*uy - y*ux
+      local byt = x*uy - y*ux
 
       px = px - bdir/pc*by
       py = py + bdir/pc*bx
@@ -2123,6 +2127,7 @@ function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- 
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
+    if is_number(y) and y == 0 then goto continue end -- no effect: every term has a factor y
     local beta = beam and beam.beta or beta
     local   b0 = beam and k0w*beam.charge or b0
     local  dpp = 1 + 2/beta*pt + (pt*pt)
@@ -2185,6 +2190,7 @@ function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- 
       m[i].y  = y - y2*ky/2
     end
     end
+    ::continue::
   end
 
   m.atdebug(elm, m, 'bend_fringe:1')
