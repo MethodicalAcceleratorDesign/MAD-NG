@@ -36,6 +36,8 @@ void mad_trk_slice_dkd (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int ord);
 void mad_trk_slice_tkt (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int ord);// yoshida
 void mad_trk_slice_kmk (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int ord);// boole
 void mad_trk_slice_tpt (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int knd);// teapot
+void mad_trk_slice_glk (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int n,    // gauss-
+                        const num_t *d, const num_t *k);                         // legendre
 void mad_trk_slice_one (mflw_t *m, num_t lw, trkfun *dft_or_kck);               // single
 
 // -- tilt & misalignment

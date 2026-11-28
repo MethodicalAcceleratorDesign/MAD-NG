@@ -34,7 +34,7 @@ Notes about directions and quantities:
 local type, ffi in _G
 local max, min, floor, ceil in math
 
-local element, symint, warn, _C                                 in MAD
+local element, symint, warn, _C, option                         in MAD
 local is_nil, is_number, is_function, is_table                  in MAD.typeid
 local fnil, fcut, ftst                                          in MAD.gfunc
 local fact, arc2cord, abs, sqrt, sin, cos, atan2, fval, fabs, fchk
@@ -51,7 +51,7 @@ local vec, mat in require("madl_tmat")
 
 -- integrator schemes ---------------------------------------------------------o
 
-local thinonly, thickonly, driftonly, DKD, TKT, KMK                in MAD.symint
+local thinonly, thickonly, driftonly, DKD, TKT, KMK, GLK           in MAD.symint
 local get_slicing                                                  in MAD.symint
 
 -- dynamic maps ---------------------------------------------------------------o
@@ -1334,10 +1334,12 @@ end
 
 -- RF elements (rare; the kicks depend on the time, which runs along the body): method 4 at least,
 -- 6 when a slice is longer than 1/8 of the RF wavelength (10 MV/m at 400 MHz, 1 slice of
--- lambda/8: 3e-8 with method 2, 2e-10 with 4; lambda/4: 6e-9 with 4, 1e-11 with 6); beyond
--- lambda/2 per slice only the slices help. With no_cavity_totalpath the time is relative in the
--- body: a cavity without multipoles is then exact at 1 slice with method 2 (1e-16), unchanged, and
--- the wavelength does not matter. Same rules as grd_method for the methods kept
+-- lambda/8: 3e-8 with method 2, 2e-10 with 4; lambda/4: 6e-9 with 4, 1e-11 with 6, measured with
+-- the Yoshida kicks: the coupling of the time and the energy). The Gauss-Legendre kicks (symint
+-- GLK) integrate the phase running in each slice, whatever its length. With no_cavity_totalpath the
+-- time is relative in the body: a cavity without multipoles is then exact at 1 slice with method 2
+-- (1e-16), unchanged, and the wavelength does not matter. Same rules as grd_method for the methods
+-- kept
 local rfmax = 1/8
 
 local function rf_method (elm, m, method, l)
@@ -2070,7 +2072,19 @@ local function track_rfcavgen (elm, m, crab)
 
   local method = elm.method or m.method
   if l >= minlen and (fchk(m.volt, 0) or m.nmul > 0) then method = rf_method(elm, m, method, l) end
-  local inter  = l < minlen and thinonly or DKD[method]
+  local inter  = l < minlen and thinonly or GLK[method]
+
+  -- Gauss-Legendre kicks (see symint): phase of the time running in the body and bound of the
+  -- kick (pt) per unit weight; no phase with the relative time of no_cavity_totalpath, or with
+  -- option.nocavglk (Yoshida kicks)
+  if l >= minlen then
+    local ka, knl, ksl, nmul = fabs(m.volt), m.knl, m.ksl, m.nmul
+    for i=1,nmul do ka = ka + fabs(knl[i]) + fabs(ksl[i]) end
+    m.glth   = (elm.no_cavity_totalpath or option.nocavglk) and 0 or
+               twopi*fabs(m.freq*l)/(m.beam.beta*clight)
+    m.glka   = fabs(m.beam.charge)*ka/m.beam.pc
+    m.__glk  = m.__glk or {}
+  end
   local kick   = m.nmul+m.nbsl == 0 and rfcav_kick or rfcav_kickn
   local thick  = l < minlen and kick or strex_drift
   local fringe = l < minlen and fnil or rfcav_fringe
