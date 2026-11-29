@@ -76,6 +76,7 @@ local function newparticle (particle, mass, charge, spin)
                               "invalid spin (positive half integer expected)")
   particledb[#particledb+1] = particle
   particledb[particle] = { name=particle, mass=mass, charge=charge, spin=spin }
+  return #particledb
 end
 
 local function new_particle (self, part_, mass_, chrg_, spin_)
@@ -266,13 +267,8 @@ local function init (self)
   return chknrj(self)
 end
 
-local function setvar (self, set)
-  assert(is_beam(self)   , "invalid argument #1 (beam expected)")
-  assert(is_mappable(set), "invalid argument #2 (mappable expected)")
-  local particle, mass in set
-  if mass then -- include new particle definition
-    newparticle(particle, mass, set.charge, set.spin)
-  else -- readonly without a new particle (were ignored silently)
+local function apply_variables (self, set, particle, mass)
+  if not mass then -- readonly without a new particle (were ignored silently)
     for _,k in ipairs{'charge', 'spin'} do
       if not is_nil(set[k]) then newindex(self, k, set[k]) end
     end
@@ -289,6 +285,27 @@ local function setvar (self, set)
     if is_nil(update_skip[k]) and is_nil(update_list[k]) then newindex(self, k, v) end
   end
   return chknrj(self)
+end
+
+local function setvar (self, set)
+  assert(is_beam(self)   , "invalid argument #1 (beam expected)")
+  assert(is_mappable(set), "invalid argument #2 (mappable expected)")
+  local particle, mass in set
+  local vars, saved = self.__var, {}
+  for k,v in pairs(vars) do saved[k] = v end
+  local added = mass and newparticle(particle, mass, set.charge, set.spin)
+  local ok, err = pcall(apply_variables, self, set, particle, mass)
+  if not ok then
+    -- Restore raw overrides in place, including inherited values and deferred functions.
+    table.clear(vars)
+    for k,v in pairs(saved) do vars[k] = v end
+    if added then
+      particledb[particle] = nil
+      table.remove(particledb, added)
+    end
+    error(err, 0)
+  end
+  return self
 end
 
 do -- sanity checks (beam:25, update:25-3, field_lst:25-7)
