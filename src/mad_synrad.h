@@ -42,6 +42,13 @@ enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
 void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is, int sd);
 void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd);
 
+// The kick also captures x, pt and the row-major 6x6 linear map at its
+// input, for each damap with a nonzero field. No snapshot is used at h2=0.
+enum { mad_srad_x0 = 36, mad_srad_pt0, mad_srad_nsnapshot };
+
+void mad_trk_srad_snapshot_t (mflw_t *m, num_t lw, int is, int sd, num_t a[]);
+void mad_trk_srad_snapshot_p (mflw_t *m, num_t lw, int is, int sd, num_t a[]);
+
 // Accumulate the three modal invariants for one half slice. The modal map
 // a is 6x6 row-major. sl is the signed square of the half length divided
 // by three. On false, out is unchanged and the caller uses Van Loan.
