@@ -42,6 +42,13 @@ enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
 void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is, int sd);
 void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd);
 
+// Accumulate the three modal invariants for one half slice. The modal map
+// a is 6x6 row-major. sl is the signed square of the half length divided
+// by three. On false, out is unchanged and the caller uses Van Loan.
+log_t mad_srad_emit (const num_t a[], num_t h, num_t hs, num_t ez,
+                    num_t px, num_t py, num_t pz, num_t dx, num_t dy,
+                    num_t kq, num_t var, num_t hlw, num_t sl, num_t out[]);
+
 // --- end --------------------------------------------------------------------o
 
 #endif // MAD_SYNRAD_H

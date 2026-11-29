@@ -19,6 +19,7 @@
   - Provide the damping kick of the synchrotron radiation for the damaps, same
     physics as srad_damp with radiate="damping" in madl_synrad.mad (the Lua maps
     remain for the particles, the photons and the steps of tpsa weight lw).
+  - Integrate the quantum excitation in the modal frame for twiss.
   - Standard interface of the C/C++ maps (mad_trk_xxx_[tp], see mad_dynmap.h):
     the element attributes are those of the C/C++ flow, parameters (tpsa) in
     the 'p' flow, the radiation attributes e1, e2, nsl, crad set by the Lua.
@@ -35,6 +36,8 @@
 
 extern "C" {
 #include "mad_synrad.h"
+#include "mad_mat.h"
+#include "mad_cst.h"
 }
 
 // --- implementation ---------------------------------------------------------o
@@ -315,7 +318,7 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd)
     T bx(p.x), by(p.x);
     bool cor = ((is == 0 && sd > 0) || (is == m.nsl && sd < 0)) &&    // end correction (ends
                (m.snm > 0 || m.nmul > 0 || fchk(bsol, 0.0));      // of a body, sd = 0: thin;
-                                       // equal slices: interior weights cancel up to O(R^2))
+                                       // inner boundaries: opposite weights, net O(R^2))
 
     if      (m.snm  > 0) bxbyh(m, p.x, p.y, bx, by);
     else if (m.nmul > 0) bxby (m, p.x, p.y, bx, by);
@@ -407,6 +410,122 @@ void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd)
 {
   assert(m && tolower(m->pflw.knd) == 'p');
   srad_damp<prm_t>(m->pflw, lw, is, sd);
+}
+
+// The weak-focusing formula uses G applied to d three times and accumulates
+// the quartic Euler-Maclaurin correction in the modal frame.
+MAD_NOFMA
+static void emit_weak (const num_t a[], num_t h, num_t hs, num_t ez,
+                       num_t px, num_t py, num_t pz, num_t dx, num_t dy,
+                       num_t var, num_t hlw, num_t sl, num_t out[])
+{
+  num_t b[6][4] = {{0}, {dx}, {0}, {dy}, {0}, {1}};
+  num_t w[6][4];
+  const num_t q = 1/(pz*pz*pz), d = h/pz;
+  for (int j=0; j<3; ++j) {
+    const num_t x=b[0][j], u=b[1][j], v=b[3][j], e=b[5][j];
+    b[0][j+1] = d*px*x + hs*q*((pz*pz+px*px)*u + px*py*v - px*ez*e);
+    b[1][j+1] = -h*h*x - d*(px*u + py*v - ez*e);
+    b[2][j+1] = d*py*x + hs*q*(px*py*u + (pz*pz+py*py)*v - py*ez*e);
+    b[4][j+1] = -d*ez*x - hs*q*(ez*px*u + ez*py*v + (pz*pz-ez*ez)*e);
+  }
+  mad_mat_solve(a, &b[0][0], &w[0][0], 6, 6, 4, mad_cst_EPS);
+  const num_t cf = sl*var/hlw, cf3 = (sl < 0 ? -sl*sl : sl*sl)/5*var/hlw;
+  for (int k=0; k<3; ++k) {
+    const num_t *u=w[2*k], *v=w[2*k+1];
+    out[k] = out[k] + 0.5*var*(u[0]*u[0] + v[0]*v[0]) - cf*(u[0]*u[1] + v[0]*v[1])
+           + cf3*(3*(u[1]*u[2] + v[1]*v[2]) + u[0]*u[3] + v[0]*v[3]);
+  }
+}
+
+// Nodes and weights of Gauss-Legendre on [0,1] (exact for degrees <= 15).
+static constexpr num_t emit_nodes[] = {
+  0.019855071751231884, 0.10166676129318663, 0.23723379504183551, 0.40828267875217510,
+  0.59171732124782490, 0.76276620495816449, 0.89833323870681337, 0.98014492824876812
+};
+static constexpr num_t emit_weights[] = {
+  0.050614268145188130, 0.11119051722668724, 0.15685332293894364, 0.18134189168918100,
+  0.18134189168918100, 0.15685332293894364, 0.11119051722668724, 0.050614268145188130
+};
+
+// Covariance of rank-one recoil. Integrate the squared degree-7 polynomial
+// of exp(z H)d in the modal frame. Bound the even and odd Taylor tails by
+// the first omitted terms and the infinity norm of |H|^2. If the bound is
+// too large (or if the modal matrix is singular), keep the Van Loan path.
+static bool emit_poly (const num_t a[], num_t h, num_t hs, num_t ez,
+                       num_t px, num_t py, num_t pz, num_t dx, num_t dy,
+                       num_t kq, num_t step, num_t var, num_t out[])
+{
+  if (!std::isfinite(dx) || !std::isfinite(dy)) return false;
+  const num_t q = hs/(pz*pz*pz), d = h/pz;
+  const num_t H[6][6] = {
+    {step*d*px, step*q*(pz*pz+px*px), 0, step*q*px*py, 0, -step*q*px*ez},
+    {-step*(h*h+kq), -step*d*px, 0, -step*d*py, 0, step*d*ez},
+    {step*d*py, step*q*px*py, 0, step*q*(pz*pz+py*py), 0, -step*q*py*ez},
+    {0, 0, step*kq, 0, 0, 0},
+    {-step*d*ez, -step*q*ez*px, 0, -step*q*ez*py, 0, -step*q*(pz*pz-ez*ez)},
+    {0, 0, 0, 0, 0, 0}
+  };
+
+  num_t coeff[6][8] = {{0}, {dx}, {0}, {dy}, {0}, {1}};
+  num_t norm[6] = {}, rho = 0;
+  for (int i=0; i<6; ++i)
+    for (int j=0; j<6; ++j) norm[i] += std::abs(H[i][j]);
+  for (int i=0; i<6; ++i) {
+    num_t row=0;
+    for (int j=0; j<6; ++j) row += std::abs(H[i][j])*norm[j];
+    if (!(row < 1)) return false;
+    rho = std::max(rho, row);
+  }
+  rho *= 1+16*mad_cst_EPS;
+  if (!(rho < 1)) return false;
+
+  for (int n=1; n<8; ++n)
+    for (int i=0; i<6; ++i) {
+      num_t s=0;
+      for (int j=0; j<6; ++j) s += H[i][j]*coeff[j][n-1];
+      coeff[i][n] = s/n;
+    }
+
+  // b8 = H^2 b6 / (7*8), b9 = H^2 b7 / (8*9). Each later term
+  // in either subsequence has a norm ratio bounded by rho/(9*10).
+  // Allow two eps of absolute truncation in the recoil vector (d[5] = 1).
+  num_t even=0, odd=0;
+  for (int i=0; i<6; ++i) {
+    even = std::max(even, std::abs(coeff[i][6]));
+    odd  = std::max(odd , std::abs(coeff[i][7]));
+  }
+  if (!(rho*(even/56 + odd/72) <= 2*mad_cst_EPS*(1-rho/90))) return false;
+
+  num_t w[6][8];
+  if (mad_mat_solve(a, &coeff[0][0], &w[0][0], 6, 6, 8, mad_cst_EPS) != 6)
+    return false;
+  for (int k=0; k<3; ++k) {
+    const num_t *u=w[2*k], *v=w[2*k+1];
+    num_t integral=0;
+    for (int n=0; n<8; ++n) {
+      num_t x=u[7], y=v[7], z=emit_nodes[n];
+      for (int j=6; j>=0; --j) {
+        x = x*z+u[j];
+        y = y*z+v[j];
+      }
+      integral += emit_weights[n]*(x*x+y*y);
+    }
+    out[k] += 0.5*var*integral;
+  }
+  return true;
+}
+
+log_t mad_srad_emit (const num_t a[], num_t h, num_t hs, num_t ez,
+                    num_t px, num_t py, num_t pz, num_t dx, num_t dy,
+                    num_t kq, num_t var, num_t hlw, num_t sl, num_t out[])
+{
+  const num_t len = std::sqrt(3*std::abs(sl));
+  if ((h*h + std::abs(kq))*(4*len*len) < 12e-6) {
+    emit_weak(a, h, hs, ez, px, py, pz, dx, dy, var, hlw, sl, out);
+    return true;
+  }
+  return emit_poly(a, h, hs, ez, px, py, pz, dx, dy, kq, sl<0 ? len : -len, var, out);
 }
 
 // --- end --------------------------------------------------------------------o
