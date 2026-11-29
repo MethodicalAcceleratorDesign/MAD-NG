@@ -221,9 +221,14 @@ mad_cmat_logm (const cpx_t x[], cpx_t r[], ssz_t n)
 
   mad_cvec_copy(x, y, nn);
   for (;;) {                                         // y = x^(1/2^k)-1, |y| <= 0.9
-    FOR(i,n) y[i*n+i] -= 1;
-    if (cmat_norm1(y, n) <= 0.9) break;
-    FOR(i,n) y[i*n+i] += 1;
+    // Measure y-I on a scratch copy: subtracting and adding I loses
+    // small diagonal entries before the next square root.
+    mad_cvec_copy(y, q, nn);
+    FOR(i,n) q[i*n+i] -= 1;
+    if (cmat_norm1(q, n) <= 0.9) {
+      mad_cvec_copy(q, y, nn);
+      break;
+    }
     if (k == 64 || (info = cmat_sqrtm(y, y, n))) { info = 1; goto finalize; }
     k++;
   }
