@@ -55,9 +55,16 @@ log_t mad_srad_emit (const num_t a[], num_t h, num_t hs, num_t ez,
                     num_t kq, num_t var, num_t hlw, num_t sl, num_t out[]);
 void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is, int sd);
 void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd);
+enum { mad_srad_x0 = 36, mad_srad_pt0, mad_srad_nsnapshot };
+
+void mad_trk_srad_snapshot_t (mflw_t *m, num_t lw, int is, int sd, num_t a[]);
+void mad_trk_srad_snapshot_p (mflw_t *m, num_t lw, int is, int sd, num_t a[]);
 ]]
 
 local cdamp = { t = _C.mad_trk_srad_damp_t, p = _C.mad_trk_srad_damp_p }
+local csnapshot = { t = _C.mad_trk_srad_snapshot_t, p = _C.mad_trk_srad_snapshot_p }
+local nsnapshot = _C.mad_srad_nsnapshot
+local snap_x0, snap_pt0 = _C.mad_srad_x0, _C.mad_srad_pt0
 local cflw  = { t = 'tflw' , p = 'pflw'  }
 local cflw_ = { t = 'tflw_', p = 'pflw_' }
 local nout  = _C.mad_srad_nout
@@ -125,7 +132,7 @@ local function srad_kq (m, chg)
   return m.edir*chg*fval(m.knl[2])/el
 end
 
-local function srad_emit (ems, A1, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs, sl, kq)
+local function srad_emit (ems, linear, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs, sl, kq)
   pt, dp1, npx, npy, npz, h2, hlw, hs =
     v0(pt), v0(dp1), v0(npx), v0(npy), v0(npz), v0(h2), v0(hlw), v0(hs)
   if h2 == 0 or hlw == 0 then return end
@@ -140,11 +147,12 @@ local function srad_emit (ems, A1, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs,
   local    ez = 1/bet0 + pt
   local     c = ez/(dp1*dp1) -- d(px,py)/dpt of the momenta update
   for k=1,3 do emit_out[k-1] = ems[k] end
-  if _C.mad_srad_emit(A1._dat, h, hs, ez, npx, npy, npz, npx*c, npy*c, kq or 0,
+  if _C.mad_srad_emit(linear, h, hs, ez, npx, npy, npz, npx*c, npy*c, kq or 0,
                      var, hlw, sl, emit_out) then
     for k=1,3 do ems[k] = emit_out[k-1] end
     return
   end
+  if linear ~= A1._dat then ffi.copy(A1._dat, linear, 36*ffi.sizeof('num_t')) end
   local  aelw = sqrt(3*abs(sl)) -- half slice integrated by this kick, after (sl > 0) or before it
   local    sg = sl < 0 and 1 or -1 -- Gs = -sign(sl) G
   -- G, the linear field of the body at the orbit (curvature h, hs = 1+h x, gradient kq)
@@ -508,7 +516,7 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
     local ems = m.__emit and m.__emit[m[i].id] -- emittances (twiss)
     if ems and rad == "damping" and is_damap(m[i]) then
       local h = m.eh*edir
-      srad_emit(ems, m[i]:get1(A1), beam, ptz, dpz or dp1, npx, npy, npz, h2, hlw, h, 1+h*x,
+      srad_emit(ems, m[i]:get1(A1)._dat, beam, ptz, dpz or dp1, npx, npy, npz, h2, hlw, h, 1+h*x,
                 sd*(aelw*aelw)/3, srad_kq(m, chg))
     end
     if dpz then m[i].t = t end -- backward correction (emittances at input)
@@ -646,8 +654,6 @@ end
 -- damping kick of the damaps in C++ at the slice boundary ib of the step lw:
 -- emittances (twiss) and tapering from the outputs (scalars before the kick)
 
-local A1s, pt0s, x0s = {}, {}, {}
-
 local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
   local beam, bg, npar = m.beam, c.betgam, m.npar -- one beam for the C++ maps (see sync_cbeam)
   if m.__sradb ~= beam or m.__sradg ~= bg then -- Lienard: 2/3 r gamma^3, once per beam
@@ -658,18 +664,19 @@ local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
   end
   c.nsl, c.crad, c.srad = m.nsl, m.__sradc, m.__srado
 
-  local ems = m.__emit -- emittances (twiss): linear part, pt and x before the kick
+  local ems = m.__emit
+  local flow = m[cflw_[m.cmap]]
+  local sd = (m.thin or option.noradcor or not m.sradcor) and 0 or sd_ or 1
+  local snapshot
   if ems then
-    for i=1,npar do
-      if ems[m[i].id] then
-        A1s[i] = A1s[i] or matrix(6)
-        pt0s[i], x0s[i] = m[i].pt:get0(), m[i].x:get0() ; m[i]:get1(A1s[i])
-      end
+    if (m.__snapshot_n or 0) < npar then
+      m.__snapshot, m.__snapshot_n = ffi.new('num_t[?]', npar*nsnapshot), npar
     end
+    snapshot = m.__snapshot
+    csnapshot[m.cmap](flow, lw, ib, sd, snapshot)
+  else
+    cdamp[m.cmap](flow, lw, ib, sd)
   end
-
-  cdamp[m.cmap](m[cflw_[m.cmap]], lw, ib, (m.thin or option.noradcor or not m.sradcor) and 0 or
-                                         sd_ or 1) -- 0: no end correction
 
   local o = m.__srado
   for i=1,npar do
@@ -677,8 +684,9 @@ local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
     local em = ems and ems[m[i].id]
     if em and o[k+o_h2] ~= 0 then
       local h = m.eh*m.edir
-      srad_emit(em, A1s[i], beam, pt0s[i], o[k+o_dp1], o[k+o_npx], o[k+o_npy], o[k+o_npz],
-                o[k+o_h2], o[k+o_hlw], h, 1+h*x0s[i], (sd_ or 1)*(aelw*aelw)/3, srad_kq(m, beam.charge))
+      local a = snapshot + (i-1)*nsnapshot
+      srad_emit(em, a, beam, a[snap_pt0], o[k+o_dp1], o[k+o_npx], o[k+o_npy], o[k+o_npz],
+                o[k+o_h2], o[k+o_hlw], h, 1+h*a[snap_x0], (sd_ or 1)*(aelw*aelw)/3, srad_kq(m, beam.charge))
     end
     if tap then srad_taper(elm, m, i, o[k+o_dp1], o[k+o_ndp1]) end
   end

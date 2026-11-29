@@ -282,7 +282,7 @@ inline void srad_dcorr (cflw<M> &m, M &p, const P &el, const P &aelw, int sd,
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 MAD_NOFMA // scalar dp1, ndp1 (tapering) as the Lua map
-inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd)
+inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd, num_t *snapshot = nullptr)
 {
   P el(R(m.lrad)), aelw(R(m.lrad)), e(R(m.lrad)), eh(R(m.lrad)), bz(R(m.lrad)),
     bsol(R(m.lrad)), sc(R(m.lrad)); // shape of the parameters (no copy)
@@ -329,6 +329,13 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd)
         std::sqrt(1 + (2/m.beta)*p.pt[0] + p.pt[0]*p.pt[0]);
       out[mad_srad_h2 ] = 0;
       continue;
+    }
+
+    if (snapshot) {
+      num_t *a = snapshot + i*mad_srad_nsnapshot;
+      for (int j=0; j<6; ++j) mad_tpsa_getv(m.par[i][j], 1, 6, a+6*j);
+      a[mad_srad_x0 ] = p.x [0];
+      a[mad_srad_pt0] = p.pt[0];
     }
 
     bx /= el, by /= el;
@@ -410,6 +417,18 @@ void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd)
 {
   assert(m && tolower(m->pflw.knd) == 'p');
   srad_damp<prm_t>(m->pflw, lw, is, sd);
+}
+
+void mad_trk_srad_snapshot_t (mflw_t *m, num_t lw, int is, int sd, num_t a[])
+{
+  assert(m && tolower(m->tflw.knd) == 't');
+  srad_damp<map_t>(m->tflw, lw, is, sd, a);
+}
+
+void mad_trk_srad_snapshot_p (mflw_t *m, num_t lw, int is, int sd, num_t a[])
+{
+  assert(m && tolower(m->pflw.knd) == 'p');
+  srad_damp<prm_t>(m->pflw, lw, is, sd, a);
 }
 
 // The weak-focusing formula uses G applied to d three times and accumulates
