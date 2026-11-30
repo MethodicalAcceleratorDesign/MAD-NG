@@ -23,15 +23,15 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, error, pcall, rawset, getmetatable, setmetatable, table in _G
+local assert, error, ipairs, pairs, pcall, rawset, getmetatable, setmetatable, table in _G
 
-local max in math
+local abs, max in math
 
 local warn, option, vector, matrix, command, track, cvname, range, _C in MAD
 local has_dpt, par2vec, vec2par, msort                           in MAD.gphys
 local tblcat, tblorder, assertf, printf                          in MAD.utility
 local lbool                                                      in MAD.gfunc
-local fval, round                                                in MAD.gmath
+local fchk, fval, round                                                in MAD.gmath
 local eps, clight                                                in MAD.constant
 local is_positive, is_integer                                    in MAD.typeid
 
@@ -62,18 +62,54 @@ end
 
 local rfkind = { rfcavity=true, rfmultipole=true, crabcavity=true }
 
-local function rf_period (mflw) -- totalpath: t period of the lowest RF frequency (PTC)
-  if mflw.T ~= 1 then return false end
-  local sequ, beam in mflw
-  local fmin = 0
-  for _,e in sequ:iter() do
-    if rfkind[e.kind] and fval(e.volt) ~= 0 then
-      local f = fval(e.freq)*1e6
-      if f == 0 then f = e.harmon*clight*beam.beta/sequ.l end
-      if f > 0 and (fmin == 0 or f < fmin) then fmin = f end
+local function has_rf_field (e, nocav)
+  if (not nocav or e.kind == 'crabcavity') and fchk(e.volt, 0) then return true end
+  local knl, ksl, dknl, dksl in e
+  for i=1,max(#knl, #ksl, #dknl, #dksl) do
+    if fchk((knl[i] or 0)+(dknl[i] or 0), 0) or
+       fchk((ksl[i] or 0)+(dksl[i] or 0), 0) then return true end
+  end
+  return false
+end
+
+local function rf_period (mflw)
+  if mflw.T ~= 1 then return end
+  local sequ, beam, range, nocav, sdir in mflw
+  local freqs, fmin = {}, math.huge
+  local function collect(e)
+    if rfkind[e.kind] and has_rf_field(e, nocav) then
+      local f = abs(fval(e.freq))*1e6
+      if f == 0 then f = abs(fval(e.harmon))*clight*beam.beta/sequ.l end
+      if f > 0 then
+        freqs[f] = true
+        if f < fmin then fmin = f end
+      end
+    end
+    for i=1,#e do collect(e[i]) end
+  end
+  -- Several turns traverse the full sequence even when the endpoints define a range.
+  if (mflw.__sitr.nturn or 1) > 1 then range = nil end
+  for _,e in sequ:iter(range, 1, sdir) do collect(e) end
+  if fmin == math.huge then return end
+  local ratios = {}
+  for f in pairs(freqs) do
+    local ratio = f/fmin
+    if abs(ratio-round(ratio)) > 32*eps*ratio then ratios[#ratios+1] = ratio end
+  end
+  return {period=clight/fmin, ratios=ratios}
+end
+
+local function rf_residual (dt, rf, rfdf)
+  local T = rfdf and rf.period/(1+rfdf) or rf.period
+  local n = round(dt/T)
+  local residual = dt-T*n
+  for _,ratio in ipairs(rf.ratios) do
+    local phase = n*ratio -- cycles at the proposed time translation
+    if abs(phase-round(phase)) > 32*eps*max(1,abs(phase)) then
+      return residual, false
     end
   end
-  return fmin > 0 and clight/fmin
+  return residual, true
 end
 
 local function par_O1 (m, O1, mflw, Y) -- particle final translation: O1, rfdf
@@ -86,12 +122,13 @@ local function par_O1 (m, O1, mflw, Y) -- particle final translation: O1, rfdf
   return Y
 end
 
-local function par_T (m, T) -- particle RF period: rfdf
-  local rfdf = m.rfdf
-  return T and rfdf and T/(1+rfdf) or T
-end
-
 -- Newton algorithm -----------------------------------------------------------o
+
+local function stable_status (periodic)
+  if periodic then return "stable" end
+  warn("cofind: flight time does not close modulo the periods of all active RF fields")
+  return "unstable"
+end
 
 local I  = matrix(6):eye()
 local I4 = matrix(4):eye()
@@ -100,15 +137,20 @@ local Y4 = vector(4)
 local R4 = matrix(4)
 local r4 = range(1,4)
 
-local function newton (X0, X, R, T, tol)
+local function newton (X0, X, R, rf, rfdf, tol)
   -- the tolerance applies to the Newton step dx, not only to the residual X-X0: (R-I)^-1
   -- amplifies the residual when a tune is close to an integer; the last step is applied too
   local dx, rnk, res
+  local periodic = true
 
   if has_dpt(R) then
-    -- 6D case, totalpath: t closed modulo the RF period T
+    -- 6D case, totalpath: the time translation must preserve every RF phase.
     dx, rnk = X-X0, 6
-    if T then dx[5] = dx[5] - T*round(dx[5]/T) end
+    if rf then
+      local dt
+      dt, periodic = rf_residual(dx[5], rf, rfdf)
+      dx[5] = dt
+    end
     res = dx:maxabs()
     if res > 0 then
       dx, rnk = (R-I):solve(dx)
@@ -116,7 +158,7 @@ local function newton (X0, X, R, T, tol)
     end
 
     if rnk < 6 then
-      return dx, rnk, res <= tol and "stable" or "singular"
+      return dx, rnk, res <= tol and stable_status(periodic) or "singular"
     end
 
     -- adjust X0 orbit
@@ -140,7 +182,7 @@ local function newton (X0, X, R, T, tol)
   end
 
   if dx:maxabs() <= tol then
-    return dx, rnk, "stable"
+    return dx, rnk, stable_status(periodic)
   end
 
   return dx, rnk
@@ -163,7 +205,7 @@ end
 
 local function costep (m, X0, mflw, O1, tol)
   local X, R, Y = m:get0(), m:get1(), vector(6)
-  return newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,rf_period(mflw)), tol)
+  return newton(X0, X-par_O1(m,O1,mflw,Y), R, rf_period(mflw), m.rfdf, tol)
 end
 
 -- cofind using jacobian ------------------------------------------------------o
@@ -274,16 +316,16 @@ local function cofind_jac (self, mflw)
       end
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,T), cotol)
+      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, T, m.rfdf, cotol)
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.coid, itr, typ or m.status)
       end
 
-      if typ then -- "stable/singular"
+      if typ then -- "stable/singular/unstable"
         if typ == "stable"
         then vec2par(X0, m) ; dH[m.coid] = costp * X0:norm()
-        else warn("cofind: singular matrix (rnk=%d) at iteration %d \z
+        elseif typ == "singular" then warn("cofind: singular matrix (rnk=%d) at iteration %d \z
                    for particle %d.", rnk, itr, m.coid)
         end
         -- save information in stable/singular primary particle
@@ -353,7 +395,9 @@ local function cofind_map_iter (self, mflw, X0)
   local coitr, cotol, copred in self
   local T = rf_period(mflw)
   local n = mflw.npar
-  local dxp, cxp = copred and table.new(0,n), copred and table.new(0,n)
+  -- When some frequencies are not harmonics of the lowest one, measure the final closure.
+  local predict = copred and not (T and #T.ratios > 0)
+  local dxp, cxp = predict and table.new(0,n), predict and table.new(0,n)
 
   -- save final translation, temporaries
   local O1, X, R, Y = par2vec(self.O1), vector(6), matrix(6), vector(6)
@@ -386,7 +430,7 @@ local function cofind_map_iter (self, mflw, X0)
       m:get0(X) ; m:get1(R)
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, par_T(m,T), cotol)
+      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, T, m.rfdf, cotol)
 
       if dxp and not typ then -- predicted stop
         local d, dp, cp = dx:maxabs(), dxp[m.id], cxp[m.id]
@@ -399,10 +443,10 @@ local function cofind_map_iter (self, mflw, X0)
         codump(X0, dx, X, R, m.id, itr, typ or m.status)
       end
 
-      if typ then -- "stable/singular"
+      if typ then -- "stable/singular/unstable"
         if typ == "stable"
         then m:set0(X0) -- update X0 only
-        else warn("cofind: singular matrix (rnk=%d) at iteration %d \z
+        elseif typ == "singular" then warn("cofind: singular matrix (rnk=%d) at iteration %d \z
                    for damap %d.", rnk, itr, m.id)
         end
         -- save information in stable/singular damap
