@@ -1206,6 +1206,13 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
   P w0 = R(m.freq)*twopi_clight;
   P vl = R(m.volt)*(wchg/m.pc);
 
+  // phases per order: cos(p+ph), sin(p+ph) by angle addition with sa, ca (as madl_dynmap.mad)
+  num_t cpn[nmul_max], spn[nmul_max], cps[nmul_max], sps[nmul_max];
+  if (m.nmul > 0 && m.nrfp) FOR(i,m.nmul) {
+    cpn[i] = cos(m.pnl[i]), spn[i] = sin(m.pnl[i]);
+    cps[i] = cos(m.psl[i]), sps[i] = sin(m.psl[i]);
+  }
+
   FOR (i,m.npar) {
     M p(m,i);
     P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
@@ -1258,7 +1265,7 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
     if (m.nmul > 0) { // phases per order: pnl, psl are their offsets to the phase of the voltage,
                       // sign of the static multipole at phase 0; the one phase above is the
                       // offset pi. Kicks from the potential Re sum (k sin)(x+iy)^n/n
-      T bx(p.x), by(bx), ux(bx), uy(bx), byt(bx), an(bx);
+      T bx(p.x), by(bx), ux(bx), uy(bx), byt(bx);
       bx = 0., by = 0., ux = 0., uy = 0.;
       RFOR(i,m.nmul) {
         if (i < m.nmul-1) { // Horner products (zero at the top order)
@@ -1271,14 +1278,12 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
         }
         num_t tol = i ? minstr : minang; // k0 l: angle, higher orders: strengths
         if (fchk(R(m.knl[i]), tol)) { // zero orders: no phase, no kick
-          an  = m.pnl[i] + ph;
-          by += R(m.knl[i])*cos(an);
-          uy += R(m.knl[i])*sin(an)/(i+1);
+          by += R(m.knl[i])*(cpn[i]*ca - spn[i]*sa);
+          uy += R(m.knl[i])*(spn[i]*ca + cpn[i]*sa)/(i+1);
         }
         if (fchk(R(m.ksl[i]), tol)) {
-          an  = m.psl[i] + ph;
-          bx += R(m.ksl[i])*cos(an);
-          ux += R(m.ksl[i])*sin(an)/(i+1);
+          bx += R(m.ksl[i])*(cps[i]*ca - sps[i]*sa);
+          ux += R(m.ksl[i])*(sps[i]*ca + cps[i]*sa)/(i+1);
         }
       }
       byt = p.x*uy - p.y*ux;
