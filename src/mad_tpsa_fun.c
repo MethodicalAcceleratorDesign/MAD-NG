@@ -1604,13 +1604,13 @@ wf_dd (NUM a0, ord_t to, NUM cw[])
 
   ddc_t cm = c0, c1 = ddc_mul_d(ddc_mul(z, c0), -2);                // c_1 = -2 a0 c_0 + i kappa
   c1.im = dd_add(c1.im, kappa);
-  cw[0] = c0.re.hi + I*c0.im.hi;
-  if (to >= 1) cw[1] = c1.re.hi + I*c1.im.hi;
+  cw[0] = CPX2(c0.re.hi, c0.im.hi);
+  if (to >= 1) cw[1] = CPX2(c1.re.hi, c1.im.hi);
   ddc_t ck = c1;
   for (ord_t k = 1; k < to; ++k) {                                 // (k+1) c_(k+1) = -2 (a0 c_k + c_(k-1))
     ddc_t n = ddc_mul_d(ddc_add(ddc_mul(z, ck), cm), -2);
     n.re = dd_div_d(n.re, k+1); n.im = dd_div_d(n.im, k+1);
-    cw[k+1] = n.re.hi + I*n.im.hi;
+    cw[k+1] = CPX2(n.re.hi, n.im.hi);
     cm = ck; ck = n;
   }
 }
@@ -1698,7 +1698,7 @@ wf_gauss (NUM z)
   double q = x*y, eq = fma(x, y, -q);
   dd_t B = { -2*q, -2*eq };                                         // -2xy
   double ea = exp(A.hi)*(1 + A.lo), s = sin(B.hi), c = cos(B.hi);
-  return ea*((c - B.lo*s) + I*(s + B.lo*c));
+  return ea*CPX2(c - B.lo*s, s + B.lo*c);
 }
 
 // Taylor coefficients 0..n of w about a0 (see the independent Decimal reference
@@ -1752,7 +1752,7 @@ FUN(wf) (const T *a, T *c)
   if (!cimag(a0)) { // keep the small real Gaussian part on the real axis
     num_t g[to+1];
     wf_real_coefs(creal(a0),to,g);
-    FOR(k,to+1) ord_coef[k] = g[k]+I*cimag(ord_coef[k]);
+    FOR(k,to+1) ord_coef[k] = CPX2(g[k], cimag(ord_coef[k]));
   }
 #else
   wf_real_coefs(a0,to,ord_coef);
