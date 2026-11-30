@@ -316,9 +316,8 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd, num_t *snapshot = n
     M p(m,i);
     num_t *out = m.srad ? m.srad + i*mad_srad_nout : lout;
     T bx(p.x), by(p.x);
-    bool cor = ((is == 0 && sd > 0) || (is == m.nsl && sd < 0)) &&    // end correction (ends
-               (m.snm > 0 || m.nmul > 0 || fchk(bsol, 0.0));      // of a body, sd = 0: thin;
-                                       // inner boundaries: opposite weights, net O(R^2))
+    // The caller selects endpoints and interfaces between unequal slices.
+    bool cor = sd != 0 && (m.snm > 0 || m.nmul > 0 || fchk(bsol, 0.0));
 
     if      (m.snm  > 0) bxbyh(m, p.x, p.y, bx, by);
     else if (m.nmul > 0) bxby (m, p.x, p.y, bx, by);
