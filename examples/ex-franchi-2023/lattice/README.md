@@ -13,8 +13,8 @@ No original sequence or optics file is edited by the benchmark.
 path to MAD-NG using `MAD_FRANCHI_LHC`. To run the optional case directly:
 
 ```sh
-python3 reference_data.py --output /tmp/franchi-lhc
-MAD_FRANCHI_LHC=/tmp/franchi-lhc /path/to/mad ex-franchi-2023.mad lhc-chromatic-basis cpp
+python3 reference_data.py --output <outdir>
+MAD_FRANCHI_LHC=<outdir> /path/to/mad ex-franchi-2023.mad lhc-chromatic-basis cpp
 ```
 
 The benchmark runs the native lattice only (no element replaced); the deviation

@@ -168,8 +168,8 @@ This example can introduce the Practical Guide chapter before the FODO study.
 From this directory, prepare the frozen LHC B1 inputs and run:
 
 ```sh
-python3 ../reference_data.py --output /tmp/franchi-lhc
-/path/to/mad -q lhc-rk-body.mad /tmp/franchi-lhc
+python3 ../reference_data.py --output <outdir>
+/path/to/mad -q lhc-rk-body.mad <outdir>
 ```
 
 The same `symint.DKD.rk8` entry dispatches to the field callback of each
