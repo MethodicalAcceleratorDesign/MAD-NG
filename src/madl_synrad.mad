@@ -437,6 +437,14 @@ local function srad_csig (m, aelw)
   return (k0*ls)^2 + (k0s*ls)^2 + k1*ls*ls + (ks*ls)^2 >= radcmin
 end
 
+local function srad_corr_slice (m, aelw, ib, sd, adjacent, lw)
+  if m.thin or option.noradcor then return false end
+  -- At a common boundary the signed squared lengths cancel only for equal slices.
+  local endpoint = ib == 0 and sd > 0 or ib == m.nsl and sd < 0
+  local unequal = ib > 0 and ib < m.nsl and adjacent and fval(adjacent) ~= fval(lw)
+  return (endpoint or unequal) and srad_csig(m, aelw)
+end
+
 -- radiation kick of particle i over the half slice aelw with pole face e (tan)
 -- returns the momenta before and after for the tapering
 
@@ -453,11 +461,9 @@ local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
 --           i,       bsol,       x,       px,       y,       py,       t,       pt)
 
   -- Retrieve forces (field without edir: bz = ks as bx, by; edir is in bsol for the momenta),
-  -- with their gradient for the end correction of the damping (ends of a body; the two kicks of
-  -- an inner boundary have opposite weights: their net correction is O(R^2))
+  -- with their gradient when the Euler-Maclaurin correction is active.
   local sd = sd_ or 1
-  local cor = rad == "damping" and m.sradcor and not (m.thin or option.noradcor) and
-              (islc == 0 and sd > 0 or islc == m.nsl and sd < 0)
+  local cor = rad == "damping" and m.sradcor
   local bx, by, bz, bxx, byx, bxy, byy = 0, 0, ks or 0, 0, 0, 0, 0
   if snm > 0 then
     if cor then bx, by, bxx, byx, bxy, byy = bxbyh_d(snm, bfx, bfy, x, y)
@@ -666,7 +672,7 @@ local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
 
   local ems = m.__emit
   local flow = m[cflw_[m.cmap]]
-  local sd = (m.thin or option.noradcor or not m.sradcor) and 0 or sd_ or 1
+  local sd = m.sradcor and (sd_ or 1) or 0
   local snapshot
   if ems then
     if (m.__snapshot_n or 0) < npar then
@@ -698,6 +704,7 @@ end
 local function srad_save (elm, m, lw, islc)
 --print("srad_save:", elm.name, islc, lw, m.redo, m[1].x, m[1].y, m[1].x0, m[1].y0)
   if m.redo or not srad_field(elm, m) then return end
+  m.__sradprev = lw
 
   for i=1,m.npar do
     local x, px, y, py, t, pt in m[i]
@@ -721,8 +728,10 @@ function M.srad_dampp (elm, m, lw, islc)
   local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   local aelw = abs(el*lw)*0.5
   local ib   = m.redo and islc-m.sdir or islc -- boundary: entry if redo
-  m.sradcor  = srad_csig(m, aelw)
+  local sd   = m.redo and m.sdir or -m.sdir
+  local adjacent = m.redo and m.__sradprev or m.nlw
   local rad  = m.radiate:sub(1,-2) -- remove '+'
+  m.sradcor  = rad == "damping" and srad_corr_slice(m, aelw, ib, sd, adjacent, lw)
   local ntap, taper in m
 
   local c = rad == "damping" and srad_cflw(elm, m, lw)
@@ -733,7 +742,7 @@ function M.srad_dampp (elm, m, lw, islc)
         m[i].x, m[i].px, m[i].y, m[i].py, m[i].t, m[i].pt = x0, px0, y0, py0, t0, pt0
       end
     end
-    srad_dampc(elm, m, c, lw, ib, aelw, m.redo and m.sdir or -m.sdir,
+    srad_dampc(elm, m, c, lw, ib, aelw, sd,
                taper > 0 and ntap <= taper and not m.redo)
     return
   end
@@ -752,7 +761,7 @@ function M.srad_dampp (elm, m, lw, islc)
     local beam in m[i]
     if not (beam and beam.charge == 0) then
       local dp1, ndp1 = srad_kick(elm, m, i, ib, aelw, e, es, rad, m.clw-(m.redo and lw or 0),
-                                  m.redo and m.sdir or -m.sdir) -- redo: kick before its slice
+                                  sd) -- redo: kick before its slice
       if taper > 0 and ntap <= taper and not m.redo then srad_taper(elm, m, i, dp1, ndp1) end
     end
   end
@@ -765,12 +774,14 @@ end
 function M.srad_damp (elm, m, lw, islc, sd_)
 --print("srad_damp:", elm.name, islc, lw, m[1].x, m[1].y)
   if not srad_field(elm, m) then return end
-  if (sd_ or 1)*m.sdir > 0 then lw = m.nlw or lw end -- kick of the next slice: its weight
+  local sd = sd_ or 1
+  local adjacent = m.nlw
+  if sd*m.sdir > 0 and adjacent then lw, adjacent = adjacent, lw end -- kick of the next slice
 
   local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
   local aelw = abs(el*lw)*0.5
   local ntap, taper in m
-  m.sradcor  = srad_csig(m, aelw)
+  m.sradcor  = m.radiate == "damping" and srad_corr_slice(m, aelw, islc, sd, adjacent, lw)
 
   local c = m.radiate == "damping" and srad_cflw(elm, m, lw)
   if c then -- C++ maps (damaps only)

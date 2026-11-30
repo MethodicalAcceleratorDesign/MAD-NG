@@ -35,7 +35,8 @@
 // e1, e2: pole faces, nsl: number of slices, crad: 2/3 r gamma^3 (classical
 // radius r of the beam particle), srad: npar x mad_srad_nout outputs or NULL,
 // the scalar parts before the kick of dp1, h2, npx, npy, npz, hlw and of dp1
-// after the kick (h2 = 0: no radiation, others not set)
+// after the kick (h2 = 0: no radiation, others not set). sd is the signed
+// side of the corrected slice (+1 before, -1 after), or 0 without correction.
 enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
        mad_srad_npy, mad_srad_npz , mad_srad_hlw, mad_srad_nout };
 
