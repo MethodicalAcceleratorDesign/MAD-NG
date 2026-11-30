@@ -943,29 +943,34 @@ local function glk_err (cf, th)
   return sqrt((re - sinc(th))^2 + (im - (th/2)*(hs*hs))^2)
 end
 
--- number of nodes of a slice of weight lw (cached per element and weight)
-local function glk_nn (elm, mflw, o, lw)
+-- cache of the element for its phase th and bound ka (set by the element at each pass) and the
+-- order o: the steps cf per slice weight; nil without phase or kick (Yoshida for all slices)
+local function glk_ce (elm, mflw, o)
   local th, ka = mflw.glth, mflw.glka
-  if th == 0 or ka == 0 then return 1 end
+  if th == 0 or ka == 0 then return nil end
   local ce = mflw.__glk[elm]
-  if not (ce and ce.th == th and ce.ka == ka) then
-    ce = {th=th, ka=ka} ; mflw.__glk[elm] = ce
+  if not (ce and ce.th == th and ce.ka == ka and ce.o == o) then -- N depends on o too
+    ce = {th=th, ka=ka, o=o} ; mflw.__glk[elm] = ce
   end
-  local nn = ce[lw]
-  if nn then return nn end
-  local t, a = th*abs(lw), ka*abs(lw)
-  nn = 1
+  return ce
+end
+
+-- step of a slice of weight lw: smallest N reaching glk_eps, searched once per element and weight
+local function glk_step (ce, o, lw)
+  local cf = ce[lw]
+  if cf then return cf end
+  local t, a, nn = ce.th*abs(lw), ce.ka*abs(lw), 1
+  cf = glk_coef(o, nn)
   while nn < glk_nmax do
-    local cf = glk_coef(o, nn)
-    local e = glk_err(cf, t)*a
-    if e <= max(glk_eps, cf.ka*a*eps) then break end -- reached or rounding of the sums
-    nn = nn+1
+    if glk_err(cf, t)*a <= max(glk_eps, cf.ka*a*eps) then break end -- reached or rounding of the sums
+    nn = nn+1 ; cf = glk_coef(o, nn)
   end
-  ce[lw] = nn
-  return nn
+  ce[lw] = cf
+  return cf
 end
 
 local function glk_int (o)
+  local cf1 = glk_coef(o, 1) -- Yoshida: no phase or no kick
   return function (elm, mflw, lw, thick, kick)
     local nsl, lwn, slc, sln, dir = get_slc(elm, mflw, lw)
     local fsl = mflw.atslice
@@ -975,16 +980,20 @@ local function glk_int (o)
 
     chckflw(elm, mflw)
 
+    -- step out of the slice loop: once for equal slices (lwn), per weight otherwise
+    local ce = glk_ce(elm, mflw, o)
+    local cf = ce and lwn and glk_step(ce, o, fval(lwn)) or cf1
+
     -- nsl*(N*stages kicks + N*stages+1 thicks)
         mflw.nlw = lw0 ; fsl(elm, mflw, lw0, off+sln)
     for i=1,nsl do
       local lwi = lwn or lw*slc[sln+i*dir] ; mflw.clw = mflw.clw + lwi
-      local cf = glk_coef(o, glk_nn(elm, mflw, o, fval(lwi)))
-      local n, d, k = cf.n, cf.d, cf.k
+      if ce and not lwn then cf = glk_step(ce, o, fval(lwi)) end -- unequal slices
       ::redo::
       if flw then
-        _C.mad_trk_slice_glk(flw, lwi, thick, kick, n, cf.cd, cf.ck)
+        _C.mad_trk_slice_glk(flw, lwi, thick, kick, cf.n, cf.cd, cf.ck)
       else
+        local n, d, k = cf.n, cf.d, cf.k
         for j=1,n do
         thick(elm, mflw, lwi * d[j], (2*j-n-2)*dir)
          kick(elm, mflw, lwi * k[j], (2*j-n-1)*dir)
