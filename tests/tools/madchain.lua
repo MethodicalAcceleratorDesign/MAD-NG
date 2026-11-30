@@ -18,7 +18,12 @@
     --dry              print the commands instead of running them
     --jobs=<n>         parallel examples (default 3)
     --scratch=<dir>    scratch directory of the examples (default: <tmp>/madchain-examples)
-    --timeout=<s>      time limit per example (default 1800, needs the command timeout)
+    --longtests        run the full ex-lhc-f2002 example instead of checking its first steps
+    --timeout=<s>      time limit per example (default 1800 for regular cases, none for long cases,
+                       needs the command timeout)
+
+  To run only the full LHC example before a release, put ex-lhc-f2002/ex-lhc-f2002.mad
+  in a one-line file and pass --longtests examples=<file>.
 
   bootstrap of LuaJIT itself (once, then run this script with lib/luajit/bin/luajit):
     cd lib/luajit && make amalg PREFIX=`pwd` && make install PREFIX=`pwd`
@@ -28,7 +33,7 @@
 
 -- arguments ------------------------------------------------------------------o
 
-local opt, steps = { jobs=3, timeout=1800 }, {}
+local opt, steps = { jobs=3 }, {}
 for _,a in ipairs(arg) do
   local k, v = a:match('^%-%-([%w_]+)=?(.*)$')
   if k then opt[k] = v ~= '' and v or true
@@ -229,6 +234,10 @@ end
 
 -- examples -------------------------------------------------------------------o
 
+local function long_example (f)
+  return f:match('([^/]+/[^/]+)$') == 'ex-lhc-f2002/ex-lhc-f2002.mad'
+end
+
 local function examples (list)
   local D = opt.scratch or (os.getenv('TMPDIR') or '/tmp'):gsub('/$', '') .. '/madchain-examples'
   -- copy the contents (examples/. : also when examples is a link), never run in the repository
@@ -250,15 +259,24 @@ local function examples (list)
     local ls = git and "git ls-files 'ex-*/ex-*.mad'" or 'ls -1 */ex-*.mad'
     for l in popen('cd ' .. q(root .. '/examples') .. ' && ' .. ls):gmatch('[^\n]+') do files[#files+1] = l end
   end
-  if opt.dry then for _,f in ipairs(files) do say('[dry] run %s', f) end return true end
-  local tcmd = ''
-  if opt.timeout and opt.timeout > 0 and popen('command -v timeout') ~= '' then tcmd = 'timeout ' .. opt.timeout .. ' ' end
+  local function first_steps_arg (f)
+    return long_example(f) and not opt.longtests and ' --check-first-steps' or ''
+  end
+  if opt.dry then
+    for _,f in ipairs(files) do say('[dry] run %s%s', f, first_steps_arg(f)) end
+    return true
+  end
+  local has_timeout = popen('command -v timeout') ~= ''
+  local short_timeout = opt.timeout or 1800
+  local long_timeout = opt.timeout or 0
   -- pool of jobs: each prints its status and its start/end times (s)
   local pool, nbad, i = {}, 0, 0
   local function start (f)
     local dir, b = f:match('^(.*)/([^/]*)$')
+    local limit = long_example(f) and opt.longtests and long_timeout or short_timeout
+    local tcmd = has_timeout and limit > 0 and 'timeout ' .. limit .. ' ' or ''
     local c = 'cd ' .. q(D .. '/examples/' .. dir) .. ' && t0=$(date +%s) && GNUTERM=dumb ' .. tcmd
-              .. q(D .. '/src/' .. P.exe) .. ' ' .. q(b) .. ' > ' .. q(b:gsub('%.mad$', '') .. '.runlog')
+              .. q(D .. '/src/' .. P.exe) .. ' ' .. q(b) .. first_steps_arg(f) .. ' > ' .. q(b:gsub('%.mad$', '') .. '.runlog')
               .. ' 2>&1; s=$?; echo "$s $t0 $(date +%s)"'
     pool[#pool+1] = { f, io.popen(c) }
   end
