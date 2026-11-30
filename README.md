@@ -20,6 +20,8 @@ Resources
 - [Releases](https://cern.ch/mad/releases/madng/)
 - [Documentation](https://cern.ch/mad/releases/madng/html/)
 
+MAD-NG 1.2 requires macOS 15.0 or later on Apple Silicon (arm64) and Intel (x86_64).
+
 Cheatsheets
 ---
 

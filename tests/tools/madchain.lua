@@ -76,8 +76,8 @@ if not os_ then
   else os_ = 'linux' end
 end
 local plat = {
-  macos   = { bin='macos' , make='Makefile.macos' , env='MACOSX_DEPLOYMENT_TARGET=14', lpeg='macosx', exe='mad' },
-  macosi  = { bin='macosi', make='Makefile.macosi', env='MACOSX_DEPLOYMENT_TARGET=14', lpeg='macosx', exe='mad',
+  macos   = { bin='macos' , make='Makefile.macos' , env='MACOSX_DEPLOYMENT_TARGET=15.0', lpeg='macosx', exe='mad' },
+  macosi  = { bin='macosi', make='Makefile.macosi', env='MACOSX_DEPLOYMENT_TARGET=15.0', lpeg='macosx', exe='mad',
               x86=asil },
   linux   = { bin='linux' , make='Makefile.linux' , lpeg='linux', exe='mad', glibc=true },
   lxplus  = { bin='linux' , make='Makefile.lxplus', lpeg='linux', exe='mad', glibc=true },
