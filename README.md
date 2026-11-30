@@ -5,10 +5,10 @@ Methodical Accelerator Design
 ===
 
      ____  __   ______    ______     |   Methodical Accelerator Design
-      /  \/  \   /  _  \   /  _  \   |   release: 1.0.0_P (Linux 64)
+      /  \/  \   /  _  \   /  _  \   |   release: 1.2.0_P (Linux 64)
      /  __   /  /  /_/ /  /  /_/ /   |   support: http://cern.ch/mad
     /__/  /_/  /__/ /_/  /_____ /    |   licence: GNU GPL v3 (C) 2016+
-                                     |   started: 2024-11-29 19:25:32
+                                     |   started: 2026-11-24 19:36:33
 
 The next-generation successor of MAD-X.
 
