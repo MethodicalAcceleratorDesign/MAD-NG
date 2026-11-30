@@ -1039,6 +1039,94 @@ function TestGutil:testJsonXsuite()
     '{"__class__":"Line","element_names":["mult.1"],"elements":{"mult.1":{"__class__":"Multipole","_name":"mult.1","extra":{},"hxl":0.0021,"inv_factorial_order":0.5,"knl":[0.0021,0.013,0.3],"ksl":[0,0,0],"length":0.5,"order":2,"radiation_flag":false,"rot_s_rad":null,"shift_x":NaN}},"metadata":{}}')
 end
 
+-- CSV (RFC 4180, strict): expected values from Python 3 csv (reader strict=True, writer
+-- lineterminator='\n'), except the errors marked (accepted by Python)
+
+function TestGutil:testCsvDecode()
+  local csv in MAD
+  local r = csv.decode('a,"b, c",d\r\n"he said ""hi""",,"x\ny"\r ,"",z', {header=false})
+  assertEquals(r, { {'a', 'b, c', 'd'}, {'he said "hi"', '', 'x\ny'}, {' ', '', 'z'} })
+  assertEquals(csv.decode('\239\187\191a\n\nb\n\n', {header=false}), { {'a'}, {'b'} }) -- BOM, empty lines
+  assertEquals(csv.decode('""\n', {header=false}), { {''} })
+  assertEquals(csv.decode('a,b,\n', {header=false}), { {'a', 'b', ''} })
+  assertEquals(csv.decode('', {header=false}), {})
+  local rows, hdr = csv.decode('x,y\n1,2\n3,4\n')
+  assertEquals(hdr, {'x', 'y'})
+  assertEquals(rows, { {x='1', y='2'}, {x='3', y='4'} })
+end
+
+function TestGutil:testCsvStrict()
+  local csv in MAD
+  for _,s in ipairs{ '"a"b,c\n', '"abc\n', '"a" ,b\n',
+                     'a"b,c\n', ' "a",b\n', 'a,b\n1\n', 'a,b\n1,2,3\n' } do -- last 4: Python accepts
+    assertError(csv.decode, s, {header=false})
+  end
+  assertErrorMsgContains("(line 4)", csv.decode, 'a,b\n1,2\n3,"4\n5"x\n') -- physical line
+  assertErrorMsgContains("record 2 has 1 fields, 2 expected", csv.decode, 'a,b\r1\r')
+  assertErrorMsgContains("invalid header name #2", csv.decode, 'a,,c\n1,2,3\n')
+  assertErrorMsgContains("duplicated header name 'a'", csv.decode, 'a,b,a\n1,2,3\n')
+  assertError(csv.decode, 'a;b', {sep=';;'})
+  assertError(csv.decode, 'a"b', {sep='"'})
+end
+
+function TestGutil:testCsvNumber()
+  local csv in MAD
+  local r = csv.decode('+1,1.,.5,-1E-5,inf,-Infinity,"2",0x10, 1,1e,.,\n', {header=false, number=true})[1]
+  assertEquals({r[1], r[2], r[3], r[4], r[5], r[6]}, {1, 1, 0.5, -1e-5, 1/0, -1/0})
+  assertEquals({r[7], r[8], r[9], r[10], r[11], r[12]}, {'2', '0x10', ' 1', '1e', '.', ''})
+  assertTrue(is_nan(csv.decode('NaN', {header=false, number=true})[1][1]))
+  local x = csv.decode('a,b\n,""\n', {number=true, empty=0/0})[1]
+  assertTrue(is_nan(x.a)) ; assertEquals(x.b, '')
+  local h = csv.decode('2024,b\n1,2\n', {number=true}) -- header names are not converted
+  assertEquals(h[1]['2024'], 1)
+end
+
+function TestGutil:testCsvEncode()
+  local csv in MAD
+  local rows = { {'a', 'b, c', 'he said "hi"', 'x\ny', ' s ', ''}, {1, 0.1, -2.5e-300, 1/0, -1/0, 'z'} }
+  assertEquals(csv.encode(rows, {short=true}),
+    'a,"b, c","he said ""hi""","x\ny", s ,\n1,0.1,-2.5e-300,inf,-inf,z\n')
+  assertEquals(csv.encode(rows, {short=true, quote='strings'}),
+    '"a","b, c","he said ""hi""","x\ny"," s ",""\n1,0.1,-2.5e-300,inf,-inf,"z"\n')
+  assertEquals(csv.encode(rows, {short=true, quote='all'}),
+    '"a","b, c","he said ""hi""","x\ny"," s ",""\n"1","0.1","-2.5e-300","inf","-inf","z"\n')
+  assertEquals(csv.encode{ {''}, {'a'} }, '""\na\n')
+  assertEquals(csv.encode({ {0.1, true, nil, 'x'} }, {header={'a', 'b', 'c', 'd'}}),
+    'a,b,c,d\n0.10000000000000001,true,,x\n')
+  assertEquals(csv.encode{ {name='qf', k1=0.3, at=1}, {name='qd', k1=-0.3} },
+    'at,k1,name\n1,0.29999999999999999,qf\n,-0.29999999999999999,qd\n')
+  assertEquals(csv.encode({ {name='qf', k1=0.3} }, {header={'name', 'k1'}, sep='\t', short=true, eol='\r\n'}),
+    'name\tk1\r\nqf\t0.3\r\n')
+  assertErrorMsgContains("row 2 has key 'b' not in the header", csv.encode, { {a=1}, {a=2, b=3} })
+  assertErrorMsgContains("row 2 has 3 fields, 2 expected", csv.encode, { {1, 2}, {1, 2, 3} })
+  assertError(csv.encode, { {{}} })
+  assertError(csv.encode, { {1} }, {quote='none'})
+end
+
+function TestGutil:testCsvExact()
+  local csv in MAD
+  local v = { 0.1, 1/3, -2/3, 1e300, -2.5e-8, 7000.000000000001, 5e-324, 2.2250738585072014e-308,
+              1.7976931348623157e308, -0.0, 123456789012345678 }
+  for _,short in ipairs{false, true} do
+    local r = csv.decode(csv.encode({v}, {short=short}), {header=false, number=true})[1]
+    for i=1,#v do assertEquals(r[i], v[i]) ; assertEquals(1/r[i] > 0, 1/v[i] > 0) end
+  end
+  local s = csv.encode({ {'1.5', 1.5, 'nan', 0/0, ''} }, {quote='strings'}) -- types kept
+  local r = csv.decode(s, {header=false, number=true})[1]
+  assertEquals({r[1], r[2], r[3], r[5]}, {'1.5', 1.5, 'nan', ''}) ; assertTrue(is_nan(r[4]))
+end
+
+function TestGutil:testCsvWriteRead()
+  local csv in MAD
+  local name, rows = "csv_test.csv", { {name='qf', k1=0.3}, {name='qd, "x"', k1=-0.3} }
+  csv.write(name, rows)
+  assertError(csv.write, name, { {bad=function() end} }) -- file kept
+  local res, hdr = csv.read(name, {number=true})
+  os.remove(name)
+  assertEquals(hdr, {'k1', 'name'})
+  assertEquals(res, rows)
+end
+
 -- performance test suite -----------------------------------------------------o
 
 Test_Gutil = {}
