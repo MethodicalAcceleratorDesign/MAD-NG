@@ -1217,6 +1217,72 @@ M.quad_kicks = \elm, m, lw, istp -> M.quad_kicks_(elm, m, lw, 0)
 -- fast curved quad approx.
 -- exact for eh = 0, approx. or eh ~= 0 with k0 = eh and k1 ~= 0
 
+-- several particles or damaps of the same charge (first and last), numbers only: the matrix is the
+-- one of the charge (not of pt), kept from one particle to the next (same operations)
+local function quad_thickh_same (m, l, eh, kx, ky, wxs, wys)
+  local chg0, beta0, l2 = m.beam.charge, m.beam.beta, (l*l)
+  local chg1, mx11, mx12, mx13, mx21, mx22, mx23, mx31, mx32, mx33, my11, my12, my21, my22
+
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local chg  = beam and beam.charge or chg0
+    local beta = beam and beam.beta   or beta0
+
+    if chg ~= chg1 then
+      if fchk(kx, minstr) then
+        local w   = abs(kx*chg)
+        local wl2 = w*l2
+        local xs  = wxs*chg < 0 and 1 or -1 -- sign of -kx*charge
+        local cx, sx, cmx, smx
+
+        if xs < 0
+        then sx , cx  = sincosq  (wl2)
+             smx, cmx = sincosmq (wl2)
+        else sx , cx  = sincoshq (wl2)
+             smx, cmx = sincoshmq(wl2) end
+
+        mx11, mx12, mx13 =  cx       , l*sx,  eh*xs*l2*cmx
+        mx21, mx22, mx23 =  xs*w*l*sx, cx  ,  eh*mx12
+        mx31, mx32, mx33 =  mx23     , mx13,  (eh*eh)*xs*l*l2*smx
+      else
+        mx11, mx12, mx13 = 1   , l   , eh*l2/2
+        mx21, mx22, mx23 = 0   , 1   , eh*l
+        mx31, mx32, mx33 = mx23, mx13, mx13*mx23/3
+      end
+
+      if fchk(ky, minstr) then
+        local w   = abs(ky*chg)
+        local wl2 = w*l2
+        local ys  = wys*chg < 0 and 1 or -1 -- sign of -ky*charge
+        local cy, sy
+
+        if ys < 0
+        then sy, cy = sincosq (wl2)
+        else sy, cy = sincoshq(wl2) end
+
+        my11, my12 = cy       , l*sy
+        my21, my22 = ys*w*l*sy, cy
+      else
+        my11, my12 = 1, l
+        my21, my22 = 0, 1
+      end
+      chg1 = chg
+    end
+
+    local nx  = x*mx11 + px*mx12 + pt*(mx13/beta)
+    local npx = x*mx21 + px*mx22 + pt*(mx23/beta)
+    local ny  = y*my11 + py*my12
+    local npy = y*my21 + py*my22
+    local dt  = x*(mx31/beta) + px*(mx32/beta) + pt*(mx33/(beta*beta))
+
+    m[i].x   = nx
+    m[i].y   = ny
+    m[i].px  = npx
+    m[i].py  = npy
+    m[i].t   = t - dt
+  end
+end
+
 function M.quad_thickh (elm, m, lw, istp) -- [PUSHTKT7]                       -- unchecked (checked for sdir=1)
   m.atdebug(elm, m, 'quad_thickh:0')
 
@@ -1230,6 +1296,15 @@ function M.quad_thickh (elm, m, lw, istp) -- [PUSHTKT7]                       --
   local ky  = -knl[2]/el
   local wxs = fval(kx)*edir < 0 and -1 or 1
   local wys = fval(ky)*edir < 0 and -1 or 1
+
+  local n = m.npar
+  if n >= 2 and type(kx) == 'number' and type(ky) == 'number' and type(eh) == 'number' and
+     type(l) == 'number' and (m[1].beam and m[1].beam.charge) == (m[n].beam and m[n].beam.charge) then
+    quad_thickh_same(m, l, eh, kx, ky, wxs, wys)
+    m.atdebug(elm, m, 'quad_thickh:1')
+    return
+  end
+
   local mx11, mx12, mx13, mx21, mx22, mx23, mx31, mx32, mx33
   local my11, my12,       my21, my22
 
