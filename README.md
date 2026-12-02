@@ -31,7 +31,7 @@ chmod u+x mad
 ./mad script.mad       # batch mode
 ```
 
-MAD-NG 1.2 requires macOS 15.0 or above on macOS. To build MAD-NG from the sources, see the [manual](https://cern.ch/mad/releases/madng/html/mad_gen_intro.html#installation).
+On macOS, MAD-NG 1.2 requires Apple silicon and macOS 15.0 or above; an Intel binary is available on request. To build MAD-NG from the sources, see the [manual](https://cern.ch/mad/releases/madng/html/mad_gen_intro.html#installation).
 
 Example
 ---
