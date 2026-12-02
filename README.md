@@ -1,33 +1,87 @@
-[![Build Status](https://travis-ci.org/MethodicalAcceleratorDesign/MAD.svg?branch=master)](https://travis-ci.org/MethodicalAcceleratorDesign/MAD)
-[![Coverage Status](https://coveralls.io/repos/github/MethodicalAcceleratorDesign/MAD/badge.svg?branch=master)](https://coveralls.io/github/MethodicalAcceleratorDesign/MAD?branch=master)
-
-Methodical Accelerator Design
+MAD-NG
 ===
 
-     ____  __   ______    ______     |   Methodical Accelerator Design
-      /  \/  \   /  _  \   /  _  \   |   release: 1.2.0_P (Linux 64)
-     /  __   /  /  /_/ /  /  /_/ /   |   support: http://cern.ch/mad
-    /__/  /_/  /__/ /_/  /_____ /    |   licence: GNU GPL v3 (C) 2016+
-                                     |   started: 2026-11-24 19:36:33
+**Methodical Accelerator Design, Next Generation**
 
-The next-generation successor of MAD-X.
+[![DOI](https://zenodo.org/badge/37848936.svg)](https://zenodo.org/doi/10.5281/zenodo.7428893)
+[![License: GPL v3](https://img.shields.io/badge/license-GPL%20v3-blue.svg)](COPYING)
 
-<a href="https://zenodo.org/doi/10.5281/zenodo.7428893"><img src="https://zenodo.org/badge/37848936.svg" alt="DOI"></a>
+**[Website](https://methodicalacceleratordesign.github.io/MAD-NG/) &middot;
+[Download](https://cern.ch/mad/releases/madng/last/) &middot;
+[Manual](https://cern.ch/mad/releases/madng/html/) &middot;
+[Examples](examples) &middot;
+[Issues](https://github.com/MethodicalAcceleratorDesign/MAD-NG/issues)**
 
-Resources
+MAD-NG is the next-generation successor of MAD-X: a standalone application for the design, modeling and optimization of particle accelerators, and for beam dynamics and optics studies.
+
+- **Optics and design**: survey, closed orbit, twiss, matching, orbit correction, emittances, tapering and aperture, for rings and lines.
+- **Symplectic tracking**: particles and maps tracked through thick elements, with misalignments, field errors, fringe fields and radiation.
+- **High-order maps**: truncated power series (GTPSA) with knobs, and normal forms for tunes, chromaticities, anharmonicities and resonance driving terms.
+- **Scripting**: Lua with a few extensions and the LuaJIT compiler. MAD-X lattices load in the MADX environment, and [PyMAD-NG](https://pymadng.readthedocs.io/en/latest/) drives MAD-NG from Python.
+
+Installation
 ---
 
-- [Releases](https://cern.ch/mad/releases/madng/) &ndash; [Logs](https://cern.ch/mad/releases/madng/logs)
-- [Documentation](https://cern.ch/mad/releases/madng/html/) &ndash; [PDF](https://cern.ch/mad/releases/madng/pdf)
+Download the file for your platform from the [latest release](https://cern.ch/mad/releases/madng/last/), rename it and make it executable:
 
-MAD-NG 1.2 requires macOS 15.0 or above.
+```sh
+mv mad-linux-* mad     # or mad-macos-*
+chmod u+x mad
+./mad                  # interactive mode
+./mad script.mad       # batch mode
+```
+
+MAD-NG 1.2 requires macOS 15.0 or above on macOS. To build MAD-NG from the sources, see the [manual](https://cern.ch/mad/releases/madng/html/mad_gen_intro.html#installation).
+
+Example
+---
+
+A cell matched to 90 degrees of phase advance in both planes, and its optics:
+
+```lua
+local beam, sequence, twiss, match in MAD
+local quadrupole, sbend in MAD.element
+
+local v  = { kf=0.29, kd=-0.29 }  -- knobs
+
+local qf = quadrupole 'qf' { l=0.5, k1 := v.kf }  -- deferred expressions
+local qd = quadrupole 'qd' { l=0.5, k1 := v.kd }
+local mb = sbend      'mb' { l=2, angle=math.pi/16 }
+
+local cell = sequence 'cell' { l=10, refer='entry',
+  qf { at=0 }, mb 'b1' { at=1 }, qd { at=5 }, mb 'b2' { at=6 },
+  beam = beam { particle='positron', energy=1 },
+}
+
+match {  -- 90 degrees per cell
+  command   := twiss { sequence=cell },
+  variables  = { { var='v.kf' }, { var='v.kd' } },
+  equalities = { { expr=\t -> t.q1-0.25 }, { expr=\t -> t.q2-0.25 } },
+}
+
+local t = twiss { sequence=cell }
+print(v.kf, v.kd)      -- 0.54656  -0.57836
+print(t.q1, t.q2)      -- 0.25  0.25
+```
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/optics-dark.svg">
+  <img src="docs/optics-light.svg" alt="Beta functions and dispersion of the matched cell" width="560">
+</picture>
+
+Documentation
+---
+
+- [Reference manual](https://cern.ch/mad/releases/madng/html/) &ndash; [PDF](https://cern.ch/mad/releases/madng/pdf)
+- [Guide: design of a small ring](https://cern.ch/mad/releases/madng/html/mad_gen_guide.html)
+- [Coming from MAD-X](https://cern.ch/mad/releases/madng/html/mad_gen_madx.html) &ndash; [Differences with MAD-X and PTC](https://cern.ch/mad/releases/madng/html/mad_phy_differences.html)
+- [All releases](https://cern.ch/mad/releases/madng/) &ndash; [Logs](https://cern.ch/mad/releases/madng/logs)
 
 Cheatsheets
 ---
 
 - [MATLAB, Python, Julia, and MAD-NG comparison](https://methodicalacceleratordesign.github.io/MAD-NG/madng-comparison-cheatsheet.html)
 - [MAD-NG Language](https://methodicalacceleratordesign.github.io/MAD-NG/madng-cheatsheet.html)
-
 
 Publications and Presentations
 ---
@@ -36,3 +90,10 @@ Publications and Presentations
 - [ICAP 2024 Paper](https://arxiv.org/abs/2412.16006)
 - [ICAP 2024 Presentation](https://indico.gsi.de/event/19249/contributions/82657/)
 - [HB 2023 Paper (pre-v1.0)](https://proceedings.jacow.org/hb2023/papers/thbp15.pdf)
+
+To cite MAD-NG, use the DOI [10.5281/zenodo.7428893](https://doi.org/10.5281/zenodo.7428893).
+
+License
+---
+
+MAD-NG is free software distributed under the [GNU General Public License v3](COPYING).
