@@ -5015,6 +5015,39 @@ function TestTrackRad:testTaperReference ()
   end
 end
 
+-- tapering on the fly: ktap is the mean of 1+delta at the entry and at the exit of the element,
+-- as the taper command, whatever the slices, the radiation at one or both ends of the slices,
+-- the direction and the type of object (was the last half kick: the exit plus 1/(4 nslice) of
+-- the loss of the element, 0.25 for 1 slice)
+function TestTrackRad:testTaperMeanEntryExit ()
+  local damap in MAD
+  local pt2dp in MAD.gphys
+  local bm = beam { particle='positron', pc=182.5 }
+  for _,rad in ipairs{'damping','damping+'} do for _,dir in ipairs{1,-1} do
+  for _,dm in ipairs{false,true} do for _,ns in ipairs{1,3} do
+    local seq = sequence { l=10, refer='entry', element.sbend 'b' { at=0, l=10, angle=0.01, fringe=0 } }
+    local X0 = dm and damap{nv=6, mo=1}:set0{0,0,0,0,0,0} or {pt=0}
+    local tk = track { sequence=seq, beam=bm, X0=X0, dir=dir, radiate=rad, taper=1, nslice=ns,
+                       observe=0 }
+    local d0, d1 = pt2dp(0, bm.beta), pt2dp(tk.pt[#tk], bm.beta)
+    assertAlmostEquals((seq.b.ktap-d1)/(d0-d1), 0.5, 1e-10, rad..' dir='..dir..' nslice='..ns)
+  end end end end
+end
+
+-- tapering: the entry of a radiating subelement is its own, not the one of its element
+function TestTrackRad:testTaperSubelement ()
+  local multipole in element
+  local pt2dp in MAD.gphys
+  local bm = beam { particle='positron', pc=182.5 }
+  local seq = sequence { l=10, refer='entry', element.sbend 'b' { at=0, l=10, angle=0.01, fringe=0 } }
+  seq:install { multipole 'm' { at=7.5, knl={1e-4}, lrad=0.1 }, subelem=true }
+  track { sequence=seq, beam=bm, X0={pt=0}, radiate=true, taper=1, save=false }
+  local _, m = track { sequence=seq, beam=bm, X0={pt=0}, radiate=true, taper=1, save=false }
+  local d, b, e = pt2dp(m[1].pt, bm.beta), seq.b.ktap, seq.b[1].ktap
+  assertTrue(math.abs(b/d-0.5) < 2e-3, 'element '..b/d)    -- mean of 0 and d
+  assertTrue(e/d > 0.70 and e/d < 0.80, 'subelement '..e/d) -- delta at 3/4 of the body
+end
+
 function TestTrackRad:testDisabledTaperRange ()
   for _,rad in ipairs{'damping','damping+'} do for _,dir in ipairs{1,-1} do
     for _,map in ipairs{false,true} do for _,ktap in ipairs{0,.025} do
