@@ -3911,6 +3911,73 @@ function TestTrackReview:testSolenoidSixDimensional ()
  end
 end
 
+-- quadrupole with dipole terms k0, k0s: in the exact (chromatic) map, the kicks keep the multipoles.
+-- Reference: Runge-Kutta of the exact Hamiltonian (not paraxial, 50 digits, converged to 1e-18).
+-- With method 2 and 1 slice is left the midpoint rule on the non-paraxial drift along the bent orbit:
+-- 5.4e-8, 6.7e-8 and 6.8e-8 predicted to first order on the largest coordinate (was 2e-4, 8.7e-4 and
+-- 2.2e-4: dipole and skew gradient in the kick, matrix not chromatic), theta^2 l/8 on R12 and
+-- theta^2 l/24 on R34 for a kick theta. The method is raised to 6 for a kick above 1 mrad (2e-11).
+-- Without gradient: drift-kick of a straight element (t was 8.2e-6 for k0: path length)
+function TestTrackReview:testQuadrupoleDipoleExactMap ()
+ local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=0, pt=1e-2}
+ local function run (a, mth, X)
+  local e = element.quadrupole{at=0, l=1, fringe=0, method=mth}
+  for k,v in pairs(a) do e[k] = v end
+  local _,m = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=X,save=false}
+  return m[1]
+ end
+ for _,c in ipairs{ -- strengths, tolerance for method 2 and by default, reference
+   { {k1=0.5, k0=1e-2}, 1e-7, 1e-10, {-3.80491518831430498e-03, -9.50237493264787132e-03,
+     -1.15052024285779608e-03, -4.16496448617783199e-04, 7.19506157810477216e-05} },
+   { {k1s=0.5, k0=1e-2}, 1e-7, 1e-10, {-3.98466254020643160e-03, -1.02533686207605303e-02,
+     -8.51221381264654817e-04, -2.14985551261579275e-04, 7.05207799368284685e-05} },
+   { {k1=0.5, k0s=1e-2}, 1e-7, 1e-10, { 9.44600420892106950e-04, -3.07250639694051921e-04,
+      4.00750475006996388e-03,  1.04292265466566815e-02, 7.05827884425156853e-05} },
+   { {k0=1e-2}, 1, 1e-15, {-3.75238074486912042e-03, -9.79999999999999968e-03,
+     -9.00992876580208684e-04,  1.00000000000000005e-04, 7.20483260814984850e-05} },
+ } do
+  local msg = 'k0='..(c[1].k0 or 0)..' k0s='..(c[1].k0s or 0)..' k1='..(c[1].k1 or 0)..' k1s='..(c[1].k1s or 0)
+  for k,mth in ipairs{2, false} do
+   local p = run(c[1], mth or nil, X0)
+   for i=1,5 do assertTrue(math.abs(p[co[i]]-c[4][i]) <= c[k+1], msg..' '..co[i]..' method '..tostring(mth)) end
+  end
+ end
+ local D = run({k1=1e-4,k0=1e-2},2,damap{nv=6,mo=1}):get1()-run({k1=1e-4,k0=1e-2},8,damap{nv=6,mo=1}):get1()
+ assertTrue(math.abs(-D:get(1,2)-1e-4/8 ) < 1e-8, 'R12 theta^2 l/8' )
+ assertTrue(math.abs(-D:get(3,4)-1e-4/24) < 1e-8, 'R34 theta^2 l/24')
+end
+
+-- knobs on k0, k0s, k1, k1s (centre of the field close, far, no field): Lua maps = C++ maps bit for
+-- bit, derivatives = central differences (Richardson)
+function TestTrackReview:testQuadrupoleDipoleKnobs ()
+ local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=0, pt=1e-3}
+ local kn, pn = {'k0','k0s','k1','k1s'}, {'a','b','c','d'}
+ local function run (v, knob, cm)
+  local X = knob and damap{nv=6,mo=2,np=4,po=2,pn=pn}:set0(X0) or damap{nv=6,mo=2}:set0(X0)
+  local e = element.quadrupole{at=0, l=1, fringe=0, method=2}
+  for i,n in ipairs(kn) do e[n] = knob and v[i]+X[pn[i]] or v[i] end
+  local _,m = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=X,cmap=cm,save=false}
+  return m[1]
+ end
+ for _,v in ipairs{ {1e-3,5e-4,0.5,0}, {2e-2,0,0.5,0}, {1e-3,5e-4,0.3,0.2}, {2e-2,1e-2,0.3,0.2},
+                    {1e-3,1e-3,1e-4,2e-4}, {0,0,0.3,0.1}, {0,0,0,0} } do
+  local msg = table.concat(v, ' ')
+  local dl, dc = run(v,true,false), run(v,true,true)
+  for i=1,6 do assertEquals((dl[i]-dc[i]):norm(), 0, msg) end
+  for j=1,4 do
+   local function fd (h, i)
+    local p, q = {table.unpack(v)}, {table.unpack(v)}
+    p[j], q[j] = v[j]+h, v[j]-h
+    return (run(p,false,false)[i]:get(1)-run(q,false,false)[i]:get(1))/(2*h)
+   end
+   for i=1,5 do
+    local mono = {0,0,0,0,0,0,0,0,0,0} ; mono[6+j] = 1
+    assertTrue(math.abs(dl[i]:get(mono)-(4*fd(2e-5,i)-fd(4e-5,i))/3) < 1e-11, msg..' '..kn[j]..' '..co[i])
+   end
+  end
+ end
+end
+
 function TestTrackReview:testTPSARemainderBindings ()
  for _,complex in ipairs{false,true} do
   local ctor=complex and MAD.ctpsa or MAD.tpsa
@@ -4250,6 +4317,9 @@ function TestTrackPhysicalKnobs:testElementsLuaCBitParityGeneric ()
   { 'rbends',  8, 3, 0   , \-> E.rbend { l=u(1,3), angle=u(0.02,0.2), true_rbend=true, e1=u(0,0.03), e2=u(0,0.03) } },
   { 'rbendk',  8, 3, 0   , \-> E.rbend { l=u(1,3), angle=u(0.02,0.2), true_rbend=true, e1=u(0,0.03), e2=false, k1=u(0.005,0.02) } },
   { 'multfr',  8, 3, 0   , \-> E.quadrupole { l=u(0.5,2), k0=u(1e-4,1e-2), k1=u(0.1,0.5), k2=u(0,2), fringe=fringe.mult } },
+  { 'quadk0',  8, 3, 0   , \-> E.quadrupole { l=u(0.5,2), k0=u(-1e-2,1e-2), k0s=u(-1e-2,1e-2), k1=u(-0.5,0.5) } },
+  { 'quadsk0', 8, 3, 0   , \-> E.quadrupole { l=u(0.5,2), k0=u(-1e-2,1e-2), k0s=u(-1e-2,1e-2), k1=u(-0.5,0.5), k1s=u(-0.3,0.3) } },
+  { 'quadskw', 8, 3, 0   , \-> E.quadrupole { l=u(0.5,2), k0=u(-1e-2,1e-2), k0s=u(-1e-2,1e-2), k1=u(-1e-4,1e-4), k1s=u(-1e-4,1e-4) } },
  }
  local qsad = { -- values where qsad_fringe was apart (1 draw of 100), beam and sdir
   { 4,  1, { l=1.1316875815391541 , k1=0.31483883857727052, k1s=0.19435434222221376, f1=0.074164627790451049, f2=7.5753712654113772e-05 } },
