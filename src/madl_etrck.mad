@@ -1346,25 +1346,35 @@ local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
 end
 
 -- dipole terms in the exact map of a straight quadrupole: the path length is exact, the kicks hold
--- the non-paraxial drift V = p^4/8+p^6/16+.. (P = 1) along the bent orbit, integrated by the midpoints of
--- the stages. Error of R12/l for a kick theta and a phase phi = sqrt(|k1|) l per slice: theta^2/8 with
--- method 2 (3/2 of the error 1/12 on <p^2>), 0.0186 theta^4 + 0.0199 phi^2 theta^2 with 4 (error 9.93e-3 of
--- the stages on the 4th moment: 15/8 of it on p^4, 48/24 k1 b^2 on 3/2 p^2 and the focusing). Raised
--- above the error accepted for the gradients (see above)
+-- the non-paraxial drift V = p^4/8+p^6/16+.. (P = 1) along the bent orbit, integrated at the midpoints of the
+-- stages. First order in V, error of the matrix (R11, R12/l, R21 l, R22) for a kick theta per slice, with u =
+-- |k1| l^2 of the slice in a defocusing plane (R12/l, series of the hyperbolic functions):
+--   method 2: theta^2 (1/8 + 0.15 u + 0.04405 u^2 + 0.00643 u^3), focusing plane below theta^2/8
+--   method 4: theta^2 (0.01986 u + 0.01471 u^2 + 0.00301 u^3), focusing plane max(0.0199 u, 0.0223 u^2),
+--             plus 0.0186 theta^4 (15/8 of the error 9.93e-3 of the stages on <p^4>)
+-- A tilted kick is split on the two planes of the gradient. Raised above the error accepted for the
+-- gradients (see above)
 local grderr = 3e-5
 
 local function dip_method (elm, m, method, l)
   if elm.method or not grdmax[method] or method >= 6 then return method end
-  local knl, ksl in m
-  local chg = fabs(m.beam.charge)
-  local th2 = (fval(knl[1])^2 + fval(ksl[1])^2)*chg^2
-  if th2 <= 8*grderr then return method end
+  local knl, ksl, edir, beam in m
+  local b, bs = fval(knl[1]), -fval(ksl[1])
+  local chg = beam.charge
+  local b2  = b*b + bs*bs
+  local th2 = b2*chg*chg
+  if th2 <= 1e-3*grderr then return method end
   local nsl, wmx, slc = get_slicing(elm, m, 1)
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
-  local w2 = wmx^2
-  if th2*w2 <= 8*grderr then return method end
-  local ph2 = sqrt(fval(knl[2])^2 + fval(ksl[2])^2)*chg*fabs(l)*w2
-  return (0.0186*th2*w2 + 0.0199*ph2)*th2*w2 <= grderr and max(method, 4) or 6
+  local kn, ks = fval(knl[2]), fval(ksl[2])
+  local k = sqrt(kn*kn + ks*ks)
+  local u = k*fabs(chg*l)*wmx*wmx                               -- phase of the gradient (squared)
+  local q = k*b2 > 0 and (kn*(b*b-bs*bs) - 2*ks*b*bs)/(k*b2) or 0 -- 1: focusing, -1: defocusing
+  q = (1 - (chg*edir < 0 and -q or q))/2                        -- part of the kick in the defocusing plane
+  th2 = th2*wmx*wmx
+  if th2*(0.125 + q*((0.00643*u + 0.04405)*u + 0.15)*u) <= grderr then return method end
+  local e4 = (1-q)*max(0.0199*u, 0.0223*u*u) + q*((0.00301*u + 0.01471)*u + 0.01986)*u
+  return th2*(e4 + 0.0186*th2) <= grderr and max(method, 4) or 6
 end
 
 -- RF elements (rare): the kicks depend on the time, which runs along the body with the reference
