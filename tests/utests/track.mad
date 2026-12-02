@@ -5034,6 +5034,49 @@ function TestTrackRad:testTaperMeanEntryExit ()
   end end end end
 end
 
+-- taper=true of cofind and twiss: closed orbit and ktap converged together, delta of the closed orbit
+-- at the start kept to the one of X0 (alone, ktap = delta of the orbit has no unique solution: a
+-- common shift of ktap and of the energy persists). Was 3 updates along the Newton search, then
+-- frozen: pt0 of the orbit not set and ktap depending on the previous call (FCC-ee ttbar: ex 1.2e-3)
+function TestTrackRad:testTaperClosedOrbit ()
+  local cofind, twiss in MAD
+  local rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for c=0,9 do
+    els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.2 , at=10*c }
+    els[#els+1] = sbend     ('b1'..c) { l=2, angle=ang, at=10*c+2 }
+    els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.21, at=10*c+5 }
+    els[#els+1] = sbend     ('b2'..c) { l=2, angle=ang, at=10*c+7 }
+  end
+  els[#els+1] = rfcavity 'rf' { l=0, volt=150, harmon=100, lag=0, at=99.5 }
+  local bm  = beam { particle='positron', energy=10 }
+  local function num (v) return is_number(v) and v or v:get0() end
+  local function radiates (e) return e.kind == 'sbend' or e.kind == 'quadrupole' end
+  for _,edir in ipairs{1,-1} do
+    local seq = sequence 'ring' { l=100, refer='entry', beam=bm, dir=edir, table.unpack(els) }
+    seq.rf.lag = edir == 1 and 0.47 or 0.03 -- near the synchronous phase
+    for _,md in ipairs{true,false} do for _,pt0 in ipairs{0,1e-3} do
+      local k = {}
+      for i,k0 in ipairs{0,2e-3} do -- from different ktap
+        for _,e in seq:iter() do if radiates(e) then e.ktap = k0 end end
+        local _, m = cofind { sequence=seq, radiate=true, taper=true, mapdef=md, X0={pt=pt0} }
+        assertEquals(m[1].status, 'stable')
+        assertTrue(math.abs(num(m[1].pt)-pt0) < 1e-6, 'pt0 '..num(m[1].pt)) -- O(sawtooth^2 = 8e-6)
+        k[i] = {} for j,e in seq:iter() do k[i][j] = e.ktap or 0 end
+      end
+      local dk, kmax = 0, 0
+      for j=1,#k[1] do dk, kmax = math.max(dk, math.abs(k[1][j]-k[2][j])), math.max(kmax, math.abs(k[1][j])) end
+      assertTrue(kmax > 1e-3 and dk < 1e-7, 'ktap '..kmax..' change '..dk)
+    end end
+    local ex = {}
+    for i,k0 in ipairs{0,2e-3} do
+      for _,e in seq:iter() do if radiates(e) then e.ktap = k0 end end
+      ex[i] = twiss { sequence=seq, radiate=true, taper=true, cotol=1e-11, info=0 }.ex
+    end
+    assertTrue(math.abs(ex[2]/ex[1]-1) < 1e-6, 'ex '..ex[1]..' '..ex[2])
+  end
+end
+
 -- tapering: the entry of a radiating subelement is its own, not the one of its element
 function TestTrackRad:testTaperSubelement ()
   local multipole in element
