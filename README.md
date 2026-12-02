@@ -54,12 +54,12 @@ local cell = sequence 'cell' { l=10, refer='entry',
 }
 
 match {  -- 90 degrees per cell
-  command   := twiss { sequence=cell },
+  command   := twiss { sequence=cell, observe=1 },
   variables  = { { var='v.kf' }, { var='v.kd' } },
   equalities = { { expr=\t -> t.q1-0.25 }, { expr=\t -> t.q2-0.25 } },
 }
 
-local t = twiss { sequence=cell }
+local t = twiss { sequence=cell } :write'cell_tw.tfs'
 print(v.kf, v.kd)      -- 0.54656  -0.57836
 print(t.q1, t.q2)      -- 0.25  0.25
 ```
