@@ -1345,6 +1345,28 @@ local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
   return grd_choose(elm, m, method, l, kck, gl*chg + (gm_ or 0))
 end
 
+-- dipole terms in the exact map of a straight quadrupole: the path length is exact, the kicks hold
+-- the non-paraxial drift V = p^4/8+p^6/16+.. (P = 1) along the bent orbit, integrated by the midpoints of
+-- the stages. Error of R12/l for a kick theta and a phase phi = sqrt(|k1|) l per slice: theta^2/8 with
+-- method 2 (3/2 of the error 1/12 on <p^2>), 0.0186 theta^4 + 0.0199 phi^2 theta^2 with 4 (error 9.93e-3 of
+-- the stages on the 4th moment: 15/8 of it on p^4, 48/24 k1 b^2 on 3/2 p^2 and the focusing). Raised
+-- above the error accepted for the gradients (see above)
+local grderr = 3e-5
+
+local function dip_method (elm, m, method, l)
+  if elm.method or not grdmax[method] or method >= 6 then return method end
+  local knl, ksl in m
+  local chg = fabs(m.beam.charge)
+  local th2 = (fval(knl[1])^2 + fval(ksl[1])^2)*chg^2
+  if th2 <= 8*grderr then return method end
+  local nsl, wmx, slc = get_slicing(elm, m, 1)
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local w2 = wmx^2
+  if th2*w2 <= 8*grderr then return method end
+  local ph2 = sqrt(fval(knl[2])^2 + fval(ksl[2])^2)*chg*fabs(l)*w2
+  return (0.0186*th2*w2 + 0.0199*ph2)*th2*w2 <= grderr and max(method, 4) or 6
+end
+
 -- RF elements (rare): the kicks depend on the time, which runs along the body with the reference
 -- velocity (phase 2 pi f l/(beta c) over the body). The Gauss-Legendre kicks (symint GLK) integrate
 -- this oscillation exactly whatever the length of the slices. What remains is the coupling of the
@@ -1586,16 +1608,13 @@ local function track_quadrupole (elm, m)
 
   -- minimum method: multipoles (sextupole or higher) on the phase of their local gradient with the
   -- gradient of the quadrupole (exact map or kicks of the model asked); a pure quadrupole is exact.
-  -- The dipole terms k0, k0s in the exact map leave the midpoint rule on the non-paraxial drift
-  -- along the bent orbit: for a kick theta, theta^2 l/8 on R12 and theta^2 l/24 on R34 (k1 -> 0),
-  -- as the dipole kicks (theta^2 l/12 on the path length): same rule, method 6 above kckmax
+  -- The dipole terms k0, k0s in the exact map have their own rule (dip_method)
   if straight then
     method = grd_method(elm, m, method, l, 3, true)
   elseif m.nmul >= 3 then
-    method = grd_method(elm, m, method, l, 2, exact, nil, nil, model == 'DKD' and 2 or 3)
-  elseif exact and not no_dip then
-    method = grd_method(elm, m, method, l, 3, true)
+    method = grd_method(elm, m, method, l, 2, nil, nil, nil, model == 'DKD' and 2 or 3)
   end
+  if exact and not no_dip and not straight then method = dip_method(elm, m, method, l) end
 
   if model == 'DKD' or straight then
     inter, thick, kick = DKD[method], strex_drift, strex_kick

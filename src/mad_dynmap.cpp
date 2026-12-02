@@ -888,8 +888,8 @@ inline void drift_quad_adj (cflw<M> &m, const P &l)
 
 // dipole terms in the exact map: px' = -kx x - b, py' = -ky y - bs. The field is the one of a pure
 // quadrupole around its centre (-x0,-y0): shifted coordinates if it is closer than quad_cmax (rounding
-// 2e-18 m), else the solution regular at k = 0, x1 = integral of x for J.
-const num_t quad_cmax = 1e-2; // [m]
+// below 4e-17 m), else the solution regular at k = 0, x1 = integral of x for J.
+const num_t quad_cmax = 0.2; // [m]
 
 template <typename M, typename P=M::P, typename R=M::R>
 inline int quad_centre (cflw<M> &m) // 0: no dipole, 1: close centre, 2: far centre
