@@ -976,11 +976,93 @@ local function quad_centre (m) -- centre (opposite) if close, else dipole streng
   return nil, nil, knl[1]/el, -ksl[1]/el
 end
 
+-- several particles (not damaps) whose first and last have the same pt (4D, 5D)
+local function same_pt (m)
+  local n = m.npar
+  if n < 2 then return false end
+  local pt = m[1].pt
+  return type(pt) == 'number' and pt == m[n].pt
+end
+
+-- quad_thick, quad_thicks for particles of the same pt, without far dipole centre: the matrix depends on pt,
+-- beta and charge only, kept while they are those of the previous particle (same operations, same results).
+-- Apart from the general maps: their loop is left as it is (compiled traces, 1 particle)
+local function quad_thick_same (m, l, x0, y0)
+  local beta0, chg0 = m.beam.beta, m.beam.charge
+  local pt0, beta1, chg1, ip, k, cx, cy, mx1, mx2, my1, my2
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta, chg = beta0, chg0
+    if x0 then x, y = x+x0, y+y0 end
+    if beam then beta, chg = beam.beta, beam.charge end
+    local num = type(pt) == 'number'
+    if not (num and pt == pt0 and beta == beta1 and chg == chg1) then
+      ip = invsqrt(1+2/beta*pt+(pt*pt))
+      k = m.k1*chg*m.edir
+      local ws = fval(k) < 0 and -1 or 1
+      local w = k*ws
+      local z = ip*(l*l*w)
+      local sx, sy
+      sx, cx = sincosq (z)
+      sy, cy = sincoshq(z)
+      mx1, mx2 = ip*sx*l, -sx*l*w
+      my1, my2 = ip*sy*l,  sy*l*w
+      if ws < 0 then cx, cy, mx1, my1, mx2, my2 = cy, cx, my1, mx1, my2, mx2 end
+      pt0, beta1, chg1 = num and pt or nil, beta, chg
+    end
+    local nx, npx = x*cx+px*mx1, x*mx2+px*cx
+    local ny, npy = y*cy+py*my1, y*my2+py*cy
+    local J = (l*(((px*px)+(py*py))*ip+k*((x*x)-(y*y)))+nx*npx-x*px+ny*npy-y*py)/2
+    local pp = (1/beta+pt)*ip
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*ip*J/2
+    if x0 then nx, ny = nx-x0, ny-y0 end
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
+  end
+end
+
+local function quad_thicks_same (m, l, kn0, ks0, x0, y0)
+  local beta0, chg0 = m.beam.beta, m.beam.charge
+  local pt0, beta1, chg1, ip, kn, ks, c0, c1, s0, s1
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta, chg = beta0, chg0
+    if beam then beta, chg = beam.beta, beam.charge end
+    if x0 then x, y = x+x0, y+y0 end
+    local num = type(pt) == 'number'
+    if not (num and pt == pt0 and beta == beta1 and chg == chg1) then
+      ip = invsqrt(1+2/beta*pt+(pt*pt))
+      kn, ks = kn0*chg*m.edir, ks0*chg*m.edir
+      local a = ip*l*l
+      local an, as = a*kn, a*ks
+      local rho = (an*an)+(as*as)
+      local mo = num and 0 or pt.mo
+      c0, c1, s0, s1 = quad_coefficients(rho, a, mo)
+      pt0, beta1, chg1 = num and pt or nil, beta, chg
+    end
+    local kx , ky  = kn*x -ks*y , -ks*x -kn*y
+    local kpx, kpy = kn*px-ks*py, -ks*px-kn*py
+    local nx  = c0*x +c1*kx +l*ip*(s0*px+s1*kpx)
+    local ny  = c0*y +c1*ky +l*ip*(s0*py+s1*kpy)
+    local npx = c0*px+c1*kpx-l*(s0*kx+s1*(kn*kx-ks*ky))
+    local npy = c0*py+c1*kpy-l*(s0*ky-s1*(ks*kx+kn*ky))
+    local J = (l*(((px*px)+(py*py))*ip+kn*((x*x)-(y*y))-2*ks*x*y)+nx*npx-x*px+ny*npy-y*py)/2
+    local pp = (1/beta+pt)*ip
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*ip*J/2
+    if x0 then nx, ny = nx-x0, ny-y0 end
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
+  end
+end
+
 function M.quad_thick (elm, m, lw, istp)
   m.atdebug(elm, m, 'quad_thick:0')
   local l = m.el*lw
   local beta0, chg0 = m.beam.beta, m.beam.charge -- read once (object lookup)
   local x0, y0, b0, bs0 = quad_centre(m)
+  if not b0 and same_pt(m) and type(l) == 'number' and type(m.k1) == 'number' then
+    quad_thick_same(m, l, x0, y0)
+    m.atdebug(elm, m, 'quad_thick:1')
+    return
+  end
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta, chg = beta0, chg0
@@ -1060,6 +1142,11 @@ function M.quad_thicks (elm, m, lw, istp)
   local l = m.el*lw
   local kn0, ks0 = m.knl[2]/m.el, m.ksl[2]/m.el
   local x0, y0, b0, bs0 = quad_centre(m)
+  if not b0 and same_pt(m) and type(l) == 'number' and type(kn0) == 'number' and type(ks0) == 'number' then
+    quad_thicks_same(m, l, kn0, ks0, x0, y0)
+    m.atdebug(elm, m, 'quad_thicks:1')
+    return
+  end
   local beta0, chg0 = m.beam.beta, m.beam.charge -- read once (object lookup)
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
