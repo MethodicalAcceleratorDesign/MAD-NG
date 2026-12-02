@@ -3916,8 +3916,9 @@ end
 -- With method 2 and 1 slice is left the midpoint rule on the non-paraxial drift along the bent orbit:
 -- 5.4e-8, 6.7e-8 and 6.8e-8 predicted to first order on the largest coordinate (was 2e-4, 8.7e-4 and
 -- 2.2e-4: dipole and skew gradient in the kick, matrix not chromatic), theta^2 l/8 on R12 and
--- theta^2 l/24 on R34 for a kick theta. Method raised above 3e-5 on the matrix per unit length (15.5 mrad
--- for k1 -> 0 and in a focusing plane, less in a defocusing plane: 4 or 6). Without gradient: drift-kick of a straight element (t was 8.2e-6 for k0: path length)
+-- theta^2 l/24 on R34 for a kick theta. Method raised above 3e-5 on the matrix per unit length (first-order
+-- error of the integrator in closed form, see dip_method). Without gradient: drift-kick of a straight element
+-- (t was 8.2e-6 for k0: path length)
 function TestTrackReview:testQuadrupoleDipoleExactMap ()
  local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=0, pt=1e-2}
  local function run (a, mth, X)
@@ -3945,14 +3946,46 @@ function TestTrackReview:testQuadrupoleDipoleExactMap ()
  local D = run({k1=1e-4,k0=1e-2},2,damap{nv=6,mo=1}):get1()-run({k1=1e-4,k0=1e-2},8,damap{nv=6,mo=1}):get1()
  assertTrue(math.abs(-D:get(1,2)-1e-4/8 ) < 1e-8, 'R12 theta^2 l/8' )
  assertTrue(math.abs(-D:get(3,4)-1e-4/24) < 1e-8, 'R34 theta^2 l/24')
- for _,a in ipairs{ {k1=0.5,k0=3.5e-3}, {k1=0.5,k0=1.5e-2}, {k1=0.5,k0=1.6e-2}, {k1s=0.5,k0s=1.5e-2}, {k1=0.5,k0=0.05},
-                    {k1=0.5,k0=0.15}, {k1=0.5,k0=0.3}, {k1=-0.5,k0=1.2e-2}, {k1=-0.5,k0=1.5e-2}, {k1=-1,k0=1.5e-2},
-                    {k1=0.5,k0s=1.5e-2}, {k1=-0.5,k0=5e-2}, {k1=-1,k0=3e-2}, {k1=0.3,k1s=0.4,k0=1e-2,k0s=-1.1e-2} } do -- by default against the converged map (both planes)
-  local X = damap{nv=6,mo=1}
-  local D, mx = run(a,nil,X):get1()-run(a,8,X):get1(), 0
-  for i=1,6 do for k=1,6 do mx = math.max(mx, math.abs(D:get(i,k))) end end
-  assertTrue(mx < 4e-5, 'rule k0='..(a.k0 or 0)..' k0s='..(a.k0s or 0)..' '..mx)
+ -- method by default against the converged map (both planes, R11, R12/l, R21 l, R22): below 3e-5, also for
+ -- strong gradients and several slices (were up to 6.5e-4: k1=-4, k0=0.05, 2 slices), tilted kicks, unequal slices
+ local function err (a, mth, ns)
+  local e = element.quadrupole{at=0, l=1, fringe=0, method=mth}
+  for k,v in pairs(a) do e[k] = v end
+  local function trk (m, n)
+   e.method = m
+   local _,f = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=damap{nv=6,mo=1},nslice=n,save=false}
+   return f[1]:get1()
+  end
+  local D, mx = trk(mth, ns)-trk(8, 16), 0
+  for i=1,4 do for k=1,4 do mx = math.max(mx, math.abs(D:get(i,k))) end end
+  return mx
  end
+ for _,c in ipairs{ {{k1=0.5,k0=3.5e-3}}, {{k1=0.5,k0=1.5e-2}}, {{k1=0.5,k0=1.6e-2}}, {{k1s=0.5,k0s=1.5e-2}}, {{k1=0.5,k0=0.05}},
+                    {{k1=0.5,k0=0.15}}, {{k1=0.5,k0=0.3}}, {{k1=-0.5,k0=1.2e-2}}, {{k1=-0.5,k0=1.5e-2}}, {{k1=-1,k0=1.5e-2}},
+                    {{k1=0.5,k0s=1.5e-2}}, {{k1=-0.5,k0=5e-2}}, {{k1=-1,k0=3e-2}}, {{k1=0.3,k1s=0.4,k0=1e-2,k0s=-1.1e-2}},
+                    {{k1=-4,k0=0.05}, 2}, {{k1=-2,k0=0.03}, 4}, {{k1=-0.5,k0=0.05}, 4}, {{k1=4,k0=0.015}},
+                    {{k1=4,k0s=0.03}, 3}, {{k1=-2,k0=0.02,tilt=0.4}, 2}, {{k1=1,k0=0.04}, {0.2,0.5,0.3}},
+                    {{k1=-1,k0=0.04}, {0.2,0.5,0.3}}, {{k1s=2,k0=0.03}} } do
+  local a, ns = c[1], c[2]
+  local mx = err(a, nil, ns)
+  assertTrue(mx < 3.02e-5, 'rule k0='..(a.k0 or 0)..' k0s='..(a.k0s or 0)..' k1='..(a.k1 or 0)..' '..mx)
+ end
+ -- kick in a plane of the gradient, equal slices: exact to first order, the method is the smallest one below
+ -- 3e-5 (1 slice, |k1| l^2 = 0.5: 0.0732 theta^2 in the focusing plane, method 2 up to 20.2 mrad; 0.2119
+ -- theta^2 in the defocusing plane, up to 11.9 mrad; 2 slices: 0.0157 theta^2 and 43.7 mrad, focusing plane)
+ for _,c in ipairs{ {{k1=0.5,k0=2.02e-2}, 1, 2, 0.0732}, {{k1=0.5,k0=2.03e-2}, 1, 4}, {{k1=-0.5,k0=1.18e-2}, 1, 2, 0.2119},
+                    {{k1=-0.5,k0=1.2e-2}, 1, 4}, {{k1=0.5,k0s=1.18e-2}, 1, 2, 0.2119}, {{k1=0.5,k0s=1.2e-2}, 1, 4},
+                    {{k1=0.5,k0=4.3e-2}, 2, 2, 0.01573}, {{k1=0.5,k0=4.45e-2}, 2, 4} } do
+  local a, ns, mth, p = c[1], c[2], c[3], c[4]
+  local th = a.k0 or a.k0s
+  assertEquals(err(a, nil, ns), err(a, mth, ns), 'method '..mth..' at '..th)
+  if mth == 2 then assertTrue(math.abs(err(a, 2, ns)/th^2/p-1) < 5e-3, 'error '..p..' theta^2') end -- next order: 0.3%
+  if mth == 4 then assertTrue(err(a, 2, ns) > 3e-5, 'method 2 above the error at '..th) end
+ end
+ -- no method below 3e-5 (1 slice, k1 l^2 = -4, 50 mrad): the best one with a warning, here 6 (2.5e-4; the
+ -- far kicks of method 8 give 1.8e-2)
+ assertEquals(err({k1=-4,k0=0.05}, nil, 1), err({k1=-4,k0=0.05}, 6, 1))
+ assertTrue(err({k1=-4,k0=0.05}, 8, 1) > 10*err({k1=-4,k0=0.05}, 6, 1))
 end
 
 -- knobs on k0, k0s, k1, k1s (centre of the field close, far, no field): Lua maps = C++ maps bit for

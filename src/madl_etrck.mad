@@ -1345,37 +1345,166 @@ local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
   return grd_choose(elm, m, method, l, kck, gl*chg + (gm_ or 0))
 end
 
--- dipole terms in the exact map of a straight quadrupole: the path length is exact, the kicks hold
--- the non-paraxial drift V = p^4/8+p^6/16+.. (P = 1) along the bent orbit, integrated at the midpoints of the
--- stages. First order in V, error of the matrix (R11, R12/l, R21 l, R22) for a kick theta per slice, with u =
--- |k1| l^2 of the slice in a defocusing plane (R12/l, series of the hyperbolic functions):
---   method 2: theta^2 (1/8 + 0.15 u + 0.04405 u^2 + 0.00643 u^3), focusing plane below theta^2/8
---   method 4: theta^2 (0.01986 u + 0.01471 u^2 + 0.00301 u^3), focusing plane max(0.0199 u, 0.0223 u^2),
---             plus 0.0186 theta^4 (15/8 of the error 9.93e-3 of the stages on <p^4>)
--- A tilted kick is split on the two planes of the gradient. Raised above the error accepted for the
--- gradients (see above)
+-- dipole terms in the exact map of a straight quadrupole: the path length is exact, the kicks hold the
+-- non-paraxial drift V = p^4/8+.. (P = 1) along the bent orbit p = -theta S(s)/l. To first order in V the map
+-- is exp(:H0:) (1 + int_0^l V(s) ds), V(s) = V transported by H0 from s, and the integrator replaces the
+-- integral by the sum over its kicks: the error of the matrix is the quadrature error of
+--   F(s) = M(l-s) G(s) M(s), G = [0 g; 0 0], g = 3/2 p^2 (plane of the kick), 1/2 p^2 (other plane),
+-- M the matrix of the gradient (cos, sin or cosh, sinh of w s, w^2 = |k1|). F is a sum of exp(a s), a =
+-- 0, 2w, 4w (same plane), 2w, 2iw, 2w(1+-i) (other plane) times i or 1, and n equal slices of length h
+-- multiply the integral of exp(a s) by rho(a h), rho(z) = (z/2)/sinh(z/2) sum_j k_j cosh(z d_j) for kicks
+-- k_j at d_j h from the middle of the slice (rho-1 = O(z^order)): closed form of the error, exact to first
+-- order in V for any gradient and number of slices (dip_err; entries R11, R12/l, R21 l, R22 over theta^2
+-- of both planes, u = |k1| l^2 of the element). Checked against the tracking to 3 digits (methods 2, 4, 6,
+-- 1 to 8 slices, u up to 4, both planes), e.g. method 2, 1 slice: 1/8 for u -> 0, 0.073 (focusing plane)
+-- and 0.21 (defocusing) at u = 0.5, 0.33 and 4.1 at u = 4. Kick tilted from the planes of the gradient or
+-- unequal slices: bound by the leading term of rho-1 with the kick in the defocusing plane and the longest
+-- slice (above the error for any tilt, 1.2 times or more for unequal slices). Next order in the angle
+-- (p^6/16 of V: g (1 + 5/4 p^2), harmonics 6w for 4w): estimated by the factor 1 + 5/4 (3/2)^(order-1) p^2
+-- at the largest p of the orbit, plus 0.0186 theta^4 for method 4 (its only term for u -> 0; measured at
+-- 0.1 rad, u = 4, defocusing: +4% for method 2, +6% for 4, +38% for 6). Raised above the error accepted
+-- for the gradients (see above)
 local grderr = 3e-5
+local dip_method
 
-local function dip_method (elm, m, method, l)
-  if elm.method or not grdmax[method] or method >= 6 then return method end
+do -- limit of 200 locals of the module
+local cosh, sinh, huge in math
+local dipkck, dipser, dipnsr, dipxsr = {}, {}, 12, 4 -- kicks, series of rho-1 in z^2 (|z^2| <= dipxsr)
+
+for mth=2,8,2 do -- offsets and weights of the kicks (pairs), series from sinh and the moments
+  local d, k = MAD.symint.yoshida[mth][1], MAD.symint.yoshida[mth][2]
+  local n, p, o, w, a, s, b, g = #k, 0, {}, {}, {}, {}, {}, {}
+  for i=1,n do p = p+d[i] ; o[i], w[i] = p-0.5, i < n and 2*k[i] or k[i] end
+  local f = 1 -- (2j)!
+  for j=0,dipnsr-1 do
+    if j > 0 then f = f*(2*j-1)*(2*j) end
+    s[j], g[j] = 1/(f*(2*j+1)*4^j), 0
+    for i=1,n do g[j] = g[j] + w[i]*o[i]^(2*j)/f end
+    b[j] = j == 0 and 1 or 0
+    for i=1,j do b[j] = b[j] - s[i]*b[j-i] end
+  end
+  for j=0,dipnsr-1 do
+    a[j] = 0
+    if 2*j >= mth then for i=0,j do a[j] = a[j] + b[i]*g[j-i] end end
+  end
+  dipkck[mth], dipser[mth] = { o, w, n }, a
+end
+
+local function dip_rre (mth, x, lead) -- rho-1 for z^2 = x (real: x > 0 hyperbolic, x < 0 circular)
+  local a = dipser[mth]
+  if lead then return a[mth/2]*x^(mth/2) end
+  if fabs(x) <= dipxsr then
+    local r = 0
+    for j=dipnsr-1,0,-1 do r = r*x + a[j] end
+    return r
+  end
+  local o, w, n = dipkck[mth][1], dipkck[mth][2], dipkck[mth][3]
+  local q, r = sqrt(fabs(x))/2, 0
+  if x > 0 then
+    for i=1,n do r = r + w[i]*cosh(2*q*o[i]) end
+    return q/sinh(q)*r - 1
+  end
+  for i=1,n do r = r + w[i]*cos(2*q*o[i]) end
+  return q/sin(q)*r - 1
+end
+
+local function dip_rim (mth, y, lead) -- rho-1 for z^2 = i y, y > 0: real and imaginary parts
+  local a = dipser[mth]
+  if lead then
+    local j = mth/2
+    local v = a[j]*y^j
+    if j%2 == 0 then return j%4 == 0 and v or -v, 0 end
+    return 0, j%4 == 1 and v or -v
+  end
+  if y <= dipxsr then
+    local re, im = 0, 0
+    for j=dipnsr-1,0,-1 do re, im = a[j]-im*y, re*y end
+    return re, im
+  end
+  local o, w, n = dipkck[mth][1], dipkck[mth][2], dipkck[mth][3]
+  local q = sqrt(y/2)/2 -- z/2 = q (1+i)
+  local sr, si = sinh(q)*cos(q), cosh(q)*sin(q)
+  local d = sr*sr + si*si
+  local qr, qi, cr, ci = q*(sr+si)/d, q*(sr-si)/d, 0, 0
+  for i=1,n do
+    local t = 2*q*o[i]
+    cr, ci = cr + w[i]*cosh(t)*cos(t), ci + w[i]*sinh(t)*sin(t)
+  end
+  return qr*cr-qi*ci-1, qr*ci+qi*cr
+end
+
+-- largest entry of the error over theta^2: k = k1 l^2 in the plane of the kick (> 0 focusing), slices h l
+local function dip_err (mth, k, h, lead)
+  local u = fabs(k)
+  local w, x = sqrt(u), u*h*h
+  local ct, st, ch, sh = cos(w), sin(w)/w, cosh(w), sinh(w)/w -- circular, hyperbolic: C, S(l)
+  local c2t, s2t, c2h, s2h = 1-2*u*st*st, 2*st*ct, 1+2*u*sh*sh, 2*sh*ch -- C, S(2l)
+  local rt, rh = dip_rre(mth, -4*x, lead), dip_rre(mth, 4*x, lead)
+  local c, s, c2, s2, r2, r4, cp, sp, s2p, r2p
+  if k > 0 then c, s, c2, s2, r2, r4, cp, sp, s2p, r2p =
+                ct, st, c2t, s2t, rt, dip_rre(mth, -16*x, lead), ch, sh, s2h, rh
+           else c, s, c2, s2, r2, r4, cp, sp, s2p, r2p =
+                ch, sh, c2h, s2h, rh, dip_rre(mth,  16*x, lead), ct, st, s2t, rt
+  end
+  -- plane of the kick: quadrature errors of g C^2, g C S, g S^2 (C, S at s)
+  local d2, d4, s4 = 2*k*s*s, 2*k*s2*s2, 2*s2*c2 -- 1-C(2l), 1-C(4l), S(4l)
+  local da = -1.5*r4*s4/(32*k)
+  local db =  1.5*(r2*d2/(2*k) - r4*d4/(8*k))/(4*k)
+  local dd =  1.5*(r4*s4/4 - 2*r2*s2)/(8*k*k)
+  local e  = max(fabs(k*(c*db+k*s*dd)), fabs(c*da+k*s*db), fabs(k*k*(s*db-c*dd)), fabs(k*(c*db-s*da)))
+  -- other plane (-k): harmonics 2w(1+-i), Z = 2w(1+i)
+  local cr, ci = dip_rim(mth, 8*x, lead)
+  local ar, ai = s2h*c2t, c2h*s2t         -- sinh(Z)/w
+  local br, bi = c2h*c2t-1, u*s2h*s2t     -- cosh(Z)-1
+  local jc = (cr*(ar+ai) - ci*(ai-ar))/4  -- quadrature error of C(2s) C'(2s)
+  local tr, ti = br+bi, bi-br
+  local js = (k > 0 and cr*tr-ci*ti or cr*ti+ci*tr)/(4*u) -- of C(2s) S'(2s)
+  da =  0.5*(r2p*s2p/2 - r2*s2/2 - jc)/(4*k)
+  db = -0.5*(js - r2p*sp*sp)/(4*k)
+  dd = -0.5*(jc - r2*s2/2 - r2p*s2p/2)/(4*k*k)
+  return max(e, fabs(k*(cp*db-k*sp*dd)), fabs(cp*da-k*sp*db), fabs(k*k*(sp*db-cp*dd)),
+                fabs(k*(cp*db-sp*da))), (k < 0 or w < pi_2) and s*s or 1/u -- largest (p/theta)^2
+end
+
+function dip_method (elm, m, method, l)
+  if elm.method or not grdmax[method] or method >= 8 then return method end
   local knl, ksl, edir, beam in m
   local b, bs = fval(knl[1]), -fval(ksl[1])
   local chg = beam.charge
   local b2  = b*b + bs*bs
   local th2 = b2*chg*chg
-  if th2 <= 1e-3*grderr then return method end
+  if th2 <= 1e-3*grderr then return method end -- below for any gradient (u < 16)
   local nsl, wmx, slc = get_slicing(elm, m, 1)
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
   local kn, ks = fval(knl[2]), fval(ksl[2])
   local k = sqrt(kn*kn + ks*ks)
-  local u = k*fabs(chg*l)*wmx*wmx                               -- phase of the gradient (squared)
+  local u = max(k*fabs(chg*l), 1e-12)                             -- phase of the gradient (squared)
+  if u <= 1 and th2*wmx*wmx*(0.125 + 0.33*u) <= grderr then return method end -- method 2: chord of the bound
   local q = k*b2 > 0 and (kn*(b*b-bs*bs) - 2*ks*b*bs)/(k*b2) or 0 -- 1: focusing, -1: defocusing
-  q = (1 - (chg*edir < 0 and -q or q))/2                        -- part of the kick in the defocusing plane
-  th2 = th2*wmx*wmx
-  if th2*(0.125 + q*((0.00643*u + 0.04405)*u + 0.15)*u) <= grderr then return method end
-  local e4 = (1-q)*max(0.0199*u, 0.0223*u*u) + q*((0.00301*u + 0.01471)*u + 0.01986)*u
-  return th2*(e4 + 0.0186*th2) <= grderr and max(method, 4) or 6
+  q = (1 - (chg*edir < 0 and -q or q))/2                          -- part of the kick in the defocusing plane
+  local bnd = wmx*nsl > 1+1e-12 or q > 1e-8 and q < 1-1e-8        -- unequal slices, tilted kick: bound
+  if bnd or q > 0.5 then u = -u end
+  local emin, mmin = huge, method
+  for mth=method+method%2,8,2 do
+    local e, p2 = dip_err(mth, u, wmx, bnd)
+    e = th2*e*(1 + 1.25*1.5^(mth-1)*th2*p2)
+    if mth == 4 then e = e + 0.0186*th2*th2*wmx^4 end
+    if e <= grderr then return mth end
+    if e < emin then emin, mmin = e, mth end -- strong gradient: the far kicks of 8 can be worse than 6
+  end
+  if not m.wgrd then
+    m.wgrd = true
+    if not (grdelm == elm and grdmth == mmin and grdnsl == nsl) then
+      grdelm, grdmth, grdnsl = elm, mmin, nsl
+      warn("%s '%s': dipole kick integrated too coarsely, error of the matrix %.2g > %.2g with method "
+         .."%d, the best one (kick %.3g rad, |k1|*l^2 = %.3g, %d slice(s); first such element, reported "
+         .."once)", elm.kind, elm.name, emin, grderr, mmin, sqrt(th2), fabs(u), nsl)
+    end
+  end
+  return mmin
 end
+
+end -- do
 
 -- RF elements (rare): the kicks depend on the time, which runs along the body with the reference
 -- velocity (phase 2 pi f l/(beta c) over the body). The Gauss-Legendre kicks (symint GLK) integrate
