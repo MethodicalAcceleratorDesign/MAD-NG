@@ -17,7 +17,7 @@ The next-generation successor of MAD-X.
 Resources
 ---
 
-- [Releases](https://cern.ch/mad/releases/madng/) &ndash; [Logs](https://cern.ch/mad/releases/madng/log)
+- [Releases](https://cern.ch/mad/releases/madng/) &ndash; [Logs](https://cern.ch/mad/releases/madng/logs)
 - [Documentation](https://cern.ch/mad/releases/madng/html/) &ndash; [PDF](https://cern.ch/mad/releases/madng/pdf)
 
 MAD-NG 1.2 requires macOS 15.0 or above.
