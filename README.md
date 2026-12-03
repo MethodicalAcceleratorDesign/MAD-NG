@@ -18,7 +18,7 @@ MAD-NG is the next-generation successor of MAD-X: a standalone application for t
 - **Symplectic tracking**: particles and maps tracked through thick elements, with misalignments, field errors, fringe fields and radiation.
 - **High-order maps**: truncated power series (GTPSA) of the phase space variables, and normal forms for tunes, chromaticities, anharmonicities and resonance driving terms.
 - **Parametric maps**: the maps, the normal forms and the optical functions also depend on knobs, e.g. the strengths of the magnets or their misalignments, as polynomials up to the chosen order.
-- **Sensitivity maps**: the derivatives of the maps, the optics and the resonance driving terms with respect to the knobs, also for elements switched off (zero strength), by differential algebra without finite differences.
+- **Sensitivity maps**: the derivatives of the maps, the optics and the resonance driving terms with respect to the knobs, by differential algebra without finite differences, also around zero, e.g. elements switched off or aligned: the elements sensitive to misalignments, e.g. inducing a tune shift, are found without misaligning them.
 - **Scripting**: Lua with a few extensions and the LuaJIT compiler. MAD-X lattices load in the MADX environment, and [PyMAD-NG](https://pymadng.readthedocs.io/en/latest/) drives MAD-NG from Python.
 
 Installation
