@@ -911,6 +911,16 @@ inline void quad_shift (cflw<M> &m, P &x0, P &y0)
   y0 = (kn*ks0-ks*kn0)/d;
 }
 
+// quadrupole with angle (straight body between the pole faces, as an rbend): the reference runs along the
+// arc eld, the body along the chord el
+template <typename M, typename P=M::P, typename R=M::R>
+inline void quad_tref (cflw<M> &m, num_t lw)
+{
+  if (!fval(m.eld) || m.T) return;
+  P d = (R(m.eld)-R(m.el))*(lw/m.beta);
+  FOR(i,m.npar) { M p(m,i); p.t += d; }
+}
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_thick (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
@@ -970,6 +980,7 @@ inline void quad_thick (cflw<M> &m, num_t lw, int is)
              P b = b0*(m.charge*m.edir), bs = bs0*(m.charge*m.edir);
              body.template operator()<2>(b, bs); }
   }
+  quad_tref<M>(m, lw);
   mdump(1);
 }
 
@@ -1066,6 +1077,7 @@ inline void quad_thicks (cflw<M> &m, num_t lw, int is)
              P b = b0*(m.charge*m.edir), bs = bs0*(m.charge*m.edir);
              body.template operator()<2>(b, bs); }
   }
+  quad_tref<M>(m, lw);
   mdump(1);
 }
 

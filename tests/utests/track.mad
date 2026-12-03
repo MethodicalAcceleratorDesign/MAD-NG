@@ -2350,14 +2350,18 @@ function TestTrackBack:testBendFringeZeroGapKnob ()
 end
 
 -- straight_field: thick multipoles with an angle are bends with a straight (rbend) or a curved
--- (sbend) field, true_rbend is its alias (MAD-X, backward compatibility); survey consistent
+-- (sbend) field, true_rbend is its alias (MAD-X, backward compatibility); survey consistent.
+-- Quadrupole with a straight field: same pole faces and field as the rbend, the body is the exact map of
+-- the quadrupole, not the one of the dipole with the gradient in the kicks: same map at convergence (method
+-- 8, 32 slices: 2e-16); by default (1 slice) 8.8e-8 from it on x (the rbend: 5.8e-8), see
+-- TestTrackReview.testQuadrupoleAngleExactBody
 function TestTrackBack:testStraightField ()
   local survey in MAD
   local X0 = {x=1e-3, px=2e-4, y=-2e-3, py=1e-4, t=1e-3, pt=2e-3}
   local cp = \ -> {x=X0.x, px=X0.px, y=X0.y, py=X0.py, t=X0.t, pt=X0.pt}
-  local function run (e, cm)
+  local function run (e, cm, mth, nsl)
     local seq = sequence { l=2, refer='entry', e, marker 'm' {at=1.9} }
-    local _, mf = track { sequence=seq, beam=beam, X0={cp()}, cmap=cm }
+    local _, mf = track { sequence=seq, beam=beam, X0={cp()}, cmap=cm, method=mth, nslice=nsl }
     local srv = survey { sequence=seq }
     return mf[1], srv
   end
@@ -2367,12 +2371,23 @@ function TestTrackBack:testStraightField ()
   local mult = { quadrupole={k1=0.3}, sextupole={k2=2}, octupole={k3=20}, decapole={k4=100},
                  dodecapole={k5=1e3} }
   for kn,ks in pairs(mult) do for _,sf in ipairs{true,false} do for _,cm in ipairs{false,true} do
-    local a = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, straight_field=sf}
-    local b = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, k0=0, true_rbend=sf}
-    for k,v in pairs(ks) do a[k], b[k] = v, v end
-    local p, ps = run(element[kn](a), cm)
-    local q, qs = run((sf and rbend or sbend)(b), cm)
-    same(p, q, 0, kn..' straight_field='..tostring(sf))
+    local function ab ()
+      local a = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, straight_field=sf}
+      local b = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, k0=0, true_rbend=sf}
+      for k,v in pairs(ks) do a[k], b[k] = v, v end
+      return element[kn](a), (sf and rbend or sbend)(b)
+    end
+    local ea, eb = ab()
+    local p, ps = run(ea, cm)
+    local q, qs = run(eb, cm)
+    if kn == 'quadrupole' and sf then -- exact body of the quadrupole
+      local ea, eb = ab()
+      local p8, q8 = run(ea, cm, 8, 32), run(eb, cm, 8, 32)
+      same(p8, q8, 1e-14, kn..' converged, straight_field='..tostring(sf))
+      same(p , q8, 2e-7 , kn..' straight_field='..tostring(sf))
+    else
+      same(p, q, 0, kn..' straight_field='..tostring(sf))
+    end
     for _,k in ipairs{'x','y','z','theta','phi','psi'} do assertEquals(ps[k][#ps], qs[k][#qs], kn..' survey '..k) end
   end end end
   -- kn (kns) == knl (ksl) integrated over the body: the chord for a straight field, the arc otherwise
@@ -3970,6 +3985,99 @@ function TestTrackReview:testQuadrupoleFastmapSameCharge ()
    end
   end
  end end
+end
+
+-- quadrupole with angle and straight field (default): pole faces of the rbend, body = exact map of the
+-- quadrupole with its dipole terms along the chord (was the exact map of the dipole with the gradient in the
+-- kicks: the quadrupole without angle was not its limit, matrix 4.3e-6 away at angle=1e-12 for l=3, k1=0.01,
+-- and 1 slice gave 3.7e-2 on the matrix for l=1, k1=0.5, charge -3).
+-- Reference: rbend with straight field (true_rbend), same strengths, method 8, 64 slices: other maps (exact
+-- dipole, gradient in the kicks), same Hamiltonian. Over edir, sdir, charges, particle and damap of order 2
+-- (C++ and Lua maps). The kicks hold the non-paraxial drift along the orbit, which enters the body with
+-- sin(angle/2): rule dip_method with this angle (first-order error of the integrator in closed form)
+function TestTrackReview:testQuadrupoleAngleExactBody ()
+ local damap in MAD
+ local beams = { beam{particle='proton', energy=20}, beam{particle='antiproton', energy=20},
+                 beam{particle='utest_qa2', mass=3.7, charge=2, energy=40},
+                 beam{particle='utest_qa3', mass=10, charge=-3, energy=60} }
+ local X = {2e-3, -3e-4, -1e-3, 2e-4, 1e-3, 2e-3}
+ local function run (cls, a, o)
+  local e = {at=0.5, l=1, fringe=0}
+  for k,v in pairs(a) do e[k] = v end
+  if cls == 'rbend' then e.true_rbend, e.k0 = true, a.k0 or 0 end -- no field from the angle
+  e.at = e.l/2
+  local t = {sequence=sequence{l=e.l, dir=o.edir, element[cls](e)}, beam=o.beam or beams[1], dir=o.sdir,
+             method=o.method, nslice=o.nslice, cmap=o.cmap, save=false}
+  local X0 = o.X or X
+  if o.mo then t.X0 = damap{nv=6, mo=o.mo} ; t.X0:set0(X0) else t.X0 = X0 end
+  local _, m = track(t)
+  return m[1]
+ end
+ -- converged maps against the rbend: orbit, matrix, order 2
+ local e0, e1, e2 = 0, 0, 0
+ for _,a in ipairs{ {k1=0.5, angle=0.02, k0=0.02}, {k1=-2, angle=0.03}, {k1=0.3, k1s=0.4, angle=-0.02, k0=-0.025, k0s=0.004},
+                    {k1=0.5, k2=3, k2s=1, angle=0.02, k0=0.02, e1=0.01, e2=-0.02, tilt=0.3} } do
+ for ib,bm in ipairs(beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+  local o = {beam=bm, edir=edir, sdir=sdir, method=8, nslice=64}
+  local r, rm = run('rbend', a, o), nil
+  o.mo = 2 ; rm = run('rbend', a, o)
+  o.nslice = 32
+  for _,cmap in ipairs{true, false} do
+   o.cmap, o.mo = cmap, nil ; local p = run('quadrupole', a, o)
+   o.mo = 2                 ; local m = run('quadrupole', a, o)
+   for _,v in ipairs(co) do
+    e0 = math.max(e0, math.abs(p[v]-r[v]), math.abs(m[v]:get0()-rm[v]:get0()))
+    for i=2,7  do e1 = math.max(e1, math.abs(m[v]:get(i)-rm[v]:get(i))) end
+    for i=8,28 do e2 = math.max(e2, math.abs(m[v]:get(i)-rm[v]:get(i))) end
+   end
+  end
+ end end end end
+ assertTrue(e0 < 1e-13, 'orbit '   ..e0)
+ assertTrue(e1 < 1e-11, 'matrix '  ..e1)
+ assertTrue(e2 < 1e-9 , 'order 2 ' ..e2)
+ -- method by default, 1 slice, reference orbit: matrix (R11, R12/l, R21 l, R22, l = 1) below 3e-5
+ local function err (a, mth)
+  local o = {X={0,0,0,0,0,0}, mo=1, method=8, nslice=64}
+  local R = run('rbend', a, o):get1()
+  o.method, o.nslice = nil, nil ; a.method = mth
+  local D, mx = run('quadrupole', a, o):get1()-R, 0 ; a.method = nil
+  for i=1,4 do for k=1,4 do mx = math.max(mx, math.abs(D:get(i,k))) end end
+  return mx
+ end
+ for _,a in ipairs{ {k1=0.5, angle=1e-3, k0=1e-3}, {k1=0.5, angle=0.02, k0=0.02}, {k1=-0.5, angle=0.02, k0=0.02},
+                    {k1=0.5, angle=0.1, k0=0.1}, {k1=-0.5, angle=0.2, k0=0.2}, {k1=2, angle=0.03, k0=0.03},
+                    {k1=-2, angle=0.05}, {k1=2, angle=0.05}, {k1=0.5, angle=0.05, k0=0.1}, {k1=-1, angle=0.05, k0=-0.05},
+                    {k1s=0.5, angle=0.05, k0=0.05}, {k1=0.5, angle=0.05, k0=0.05, k0s=0.05}, {k1=0.3, k1s=-0.4, angle=0.1} } do
+  local mx = err(a)
+  assertTrue(mx < 3.02e-5, 'rule k1='..(a.k1 or 0)..' k1s='..(a.k1s or 0)..' angle='..a.angle..' k0='..(a.k0 or 0)..' '..mx)
+ end
+ -- first-order error of method 2, 1 slice, over angle^2 (closed form, |k1| l^2 = 0.5 and 2): with the field of
+ -- the angle (k0 = angle/l), without field (k0 = 0: angle of the orbit only), with twice the field
+ for _,c in ipairs{ {{k1=0.5, k0=1e-3}, 0.1107}, {{k1=-0.5, k0=1e-3}, 0.1356}, {{k1=0.5}, 0.02277}, {{k1=-0.5}, 0.04250},
+                    {{k1=2, k0=1e-3}, 0.1488}, {{k1=-2}, 0.4599}, {{k1=0.5, k0=2e-3}, 0.3647}, {{k1=-2, k0=-1e-3}, 2.706} } do
+  local a = c[1] ; a.angle = 1e-3
+  local mx = err(a, 2)
+  assertTrue(math.abs(mx/1e-6/c[2]-1) < 2e-3, 'method 2 k1='..a.k1..' k0='..(a.k0 or 0)..' '..mx/1e-6)
+ end
+ -- the method by default is the smallest one below 3e-5: method 2 up to an angle of 16.4 mrad with its field
+ -- (0.1107 angle^2, focusing), of 26.5 mrad without field (0.0425 angle^2, defocusing), then method 4
+ for _,c in ipairs{ {{k1=0.5, angle=16.4e-3, k0=16.4e-3}, 0.1107}, {{k1=0.5, angle=16.6e-3, k0=16.6e-3}},
+                    {{k1=-0.5, angle=26.4e-3}, 0.0425}, {{k1=-0.5, angle=26.8e-3}} } do
+  local a = c[1]
+  local mx = err(a)
+  if c[2] then assertTrue(math.abs(mx/a.angle^2/c[2]-1) < 5e-3, 'method 2 k1='..a.k1..' angle='..a.angle..' '..mx)
+          else assertTrue(mx < 1e-5, 'method 4 k1='..a.k1..' angle='..a.angle..' '..mx) end
+ end
+ -- limit of the angle: the quadrupole without angle (differences linear in the angle)
+ for _,ang in ipairs{1e-12, 1e-9} do
+  local o = {mo=1}
+  local m0 = run('quadrupole', {l=3, k1=0.01}, o)
+  local m1 = run('quadrupole', {l=3, k1=0.01, angle=ang, k0=ang/3}, o)
+  local d0, d1 = 0, (m1:get1()-m0:get1()):maxabs()
+  for _,v in ipairs(co) do d0 = math.max(d0, math.abs(m1[v]:get0()-m0[v]:get0())) end
+  assertTrue(d0 < 0.1*ang+1e-15, 'limit orbit angle='..ang..' '..d0)
+  assertTrue(d1 < 3*ang+1e-15, 'limit matrix angle='..ang..' '..d1)
+ end
 end
 
 -- quadrupole with dipole terms k0, k0s: in the exact (chromatic) map, the kicks keep the multipoles.

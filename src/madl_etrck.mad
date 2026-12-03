@@ -1433,8 +1433,12 @@ local function dip_rim (mth, y, lead) -- rho-1 for z^2 = i y, y > 0: real and im
   return qr*cr-qi*ci-1, qr*ci+qi*cr
 end
 
--- largest entry of the error over theta^2: k = k1 l^2 in the plane of the kick (> 0 focusing), slices h l
-local function dip_err (mth, k, h, lead)
+-- largest entry of the error over theta^2: k = k1 l^2 in the plane of the kick (> 0 focusing), slices h l.
+-- Orbit entering the body with an angle p0 (quadrupole with angle, in the plane of the kick): p = p0 C(s) -
+-- theta S(s)/l, the square p^2 = wa C^2 + wb C S + wc S^2 adds the quadratures of C^4, C^3 S (same plane), of
+-- C^2 and C S times the squares of the other plane (same harmonics); wa, wb, wc over the scale of the caller
+-- (0, 0, 1 without angle: same operations as before)
+local function dip_err (mth, k, h, lead, wa, wb, wc)
   local u = fabs(k)
   local w, x = sqrt(u), u*h*h
   local ct, st, ch, sh = cos(w), sin(w)/w, cosh(w), sinh(w)/w -- circular, hyperbolic: C, S(l)
@@ -1451,6 +1455,10 @@ local function dip_err (mth, k, h, lead)
   local da = -1.5*r4*s4/(32*k)
   local db =  1.5*(r2*d2/(2*k) - r4*d4/(8*k))/(4*k)
   local dd =  1.5*(r4*s4/4 - 2*r2*s2)/(8*k*k)
+  if wa then -- quadratures of C^4, C^3 S
+    local e40, e31 = 1.5*(r2*s2 + r4*s4/8)/4, 1.5*(r2*d2/(2*k) + r4*d4/(8*k))/4
+    da, db, dd = wa*e40 + wb*e31 + wc*da, wa*e31 + wb*da + wc*db, wa*da + wb*db + wc*dd
+  end
   local e  = max(fabs(k*(c*db+k*s*dd)), fabs(c*da+k*s*db), fabs(k*k*(s*db-c*dd)), fabs(k*(c*db-s*da)))
   -- other plane (-k): harmonics 2w(1+-i), Z = 2w(1+i)
   local cr, ci = dip_rim(mth, 8*x, lead)
@@ -1462,33 +1470,53 @@ local function dip_err (mth, k, h, lead)
   da =  0.5*(r2p*s2p/2 - r2*s2/2 - jc)/(4*k)
   db = -0.5*(js - r2p*sp*sp)/(4*k)
   dd = -0.5*(jc - r2*s2/2 - r2p*s2p/2)/(4*k*k)
+  local p2 = (k < 0 or w < pi_2) and s*s or 1/u -- largest (p/theta)^2
+  if wa then -- quadratures of S(2s) C'(2s), S(2s) S'(2s)
+    local jt = (k > 0 and cr*ti+ci*tr or cr*tr-ci*ti)/(4*u)
+    local jj = (cr*(ai-ar) + ci*(ar+ai))/(4*u)
+    local a1, b1, d1 = 0.5*(r2*s2/2 + r2p*s2p/2 + jc)/4, 0.5*(r2p*sp*sp + js)/4,
+                       0.5*(r2p*s2p/2 - r2*s2/2 + jc)/(4*k)
+    local a2, b2, d2 = 0.5*(r2*s*s + jt)/4, 0.5*jj/4, 0.5*(jt - r2*s*s)/(4*k)
+    da, db, dd = wa*a1 + wb*a2 + wc*da, wa*b1 + wb*b2 + wc*db, wa*d1 + wb*d2 + wc*dd
+    p2 = (sqrt(wa)*(k < 0 and c or 1) + sqrt(wc*p2))^2 -- bound of the largest p^2 (over the scale)
+  end
   return max(e, fabs(k*(cp*db-k*sp*dd)), fabs(cp*da-k*sp*db), fabs(k*k*(sp*db-cp*dd)),
-                fabs(k*(cp*db-sp*da))), (k < 0 or w < pi_2) and s*s or 1/u -- largest (p/theta)^2
+                fabs(k*(cp*db-sp*da))), p2
 end
 
-function dip_method (elm, m, method, l)
-  if elm.method or not grdmax[method] or method >= 8 then return method end
+-- p0: angle of the orbit at the entry of the body (quadrupole with angle: sin(angle/2), in x); second
+-- value: warning case
+local function dip_choose (elm, m, method, l, p0)
   local knl, ksl, edir, beam in m
   local b, bs = fval(knl[1]), -fval(ksl[1])
   local chg = beam.charge
   local b2  = b*b + bs*bs
   local th2 = b2*chg*chg
-  if th2 <= 1e-3*grderr then return method end -- below for any gradient (u < 16)
+  if th2 + p0*p0 <= 1e-3*grderr then return method end -- below for any gradient (u < 16)
   local nsl, wmx, slc = get_slicing(elm, m, 1)
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
   local kn, ks = fval(knl[2]), fval(ksl[2])
   local k = sqrt(kn*kn + ks*ks)
   local u = max(k*fabs(chg*l), 1e-12)                             -- phase of the gradient (squared)
-  if u <= 1 and th2*wmx*wmx*(0.125 + 0.33*u) <= grderr then return method end -- method 2: chord of the bound
+  if p0 == 0 and u <= 1 and th2*wmx*wmx*(0.125 + 0.33*u) <= grderr then return method end -- method 2: chord of the bound
   local q = k*b2 > 0 and (kn*(b*b-bs*bs) - 2*ks*b*bs)/(k*b2) or 0 -- 1: focusing, -1: defocusing
+  if b2 == 0 and k > 0 then q = kn/k end                          -- no kick: plane of the angle (x)
   q = (1 - (chg*edir < 0 and -q or q))/2                          -- part of the kick in the defocusing plane
   local bnd = wmx*nsl > 1+1e-12 or q > 1e-8 and q < 1-1e-8        -- unequal slices, tilted kick: bound
+  local wa, wb, wc -- angle at the entry: p^2 over the largest of p0^2, theta^2 (scl)
+  if p0 ~= 0 then
+    bnd = bnd or bs ~= 0 or ks ~= 0 -- angle and kick not in the same plane of the gradient: bound
+    local th = (b < 0 and -1 or 1)*chg*sqrt(b2)
+    if th2 >= p0*p0 then wa, wb, wc = (p0/th)^2, -2*p0/th, 1
+                    else wa, wb, wc = 1, -2*th/p0, (th/p0)^2 ; th2 = p0*p0 end
+  end
   if bnd or q > 0.5 then u = -u end
   local emin, mmin = huge, method
   for mth=method+method%2,8,2 do
-    local e, p2 = dip_err(mth, u, wmx, bnd)
+    local e, p2 = dip_err(mth, u, wmx, bnd, wa, wb, wc)
+    if bnd and wa then e = max(e, (dip_err(mth, u, wmx, bnd, wa, -wb, wc))) end -- any sign of the cross term
     e = th2*e*(1 + 1.25*1.5^(mth-1)*th2*p2)
-    if mth == 4 then e = e + 0.0186*th2*th2*wmx^4 end
+    if mth == 4 then e = e + 0.0186*(wc or 1)^2*th2*th2*wmx^4 end
     if e <= grderr then return mth end
     if e < emin then emin, mmin = e, mth end -- strong gradient: the far kicks of 8 can be worse than 6
   end
@@ -1498,11 +1526,33 @@ function dip_method (elm, m, method, l)
       grdelm, grdmth, grdnsl = elm, mmin, nsl
       warn("%s '%s': dipole kick integrated too coarsely, error of the matrix %.2g > %.2g with method "
          .."%d, the best one (kick %.3g rad, |k1|*l^2 = %.3g, %d slice(s); first such element, reported "
-         .."once)", elm.kind, elm.name, emin, grderr, mmin, sqrt(th2), fabs(u), nsl)
+         .."once)", elm.kind, elm.name, emin, grderr, mmin, sqrt(b2)*fabs(chg), fabs(u), nsl)
     end
   end
-  return mmin
+  return mmin, true
 end
+
+-- the method is kept by element while its inputs are the same (strengths, charge, direction, length, angle,
+-- slices and method of the command): the closed form costs as much as the map of a few particles
+local dipmem = setmetatable({}, {__mode='k'})
+
+function dip_method (elm, m, method, l, p0_)
+  if elm.method or not grdmax[method] or method >= 8 then return method end
+  local knl, ksl, edir, nslc, beam in m
+  local b, bs, kn, ks = fval(knl[1]), fval(ksl[1]), fval(knl[2]), fval(ksl[2])
+  local chg, p0, ns = beam.charge, p0_ and fval(p0_) or 0, elm.nslice or m.nslice
+  local c = type(l) == 'number' and type(ns) == 'number' and dipmem[elm]
+  if c and c[1] == method and c[2] == b and c[3] == bs and c[4] == kn and c[5] == ks and c[6] == chg and
+     c[7] == edir and c[8] == l and c[9] == p0 and c[10] == ns and c[11] == nslc then return c[12] end
+  local mth, wrn = dip_choose(elm, m, method, l, p0)
+  if c ~= false and not wrn then
+    if not c then c = table.new(12,0) ; dipmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12] =
+      method, b, bs, kn, ks, chg, edir, l, p0, ns, nslc, mth
+  end
+  return mth
+end
+
 
 end -- do
 
@@ -1692,8 +1742,18 @@ local function xflw_quad (m, clr)
     c.ca   = xcpy(c.ca  , m.ca   or 0)
     c.sa   = xcpy(c.sa  , m.sa   or 0)
     c.mang = xcpy(c.mang, m.mang or 0)
+    if m.eld then -- with angle: pole faces as an rbend
+      c.pdir = 0
+      c.eld  = xcpy(c.eld , m.eld )
+      c.ehd  = xcpy(c.ehd , m.ehd )
+      c.elc  = xcpy(c.elc , m.elc )
+    end
     cpy_mult(m,c)
   else
+    if m.eld then
+      c.eld  = xcpy(c.eld , 0)
+      c.ehd  = xcpy(c.ehd , 0)
+    end
     c.eh   = xcpy(c.eh  , 0)
     c.k1   = xcpy(c.k1  , 0)
     c.ca   = xcpy(c.ca  , 0)
@@ -1704,11 +1764,20 @@ local function xflw_quad (m, clr)
   end
 end
 
+-- quadrupole with angle and straight field (default): geometry, pole faces and fringes of the rbend
+-- (track_rbend, straight case), the body is the exact map of the quadrupole with its dipole terms along the
+-- chord, not the exact map of the dipole with the gradient in the kicks: same map as the quadrupole without
+-- angle when the angle vanishes, the gradient is exact whatever the method. The kicks hold the non-paraxial
+-- drift along the orbit, which enters the body with sin(angle/2): rule dip_method. No gradient, true parallel
+-- faces (e1 or e2 false), DKD: as an rbend
 local function track_quadrupole (elm, m)
-  local angle in elm
+  local angle, e1, e2 in elm
+  local bent = fabs(angle) > minang and elm.straight_field and (elm.model or m.model) ~= 'DKD'
+               and e1 and e2 and not (is_number(e1) and fabs(e1) > twopi or is_number(e2) and fabs(e2) > twopi)
 
-  if fabs(angle) > minang and (elm.straight_field or not elm.fastmap or m[1].__td and m[1].__td.vo > 2
-                               or (elm.model or m.model) == 'DKD') then -- DKD drift is straight
+  if not bent and fabs(angle) > minang and
+     (elm.straight_field or not elm.fastmap or m[1].__td and m[1].__td.vo > 2
+                         or (elm.model or m.model) == 'DKD') then -- DKD drift is straight
     return (elm.straight_field and track_rbend or track_sbend)(elm, m)
   end
 
@@ -1716,8 +1785,14 @@ local function track_quadrupole (elm, m)
 
   local nmul, knl, ksl in m
   local l, k0, k0s, k1, k1s, k2, k2s in elm
+  local larc
 
   if elm.kill_body then l = elm.lrad end
+
+  if bent then
+    if l < minlen then return track_rbend(elm, m) end -- error of the rbend
+    larc, l = l, arc2cord(l, angle)
+  end
 
   if l == 0 and fabs(k1)+fabs(k1s)+fabs(k0)+fabs(k0s)+fabs(k2)+fabs(k2s) > 0 then
     warn("quadrupole '%s' defines strength with zero length", elm.name)
@@ -1740,6 +1815,16 @@ local function track_quadrupole (elm, m)
   local no_k1s = not fchk(ksl[2], minstr)
   local no_ang = not fchk(angle , minang) -- curvature (fastmap)
   local no_dip = not (fchk(knl[1], minang) or fchk(ksl[1], minang))
+  if bent then
+    if no_k1 and no_k1s then return track_rbend(elm, m) end -- no gradient: exact map of the dipole
+    no_ang = true -- straight body
+    m.eld, m.elc, m.ehd, m.mang = larc, l, angle/larc, angle
+    m.e1, m.e2, m.pdir = e1+angle/2, e2+angle/2, nil
+    if fabs(m.e1) >= pi_2 or fabs(m.e2) >= pi_2 then -- no particle can cross
+      errorf("invalid quadrupole '%s' pole face angles e1=%.6g, e2=%.6g [rad] (|e| < pi/2 expected)",
+             elm.name, fval(m.e1), fval(m.e2))
+    end
+  end
   local straight = no_k1 and no_k1s and no_ang -- no gradient (below minstr): a straight element
   local exact    = no_ang and model ~= 'DKD'   -- the dipole terms are in the exact map
   local fringe, thick, kick = strex_fringe
@@ -1753,7 +1838,9 @@ local function track_quadrupole (elm, m)
   elseif m.nmul >= 3 then
     method = grd_method(elm, m, method, l, 2, nil, nil, nil, model == 'DKD' and 2 or 3)
   end
-  if exact and not no_dip and not straight then method = dip_method(elm, m, method, l) end
+  if exact and not straight and (bent or not no_dip) then
+    method = dip_method(elm, m, method, l, bent and sin(angle/2))
+  end
 
   if model == 'DKD' or straight then
     inter, thick, kick = DKD[method], strex_drift, strex_kick
@@ -1785,6 +1872,7 @@ local function track_quadrupole (elm, m)
   track(elm, m, inter, thick, kick, fringe)
   m.eh, m.k1, m.ca, m.sa, m.e1, m.e2, m.mang =
      0,    0,    0,    0,false,false,      0
+  if bent then m.elc, m.eld, m.ehd, m.pdir = 0, false, false, false end
 end
 
 -- straigth magnets (-rbend -quad -solenoid)
