@@ -5225,6 +5225,127 @@ function TestTrackReview:testCurvedFieldParity ()
   end end end
 end
 
+-- curved quadrupole (angle, straight_field=false), fastmap not set: the fast map is taken when it is faster
+-- and at least as accurate as the body of the sbend (rule quadh_auto of track: theory of the quadrature
+-- error of its kicks against the error of the sbend with the gradient in its kicks), else the sbend.
+-- Reference of the errors: converged map (sbend, method 8, 32 slices), independent of the rule; errors =
+-- largest difference of the coefficients of an order over the largest coefficient of this order, damap
+-- around x = 1 mm, px = 1e-4, y = 2 mm, py = -1e-4, pt = 1e-3. Proton 450 GeV, body only, one slice.
+-- 1. path and method (same bits as the path asked): method 2 for the particles and the order 1, 4 for the
+--    order 2 (total order, parameters included), sbend beyond; sbend for a weak gradient (sbend at method 6
+--    or lower), a large angle, a skew term, a sextupole, a method set (element or command), fastmap=false
+-- 2. accuracy: 64 cases (phase 0.51 and 0.69, l = 0.5 and 2.2, angle 1e-3 to 0.2, both signs, orders 1 and
+--    2): the fast map when taken is at least as accurate as the sbend at each order (measured: 0.79 times its
+--    error at most at the order 1, 0.66 at the order 2)
+-- 3. directions and charges: edir, sdir = +-1, charges +1, -1, +2, -3 (k0 = angle/(l q): dipole matched),
+--    particles and damaps, Lua and C++: fast map taken, at least as accurate, tracked back to the start;
+--    antiproton with the k0 of the proton (kick of 2 angles: orbit at 1 cm, where the fast map with the
+--    method 2 is 3 times less accurate than the sbend): sbend
+function TestTrackReview:testQuadrupoleFastMapAuto ()
+  local track, sequence, beam, damap in MAD
+  local quadrupole in MAD.element
+  local abs, max in math
+  local bp = beam { particle='proton', energy=450 }
+  local X  = {x=1e-3, px=1e-4, y=2e-3, py=-1e-4, t=0, pt=1e-3}
+  local co = {'x','px','y','py','t','pt'}
+  local nc = {[0]=1, 7, 28}
+  local function run (c, o)
+    local e = quadrupole { at=0, l=c.l or 1, angle=c.ang or 0.01, k1=c.k1 or 0.48, k0=c.k0, k1s=c.k1s, k2=c.k2,
+                           fringe=0, straight_field=false, fastmap=o.fast, method=o.method, nslice=o.nslice }
+    local X0 = c.X0 or X
+    if not c.X0 and (c.mo or 0) > 0 then X0 = damap{nv=6, mo=c.mo, np=c.np, po=c.np and 1} ; X0:set0(X) end
+    local _, m = track { sequence=sequence{l=c.l or 1, refer='entry', dir=c.edir, e}, beam=c.bm or bp, X0=X0,
+                         dir=o.dir or c.sdir, method=c.cmth, cmap=c.cmap, save=false }
+    return m[1]
+  end
+  local function get (a, v, i) if type(a[v]) == 'number' then return a[v] end return a[v]:get(i) end
+  local function len (a) return type(a.x) == 'number' and 1 or a.x:mlen() end
+  local function same (a, b)
+    for _,v in ipairs(co) do for i=1,len(a) do if get(a,v,i) ~= get(b,v,i) then return false end end end
+    return true
+  end
+  local function merr (a, r, mo) -- errors by order, [0]: orbit
+    local t = {}
+    for o=0,mo do
+      local d, n = 0, 0
+      for k=1,5 do for i=(nc[o-1] or 0)+1,nc[o] do
+        d, n = max(d, abs(get(a,co[k],i)-get(r,co[k],i))), max(n, abs(get(r,co[k],i)))
+      end end
+      t[o] = d/n
+    end
+    return t
+  end
+
+  -- 1. path and method
+  for _,cmap in ipairs{true, false} do
+    for mo=0,2 do
+      local c = {mo=mo, cmap=cmap}
+      local msg = ' order '..mo..(cmap and ' C++' or ' Lua')
+      local f, s = run(c, {fast=true, method=mo == 2 and 4 or 2}), run(c, {fast=false})
+      assertTrue (not same(f, s)              , 'distinct paths'..msg)
+      assertTrue (same(run(c, {}), f)         , 'fast map taken'..msg)
+      assertTrue (same(run(c, {fast=true}), f), 'method of the order'..msg)
+      for k,v in pairs{ k1=0.2, ang=0.2, k1s=1e-3, k2=0.1, cmth=6 } do
+        local c = {mo=mo, cmap=cmap, [k]=v}
+        assertTrue(same(run(c, {}), run(c, {fast=false})), 'sbend for '..k..msg)
+      end
+      assertTrue(same(run(c, {method=2}), run(c, {fast=false, method=2})), 'sbend for a method set'..msg)
+    end
+    local c = {mo=3, cmap=cmap}
+    local s = run(c, {fast=false})
+    assertTrue(same(run(c, {}), s) and same(run(c, {fast=true}), s), 'sbend at the order 3')
+    c = {mo=1, np=1, cmap=cmap} -- total order 2
+    assertTrue(same(run(c, {}), run(c, {fast=true, method=4})), 'parameters: order 2')
+    c = {mo=2, np=1, cmap=cmap} -- total order 3
+    assertTrue(same(run(c, {}), run(c, {fast=false})), 'parameters: order 3')
+  end
+
+  -- 2. accuracy when taken
+  local ntk = {0, 0}
+  for mo=1,2 do
+  for _,phi in ipairs{0.51, 0.69} do for _,l in ipairs{0.5, 2.2} do
+  for _,ang in ipairs{1e-3, 1e-2, 5e-2, 0.2} do for _,sg in ipairs{1, -1} do
+    local c = {mo=mo, l=l, k1=sg*(phi/l)^2, ang=ang}
+    local u, s = run(c, {}), run(c, {fast=false})
+    if not same(u, s) then
+      local r = run(c, {method=8, nslice=32})
+      local eu, es = merr(u, r, mo), merr(s, r, mo)
+      for o=0,mo do
+        assertTrue(eu[o] <= es[o], string.format('order %d of %d, phase %g, l %g, angle %g, sign %d: %.1e > %.1e',
+                                                 o, mo, phi, l, ang, sg, eu[o], es[o]))
+      end
+      ntk[mo] = ntk[mo]+1
+    end
+  end end end end end
+  assertEquals(ntk, {24, 14}) -- of 32 per order
+
+  -- 3. directions and charges
+  local beams = { bp, beam { particle='antiproton', energy=450 },
+                  beam { particle='utest_qfp2', mass=3.7, charge= 2, energy= 900 },
+                  beam { particle='utest_qfm3', mass=10 , charge=-3, energy=1350 } }
+  for ib,bm in ipairs(beams) do
+  for _,edir in ipairs{1, -1} do for _,sdir in ipairs{1, -1} do
+  for mo=0,2 do for _,cmap in ipairs{true, false} do
+    local q = bm.charge
+    local c = {mo=mo, cmap=cmap, bm=bm, edir=edir, sdir=sdir, k1=0.48/abs(q), k0=0.01/q}
+    local msg = string.format(' beam %d edir %d sdir %d order %d %s', ib, edir, sdir, mo, cmap and 'C++' or 'Lua')
+    local u = run(c, {})
+    assertTrue(same(u, run(c, {fast=true})), 'fast map taken'..msg)
+    local r = run(c, {method=8, nslice=32})
+    local eu, es = merr(u, r, mo), merr(run(c, {fast=false}), r, mo)
+    for o=0,mo do assertTrue(eu[o] <= es[o], 'accuracy at the order '..o..msg) end
+    c.X0 = u
+    local b, x0, d = run(c, {dir=-sdir}), X, 0
+    if mo > 0 then x0 = damap{nv=6, mo=mo} ; x0:set0(X) end
+    for _,v in ipairs(co) do for i=1,len(u) do d = max(d, abs(get(b,v,i)-get(x0,v,i))) end end
+    assertTrue(d < 1e-13, 'tracked back'..msg..' '..d) -- measured: 9e-16
+    if ib == 2 then -- dipole field of the proton
+      c.X0, c.k0 = nil, nil
+      assertTrue(same(run(c, {}), run(c, {fast=false})), 'sbend for the unmatched dipole'..msg)
+    end
+  end end end end end
+end
+
 -- quadrupole with an angle: k0 = angle/l by default, as the bends (was 0: no dipole field, the particle
 -- left the curved reference). Reference: the reference orbit of a sector magnet with gradient is the
 -- axis, a particle on it stays on it; the explicit k0 gives the same map; k0 = 0 can still be asked

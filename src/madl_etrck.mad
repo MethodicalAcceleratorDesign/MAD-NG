@@ -1366,7 +1366,7 @@ end
 -- 0.1 rad, u = 4, defocusing: +4% for method 2, +6% for 4, +38% for 6). Raised above the error accepted
 -- for the gradients (see above)
 local grderr = 3e-5
-local dip_method
+local dip_method, quadh_auto
 
 do -- limit of 200 locals of the module
 local cosh, sinh, huge in math
@@ -1554,6 +1554,54 @@ function dip_method (elm, m, method, l, p0_)
   return mth
 end
 
+-- automatic choice of the fast map of the curved quadrupole (quadrupole with angle and curved field, fastmap
+-- not set) against the body of the sbend (USER: at least as accurate as the sbend at each tracked order, and
+-- faster). mf: method of the fast map, 2 for the particles and the maps of order 1, 4 for the maps of order 2
+-- (total order, parameters included; the maps of higher order take the sbend: no method is both).
+-- - speed: one step of the fast map costs 2 to 3 steps of the sbend (matrix at the momentum of each particle,
+--   curvature kicks): taken only when the sbend needs the method 8 (phase of the gradient above 0.5 per slice)
+--   and mf <= 4 (2.2 to 3.8 times faster with the method 2, 1.5 times with 4).
+-- - accuracy: the fast map is exact for the quadratic part of H (dipole, gradient, dispersion, at the momentum
+--   of the particle). Its kicks hold V = h k1 (x^3/3 - x y^2/2) (field of the curved multipoles beyond the
+--   gradient), h x p^2/2 (kinetic curvature) and p^4/8 (drift). To first order in V the error of the map is the
+--   quadrature error of V transported by the linear flow: products of 3 (4 for p^4) functions cos, sin, cosh,
+--   sinh of w s, i.e. harmonics w (3/4) and 3w (1/4), resp. 0 (3/8), 2w (1/2) and 4w (1/8), each multiplied by
+--   rho-1 (dip_rre; larger of the circular and hyperbolic ones). Orbit at the reference amplitude rref, plus
+--   the one of the reference particle when the dipole field does not match the curvature (k0 q ~= h, e.g.
+--   other charge: kick pb = |k0 q - h| l over the body, offset pb l/2). In the units of the slice (length ls,
+--   angle th, u = |K| ls^2; orbit a = (rref + pb l/2)/ls, p = a sqrt(u) + pb), sums of the entries:
+--     order 1 (second derivatives of V): th (a + p + 2 a u) R3 + 3/2 p^2 R4
+--     order 2 (third derivatives of V) : th (1 + u) R3         + 3/2 p R4
+--   The sbend holds the gradient in its kicks: error of its matrix grderr (phi/grdmax)^method (grderr at the
+--   bound, phi^method is the order of the splitting) and method/2 times for its second order (chromatic
+--   derivative, phi^2 ~ 1/(1+delta)); both independent of the angle.
+-- No skew term and no multipole beyond the gradient (other terms in the kicks, see grd_method).
+-- Cost when the sbend is kept: 0.3 to 0.4 us per element (multipoles read twice), 5 to 8% for one particle,
+-- below 2% for a map of order 1; a memory of the choice by element brings nothing measurable.
+-- Checked against the tracking: TestTrackReview.testQuadrupoleFastMapAuto
+function quadh_auto (elm, m, mf, l, angle, mo)
+  if elm.method or not grdmax[m.method] or mf > 4 then return false end
+  local nmul, knl, ksl, beam in m
+  if nmul ~= 2 or fchk(ksl[1], 0) or fchk(ksl[2], 0) then return false end
+  local nsl, wmx, slc = get_slicing(elm, m, 1) -- slices of the whole body, wmx: largest weight
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local al, ang, k0l, k1l, chg = fabs(l), fval(angle), fval(knl[1]), fval(knl[2]), beam.charge
+  local w2  = fabs(chg)*al*(wmx*wmx)
+  local phi = sqrt(fabs(k1l)*w2)                 -- phase of the sbend (grd_method)
+  if not (phi > grdmax[6]) then return false end -- sbend at the method 6 or lower
+  local es  = grderr*(phi/grdmax[8])^8
+  local u   = max(fabs(k1l + ang/l*k0l), fabs(k1l))*w2
+  local pb  = fabs(k0l*chg - ang)                -- dipole field against the curvature
+  local th, a, w = fabs(ang)*wmx, (rref + pb*al/2)/(al*wmx), sqrt(u)
+  local p   = a*w + pb
+  local r1  = max(fabs(dip_rre(mf,    -u)), fabs(dip_rre(mf,    u)))
+  local r2  = max(fabs(dip_rre(mf,  -4*u)), fabs(dip_rre(mf,  4*u)))
+  local r3  = max(fabs(dip_rre(mf,  -9*u)), fabs(dip_rre(mf,  9*u)))
+  local r4  = max(fabs(dip_rre(mf, -16*u)), fabs(dip_rre(mf, 16*u)))
+  local R3, R4 = (3*r1 + r3)/4, (4*r2 + r4)/8
+  if not (th*(a + p + 2*a*u)*R3 + 1.5*(p*p)*R4 <= es) then return false end
+  return mo < 2 or th*(1 + u)*R3 + 1.5*p*R4 <= 4*es -- sbend, method 8: method/2 times
+end
 
 end -- do
 
@@ -1770,16 +1818,24 @@ end
 -- chord, not the exact map of the dipole with the gradient in the kicks: same map as the quadrupole without
 -- angle when the angle vanishes, the gradient is exact whatever the method. The kicks hold the non-paraxial
 -- drift along the orbit, which enters the body with sin(angle/2): rule dip_method. No gradient, true parallel
--- faces (e1 or e2 false), DKD: as an rbend
+-- faces (e1 or e2 false), DKD: as an rbend.
+-- Quadrupole with angle and curved field (straight_field=false): body of the sbend (track_sbend), or fast map
+-- (exact map of the quadratic part, curvature in the kicks) for the particles and the maps up to the order 2:
+-- fastmap=true asks for it, false never, not set: taken when faster and at least as accurate (quadh_auto);
+-- method 4 at least for the order 2
 local function track_quadrupole (elm, m)
   local angle, e1, e2 in elm
   local bent = fabs(angle) > minang and elm.straight_field and (elm.model or m.model) ~= 'DKD'
                and e1 and e2 and not (is_number(e1) and fabs(e1) > twopi or is_number(e2) and fabs(e2) > twopi)
 
-  if not bent and fabs(angle) > minang and
-     (elm.straight_field or not elm.fastmap or m[1].__td and m[1].__td.vo > 2
-                         or (elm.model or m.model) == 'DKD') then -- DKD drift is straight
-    return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+  local mo -- curved quadrupole: total order of the map, 0: particle
+
+  if not bent and fabs(angle) > minang then
+    mo = m[1].__td and m[1].__td.mo or 0
+    if elm.straight_field or elm.fastmap == false or mo > 2
+                          or (elm.model or m.model) == 'DKD' then -- DKD drift is straight
+      return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+    end
   end
 
   get_mult(elm, m, 3)
@@ -1841,6 +1897,12 @@ local function track_quadrupole (elm, m)
   end
   if exact and not straight and (bent or not no_dip) then
     method = dip_method(elm, m, method, l, bent and sin(angle/2))
+  end
+  if mo then -- curved quadrupole, fast map: method of the order, automatic choice
+    if mo >= 2 and not elm.method and grdmax[method] and method < 4 then method = 4 end
+    if elm.fastmap == nil and not quadh_auto(elm, m, method, l, angle, mo) then
+      return track_sbend(elm, m)
+    end
   end
 
   if model == 'DKD' or straight then
