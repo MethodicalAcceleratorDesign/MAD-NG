@@ -26,6 +26,7 @@
 local toolbox = require 'toolbox'
 
 local assertEquals, assertAlmostEquals, assertAllAlmostEquals   in MAD.utest
+local assertTrue                                                 in MAD.utest
 
 local beam, sequence, element, mtable, track, option, filesys   in MAD
 local printf, assertf, tblicpy                                  in MAD.utility
@@ -475,21 +476,53 @@ function TestTrackPTCda:testQUADf ()
   chkres(seq, tol)
 end
 
--- QUADfh: the dipole terms of a quadrupole are in its exact map, MADX-PTC keeps k0 in the kicks (4.6e-2
--- on c56 with method 2 and 1 slice, its integration error: 1/nslice^2, 8.5e-6 once extrapolated to
--- infinite slices). The split of MADX-PTC (its method 2, identical, with k0 and all the fringes) is the
--- fast map of the curved quadrupoles, selected by an angle of 2e-15; the quadrupole with k0 is then
--- compared with this fast map, both converged
+-- QUADfh: quadrupole with k0 and all the fringes through the fast map of the curved quadrupoles, selected
+-- by an angle of 2e-15. The dipole terms and the momentum are in the exact map of the body (matrix at the
+-- momentum of the particle), MADX-PTC keeps both in the kicks with the matrix at delta = 0: its values at a
+-- given method and number of slices are those of another splitting (1e-2 on the map with method 2 and
+-- 1 slice, its integration error, law 1/nslice^2) and are not a reference. The checks are the theory and
+-- the properties of the maps: same splitting as the exact map of the straight quadrupole (independent
+-- code, same method and slices), symplectic, reversible, order of convergence of each method (error to
+-- the converged map divided by 2^method when the slices double); testQUADfhMap: same converged map
 
 function TestTrackPTCda:testQUADfh ()
-  local quadrupole in element -- note: MADX-PTC cannot handle correctly k1s and fringe, nor angle
-  local seq = sequence 'QUADfh' { nooff=0, notilt=0, onlymodel=2, onlymethod=2, -- TKT, method 2, see Configuration
-    quadrupole 'QUADfh1' {at=0.75, l=1.5, tilt:=e_tlt, k0:= 0.05*e_on, k1:= 0.25*e_on, fringe=fringe.combqs, angle:=2e-15*e_on, fastmap=true, straight_field=false},
-    quadrupole 'QUADfh2' {at=3.25, l=1.5, tilt:=e_tlt, k0:=-0.05*e_on, k1:=-0.25*e_on, fringe=fringe.combqs, angle:=2e-15*e_on, fastmap=true, straight_field=false},
-  }
-  local tol = {c50=144,c11=6,c12=48,c13=6,c14=24,c16=4,c22=6,c24=6,c31=4,c32=18,c33=6,c34=52,c36=4,c42=6,c44=4,c52=4,c56=192,}
-  for j=3,#colres do local k = colres[j] ; tol[k] = (tol[k] or 1)+320 end -- margin: angle, rounding (FMA or not)
-  chkres(seq, tol)
+  local damap in MAD
+  local X = { x=3e-3, px=-2e-4, y=-2e-3, py=3e-4, t=1e-5, pt=2e-5 }
+  local function mk (fast, tlt, mth)
+    local function q (at, sgn)
+      return element.quadrupole {at=at, l=1.5, tilt=tlt, k0=sgn*0.05, k1=sgn*0.25, fringe=fringe.combqs, method=mth,
+                                 fastmap=fast, straight_field=not fast, angle=fast and 2e-15 or 0}
+    end
+    return sequence { l=4, refer='entry', q(0,1), q(2.5,-1) }
+  end
+  local function run (seq, en, ns, tp, cmap, X0, dir)
+    local _, m = track { sequence=seq, beam=beam{particle='proton', energy=en}, nslice=ns, fringe=true, totalpath=tp,
+                         dir=dir, X0=X0 or damap{nv=6, mo=1}:set0(X), save=false, cmap=cmap }
+    return m[1]
+  end
+  local function maxdif (a, b)
+    local d = 0
+    for i=1,6 do for k=1,7 do d = max(d, abs(a[i]:get(k)-b[i]:get(k))) end end
+    return d
+  end
+  for _,en in ipairs{1, 6500} do for _,tlt in ipairs{0, pi/8} do for _,tp in ipairs{false, true} do
+  for _,cmap in ipairs{true, false} do
+    local ref = run(mk(true, tlt, 8), en, 32, tp, cmap)
+    local id  = damap{nv=6, mo=1}:set0(X)
+    for _,mth in ipairs{2, 4, 6} do
+      local sf, ss = mk(true, tlt, mth), mk(false, tlt, mth)
+      local a1, a4, a8 = run(sf, en, 1, tp, cmap), run(sf, en, 4, tp, cmap), run(sf, en, 8, tp, cmap)
+      local s = ' E='..en..' tilt='..tlt..' tpath='..tostring(tp)..(cmap and ' C++' or ' Lua')..' method='..mth..' '
+      local d = maxdif(a1, run(ss, en, 1, tp, cmap))
+      assertTrue(d < 1e-12, 'same splitting'..s..d)          -- measured: 5e-14 (linear in the angle)
+      d = a1:get1():symperr()
+      assertTrue(d < 1e-13, 'symplectic'..s..d)              -- measured: 3e-15
+      d = maxdif(run(sf, en, 1, tp, cmap, a1, -1), id)
+      assertTrue(d < 1e-13, 'reversible'..s..d)              -- measured: 7e-15
+      d = maxdif(a4, ref)/maxdif(a8, ref)/2^mth
+      assertTrue(d > 0.95 and d < 1.05, 'order'..s..d)       -- measured: 4.03/4, 16.39/16, 63.7 to 64.5/64
+    end
+  end end end end
 end
 
 function TestTrackPTCda:testQUADfhMap ()

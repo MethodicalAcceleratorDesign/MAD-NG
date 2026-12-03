@@ -5104,6 +5104,127 @@ function TestTrackReview:testQuadrupoleFastMapCurvature ()
   end
 end
 
+-- fast map of the curved quadrupole: the matrix is the one of the momentum of the particle (was the one
+-- of delta = 0 as PTC TKT7, the momentum dependence in the kicks: error linear in pt). Reference: the
+-- linear map of a sector magnet with gradient at P = 1+delta is the matrix of kx/P = (k1+h*k0)/P and
+-- -k1/P (the dispersive orbit adds h*k1*x, linear in pt too but 1000 times smaller), and the converged
+-- sbend path (method 8, 64 slices) for the whole map; one slice, default method, Lua and C++
+function TestTrackReview:testQuadrupoleFastMapMomentum ()
+  local damap in MAD
+  local quadrupole in MAD.element
+  local abs, max, sqrt, cos, sin, cosh, sinh in math
+  local bm = beam { particle='proton', energy=450 }
+  local l, h, k1 = 1, 0.01, 0.5
+  local function run (o, pt)
+    local e = quadrupole { at=0, l=l, angle=h*l, k1=k1, fringe=0, straight_field=false, fastmap=o.fast,
+                           method=o.method, nslice=o.nslice }
+    local X0 = damap{nv=6, mo=1} ; X0:set0{0,0,0,0,0,pt}
+    local _, m = track { sequence=sequence{l=l, refer='entry', e}, beam=bm, X0=X0, cmap=o.cmap, save=false }
+    return m[1]
+  end
+  for _,pt in ipairs{-1e-2, 1e-3, 1e-2} do
+    local D = sqrt(1 + 2/bm.beta*pt + pt^2)
+    local wx, wy = sqrt((k1+h*h)/D), sqrt(k1/D)
+    local r = run({method=8, nslice=64}, pt)
+    for _,cmap in ipairs{true, false} do
+      local m = run({fast=true, cmap=cmap}, pt)
+      local ea = max(abs(m.x :get(2)-cos(wx*l))       , abs(m.x :get(3)-sin(wx*l)/(D*wx)),
+                     abs(m.px:get(2)+D*wx*sin(wx*l))  , abs(m.px:get(3)-cos(wx*l)),
+                     abs(m.y :get(4)-cosh(wy*l))      , abs(m.y :get(5)-sinh(wy*l)/(D*wy)),
+                     abs(m.py:get(4)-D*wy*sinh(wy*l)) , abs(m.py:get(5)-cosh(wy*l)))
+      local e0, e1 = 0, 0
+      for _,v in ipairs{'x','px','y','py','t','pt'} do
+        e0 = max(e0, abs(m[v]:get0()-r[v]:get0()))
+        for i=2,7 do e1 = max(e1, abs(m[v]:get(i)-r[v]:get(i))) end
+      end
+      local s = ' pt='..pt..(cmap and ' C++ ' or ' Lua ')
+      assertTrue(ea < 3e-4*abs(pt), 'analytic'..s..ea) -- measured: 5.8e-5*|pt| (was 4.4e-2*|pt|)
+      assertTrue(e1 < 1e-4*abs(pt), 'matrix'  ..s..e1) -- measured: 1.8e-5*|pt| (was 4.4e-2*|pt|)
+      assertTrue(e0 < 1e-6*pt^2   , 'orbit'   ..s..e0) -- measured: 7.7e-8*pt^2 (was 4.1e-4*pt^2)
+    end
+  end
+end
+
+-- curved quadrupole against the equations of motion, independent of the maps. Reference: Maxwell's
+-- equations in the curved frame with By(x,0) = k0 + k1 x give Bx = k1 y + a y^3, By = k0 + k1 x + g y^2
+-- + b y^4, g = -h k1/(2 rho), a = h^2 k1/(6 rho^2), b = h^3 k1/(24 rho^3), rho = 1+h x; Hamilton's equations
+-- x' = rho px/pz, y' = rho py/pz, px' = h pz - rho By, py' = rho Bx, t' = 1/beta - rho (1/beta+pt)/pz
+-- integrated with 50 digits (RK4, 1000 and 2000 steps, Richardson: 22 digits stable). l = 1, angle = 0.01,
+-- k1 = 0.5, proton 450 GeV, body only. Converged sbend path and fast map (method 8, 32 slices), and the
+-- fast map with its default (one slice): error independent of pt (was 4.3e-8 m at |pt| = 1e-2, matrix
+-- at delta = 0)
+function TestTrackReview:testQuadrupoleCurvedEquations ()
+  local quadrupole in MAD.element
+  local abs, max in math
+  local bm  = beam { particle='proton', energy=450 }
+  local ref = {
+    [ 1e-2] = { x=9.0101031434307025e-4, px=-2.9163741773337727e-4, y=2.4084381274662905e-3,
+                py=9.5879600126790818e-4, t=-9.9278338611992714e-6 },
+    [-1e-2] = { x=8.0218335326936482e-4, px=-4.7504465110862785e-4, y=2.4169473330930556e-3,
+                py=9.6000455303362318e-4, t=-9.7110490738764952e-6 },
+  }
+  local function run (pt, fast, method, nslice)
+    local e = quadrupole { at=0, l=1, angle=0.01, k1=0.5, fringe=0, straight_field=false, fastmap=fast,
+                           method=method, nslice=nslice }
+    local _, m = track { sequence=sequence{l=1, refer='entry', e}, beam=bm, save=false,
+                         X0={x=1e-3, px=1e-4, y=2e-3, py=-1e-4, t=0, pt=pt} }
+    return m[1]
+  end
+  for pt,r in pairs(ref) do
+    for _,fast in ipairs{false, true} do
+      local p = run(pt, fast, 8, 32)
+      local s = ' pt='..pt..(fast and ' fast map ' or ' sbend path ')
+      local d = max(abs(p.x-r.x), abs(p.y-r.y), abs(p.px-r.px), abs(p.py-r.py))
+      assertTrue(d < 1e-15, 'converged'..s..d)       -- measured: 4e-17
+      assertTrue(abs(p.t-r.t) < 2e-15, 'time'..s..abs(p.t-r.t)) -- measured: 3e-16
+    end
+    local p = run(pt, true)
+    local d = max(abs(p.x-r.x), abs(p.y-r.y))
+    assertTrue(d < 5e-10, 'one slice pt='..pt..' '..d) -- measured: 9.2e-11 (was 4.3e-8)
+  end
+end
+
+-- field of the curved multipoles without skew component: bx is odd and by is even in y, the
+-- evaluation uses the non null half of the coefficients. Reference: the general evaluation, selected
+-- by a skew gradient of 1e-300 (no numerical effect); the two must agree at the rounding level
+function TestTrackReview:testCurvedFieldParity ()
+  local track, sequence, beam, damap in MAD
+  local quadrupole, sbend in MAD.element
+  local abs, max in math
+  local bm = beam { particle='proton', energy=450 }
+  local X0 = {x=1e-3, px=1e-4, y=2e-3, py=-1e-4, t=0, pt=1e-3}
+  local snp
+  local function run (e, mo, cmap)
+    local x0 = X0
+    if mo > 0 then x0 = damap { nv=6, mo=mo } ; x0:set0(X0) end
+    local _, m = track { sequence=sequence{l=1, refer='entry', e}, beam=bm, X0=x0, cmap=cmap,
+                         save=false, atslice=function (_, m) snp = m.snp end }
+    return m[1]
+  end
+  local mk = {
+    \s -> sbend      { at=0, l=1, angle=0.01, k1=0.4, k1s=s },
+    \s -> sbend      { at=0, l=1, angle=0.01, k1=0.4, k2=3, knl={0,0,0,50}, k1s=s },
+    \s -> quadrupole { at=0, l=1, angle=0.01, k1=0.4, k2=3, k1s=s, straight_field=false, fastmap=true },
+  }
+  for i,e in ipairs(mk) do
+  for _,mo in ipairs{0,1,2,4} do
+  for _,cmap in ipairs{true,false} do
+    local a = run(e(0)     , mo, cmap) ; assertTrue (snp)
+    local b = run(e(1e-300), mo, cmap) ; assertTrue(not snp)
+    local d = 0
+    for _,v in ipairs{'x','px','y','py','t'} do
+      if mo == 0 then d = max(d, abs(a[v]-b[v])) else
+        for k=1,a[v]:mlen() do
+          local ca, cb = a[v]:get(k), b[v]:get(k)
+          d = max(d, abs(ca-cb)/max(abs(ca),1))
+        end
+      end
+    end
+    -- measured: 5e-18 (particle), 3e-14 (coefficients of a damap of order 4, relative)
+    assertTrue(d < (mo == 0 and 1e-16 or 1e-12), 'element '..i..' order '..mo..' '..d)
+  end end end
+end
+
 -- quadrupole with an angle: k0 = angle/l by default, as the bends (was 0: no dipole field, the particle
 -- left the curved reference). Reference: the reference orbit of a sector magnet with gradient is the
 -- axis, a particle on it stays on it; the explicit k0 gives the same map; k0 = 0 can still be asked

@@ -319,7 +319,7 @@ inline void srad_damp (cflw<M> &m, num_t lw, int is, int sd, num_t *snapshot = n
     // The caller selects endpoints and interfaces between unequal slices.
     bool cor = sd != 0 && (m.snm > 0 || m.nmul > 0 || fchk(bsol, 0.0));
 
-    if      (m.snm  > 0) bxbyh(m, p.x, p.y, bx, by);
+    if      (m.snm  > 0) bxbyh(m, p.x, p.y, bx, by, false); // general form: as bxbyh_d
     else if (m.nmul > 0) bxby (m, p.x, p.y, bx, by);
     else                 bx = 0., by = 0.;
 

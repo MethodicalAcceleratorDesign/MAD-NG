@@ -92,7 +92,7 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
   MP  ksl[nmul_max];
 
   // curved multipoles
-  int snm;
+  int snm, snp; // snp: no skew component
   MP  bfx[snm_max];
   MP  bfy[snm_max];
 
@@ -185,17 +185,48 @@ inline void bxby (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
   }
 }
 
+// field of the curved multipoles: polynomial of degree snm-1 in (x,y), coefficient of x^i y^j at
+// kc(i)-j with kc(i) = (snm-i)*(snm-i+3)/2 (see getanbnr, Lua). The terms of degree snm are null by
+// construction: skipped (same operations on the others, same results). snp: no skew component,
+// bx is odd and by is even in y (midplane symmetry), Horner in y^2 on the non null half
+// (par = false: general form, same operations as bxbyh_d of the radiation)
 template <typename M, typename T=M::T, typename V, typename R=M::R>
-inline void bxbyh (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
+inline void bxbyh (const cflw<M> &m, const V &x, const V &y, T &bx, T &by, bool par=true)
 {
   T btx(bx), bty(by);
+  const int n = m.snm;
 
-  int k = -1;
   bx = 0., by = 0.;
-  RFOR(i,m.snm) {
+
+  if (m.snp && par) {
+    T y2 = y*y;
+    int kc = 0;                                  // constant of the row x^snm
+    for (int i = n-1; i >= 0; --i) {
+      int d = n-1-i;                             // degree in y of the row x^i
+      btx = 0., bty = 0.;
+      kc += d+2;
+
+      for (int j = d-d%2; j >= 2; j -= 2) bty = (bty + R(m.bfy[kc-j])) * y2;
+      bty = bty + R(m.bfy[kc]);
+
+      int jo = d-1+d%2;                          // highest odd power
+      if (jo >= 1) {
+        for (int j = jo; j >= 3; j -= 2) btx = (btx + R(m.bfx[kc-j])) * y2;
+        btx = (btx + R(m.bfx[kc-1])) * y;
+      }
+
+      if (i > 0) { bx = (bx + btx) * x; by = (by + bty) * x; }
+      else       { bx += btx;           by += bty; }
+    }
+    return;
+  }
+
+  int k = 0;                                     // row x^snm: null
+  for (int i = n-1; i >= 1; --i) {
     btx = 0., bty = 0.;
 
-    RFOR(j,m.snm-i-1) { ++k; // must skip the first iteration
+    ++k;                                         // y^(snm-i): null
+    for (int j = n-1-i; j >= 1; --j) { ++k;
       btx = (btx + R(m.bfx[k])) * y;
       bty = (bty + R(m.bfy[k])) * y;
     }
@@ -206,7 +237,8 @@ inline void bxbyh (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
   }
 
   btx = 0., bty = 0.;
-  RFOR(i,m.snm) { ++k;
+  ++k;                                           // y^snm: null
+  for (int i = n-1; i >= 1; --i) { ++k;
     btx = (btx + R(m.bfx[k])) * y;
     bty = (bty + R(m.bfy[k])) * y;
   }

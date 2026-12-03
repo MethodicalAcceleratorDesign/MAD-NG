@@ -1109,71 +1109,63 @@ inline void quad_kicks (cflw<M> &m, num_t lw, int is)
   if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
+// curved quadrupole (fast map): exact flow of the quadratic part at the momentum of each particle,
+//   H2 = (px^2+py^2)/(2P) + (b - h P) x + (kx x^2 + ky y^2)/2,  P = 1+delta,
+//   b = k0 q, kx = (k1 + h k0) q, ky = -k1 q, q = charge*edir, h the curvature of the reference.
+// Time: t' = -(1/beta+pt)/P (1 + h x + (px^2+py^2)/(2 P^2)), with x1 the integral of x and J the one of
+// (px^2+py^2)/P along the flow (as quad_thick). Left to the kick: the drift residual (drift_quad_adj),
+// the kinetic curvature -h x (pz-P) and the field beyond the quadratic part.
+// PTC [PUSHTKT7] takes the matrix at delta = 0 and the momentum dependence in the kick.
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void quad_thickh (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
   mdump(0);
   P l  = R(m.el)*lw;
   P l2 = sqr(l);
-  P eh = R(m.eh)*m.edir;
-  P kx = (R(m.knl[1]) + eh*R(m.knl[0]))/R(m.el);
-  P ky = -R(m.knl[1])/R(m.el);
-  int wxs = fval(kx)*m.edir < 0 ? -1 : 1;
-  int wys = fval(ky)*m.edir < 0 ? -1 : 1;
-  P mx11(kx), mx12(kx), mx13(kx), my11(kx), my12(kx);
-  P mx21(kx), mx22(kx), mx23(kx), my21(kx), my22(kx);
-  P mx31(kx), mx32(kx), mx33(kx);
+  P h  = R(m.eh)*m.edir;
+  P b0 = R(m.knl[0])/R(m.el)*m.edir*m.charge;
+  P kx = (R(m.knl[1]) + h*R(m.knl[0]))/R(m.el)*m.edir*m.charge;
+  P ky = -R(m.knl[1])/R(m.el)*m.edir*m.charge;
+  int xs = fval(kx) < 0 ? -1 : 1;
+  int ys = fval(ky) < 0 ? -1 : 1;
+  P wx = kx*xs, wy = ky*ys;
 
-  if (fchk(kx, minstr) || fchk(l, minlen)) {
-    P w = abs(kx*m.charge);
-    P wl2 = w*l2;
-    num_t xs = wxs*m.charge < 0 ? 1 : -1; // sign of -kx*charge
-    auto [sx_ ,cx_ ] = xs < 0 ? sincosq (wl2) : sincoshq (wl2);
-    auto [smx_,cmx_] = xs < 0 ? sincosmq(wl2) : sincoshmq(wl2);
-    P sx=sx_, cx=cx_, smx=smx_, cmx=cmx_;
+  auto mat = [&](const auto &pt, auto &&use) { // matrix of the momentum pt, handed to use (no copy)
+    T dp1 = sqrt(1 + 2/m.beta*pt + sqr(pt));
+    T ip  = inv(dp1);
+    T b   = b0 - h*dp1;
+    T zx  = ip*(l2*wx);
+    T zy  = ip*(l2*wy);
+    auto [sx_ ,cx_ ] = xs > 0 ? sincosq (zx) : sincoshq (zx);
+    auto [smx_,cmx_] = xs > 0 ? sincosmq(zx) : sincoshmq(zx); // (sinc-1)/z, (cos-1)/z or hyperbolic
+    auto [sy_ ,cy_ ] = ys > 0 ? sincosq (zy) : sincoshq (zy);
+    T sx=sx_, cx=cx_, sy=sy_, cy=cy_, smx=smx_*num_t(-xs), cmx=cmx_*num_t(-xs);
+    T lsx  = l*sx;
+    T mx12 = ip*lsx, mx21 = (lsx*wx)*num_t(-xs);
+    T ax   = ip*(l2*cmx), ix = ip*(l2*l*smx);
+    T my12 = ip*(l*sy), my21 = (l*sy*wy)*num_t(-ys);
+    use(ip, b, cx, cy, mx12, mx21, my12, my21, lsx, ax, ix);
+  };
 
-    mx11 = cx       , mx12 = l*sx, mx13 =     eh *xs*l2*cmx;
-    mx21 = xs*w*l*sx, mx22 = cx  , mx23 =     eh *mx12;
-    mx31 = mx23     , mx32 = mx13, mx33 = sqr(eh)*xs*l*l2*smx;
-  } else {
-    mx11 = 1.  , mx12 = l   , mx13 = eh*l2/2;
-    mx21 = 0.  , mx22 = 1.  , mx23 = eh*l;
-    mx31 = mx23, mx32 = mx13, mx33 = mx13*mx23/3;
-  }
+  auto push = [&](M &p, const T &ip, const T &b, const T &cx, const T &cy, const T &mx12, const T &mx21,
+                        const T &my12, const T &my21, const T &lsx, const T &ax, const T &ix) {
+    const auto &pt = p.pt;
+    T nx = p.x*cx + p.px*mx12 - ax*b, npx = p.x*mx21 + p.px*cx - lsx*b;
+    T ny = p.y*cy + p.py*my12       , npy = p.y*my21 + p.py*cy;
+    T x1 = lsx*p.x + ax*p.px - ix*b; // integral of x
+    T J  = (l*((sqr(p.px)+sqr(p.py))*ip + kx*sqr(p.x) + ky*sqr(p.y) + 2*b*p.x)
+            + nx*npx-p.x*p.px + ny*npy-p.y*p.py - b*x1)*.5;
+    T pp = (1/m.beta+pt)*ip;
+    p.t = p.t + l*((1-m.T)/m.beta-pp) - pp*(h*x1 + ip*J/2);
+    p.x=nx; p.px=npx; p.y=ny; p.py=npy;
+  };
 
-  if (fchk(ky, minstr) || fchk(l, minlen)) {
-    P w = abs(ky*m.charge);
-    P wl2 = w*l2;
-    num_t ys = wys*m.charge < 0 ? 1 : -1; // sign of -ky*charge
-    auto [sy_,cy_] = ys < 0 ? sincosq(wl2) : sincoshq(wl2);
-    P sy=sy_, cy=cy_;
-
-    my11 = cy       , my12 = l*sy;
-    my21 = ys*w*l*sy, my22 = cy;
-  } else {
-    my11 = 1., my12 = l ;
-    my21 = 0., my22 = 1.;
-  }
-
-  FOR (i,m.npar) {
-    M p(m,i);
-    T nx  = p.x*mx11 + p.px*mx12 + p.pt*(mx13/m.beta);
-    T npx = p.x*mx21 + p.px*mx22 + p.pt*(mx23/m.beta);
-    T ny  = p.y*my11 + p.py*my12;
-    T npy = p.y*my21 + p.py*my22;
-    T dt  = p.x*(mx31/m.beta) + p.px*(mx32/m.beta) + p.pt*(mx33/sqr(m.beta));
-
-    p.x   = nx;
-    p.y   = ny;
-    p.px  = npx;
-    p.py  = npy;
-    p.t  -= dt;
-  }
+  FOR (i,m.npar) { M p(m,i); mat(p.pt, [&](const auto&... v) { push(p, v...); }); }
   mdump(1);
 }
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
-inline void quad_kickh (cflw<M> &m, num_t lw, int is)
+inline void quad_kickh (cflw<M> &m, num_t lw, int is) // [KICKTKT7] without the momentum terms (in quad_thickh)
 {                                           (void)is;
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
   P l   = R(m.el)*lw;
@@ -1183,23 +1175,23 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
   P kxl = R(m.knl[1]) + eh*R(m.knl[0]);
   R kyl = R(m.knl[1]);
 
-  if (is >= 0) drift_adj<M>(m, ldw);
+  if (is >= 0) drift_quad_adj<M>(m, ldw);
 
   mdump(0);
-  if (m.nmul > 0) {
-    num_t wchg = lw*m.edir*m.charge;
+  bool cur = fchk(lh, minang); // curvature of the kinetic term
+  P c = lh/2;
 
-    bool cur = fchk(lh, minang); // curvature of the kinetic term
-    P c = lh/2;
+  if (m.nmul > 0 || cur) {
+    num_t wchg = lw*m.edir*m.charge;
 
     FOR (i,m.npar) {
       M p(m,i);
       T bx(p.x), by(bx);
-      T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta: pure kick (PTC KICKTKT7)
+      T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta
 
-      // kinetic term -eh*x*(pz-dp1) left by the matrix, the drift and the kick (eh*x*(px^2+py^2)/2
-      // at second order), each half by its generating function: explicit here, its adjoint after
-      // the kick (closed form), hence symplectic and reversible
+      // kinetic term -eh*x*(pz-dp1) left by the matrix and the drift (eh*x*(px^2+py^2)/2 at second
+      // order), each half by its generating function: explicit here, its adjoint after the kick
+      // (closed form), hence symplectic and reversible
       if (cur) {
         T p2 = sqr(p.px) + sqr(p.py);
         T pz = sqrt(sqr(dp1) - p2);
@@ -1209,17 +1201,18 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
         p.px-= c*p2/(pz+dp1);
       }
 
-      T rho = 1 + eh*p.x;
+      if (m.nmul > 0) { // field beyond the quadratic part of quad_thickh
+        T rho = 1 + eh*p.x;
 
-      if (m.snm) { // curved reference: field of the curved multipoles (as curex_kick)
-        bxbyh(m, p.x, p.y, bx, by);
-        p.px = p.px - wchg*(by*rho - kxl*p.x) + lh*(dp1 - p.pt/m.beta);
-      } else {     // no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
-        bxby (m, p.x, p.y, bx, by);
-        p.px = p.px - wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) + lh*(dp1 - p.pt/m.beta);
+        if (m.snm) { // curved reference: field of the curved multipoles (as curex_kick)
+          bxbyh(m, p.x, p.y, bx, by);
+          p.px = p.px - wchg*(by*rho - R(m.knl[0]) - kxl*p.x);
+        } else {     // no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
+          bxby (m, p.x, p.y, bx, by);
+          p.px = p.px - wchg*(by*rho - R(m.knl[0]) - kxl*p.x - 0.5*eh*kyl*sqr(p.y));
+        }
+        p.py += wchg*(bx*rho - kyl*p.y);
       }
-      p.py += wchg*(bx*rho - kyl*p.y);
-      p.t  -= lh*((1/m.beta+p.pt)/dp1 - 1/m.beta)*p.x;
 
       if (cur) { // adjoint half: px = px0 + c*(pz(px)-dp1) solved for px
         T a2 = sqr(dp1) - sqr(p.py);
@@ -1236,7 +1229,7 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
   }
   mdump(1);
 
-  if (is <= 0) drift_adj<M>(m, ldw);
+  if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
 // --- solenoid ---

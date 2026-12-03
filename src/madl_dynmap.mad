@@ -114,13 +114,43 @@ local function bxby (nmul, knl, ksl, x, y)
   return bx, by
 end
 
-local function bxbyh (snm, bfx, bfy, x, y)
-  local bx, by, k = 0, 0, 0
+-- field of the curved multipoles: polynomial of degree snm-1 in (x,y), coefficient of x^i y^j at
+-- kc(i)-j with kc(i) = 1+(snm-i)*(snm-i+3)/2 (see getanbnr). The terms of degree snm are null by
+-- construction: skipped (same operations on the others, same results). snp: no skew component,
+-- bx is odd and by is even in y (midplane symmetry), Horner in y^2 on the non null half
+local function bxbyh (snm, bfx, bfy, x, y, snp)
+  local bx, by = 0, 0
 
-  for i = snm,1,-1 do
+  if snp then
+    local y2 = (y*y)
+    local kc = 1                                 -- constant of the row x^snm
+    for i = snm-1,0,-1 do
+      local d = snm-1-i                          -- degree in y of the row x^i
+      local btx, bty = 0, 0
+      kc = kc + d + 2
+
+      for j = d-d%2,2,-2 do bty = (bty + bfy[kc-j]) * y2 end
+      bty = bty + bfy[kc]
+
+      local jo = d-1+d%2                         -- highest odd power
+      if jo >= 1 then
+        for j = jo,3,-2 do btx = (btx + bfx[kc-j]) * y2 end
+        btx = (btx + bfx[kc-1]) * y
+      end
+
+      if i > 0
+      then bx, by = (bx + btx) * x, (by + bty) * x
+      else bx, by =  bx + btx     ,  by + bty      end
+    end
+    return bx, by
+  end
+
+  local k = 1                                    -- row x^snm: null
+  for i = snm-1,1,-1 do
     local btx, bty = 0, 0
 
-    for j = snm-i,1,-1 do
+    k = k+1                                      -- y^(snm-i): null
+    for j = snm-1-i,1,-1 do
       k = k+1
       btx = (btx + bfx[k]) * y
       bty = (bty + bfy[k]) * y
@@ -132,7 +162,8 @@ local function bxbyh (snm, bfx, bfy, x, y)
   end
 
   local btx, bty = 0, 0
-  for i = snm,1,-1 do
+  k = k+1                                        -- y^snm: null
+  for i = snm-1,1,-1 do
     k = k+1
     btx = (btx + bfx[k]) * y
     bty = (bty + bfy[k]) * y
@@ -661,7 +692,7 @@ end
 function M.curex_kick (elm, m, lw, istp, no_k0l) -- [SKICK]                   -- checked
   m.atdebug(elm, m, 'curex_kick:0')
 
-  local el, eh, edir, snm, knl, bfx, bfy, beam in m
+  local el, eh, edir, snm, snp, knl, bfx, bfy, beam in m
   local bdir = lw*edir*beam.charge
   local bx, by = 0, knl[1] -- i.e. nmul == 1 and ksl[1] == 0
 
@@ -670,7 +701,7 @@ function M.curex_kick (elm, m, lw, istp, no_k0l) -- [SKICK]                   --
     local bdir = beam and lw*edir*beam.charge or bdir
     local r = 1+eh*x*edir
 
-    if snm > 0 then bx, by = bxbyh(snm, bfx, bfy, x, y) end
+    if snm > 0 then bx, by = bxbyh(snm, bfx, bfy, x, y, snp) end
 
     m[i].px = px - bdir*by*r
     m[i].py = py + bdir*bx*r
@@ -1228,196 +1259,100 @@ end
 
 M.quad_kicks = \elm, m, lw, istp -> M.quad_kicks_(elm, m, lw, 0)
 
--- fast curved quad approx.
--- exact for eh = 0, approx. or eh ~= 0 with k0 = eh and k1 ~= 0
-
--- several particles or damaps of the same charge (first and last), numbers only: the matrix is the
--- one of the charge (not of pt), kept from one particle to the next (same operations)
-local function quad_thickh_same (m, l, eh, kx, ky, wxs, wys)
-  local chg0, beta0, l2 = m.beam.charge, m.beam.beta, (l*l)
-  local chg1, mx11, mx12, mx13, mx21, mx22, mx23, mx31, mx32, mx33, my11, my12, my21, my22
-
-  for i=1,m.npar do
-    local x, px, y, py, t, pt, beam in m[i]
-    local chg  = beam and beam.charge or chg0
-    local beta = beam and beam.beta   or beta0
-
-    if chg ~= chg1 then
-      if fchk(kx, minstr) then
-        local w   = abs(kx*chg)
-        local wl2 = w*l2
-        local xs  = wxs*chg < 0 and 1 or -1 -- sign of -kx*charge
-        local cx, sx, cmx, smx
-
-        if xs < 0
-        then sx , cx  = sincosq  (wl2)
-             smx, cmx = sincosmq (wl2)
-        else sx , cx  = sincoshq (wl2)
-             smx, cmx = sincoshmq(wl2) end
-
-        mx11, mx12, mx13 =  cx       , l*sx,  eh*xs*l2*cmx
-        mx21, mx22, mx23 =  xs*w*l*sx, cx  ,  eh*mx12
-        mx31, mx32, mx33 =  mx23     , mx13,  (eh*eh)*xs*l*l2*smx
-      else
-        mx11, mx12, mx13 = 1   , l   , eh*l2/2
-        mx21, mx22, mx23 = 0   , 1   , eh*l
-        mx31, mx32, mx33 = mx23, mx13, mx13*mx23/3
-      end
-
-      if fchk(ky, minstr) then
-        local w   = abs(ky*chg)
-        local wl2 = w*l2
-        local ys  = wys*chg < 0 and 1 or -1 -- sign of -ky*charge
-        local cy, sy
-
-        if ys < 0
-        then sy, cy = sincosq (wl2)
-        else sy, cy = sincoshq(wl2) end
-
-        my11, my12 = cy       , l*sy
-        my21, my22 = ys*w*l*sy, cy
-      else
-        my11, my12 = 1, l
-        my21, my22 = 0, 1
-      end
-      chg1 = chg
-    end
-
-    local nx  = x*mx11 + px*mx12 + pt*(mx13/beta)
-    local npx = x*mx21 + px*mx22 + pt*(mx23/beta)
-    local ny  = y*my11 + py*my12
-    local npy = y*my21 + py*my22
-    local dt  = x*(mx31/beta) + px*(mx32/beta) + pt*(mx33/(beta*beta))
-
-    m[i].x   = nx
-    m[i].y   = ny
-    m[i].px  = npx
-    m[i].py  = npy
-    m[i].t   = t - dt
-  end
-end
-
-function M.quad_thickh (elm, m, lw, istp) -- [PUSHTKT7]                       -- unchecked (checked for sdir=1)
+-- curved quadrupole (fast map): exact flow of the quadratic part at the momentum of each particle,
+--   H2 = (px^2+py^2)/(2P) + (b - h P) x + (kx x^2 + ky y^2)/2,  P = 1+delta,
+--   b = k0 q, kx = (k1 + h k0) q, ky = -k1 q, q = charge*edir, h the curvature of the reference.
+-- Time: t' = -(1/beta+pt)/P (1 + h x + (px^2+py^2)/(2 P^2)), with x1 the integral of x and J the one of
+-- (px^2+py^2)/P along the flow (as quad_thick). Left to the kick: the drift residual (drift_quad_adj),
+-- the kinetic curvature -h x (pz-P) and the field beyond the quadratic part.
+-- PTC [PUSHTKT7] takes the matrix at delta = 0 and the momentum dependence in the kick.
+-- The matrix depends on pt, beta and charge only: kept while they are those of the previous particle
+function M.quad_thickh (elm, m, lw, istp)
   m.atdebug(elm, m, 'quad_thickh:0')
 
   local el, eh, edir, knl, beam in m
-  local l, eh = el*lw, eh*edir
-  local chg, beta = beam.charge, beam.beta
-  local l2 = (l*l)
-
-  -- [GETMAT7, w ~= 0]
-  local kx  = (knl[2]+eh*knl[1])/el
-  local ky  = -knl[2]/el
-  local wxs = fval(kx)*edir < 0 and -1 or 1
-  local wys = fval(ky)*edir < 0 and -1 or 1
-
-  local n = m.npar
-  if n >= 2 and type(kx) == 'number' and type(ky) == 'number' and type(eh) == 'number' and
-     type(l) == 'number' and (m[1].beam and m[1].beam.charge) == (m[n].beam and m[n].beam.charge) then
-    quad_thickh_same(m, l, eh, kx, ky, wxs, wys)
-    m.atdebug(elm, m, 'quad_thickh:1')
-    return
-  end
-
-  local mx11, mx12, mx13, mx21, mx22, mx23, mx31, mx32, mx33
-  local my11, my12,       my21, my22
-
-  if not fchk(kx, minstr) then
-    mx11, mx12, mx13 = 1   , l   , eh*l2/2
-    mx21, mx22, mx23 = 0   , 1   , eh*l
-    mx31, mx32, mx33 = mx23, mx13, mx13*mx23/3
-  end
-
-  if not fchk(ky, minstr) then
-    my11, my12 = 1, l
-    my21, my22 = 0, 1
-  end
+  local l, h = el*lw, eh*edir
+  local chg0, beta0 = beam.charge, beam.beta
+  local l2  = (l*l)
+  local b0  = knl[1]/el*edir
+  local kx0 = (knl[2]+h*knl[1])/el*edir
+  local ky0 = -knl[2]/el*edir
+  local pt1, beta1, chg1, dp1, ip, b, kx, ky, cx, cy, mx12, mx21, my12, my21, lsx, ax, ix
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
-    local chg  = beam and beam.charge or chg
-    local beta = beam and beam.beta   or beta
+    local beta, chg = beta0, chg0
+    if beam then beta, chg = beam.beta, beam.charge end
+    local num = type(pt) == 'number'
 
-    if fchk(kx, minstr) then
-      local w   = abs(kx*chg)
-      local wl2 = w*l2
-      local xs  = wxs*chg < 0 and 1 or -1 -- sign of -kx*charge
-      local cx, sx, cmx, smx
+    if not (num and pt == pt1 and beta == beta1 and chg == chg1) then
+      dp1 = sqrt(1 + 2/beta*pt + (pt*pt))
+      ip  = 1/dp1
+      b, kx, ky = b0*chg - h*dp1, kx0*chg, ky0*chg
 
-      if xs < 0
-      then sx , cx  = sincosq  (wl2)
-           smx, cmx = sincosmq (wl2)
-      else sx , cx  = sincoshq (wl2)
-           smx, cmx = sincoshmq(wl2) end
+      local xs = fval(kx) < 0 and -1 or 1
+      local wx = kx*xs
+      local zx = ip*(l2*wx)
+      local sx, smx, cmx
+      if xs > 0
+      then sx , cx  = sincosq  (zx)
+           smx, cmx = sincosmq (zx) ; smx, cmx = -smx, -cmx -- (1-sinc)/z, (1-cos)/z
+      else sx , cx  = sincoshq (zx)
+           smx, cmx = sincoshmq(zx) end                      -- (sinhc-1)/z, (cosh-1)/z
+      lsx        = l*sx
+      mx12, mx21 = ip*lsx, -xs*(lsx*wx)
+      ax  , ix   = ip*(l2*cmx), ip*(l2*l*smx)
 
-      mx11, mx12, mx13 =  cx       , l*sx,  eh*xs*l2*cmx
-      mx21, mx22, mx23 =  xs*w*l*sx, cx  ,  eh*mx12
-      mx31, mx32, mx33 =  mx23     , mx13,  (eh*eh)*xs*l*l2*smx
+      local ys = fval(ky) < 0 and -1 or 1
+      local wy = ky*ys
+      local zy = ip*(l2*wy)
+      local sy
+      if ys > 0
+      then sy, cy = sincosq (zy)
+      else sy, cy = sincoshq(zy) end
+      my12, my21 = ip*(l*sy), -ys*(l*sy*wy)
+
+      pt1, beta1, chg1 = num and pt or nil, beta, chg
     end
 
-    if fchk(ky, minstr) then
-      local w   = abs(ky*chg)
-      local wl2 = w*l2
-      local ys  = wys*chg < 0 and 1 or -1 -- sign of -ky*charge
-      local cy, sy
+    local nx, npx = x*cx + px*mx12 - ax*b, x*mx21 + px*cx - lsx*b
+    local ny, npy = y*cy + py*my12       , y*my21 + py*cy
+    local x1 = lsx*x + ax*px - ix*b -- integral of x
+    local J  = (l*(((px*px)+(py*py))*ip + kx*(x*x) + ky*(y*y) + 2*b*x) + nx*npx-x*px + ny*npy-y*py - b*x1)/2
+    local pp = (1/beta+pt)*ip
 
-      if ys < 0
-      then sy, cy = sincosq (wl2)
-      else sy, cy = sincoshq(wl2) end
-
-      my11, my12 = cy       , l*sy
-      my21, my22 = ys*w*l*sy, cy
-    end
-
---[[ PTC matrix form (linear approx of combined function with disp coupling)
-    { cx      , sx/wx          ,  h*(cx-1)/wx2*ws     ,
-      sx*wx*ws, cx             ,  h*sx/wx             ,
-      h*sx/wx , h*(cx-1)/wx2*ws, -h^2*(l-sx/wx)/wx2*ws }
-    { cy      , sy/wy          ,  0                   ,
-      sy*wy*ws, cy             ,  0                    }
---]]
-
-    local nx  = x*mx11 + px*mx12 + pt*(mx13/beta)
-    local npx = x*mx21 + px*mx22 + pt*(mx23/beta)
-    local ny  = y*my11 + py*my12
-    local npy = y*my21 + py*my22
-    local dt  = x*(mx31/beta) + px*(mx32/beta) + pt*(mx33/(beta*beta))
-
-    m[i].x   = nx
-    m[i].y   = ny
-    m[i].px  = npx
-    m[i].py  = npy
-    m[i].t   = t - dt
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*(h*x1 + ip*J/2)
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
   end
 
   m.atdebug(elm, m, 'quad_thickh:1')
 end
 
-function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7]                       -- unchecked (checked for sdir=1 and eh=0)
+function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7] without the momentum terms (in quad_thickh)
   local l = m.el*lw
-  if istp >= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp >= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 
   m.atdebug(elm, m, 'quad_kickh:0')
-  if m.nmul > 0 then
-    local eh, edir, nmul, knl, ksl, beam, snm, bfx, bfy in m
-    local   eh = eh*edir
-    local   lh = l*eh
-    local beta = beam.beta
-    local wchg = lw*edir*beam.charge
-    local kxl  = knl[2]+eh*knl[1]
-    local kyl  = knl[2]
+  local eh, edir, nmul, knl, ksl, beam, snm, snp, bfx, bfy in m
+  local   eh = eh*edir
+  local   lh = l*eh
+  local beta = beam.beta
+  local wchg = lw*edir*beam.charge
+  local kxl  = knl[2]+eh*knl[1]
+  local kyl  = knl[2]
 
-    local c = fchk(lh, minang) and lh/2 -- curvature of the kinetic term (false: none)
+  local c = fchk(lh, minang) and lh/2 -- curvature of the kinetic term (false: none)
 
+  if nmul > 0 or c then
     for i=1,m.npar do
       local x, px, y, py, t, pt, beam in m[i]
       local  beta = beam and beam.beta or beta
       local  wchg = beam and lw*edir*beam.charge or wchg
-      local   dp1 = sqrt(1 + 2/beta*pt + (pt*pt)) -- 1+delta: pure kick (PTC KICKTKT7)
+      local   dp1 = c and sqrt(1 + 2/beta*pt + (pt*pt)) -- 1+delta
 
-      -- kinetic term -eh*x*(pz-dp1) left by the matrix, the drift and the kick (eh*x*(px^2+py^2)/2
-      -- at second order), each half by its generating function: explicit here, its adjoint after
-      -- the kick (closed form), hence symplectic and reversible
+      -- kinetic term -eh*x*(pz-dp1) left by the matrix and the drift (eh*x*(px^2+py^2)/2 at second
+      -- order), each half by its generating function: explicit here, its adjoint after the kick
+      -- (closed form), hence symplectic and reversible
       if c then
         local p2 = (px*px) + (py*py)
         local pz = sqrt((dp1*dp1) - p2)
@@ -1427,18 +1362,18 @@ function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7]                       --
         px = px - c*p2/(pz+dp1)
       end
 
-      local   rho = 1 + eh*x
-
-      if snm > 0 then -- curved reference: field of the curved multipoles (as curex_kick)
-        local bx, by = bxbyh(snm, bfx, bfy, x, y)
-        px = px - wchg*(by*rho - kxl*x) + lh*(dp1 - pt/beta)
-        py = py + wchg*(bx*rho - kyl*y)
-      else            -- no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
-        local bx, by = bxby(nmul, knl, ksl, x, y)
-        px = px - wchg*(by*rho - kxl*x - 0.5*eh*kyl*(y*y)) + lh*(dp1 - pt/beta)
-        py = py + wchg*(bx*rho - kyl*y)
+      if nmul > 0 then -- field beyond the quadratic part of quad_thickh
+        local rho = 1 + eh*x
+        if snm > 0 then -- curved reference: field of the curved multipoles (as curex_kick)
+          local bx, by = bxbyh(snm, bfx, bfy, x, y, snp)
+          px = px - wchg*(by*rho - knl[1] - kxl*x)
+          py = py + wchg*(bx*rho - kyl*y)
+        else            -- no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
+          local bx, by = bxby(nmul, knl, ksl, x, y)
+          px = px - wchg*(by*rho - knl[1] - kxl*x - 0.5*eh*kyl*(y*y))
+          py = py + wchg*(bx*rho - kyl*y)
+        end
       end
-      t  = t  - lh*((1/beta+pt)/dp1 - 1/beta)*x
 
       if c then -- adjoint half: px = px0 + c*(pz(px)-dp1) solved for px
         local a2 = (dp1*dp1) - (py*py)
@@ -1457,7 +1392,7 @@ function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7]                       --
   end
   m.atdebug(elm, m, 'quad_kickh:1')
 
-  if istp <= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp <= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 end
 
 M.quad_kickh = \elm, m, lw, istp -> M.quad_kickh_(elm, m, lw, 0)
