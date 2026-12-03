@@ -44,6 +44,12 @@ svg .grid { stroke:var(--line); } svg .axis { stroke:var(--muted); }
 svg .c { fill:none; stroke-width:2.4; stroke-linejoin:round; } svg path.bx { stroke:var(--bx); } svg path.by { stroke:var(--by); } svg path.dx { stroke:var(--dx); }
 svg .q { fill:var(--quad); } svg .m { fill:var(--mag); }
 section { padding-top:3rem; }
+.lead { margin:0 0 1.2rem; max-width:46em; color:var(--muted); }
+.demo.wide { grid-template-columns:minmax(0,1.75fr) minmax(0,1fr); }
+.tab { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:.88rem; font-variant-numeric:tabular-nums; }
+th, td { padding:.4rem .25rem; white-space:nowrap; text-align:right; border-bottom:1px solid var(--line); }
+th:first-child { text-align:left; } thead th { color:var(--muted); font-weight:600; }
 h2 { margin:0 0 1rem; font-size:1.45rem; letter-spacing:-.01em; }
 h3 { margin:0 0 .3rem; font-size:1.02rem; }
 .cols { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1.6rem 2.4rem; }
@@ -54,7 +60,7 @@ pre.sh { margin:.6rem 0 .5rem; padding:.7rem .9rem; overflow-x:auto; background:
 code { font-family:var(--mono); font-size:.9em; }
 footer { margin-top:3.5rem; border-top:1px solid var(--line); color:var(--muted); font-size:.9rem; }
 footer .wrap { display:flex; flex-wrap:wrap; gap:.4rem 1.6rem; padding-block:1.2rem 2rem; }
-@media (max-width:820px) { .intro, .demo, .cols, .two { grid-template-columns:minmax(0,1fr); } .intro { padding-block:2rem 1.8rem; } .logo { display:none; }
+@media (max-width:820px) { .intro, .demo, .demo.wide, .cols, .two { grid-template-columns:minmax(0,1fr); } .intro { padding-block:2rem 1.8rem; } .logo { display:none; }
   .demo pre { border-right:0; border-bottom:1px solid var(--line); } .demo pre { font-size:.75rem; } }
 </style>
 </head>
@@ -152,12 +158,57 @@ print(t.q1, t.q2)      <i>-- 0.25  0.25</i></code></pre>
 </figure>
 </div>
 
+<section id="sensitivity">
+<h2>Sensitivity to misalignments</h2>
+<p class="lead">The same cell, with sextupoles added to correct the chromaticities. The elements remain aligned: their misalignments are the knobs of the map, and one twiss gives the derivatives of the tunes and of the chromaticities.</p>
+<div class="demo wide">
+<pre tabindex="0" aria-label="Sensitivity script"><code>local damap in MAD
+local sextupole in MAD.element
+local printf in MAD.utility
+
+v.sf, v.sd = 0, 0
+local sf = sextupole 'sf' { l=0.2, k2 := v.sf }
+local sd = sextupole 'sd' { l=0.2, k2 := v.sd }
+
+cell:install { sf { at=0.6 }, sd { at=5.6 } }
+
+match {  <i>-- chromaticities set to zero</i>
+  command   := twiss { sequence=cell, observe=1 },
+  variables  = { { var='v.sf' }, { var='v.sd' } },
+  equalities = { { expr=\t -&gt; t.dq1 }, { expr=\t -&gt; t.dq2 } },
+}
+
+local elms = { qf, qd, sf, sd }
+local X0   = damap { nv=6, mo=3, np=4, po=1, to=3, pn={'qf','qd','sf','sd'} }
+for _,e in ipairs(elms) do e.misalign = { dx=X0[e.name] } end  <i>-- knobs, all zero</i>
+
+local t  = twiss { sequence=cell, X0=X0, misalign=true, saveanf=true, observe=1 }
+local nf = t.__nf[1]  <i>-- normal form of the parametric map</i>
+
+for i,e in ipairs(elms) do  <i>-- derivatives with respect to dx [1/m]</i>
+  printf("%s %7.4f %7.4f %7.4f %7.4f\n", e.name,
+         nf:q1{1,i}, nf:q2{1,i}, nf:dq1{1,i}, nf:dq2{1,i})
+end</code></pre>
+<figure>
+<div class="tab"><table>
+<thead><tr><th scope="col">dx</th><th scope="col">q1</th><th scope="col">q2</th><th scope="col">dq1</th><th scope="col">dq2</th></tr></thead>
+<tbody>
+<tr><th scope="row">QF</th><td>0.2385</td><td>0.3477</td><td>&minus;0.1995</td><td>&minus;0.5223</td></tr>
+<tr><th scope="row">QD</th><td>&minus;0.1811</td><td>&minus;0.1298</td><td>0.1738</td><td>0.1822</td></tr>
+<tr><th scope="row">SF</th><td>&minus;0.1353</td><td>0.0315</td><td>0.3198</td><td>0.3154</td></tr>
+<tr><th scope="row">SD</th><td>0.0609</td><td>&minus;0.2670</td><td>&minus;0.2733</td><td>0.0501</td></tr>
+</tbody></table></div>
+<figcaption>Derivatives [1/m] with respect to the horizontal misalignment dx of each magnet, as printed by this script run after the previous one. The chromaticities dq1, dq2 are with respect to pt.</figcaption>
+</figure>
+</div>
+</section>
+
 <section id="features">
 <h2>What it provides</h2>
 <div class="cols">
   <div><h3>Optics and design</h3><p>Survey, closed orbit, twiss, matching, orbit correction, emittances, tapering and aperture, for rings and lines.</p></div>
   <div><h3>Symplectic tracking</h3><p>Particles and maps tracked through thick elements by symplectic integration, with misalignments, field errors, fringe fields and radiation.</p></div>
-  <div><h3>High-order maps</h3><p>Truncated power series (GTPSA) with knobs, and normal forms: tunes, chromaticities, anharmonicities and resonance driving terms at high order, with their dependence on parameters.</p></div>
+  <div><h3>High-order maps</h3><p>Truncated power series (GTPSA) and normal forms: tunes, chromaticities, anharmonicities and resonance driving terms. Parametric and sensitivity maps depend on knobs, e.g. strengths or misalignments.</p></div>
   <div><h3>One scripting language</h3><p>Lua with a few extensions and the LuaJIT compiler, for the lattices and the studies, with the online help in the interactive mode.</p></div>
   <div><h3>MAD-X lattices</h3><p>The MADX environment loads existing MAD-X sequences, strengths and variables. The manual explains the <a href="https://cern.ch/mad/releases/madng/html/mad_phy_differences.html">differences with MAD-X and PTC</a>.</p></div>
   <div><h3>Python</h3><p><a href="https://pymadng.readthedocs.io/en/latest/">PyMAD-NG</a> drives MAD-NG from Python and returns its results as Python data.</p></div>
