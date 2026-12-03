@@ -71,6 +71,43 @@ print(t.q1, t.q2)      -- 0.25  0.25
   <img src="docs/optics-light.svg" alt="Beta functions and dispersion of the matched cell" width="560">
 </picture>
 
+The sensitivity of the tunes and of the chromaticities of this cell to the horizontal misalignments of its magnets, once sextupoles are added to correct the chromaticities. The elements remain aligned, their misalignments are the knobs of the map:
+
+```lua
+local damap in MAD
+local sextupole in MAD.element
+local printf in MAD.utility
+
+v.sf, v.sd = 0, 0
+local sf = sextupole 'sf' { l=0.2, k2 := v.sf }
+local sd = sextupole 'sd' { l=0.2, k2 := v.sd }
+
+cell:install { sf { at=0.6 }, sd { at=5.6 } }
+
+match {  -- chromaticities set to zero
+  command   := twiss { sequence=cell, observe=1 },
+  variables  = { { var='v.sf' }, { var='v.sd' } },
+  equalities = { { expr=\t -> t.dq1 }, { expr=\t -> t.dq2 } },
+}
+
+local elms = { qf, qd, sf, sd }
+local X0   = damap { nv=6, mo=3, np=4, po=1, to=3, pn={'qf','qd','sf','sd'} }
+for _,e in ipairs(elms) do e.misalign = { dx=X0[e.name] } end  -- knobs, all zero
+
+local t  = twiss { sequence=cell, X0=X0, misalign=true, saveanf=true, observe=1 }
+local nf = t.__nf[1]  -- normal form of the parametric map
+
+for i,e in ipairs(elms) do  -- derivatives with respect to dx [1/m]
+  printf("%s %7.4f %7.4f %7.4f %7.4f\n", e.name,
+         nf:q1{1,i}, nf:q2{1,i}, nf:dq1{1,i}, nf:dq2{1,i})
+end
+--      q1      q2      dq1     dq2
+-- qf   0.2385  0.3477 -0.1995 -0.5223
+-- qd  -0.1811 -0.1298  0.1738  0.1822
+-- sf  -0.1353  0.0315  0.3198  0.3154
+-- sd   0.0609 -0.2670 -0.2733  0.0501
+```
+
 Documentation
 ---
 
