@@ -90,36 +90,34 @@ match {  -- chromaticities set to zero
   equalities = { { expr=\t -> t.dq1 }, { expr=\t -> t.dq2 } },
 }
 
-local elms = { qf, qd, sf, sd }
+local names = { 'qf', 'sf', 'b1', 'qd', 'sd', 'b2' }
 -- mo=3: the knobs move the closed orbit, which feeds order 3 down to dq1, dq2
 -- to=3: total order of the variables and the knobs
-local X0   = damap { nv=6, mo=3, np=4, po=1, to=3, pn={'qf','qd','sf','sd'} }
-for _,e in ipairs(elms) do e.misalign = { dx=X0[e.name] } end  -- knobs, all zero
+local X0 = damap { nv=6, mo=3, np=6, po=1, to=3, pn=names }
+for _,n in ipairs(names) do cell[n].misalign = { dx=X0[n] } end  -- knobs, all zero
 
-local opt = {  -- derivatives of beta11, beta22 along the cell
-  'beta11_1000', 'beta11_0100', 'beta11_0010', 'beta11_0001',
-  'beta22_1000', 'beta22_0100', 'beta22_0010', 'beta22_0001',
-}
-local t  = twiss { sequence=cell, X0=X0, misalign=true, saveanf=true, trkopt=opt }
+local t  = twiss { sequence=cell, X0=X0, misalign=true, saveanf=true, observe=1 }
 local nf = t.__nf[1]  -- normal form of the parametric map
 
-for i,e in ipairs(elms) do  -- derivatives with respect to dx [1/m]
-  printf("%s %7.4f %7.4f %8.4f %8.4f\n", e.name,
+for i,n in ipairs(names) do  -- derivatives with respect to dx [1/m]
+  printf("%s %7.4f %7.4f %8.4f %8.4f\n", n,
          nf:q1{1,i}, nf:q2{1,i}, nf:dq1{1,i}, nf:dq2{1,i})
 end
 --    ∂q1/∂dx ∂q2/∂dx ∂dq1/∂dx ∂dq2/∂dx
 -- qf  0.2385  0.3477  -0.1995  -0.5223
--- qd -0.1811 -0.1298   0.1738   0.1822
 -- sf -0.1353  0.0315   0.3198   0.3154
+-- b1  0.0142  0.0152  -0.0119  -0.0230
+-- qd -0.1811 -0.1298   0.1738   0.1822
 -- sd  0.0609 -0.2670  -0.2733   0.0501
+-- b2  0.0147  0.0151  -0.0137  -0.0230
 ```
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/sensitivity-dark.svg">
-  <img src="docs/sensitivity-light.svg" alt="Beta beating along the cell for a horizontal misalignment of 1 mm of each magnet" width="560">
+  <img src="docs/sensitivity-light.svg" alt="Derivatives of the tunes with respect to the horizontal misalignment of each magnet, at its position in the cell" width="560">
 </picture>
 
-The beta beating along the cell for a misalignment of 1 mm of each magnet, i.e. the derivatives (columns `beta11_1000`, ... of `t`) divided by the beta functions, drawn here with 10 slices per element. A displaced quadrupole moves the closed orbit in the sextupoles, which focus the beam off axis. The chromaticities are with respect to pt.
+The derivatives of the tunes with respect to the misalignment dx of each magnet, drawn at the position of the magnet. The chromaticities are with respect to pt.
 
 Documentation
 ---
