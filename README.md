@@ -96,9 +96,9 @@ local elms = { qf, qd, sf, sd }
 local X0   = damap { nv=6, mo=3, np=4, po=1, to=3, pn={'qf','qd','sf','sd'} }
 for _,e in ipairs(elms) do e.misalign = { dx=X0[e.name] } end  -- knobs, all zero
 
-local opt = {  -- derivatives of mu1, mu2 along the cell
-  'mu1_1000', 'mu1_0100', 'mu1_0010', 'mu1_0001',
-  'mu2_1000', 'mu2_0100', 'mu2_0010', 'mu2_0001',
+local opt = {  -- derivatives of beta11, beta22 along the cell
+  'beta11_1000', 'beta11_0100', 'beta11_0010', 'beta11_0001',
+  'beta22_1000', 'beta22_0100', 'beta22_0010', 'beta22_0001',
 }
 local t  = twiss { sequence=cell, X0=X0, misalign=true, saveanf=true, trkopt=opt }
 local nf = t.__nf[1]  -- normal form of the parametric map
@@ -116,10 +116,10 @@ end
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/sensitivity-dark.svg">
-  <img src="docs/sensitivity-light.svg" alt="Derivatives of the phase advances along the cell with respect to the misalignments of the four magnets" width="560">
+  <img src="docs/sensitivity-light.svg" alt="Beta beating along the cell for a horizontal misalignment of 1 mm of each magnet" width="560">
 </picture>
 
-The derivatives of the phase advances (columns `mu1_1000`, ... of `t`, in units of 2&pi;) along the cell, drawn here with 10 slices per element: they end at the derivatives of the tunes. The chromaticities are with respect to pt.
+The beta beating along the cell for a misalignment of 1 mm of each magnet, i.e. the derivatives (columns `beta11_1000`, ... of `t`) divided by the beta functions, drawn here with 10 slices per element. A displaced quadrupole moves the closed orbit in the sextupoles, which focus the beam off axis. The chromaticities are with respect to pt.
 
 Documentation
 ---
