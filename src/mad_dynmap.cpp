@@ -1189,17 +1189,49 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
   if (m.nmul > 0) {
     num_t wchg = lw*m.edir*m.charge;
 
+    bool cur = fchk(lh, minang); // curvature of the kinetic term
+    P c = lh/2;
+
     FOR (i,m.npar) {
       M p(m,i);
       T bx(p.x), by(bx);
       T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta: pure kick (PTC KICKTKT7)
+
+      // kinetic term -eh*x*(pz-dp1) left by the matrix, the drift and the kick (eh*x*(px^2+py^2)/2
+      // at second order), each half by its generating function: explicit here, its adjoint after
+      // the kick (closed form), hence symplectic and reversible
+      if (cur) {
+        T p2 = sqr(p.px) + sqr(p.py);
+        T pz = sqrt(sqr(dp1) - p2);
+        p.x  = p.x / (1 - c*p.px/pz);
+        p.y += c*p.x*p.py/pz;
+        p.t -= c*p.x*(1/m.beta+p.pt)*p2/((pz+dp1)*pz*dp1);
+        p.px-= c*p2/(pz+dp1);
+      }
+
       T rho = 1 + eh*p.x;
 
-      bxby(m, p.x, p.y, bx, by);
-
-      p.px = p.px - wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) + lh*(dp1 - p.pt/m.beta);
+      if (m.snm) { // curved reference: field of the curved multipoles (as curex_kick)
+        bxbyh(m, p.x, p.y, bx, by);
+        p.px = p.px - wchg*(by*rho - kxl*p.x) + lh*(dp1 - p.pt/m.beta);
+      } else {     // no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
+        bxby (m, p.x, p.y, bx, by);
+        p.px = p.px - wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) + lh*(dp1 - p.pt/m.beta);
+      }
       p.py += wchg*(bx*rho - kyl*p.y);
       p.t  -= lh*((1/m.beta+p.pt)/dp1 - 1/m.beta)*p.x;
+
+      if (cur) { // adjoint half: px = px0 + c*(pz(px)-dp1) solved for px
+        T a2 = sqr(dp1) - sqr(p.py);
+        T b  = p.px - c*dp1;
+        P c2 = 1 + sqr(c);
+        T pz = (sqrt(c2*a2 - sqr(b)) - c*b)/c2;
+        p.px = b + c*pz;
+        T p2 = sqr(p.px) + sqr(p.py);
+        p.t -= c*p.x*(1/m.beta+p.pt)*p2/((pz+dp1)*pz*dp1);
+        p.y += c*p.x*p.py/pz;
+        p.x  = p.x * (1 + c*p.px/pz);
+      }
     }
   }
   mdump(1);

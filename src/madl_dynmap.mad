@@ -1399,7 +1399,7 @@ function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7]                       --
 
   m.atdebug(elm, m, 'quad_kickh:0')
   if m.nmul > 0 then
-    local eh, edir, nmul, knl, ksl, beam in m
+    local eh, edir, nmul, knl, ksl, beam, snm, bfx, bfy in m
     local   eh = eh*edir
     local   lh = l*eh
     local beta = beam.beta
@@ -1407,17 +1407,52 @@ function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7]                       --
     local kxl  = knl[2]+eh*knl[1]
     local kyl  = knl[2]
 
+    local c = fchk(lh, minang) and lh/2 -- curvature of the kinetic term (false: none)
+
     for i=1,m.npar do
       local x, px, y, py, t, pt, beam in m[i]
       local  beta = beam and beam.beta or beta
       local  wchg = beam and lw*edir*beam.charge or wchg
       local   dp1 = sqrt(1 + 2/beta*pt + (pt*pt)) -- 1+delta: pure kick (PTC KICKTKT7)
-      local   rho = 1 + eh*x
-      local bx,by = bxby(nmul, knl, ksl, x, y)
 
-      m[i].px = px - wchg*(by*rho - kxl*x - 0.5*eh*kyl*(y*y)) + lh*(dp1 - pt/beta)
-      m[i].py = py + wchg*(bx*rho - kyl*y)
-      m[i].t  = t  - lh*((1/beta+pt)/dp1 - 1/beta)*x
+      -- kinetic term -eh*x*(pz-dp1) left by the matrix, the drift and the kick (eh*x*(px^2+py^2)/2
+      -- at second order), each half by its generating function: explicit here, its adjoint after
+      -- the kick (closed form), hence symplectic and reversible
+      if c then
+        local p2 = (px*px) + (py*py)
+        local pz = sqrt((dp1*dp1) - p2)
+        x  = x / (1 - c*px/pz)
+        y  = y + c*x*py/pz
+        t  = t - c*x*(1/beta+pt)*p2/((pz+dp1)*pz*dp1)
+        px = px - c*p2/(pz+dp1)
+      end
+
+      local   rho = 1 + eh*x
+
+      if snm > 0 then -- curved reference: field of the curved multipoles (as curex_kick)
+        local bx, by = bxbyh(snm, bfx, bfy, x, y)
+        px = px - wchg*(by*rho - kxl*x) + lh*(dp1 - pt/beta)
+        py = py + wchg*(bx*rho - kyl*y)
+      else            -- no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
+        local bx, by = bxby(nmul, knl, ksl, x, y)
+        px = px - wchg*(by*rho - kxl*x - 0.5*eh*kyl*(y*y)) + lh*(dp1 - pt/beta)
+        py = py + wchg*(bx*rho - kyl*y)
+      end
+      t  = t  - lh*((1/beta+pt)/dp1 - 1/beta)*x
+
+      if c then -- adjoint half: px = px0 + c*(pz(px)-dp1) solved for px
+        local a2 = (dp1*dp1) - (py*py)
+        local b  = px - c*dp1
+        local c2 = 1 + c*c
+        local pz = (sqrt(c2*a2 - (b*b)) - c*b)/c2
+        px = b + c*pz
+        local p2 = (px*px) + (py*py)
+        t  = t - c*x*(1/beta+pt)*p2/((pz+dp1)*pz*dp1)
+        y  = y + c*x*py/pz
+        x  = x * (1 + c*px/pz)
+      end
+
+      m[i].x, m[i].px, m[i].y, m[i].py, m[i].t = x, px, y, py, t
     end
   end
   m.atdebug(elm, m, 'quad_kickh:1')
@@ -1779,7 +1814,8 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
   local npart = bbeam and bbeam.npart  or npart or beam.npart -- MAD-X: npart of the beam
   local bbeta = bbeam and bbeam.beta   or beta
   local bbchg = bbeam and bbeam.echarge*bbeam.nchg or charge
-  local bbkck = -1e-9*qelect*npart*bbchg*bbdir
+  local bbkck = 1e-9*qelect*npart*bbchg -- repulsive for charges of the same sign
+  local bdir  = bbdir < 0 and -1 or bbdir > 0 and 1 or 0 -- -1: opposite beams, 1: same direction
 
   for i=1,m.npar do
     if not (korb or is_damap(m[i])) then goto continue end
@@ -1791,7 +1827,8 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
     local chg  = beam and beam.echarge or chg
 
     -- force q*(E+v*B) at the reference velocity: 4D kick, symplectic (fpp_book BBKICKn, fk)
-    local kck = bbkck*chg * (1 + beta*bbeta)/(pc * (beta+bbeta))
+    -- opposite beams: (1+beta*beta2)/(beta+beta2), same direction: (1-beta*beta2)/beta (MAD-X fk)
+    local kck = bbkck*chg * (1 - bdir*beta*bbeta)/(pc * (beta + 0.5*(bdir-1)*bdir*bbeta))
 
     x = x - xma
     y = y - yma

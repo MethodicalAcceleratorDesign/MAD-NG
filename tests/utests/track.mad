@@ -2375,6 +2375,7 @@ function TestTrackBack:testStraightField ()
       local a = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, straight_field=sf}
       local b = {at=0.5, l=1, angle=0.1, e1=0.02, e2=-0.01, k0=0, true_rbend=sf}
       for k,v in pairs(ks) do a[k], b[k] = v, v end
+      if kn == 'quadrupole' then a.k0 = 0 end -- its default is angle/l, as the bends
       return element[kn](a), (sf and rbend or sbend)(b)
     end
     local ea, eb = ab()
@@ -4004,7 +4005,8 @@ function TestTrackReview:testQuadrupoleAngleExactBody ()
  local function run (cls, a, o)
   local e = {at=0.5, l=1, fringe=0}
   for k,v in pairs(a) do e[k] = v end
-  if cls == 'rbend' then e.true_rbend, e.k0 = true, a.k0 or 0 end -- no field from the angle
+  e.k0 = a.k0 or 0 -- no field from the angle unless asked (default of both classes: angle/l)
+  if cls == 'rbend' then e.true_rbend = true end
   e.at = e.l/2
   local t = {sequence=sequence{l=e.l, dir=o.edir, element[cls](e)}, beam=o.beam or beams[1], dir=o.sdir,
              method=o.method, nslice=o.nslice, cmap=o.cmap, save=false}
@@ -5049,6 +5051,109 @@ function TestTrackReview:testBeamBeamRelativeSizeTolerance ()
   local _,_,gx,gy = field(0,0,1,1,0,true)
   assertEquals(gx, gy)
   assertTrue(gx == gx and abs(gx) > 0)
+end
+
+-- fast map of the quadrupole with angle (straight_field=false, fastmap=true): the kinetic term
+-- -h*x*(pz-(1+delta)) was missing (h*x*(px^2+py^2)/2 at second order: 2.1e-9 m on x from x = 1 mm for l = 1,
+-- 10 mrad, k1 = 0.5, at any method) and the field of a sextupole or higher was the straight one (Jacobian
+-- not symplectic: 1.1e-7 for knl[3] = 3 at x = 1 mm, y = 2 mm).
+-- Reference: same quadrupole without fastmap (exact sector drift and dipole, gradient and curved multipoles
+-- in the kicks: other maps, same Hamiltonian), method 8, 64 slices. Over edir, sdir, charges, particle and
+-- damap of order 2 (C++ and Lua maps), with skew dipole and gradient (their straight field was not
+-- symplectic either: 1.9e-4 for k1s = 0.4 with the charge -3, 2 cm from the axis)
+function TestTrackReview:testQuadrupoleFastMapCurvature ()
+  local damap in MAD
+  local quadrupole in MAD.element
+  local beams = { beam{particle='proton', energy=20}, beam{particle='antiproton', energy=20},
+                  beam{particle='utest_qf2', mass=3.7, charge=2, energy=40},
+                  beam{particle='utest_qf3', mass=10, charge=-3, energy=60} }
+  local X = {1e-3, 1e-4, 2e-3, -1e-4, 1e-3, 1e-3}
+  local function run (a, o)
+    local e = {l=1, fringe=0, straight_field=false, fastmap=o.fast}
+    for k,v in pairs(a) do e[k] = v end
+    e.at = e.l/2
+    local t = {sequence=sequence{l=e.l, dir=o.edir, quadrupole(e)}, beam=o.beam, dir=o.sdir,
+               method=8, nslice=o.nslice, cmap=o.cmap, save=false}
+    if o.mo then t.X0 = damap{nv=6, mo=o.mo} ; t.X0:set0(X) else t.X0 = X end
+    local _, m = track(t)
+    return m[1]
+  end
+  local co = {'x','px','y','py','t','pt'}
+  for ic,a in ipairs{ {k1=0.5, angle=0.01}, {k1=-2, angle=0.01, k0=0.012, k0s=0.001}, {k1=0.3, k1s=0.4, angle=-0.01},
+                      {k1=0.5, angle=0.01, k2=3, k2s=1, knl={0,0,0,50}} } do
+    local e0, e1, e2, es = 0, 0, 0, 0
+    for ib,bm in ipairs(beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local o = {beam=bm, edir=edir, sdir=sdir, nslice=64}
+      local r = run(a, o) ; o.mo = 2 ; local rm = run(a, o)
+      o.fast, o.nslice = true, 32
+      for _,cmap in ipairs{true, false} do
+        o.cmap, o.mo = cmap, nil ; local p = run(a, o)
+        o.mo = 2                 ; local m = run(a, o)
+        for _,v in ipairs(co) do
+          e0 = math.max(e0, math.abs(p[v]-r[v]), math.abs(m[v]:get0()-rm[v]:get0()))
+          for i=2,7  do e1 = math.max(e1, math.abs(m[v]:get(i)-rm[v]:get(i))) end
+          for i=8,28 do e2 = math.max(e2, math.abs(m[v]:get(i)-rm[v]:get(i))) end
+        end
+        es = math.max(es, m:get1():symperr())
+      end
+    end end end
+    assertTrue(e0 < 1e-13, 'orbit '     ..ic..' '..e0) -- measured: 9.1e-16 (was 5.4e-6)
+    assertTrue(e1 < 1e-11, 'matrix '    ..ic..' '..e1) -- measured: 3.4e-13 (was 1.7e-3)
+    assertTrue(e2 < 1e-9 , 'order 2 '   ..ic..' '..e2) -- measured: 6.3e-11 (was 1.7e-1)
+    assertTrue(es < 1e-11, 'symplectic '..ic..' '..es) -- measured: 1.8e-13 (was 1.9e-4)
+  end
+end
+
+-- quadrupole with an angle: k0 = angle/l by default, as the bends (was 0: no dipole field, the particle
+-- left the curved reference). Reference: the reference orbit of a sector magnet with gradient is the
+-- axis, a particle on it stays on it; the explicit k0 gives the same map; k0 = 0 can still be asked
+function TestTrackReview:testQuadrupoleAngleK0Default ()
+  local track, sequence, beam in MAD
+  local quadrupole in MAD.element
+  local bm = beam { particle='proton', energy=450 }
+  local function run (a, X0)
+    a.at, a.l, a.angle, a.k1 = 0, 1, 0.01, 0.5
+    local _, m = track { sequence=sequence { l=1, refer='entry', quadrupole 'q' (a) }, beam=bm,
+                         X0=X0 or {0,0,0,0,0,0}, save=false }
+    return m[1]
+  end
+  assertEquals(quadrupole { l=2, angle=0.01 }.k0, 0.005)
+  assertEquals(quadrupole { l=2 }.k0, 0) ; assertEquals(quadrupole { }.k0, 0)
+  assertEquals(quadrupole { l=2, angle=0.01, k0=0 }.k0, 0)
+  for _,o in ipairs{ {straight_field=false}, {straight_field=false, fastmap=true} } do
+    local p = run(o)
+    assertTrue(math.abs(p.x) < 1e-15 and math.abs(p.px) < 1e-15, 'on axis fastmap='..tostring(o.fastmap))
+  end
+  local X = {1e-3, 1e-4, 2e-3, -1e-4, 0, 1e-3}
+  for _,o in ipairs{ {}, {straight_field=false}, {straight_field=false, fastmap=true} } do
+    local e = { straight_field=o.straight_field, fastmap=o.fastmap, k0=0.01 }
+    local p, q = run(o, X), run(e, X)
+    for _,v in ipairs{'x','px','y','py','t','pt'} do assertEquals(p[v], q[v], v) end
+    local z = run({ straight_field=o.straight_field, fastmap=o.fastmap, k0=0 }, X)
+    assertTrue(math.abs(z.px-p.px) > 5e-3, 'k0=0 asked') -- no dipole field: px differs by ~angle
+  end
+end
+
+-- beambeam direction: opposite beams (bbdir=-1, default) and beams of the same direction (bbdir=+1, as
+-- MAD-X: force q(E+v*B) reduced by 1-beta*beta2, npart seen at the velocity beta*c). Reference: round
+-- Gaussian kick from the classical radius, px = 2 N r0 F/(gamma beta) x/r^2 (1-exp(-r^2/(2 sig^2))),
+-- F = (1+beta beta2)/(beta+beta2) or (1-beta beta2)/beta; repulsive for charges of the same sign
+function TestTrackReview:testBeamBeamDirection ()
+  local track, sequence, beam in MAD
+  local beambeam in MAD.element
+  local exp in math
+  local bm = beam { particle='proton', energy=2 }
+  local N, sig, x, y = 1e11, 1e-4, 3e-5, -2e-5
+  local b, g, r0 = bm.beta, bm.gamma, bm.emrad
+  local r2 = x^2+y^2
+  local shp = (1-exp(-r2/(2*sig^2)))/r2
+  for _,c in ipairs{ {-1, 1, (1+b*b)/(2*b)}, {1, 1, (1-b*b)/b}, {1, -1, -(1-b*b)/b}, {-1, -1, -(1+b*b)/(2*b)} } do
+    local bb = beambeam { sigx=sig, sigy=sig, npart=N, bbdir=c[1], charge=c[2], kckorbit=true, enabled=true }
+    local _, m = track { sequence=sequence {l=0, bb}, beam=bm, X0={x=x, y=y}, save=false }
+    local k = 2*N*r0*c[3]/(g*b)*shp
+    assertAlmostEquals(m[1].px/(k*x)-1, 0, 1e-9, 'px bbdir='..c[1]..' charge='..c[2])
+    assertAlmostEquals(m[1].py/(k*y)-1, 0, 1e-9, 'py bbdir='..c[1]..' charge='..c[2])
+  end
 end
 
 function TestTrackReview:testBeamBeamKnobsIntegral ()
