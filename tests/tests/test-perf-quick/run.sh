@@ -5,6 +5,7 @@
 # -n rounds (default 1), -r calls of each command (default 1: first call only), -o one lattice only.
 # Output: time of the first call of each command [s] per binary, ratio to the first binary, then
 # (with -r) the steady state, then the results of the commands that differ between the binaries.
+set -e
 here=$(cd "$(dirname "$0")" && pwd) ; root=$here/../../..
 rounds=1 ; nrep=1 ; only=
 while getopts n:r:o: o ; do case $o in n) rounds=$OPTARG ;; r) nrep=$OPTARG ;; o) only=$OPTARG ;; *) exit 1 ;; esac ; done
@@ -24,7 +25,20 @@ while [ $r -lt $rounds ] ; do
   r=$((r+1)) ; i=0
   while [ $i -lt $nb ] ; do
     i=$((i+1)) ; eval "b=\$bin$i"
-    (cd "$work/$i" && NREP=$nrep ONLY=$only "$b" -q "$here/bench.mad" 2>&1 | grep '|\|^MAD-NG' | sed "s|^MAD-NG.*|& $b|" > out.$r)
+    (
+      cd "$work/$i"
+      if ! NREP=$nrep ONLY=$only "$b" -q "$here/bench.mad" > raw 2>&1; then
+        cat raw >&2
+        exit 1
+      fi
+      awk -F'|' -v binary="$b" '
+        /^MAD-NG/ { print $0, binary; header=1; next }
+        /^total +[|]/ { print; total=1; next }
+        $4 ~ /^[[:space:]]*FAILED:/ { failed=1 }
+        NF == 4 && $2 ~ /^[[:space:]]*[0-9]+[.][0-9]+[[:space:]]*$/ { print; rows++ }
+        END { if (!header || !rows || !total || failed) exit 1 }
+      ' raw > "out.$r" || { echo "Incomplete benchmark output from $b" >&2; cat raw >&2; exit 1; }
+    )
   done
 done
 awk -F'|' -v nb=$nb -v nrep=$nrep '
