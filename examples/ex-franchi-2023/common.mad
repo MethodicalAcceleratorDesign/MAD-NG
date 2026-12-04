@@ -1,0 +1,224 @@
+local M = {calls={twiss=0,track=0}, checks=0, metrics={}}
+local E = MAD.element
+local norm in MAD.gmath
+local abs=math.abs
+M.pi = math.pi
+M.beam = MAD.beam{particle='proton',energy=1.2}
+-- common parent of all the thick quadrupoles of the lattices: attributes set here (e.g. method) are
+-- inherited by every quadrupole and have the priority of the element over the command
+M.quadrupole = E.quadrupole 'franchi_quadrupole' {}
+M.sextupole  = E.sextupole  'franchi_sextupole'  {} -- same for all the thick sextupoles
+
+function M.near (a, b, tol, label)
+  assert(type(tol)=='number' and tol>=0 and tol<math.huge, 'finite nonnegative tolerance expected')
+  local err = norm(a-b)
+  assert(err <= tol, string.format('%s: error %.6g > %.6g',label or 'comparison',err,tol))
+  M.checks = M.checks+1
+  local key=label or 'comparison';local metric=M.metrics[key] or {count=0,error=0,ratio=0}
+  metric.count=metric.count+1;metric.error=math.max(metric.error,err)
+  metric.ratio=math.max(metric.ratio,tol>0 and err/tol or 0);M.metrics[key]=metric
+  return err
+end
+
+-- Deviation laws of the native thin bend against the formulas of the paper, first order in the
+-- bending angle (see native-bend): body is run with all the bend angles scaled by 1, 1/2, 1/4.
+-- A comparison holds at its tolerance, or its label (prefix) has a law {order, bound}: error
+-- below bound at full angle and decreasing at least as angle^order. This error is not a defect:
+-- it is the part of the exact map that the paraxial dipole of the paper neglects.
+function M.laws (laws, body)
+  local near,seen=M.near,{}
+  for k,scale in ipairs{1,.5,.25} do
+    M.bscale=scale
+    M.near=function (a, b, tol, label)
+      local err=norm(a-b);local key=label or 'comparison'
+      local s=seen[key] or {tol=tol,n=0,0,0,0};seen[key]=s
+      s[k]=math.max(s[k],err);s.tol=math.max(s.tol,tol);s.n=s.n+1;M.checks=M.checks+1
+      return err
+    end
+    local ok,msg=pcall(body)
+    M.near,M.bscale=near,nil
+    if not ok then error(msg,0) end
+  end
+  local keys={};for key in pairs(seen) do keys[#keys+1]=key end;table.sort(keys) -- deterministic first failure
+  if M.audit then -- deviations at the three angles
+    for _,key in ipairs(keys) do local s=seen[key]
+      if s[1]>s.tol then print(string.format('LAW\t%s\t%.6e\t%.6e\t%.6e',key,s[1],s[2],s[3])) end
+    end
+  end
+  for _,key in ipairs(keys) do local s=seen[key]
+    local law,len,bound=nil,0,s.tol
+    for prefix,l in pairs(laws) do
+      if key:sub(1,#prefix)==prefix and #prefix>len then law,len=l,#prefix end
+    end
+    if s[1]>s.tol or s[2]>s.tol or s[3]>s.tol then
+      assert(law,string.format('%s: error %.6g > %.6g without a deviation law',key,s[1],s.tol))
+      bound=law[2]
+      assert(s[1]<=bound,string.format('%s: deviation %.6g > %.6g',key,s[1],bound))
+      for k=2,3 do
+        assert(s[k]<=s[k-1]*1.4*.5^law[1]+s.tol,
+               string.format('%s: deviation %.6g then %.6g, order %d in the angle expected',key,s[k-1],s[k],law[1]))
+      end
+    end
+    local metric=M.metrics[key] or {count=0,error=0,ratio=0}
+    metric.count=metric.count+s.n;metric.error=math.max(metric.error,s[1])
+    metric.ratio=math.max(metric.ratio,bound>0 and s[1]/bound or 0);M.metrics[key]=metric
+  end
+end
+
+function M.eye ()
+  return {{1,0,0,0},{0,1,0,0},{0,0,1,0},{0,0,0,1}}
+end
+
+function M.mul (a, b)
+  local r = {{},{},{},{}}
+  for i=1,4 do for j=1,4 do
+    local v=0; for k=1,4 do v=v+a[i][k]*b[k][j] end; r[i][j]=v
+  end end
+  return r
+end
+
+function M.mv (a, v)
+  local r={};for i=1,4 do r[i]=0;for j=1,4 do r[i]=r[i]+a[i][j]*v[j] end end
+  return r
+end
+
+function M.solve (a, v)
+  local r={}
+  for i=1,4 do r[i]={};for j=1,4 do r[i][j]=a[i][j] end;r[i][5]=v[i] end
+  for k=1,4 do
+    local p=k;for i=k+1,4 do if abs(r[i][k])>abs(r[p][k]) then p=i end end
+    assert(abs(r[p][k])>1e-12,'singular analytic closed-orbit system')
+    r[p],r[k]=r[k],r[p]
+    for i=k+1,4 do
+      local q=r[i][k]/r[k][k]
+      for j=k,5 do r[i][j]=r[i][j]-q*r[k][j] end
+    end
+  end
+  local x={}
+  for i=4,1,-1 do
+    local q=r[i][5];for j=i+1,4 do q=q-r[i][j]*x[j] end;x[i]=q/r[i][i]
+  end
+  return x
+end
+
+local function error_strength (v, cell)
+  if type(v)=='table' then return v[cell+1] or 0 end
+  return cell==0 and (v or 0) or 0
+end
+
+function M.lattice (opt)
+  opt=opt or {};local events={};local cells=opt.cells or 6
+  for c=0,cells-1 do
+    local s=8*c
+    events[#events+1]={name='qf'..c,s=s+.5,l=opt.ql or 0,kind='q',
+                       kn=(opt.kf or .18)+error_strength(opt.qerr,c),ks=error_strength(opt.skew,c)}
+    events[#events+1]={name='qd'..c,s=s+4.5,l=opt.ql or 0,kind='q',kn=opt.kd or -.16,ks=0}
+    events[#events+1]={name='b'..c,s=s+2,kind='bpm',l=0}
+    if opt.bend then events[#events+1]={name='mb'..c,s=s+2.5,kind='bend',l=0,
+                        kn=opt.bend*(M.bscale or 1),ks=c==0 and (opt.vbend or 0)*(M.bscale or 1) or 0} end
+    if opt.sext or opt.sskew then
+      events[#events+1]={name='sf'..c,s=s+1.5,kind='sext',l=opt.sextl or 0,kn=opt.sext or 0,ks=opt.sskew or 0}
+      events[#events+1]={name='sd'..c,s=s+5.5,kind='sext',l=opt.sextl or 0,kn=-(opt.sext or 0),ks=0}
+    end
+  end
+  events[#events+1]={name='h',s=3,kind='h',l=opt.hl or 0,kick=opt.h or 0}
+  events[#events+1]={name='v',s=7,kind='v',l=opt.vl or 0,kick=opt.v or 0}
+  if opt.probe_step then
+    assert(opt.probe_step>0,'positive probe spacing expected')
+    for i=0,math.floor(8*cells/opt.probe_step)-1 do
+      events[#events+1]={name=string.format('p%03d',i),s=(i+.5)*opt.probe_step,kind='bpm',l=0}
+    end
+  end
+  table.sort(events,function(a,b)return a.s<b.s end)
+  return events,8*cells
+end
+
+function M.sequence (opt)
+  local events,len=M.lattice(opt);local els={l=len,refer='entry'}
+  for _,e in ipairs(events) do
+    local x
+    if e.kind=='q' then
+      x=e.l==0 and E.multipole(e.name){knl={0,e.kn},ksl={0,e.ks}}
+                 or M.quadrupole(e.name){l=e.l,k1=e.kn/e.l,k1s=e.ks/e.l,fringe=0}
+    elseif e.kind=='bend' then -- native thin bend, exact rotations; vertical part by tilt
+      local a=math.sqrt(e.kn^2+e.ks^2)*(e.kn<0 and -1 or 1)
+      x=E.multipole(e.name){knl={a},angle=a,tilt=math.atan2(-e.ks*(e.kn<0 and -1 or 1),abs(e.kn))}
+    elseif e.kind=='sext' then
+      x=e.l==0 and E.multipole(e.name){knl={0,0,e.kn},ksl={0,0,e.ks}}
+                 or M.sextupole(e.name){l=e.l,k2=e.kn/e.l,k2s=e.ks/e.l,fringe=0}
+    elseif e.kind=='h' then x=E.hkicker(e.name){l=e.l,kick=e.kick}
+    elseif e.kind=='v' then x=E.vkicker(e.name){l=e.l,kick=e.kick}
+    else x=E.marker(e.name){} end
+    if opt and opt.qtilt and e.name=='qf0' then x.tilt=opt.qtilt end
+    x.at=e.s;els[#els+1]=x
+  end
+  return MAD.sequence(els)
+end
+
+function M.copy (a)
+  local b={};for k,v in pairs(a or {}) do b[k]=v end;return b
+end
+
+function M.twiss (opt, cfg)
+  cfg=M.copy(cfg);cfg.sequence=cfg.sequence or M.sequence(opt);cfg.beam=M.beam
+  cfg.cmap=M.cmap;cfg.method=cfg.method or 2;cfg.mapdef=cfg.mapdef or 3
+  cfg.observe=0;cfg.savemap=true;cfg.info=0
+  M.calls.twiss=M.calls.twiss+1
+  local t,m,err=MAD.twiss(cfg)
+  assert(not err and t and #t>0 and m and m.npar==1, 'Twiss did not return one surviving particle: '..tostring(err))
+  assert(t.s[1]==0, 'initial normalization point was not saved')
+  local rows={};local names=t:getcol('name')
+  for i=1,#t do
+    assert(type(names[i])=='string' and not rows[names[i]], 'missing or duplicate Twiss row name')
+    assert(t.__map[i], 'missing Twiss normalization map')
+    rows[names[i]]={i=i,s=t.s[i],x=t.x[i],y=t.y[i],
+                  bx=t.beta11[i],by=t.beta22[i],ax=t.alfa11[i],ay=t.alfa22[i],
+                  mux=t.mu1[i],muy=t.mu2[i],a=t.__map[i]} end
+  return {t=t,m=m,rows=rows,start=t.__map[1],cells=opt and opt.cells or 6}
+end
+
+-- Start of a one-turn map for normal(): the closed orbit of a Twiss of the same lattice. normal()
+-- takes the constant part of its map as the closed orbit; a map tracked from the design orbit
+-- of a lattice with native bends (closed orbit of order angle^3) would be analysed about a
+-- point that is not its fixed point.
+function M.orbit (X0, tw)
+  local x=X0:copy()
+  for _,k in ipairs{'x','px','y','py'} do x[k]:set0(tw.t[k][1]) end
+  return x
+end
+
+function M.track (opt, cfg)
+  cfg=M.copy(cfg);cfg.sequence=cfg.sequence or M.sequence(opt);cfg.beam=M.beam
+  cfg.cmap=M.cmap;cfg.method=cfg.method or 2
+  if cfg.save==nil then cfg.save=false end
+  M.calls.track=M.calls.track+1
+  local t,m,err=MAD.track(cfg)
+  assert(not err and m and m.npar==1, 'Track did not return one surviving particle: '..tostring(err))
+  return t,m,err
+end
+
+-- knob map: parameters of order po, total order to (default: mo+po, mo = max(3-po,1)); the variables
+-- also get the total order, because normal() moves the closed orbit z0(p) into the map and a variable
+-- order below the total order leaves the coefficients of total order > mo incomplete (z^(mo+1) is
+-- missing; normal_a0 warns 'closed orbit depends on parameters')
+function M.knobs (names, po, mo, to)
+  po=po or 1;to=to or (mo or math.max(3-po,1))+po
+  return MAD.damap{nv=6,mo=to,np=#names,po=po,ko=po,to=to,pn=names}
+end
+
+function M.mono (n, a, b)
+  local v={0,0,0,0,0,0};for i=1,n do v[6+i]=0 end
+  if a then v[6+a]=v[6+a]+1 end;if b then v[6+b]=v[6+b]+1 end
+  return table.concat(v)
+end
+
+function M.bpm (data)
+  local r={};for name,row in pairs(data.rows) do if name:match('^b%d+$') then r[#r+1]={name,row} end end
+  local expected=data.cells or 6
+  assert(#r==expected, string.format('BPM coverage: expected %d, got %d',expected,#r))
+  table.sort(r,function(a,b)return a[2].s<b[2].s end)
+  for i=1,expected do assert(r[i][1]=='b'..(i-1), 'BPM coverage: missing or reordered BPM') end
+  return r
+end
+
+return M

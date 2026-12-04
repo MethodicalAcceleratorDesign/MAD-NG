@@ -22,19 +22,147 @@ local __help = {}
 
 __help.dynmap = [=[
 NAME
-  dynmap -- Dynamic maps
+  dynmap -- dynamic maps of the elements for track
 
 SYNOPSIS
-  TODO
+  local fringe in MAD.dynmap          -- fringe fields flags
+  elm { ..., fringe=fringe.mult }     -- enable multipolar fringe fields
+  map(elm, mflw, lw [, istp])         -- calling convention of the maps
 
 DESCRIPTION
-  The module dynmap provides...
+  The module dynmap provides the catalog of the dynamic maps used by track to
+  integrate the particles and damaps through the elements, mainly from the
+  work of E. Forest (PTC/FPP) [Forest98, Forest02, Forest06].
+  - Maps are called by the integrators of symint as map(elm, mflw, lw) with
+    the element, the map flow, the length weight and the step index.
+  - Drifts and kicks: strex_drift, strex_kick, strex_kickhs (straight exact),
+    curex_drift, curex_kick (curved exact), sbend_thick, sbend_kick,
+    rbend_thick, rbend_kick, bend_thick_ds (Sagan body), quad_thick,
+    quad_kick, quad_thicks, quad_kicks, quad_thickh, quad_kickh, solen_thick,
+    esept_thick, esept_kick, rfcav_kick, rfcav_kickn, acdip_kick, acquad_kick,
+    wire_kick, bbeam_kick, bbeam_kick6D, nllens_kick, linm_thin, genm_thick,
+    genm_thin (genmap thin lens).
+  - Patches: xrotation, yrotation, srotation, tilt, translate, changeref,
+    changedir, changenrj, misalign, asmframe.
+  - Fringe fields: strex_fringe, curex_fringe, solen_fringe, rfcav_fringe,
+    dipeg_fringe, wigl_fringe (wiggler pole faces), enabled by the flags of
+    the elements attribute fringe:
+      none, bend (bending), mult (multipolar), qsad (multipolar with quad
+      SAD, includes mult), rfcav (rfcavity), solen (solenoid), comb
+      (bend+mult), combqs (bend+qsad).
+    The attribute fringe of track (true: elements flags, false: none, or
+    flags) restricts them globally. Dipole fringe at a hard edge (|2 hgap
+    fint| <= minlen = 1e-10 m, not a parameter): same map without atan, cos,
+    tan (exact identities tan(atan u) = u, 1/cos(atan u)^2 = 1+u^2). By
+    default only sbend, rbend, wiggler (bend) and solenoid (solen) have fringe
+    fields. The flags remove only the fringe fields: pole face rotation,
+    curvature and wedge are always applied (with fringe=false a bend keeps its
+    horizontal edge focusing k0 tan(e1), not the vertical one). frngmax of
+    track (default 2: dipole and quadrupole) applies unless the element sets
+    its own, a sextupole fringe needs frngmax=3 on track or on the element.
+    mult: map of PTC MULTIPOLE_FRINGE, first order in the strengths, slopes
+    p/(1+delta), symplectic.
+  - Gradient wedge (bends with k1 and a pole face angle e, always applied):
+    kick of the gradient in the corner between the straight face and the body
+    plane, hard-edge limit exact in e (Maxwell potential k1[xy f(z-x tan e) +
+    tan e y^3 f'/3]): px += k1 tan(e)(x^2-y^2), py -= 2 k1 tan(e) x y in the
+    body frame, at entry and exit, applied in the face frame as k1 sin(e)
+    (cos(e)^2 x^2 - y^2), -2 k1 sin(e) x y; with fringe.mult a quarter of the
+    sin(e) terms is in the multipole fringe (cos(e)^2+1/4, 3/4). MAD8 and PTC
+    use the small angle limit e: difference O(e^3). As in PTC, only for the
+    curved bodies (not for angle=0, nor straight_field=true, rbend or
+    quadrupole).
+  - rfcav_kick: the reference particle sees the phase 2pi lag at the center of
+    every cavity with totalpath=false (synchronous by construction); the
+    transit time factor sin(theta)/theta comes from the Gauss-Legendre kicks
+    of symint GLK, which integrate the phase in the slice (option.nocavglk:
+    Yoshida kicks); no transverse focusing without fringe.rfcav (not set by
+    default) or n_bessel.
+  - Curved kicks: the multipoles of a bend are the curved fields of PTC
+    (Maxwell in the curved frame, terms in (hx)^m), up to degree secnmul-1:
+    a value below the number of multipoles drops the highest ones (sextupole:
+    >= 3), each degree gains about h r; -1 (default) reaches the full series,
+    -2 = damap order + nmul + 1.
+  - wire_kick, bbeam_kick, nllens_kick, ac kicks: thin, px and py only, kicks
+    depending on x, y (gradient of a potential): symplectic in 6D and
+    independent of pt. wire: Biot-Savart of a segment l_phy integrated over
+    l_int (long wire limit mu0 I l_int/(2pi r Brho)), attracts for a current
+    parallel to positive charges. beambeam: Gaussian bunch, velocity factor at
+    the reference beta, (1+b b2)/(b+b2) for bbdir=-1, (1-b b2)/b for bbdir=1.
+    Without kckorbit, particles unchanged and damaps without the constant
+    part. nllens: Danilov-Nagaitsev potential, linear part = thin quadrupole
+    2 knll/cnll^2 (focusing in x for a positive charge).
+  - Fields: bxby(nmul, knl, ksl, x, y) and bxbyh (curved multipoles) return
+    the transverse fields of the multipoles.
+  - The model of track ('DKD' or 'TKT') selects the thick maps (drift-kick-drift
+    or thick-kick-thick).
+  - sbend_thick, rbend_thick: exact bodies of E. Forest (PTC SSEC, SPAR) when
+    the bending angle of the step is >= 1e-3 for SSEC (kick |k0 l lw q| and
+    angle |h l lw|), >= 1e-5 for SPAR (kick), else bend_thick_ds of D. Sagan,
+    regular at zero field and curvature; |k0 l| <= minang (1e-15) and not a
+    parameter (knob on k0 always integrated): exact curved or straight drift,
+    the kick is neglected (error <= 1e-15). SSEC divides by the kick and loses
+    digits in the damaps below the switch, Sagan is slower with high orders:
+    used only below the switch. Agreement of both: see the manual, Dynamical
+    Maps.
+  - quad_thick, quad_thicks: exact quadratic part with the momentum dependent
+    focusing and the dipole terms k0, k0s (linear optics and chromaticity
+    exact at all orders), only the residual of the exact drift
+    O((px^2+py^2)^2) and the multipoles are in the kicks. A dipole kick theta
+    leaves -theta^2 l/8 on R12, -theta^2 l/24 on R34 at method 2 set on the
+    element (kick in the middle, k1 -> 0): method raised to 4, 6 or 8 from the
+    kick, the gradient and the slices (see track), or the method 2 of the
+    command kept with its kicks at the nodes of Simpson, accuracy of method 4
+    (theta^4 l/64 on R12, k1 -> 0).
+    A quadrupole with angle, straight_field=true (default), has the same
+    exact map along the chord, between the faces of the rbend, the reference
+    time along the arc: the method rule includes the entry angle
+    sin(angle/2).
+    quad_thickh, quad_kickh (angle, straight_field=false, fast map, see
+    fastmap in help 'element kinds'): exact solution of the quadratic part in
+    the curved frame (k0, k1+h k0) at the momentum of each particle, with its
+    time; kicks: residual of the drift, kinetic curvature term -h x (pz-(1+
+    delta)), curved multipoles beyond the quadratic part; symplectic with any
+    multipole.
+  - Verification against first principles (Lorentz force, analytic helix):
+    see the manual, Dynamical Maps. Conventions fixed by the comparison: e1>0
+    delays the field for x>0;
+    solenoid px = pxkin - ks y/2, py = pykin + ks x/2, linear map = Larmor
+    matrix (angle K l/(1+delta), K = ks/2), hard-edge fringe = identity
+    (order 3). The linear maps of all the elements, fringes included, are
+    symplectic to the rounding.
+  - Lines of thin elements (DKD, method=2 on the element, N slices, damap
+    order 3): the
+    quadrupole = drift(l/2N), multipole{knl={0,k1 l/N}}, drift, bit for bit;
+    rbend true_rbend (also k1) = yrotation(-angle/2), N x (drift, multipole
+    {knl={angle/l*c/N, k1 c/N}}, drift) over the chord c, yrotation(-angle/2),
+    bit for bit (t differs by (l-c)/beta); default rbend = sbend with faces
+    e+angle/2. sbend DKD = polar drift (SPROT) + kick times (1+hx): per slice
+    of angle a, yrotation(-a/4), drift(2 rho sin(a/4)), yrotation(a/4),
+    multipole{knl={a}, angle=a, lrad=l/N}, yrotation(a/4), drift,
+    yrotation(-a/4) = sbend to rounding (t: arc - chords); drift + multipole
+    (angle) + drift is another splitting (error ~N^-2); with k1 no thin line
+    is equivalent.
 
 RETURN VALUES
-  The dynamic maps for track command
+  The module dynmap with the maps and the fringe fields flags.
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local quadrupole in MAD.element
+  local fringe in MAD.dynmap
+  local printf in MAD.utility
+  local seq = sequence 'line' { l=2, refer='entry',
+    quadrupole 'q' { at=0.5, l=1, k1=0.5, fringe=fringe.mult } }
+  seq.beam = beam { particle='proton', energy=1 }
+  local X0 = {x=1e-2, y=1e-2}
+  local t1 = track { sequence=seq, X0=X0 }
+  local t0 = track { sequence=seq, X0=X0, fringe=false }
+  printf("%.6e %.6e\n", t1.px[#t1], t0.px[#t0]) -- -4.593954e-03 -4.593623e-03
+  printf("%d %d %d\n", fringe.bend, fringe.mult, fringe.comb) -- 1 2 3
 
 SEE ALSO
-  track
+  track, symint, element, help 'track: references'
 ]=]
 
 -- end ------------------------------------------------------------------------o

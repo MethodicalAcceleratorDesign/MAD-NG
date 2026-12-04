@@ -23,131 +23,19 @@
 
 // --- includes ---------------------------------------------------------------o
 
-#include <tuple>
-#include <type_traits>
-#include "mad_tpsa.hpp"
+#include "mad_dynmap.hpp"
+#include "mad_tmat.hpp"
 
 extern "C" {
 #include "mad_log.h"
 #include "mad_cst.h"
 #include "mad_mem.h"
 #include "mad_mat.h"
-#include "mad_dynmap.h"
 }
 
-// --- types ------------------------------------------------------------------o
+// --- types (see mad_dynmap.hpp) ---------------------------------------------o
 
 extern "C" {
-enum { nmul_max=22, snm_max=(nmul_max+1)*(nmul_max+2)/2 };
-}
-
-template <typename M, typename MT=M::MT, typename MP=M::MP>
-struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
-  int knd, dbg;
-  str_t name;
-
-  // beam
-  num_t pc, beta, betgam;
-  int charge;
-
-  // directions, path
-  int sdir, edir, pdir, T, Tbak;
-
-  // internal sine & cosine
-  num_t sa, ca;
-
-// start of polymorphic section
-
-  // element data
-  MP el, eld, elc, lrad;
-  MP eh, ehd, ang, mang;
-
-  // quad, solenoid, multipole, esptum, rfcav
-  MP k1, ks, volt, freq, lag;
-  int nbsl;
-
-  // fringes
-  int frng, fmax;
-  MP e, h, a, fint, hgap, f1, f2;
-
-  // patches, misalignments & tilt
-  bool rot, trn;
-  MP dx,   dy,   ds;
-  MP dthe, dphi, dpsi, tlt;
-
-  // multipoles
-  int nmul;
-  MP  knl[nmul_max];
-  MP  ksl[nmul_max];
-
-  // curved multipoles
-  int snm;
-  MP  bfx[snm_max];
-  MP  bfy[snm_max];
-
-  // particles/damaps/parametric_damaps (must be last!!)
-  int npar;
-  MT **par;
-};
-
-struct par_t { // particles
-  // traits
-  using T  = num_t;         // type of variables  in maps (num_t  or tpsa)
-  using P  = num_t;         // type of parameters in maps (num_t  or tpsa)
-  using R  = num_t&;        // type of prms refs  in maps (num_t  or tpsa_ref)
-  using A  = num_t*;        // type of prms array in maps (num_t& or tpsa_refs)
-  using MT = num_t;         // type of variables  in mflw (num_t  or tpsa_t*)
-  using MP = num_t;         // type of parameters in mflw (num_t  or tpsa_t*)
-  // ctor
-  par_t(struct cflw<par_t> &m, int i)
-    : x(m.par[i][0]), px(m.par[i][1]),
-      y(m.par[i][2]), py(m.par[i][3]),
-      t(m.par[i][4]), pt(m.par[i][5]) {}
-  // members
-  num_t &x, &px, &y, &py, &t, &pt;
-};
-
-struct map_t { // damaps
-  // traits
-  using T  = mad::tpsa;     // type of variables  in maps (num_t  or tpsa)
-  using P  = num_t;         // type of parameters in maps (num_t  or tpsa)
-  using R  = num_t&;        // type of prms refs  in maps (num_t  or tpsa_ref)
-  using A  = num_t*;        // type of prms array in maps (num_t& or tpsa_refs)
-  using MT = tpsa_t*;       // type of variables  in mflw (num_t  or tpsa_t*)
-  using MP = num_t;         // type of parameters in mflw (num_t  or tpsa_t*)
-  // ctor
-  map_t(struct cflw<map_t> &m, int i)
-    : x(m.par[i][0]), px(m.par[i][1]),
-      y(m.par[i][2]), py(m.par[i][3]),
-      t(m.par[i][4]), pt(m.par[i][5]) {}
-  // members
-  mad::tpsa_ref x, px, y, py, t, pt;
-};
-
-struct prm_t { // parametric damaps
-  // traits
-  using T  = mad::tpsa;     // type of variables  in maps (num_t  or tpsa)
-  using P  = mad::tpsa;     // type of parameters in maps (num_t  or tpsa)
-  using R  = mad::tpsa_ref; // type of prms refs  in maps (num_t  or tpsa_ref)
-  using A  = mad::tpsa_refs;// type of prms array in maps (num_t& or tpsa_refs)
-  using MT = tpsa_t*;       // type of variables  in mflw (num_t  or tpsa_t*)
-  using MP = tpsa_t*;       // type of parameters in mflw (num_t  or tpsa_t*)
-  // ctor
-  prm_t(struct cflw<prm_t> &m, int i)
-    : x(m.par[i][0]), px(m.par[i][1]),
-      y(m.par[i][2]), py(m.par[i][3]),
-      t(m.par[i][4]), pt(m.par[i][5]) {}
-  // members
-  mad::tpsa_ref x, px, y, py, t, pt;
-};
-
-extern "C" {
-union cflw_x {
-  struct cflw<par_t> rflw;
-  struct cflw<map_t> tflw;
-  struct cflw<prm_t> pflw;
-};
-
 const size_t mad_cflw_rsize = sizeof(struct cflw<par_t>);
 const size_t mad_cflw_tsize = sizeof(struct cflw<map_t>);
 const size_t mad_cflw_psize = sizeof(struct cflw<prm_t>);
@@ -235,64 +123,13 @@ const num_t minstr = mad_cst_MINSTR;
 const num_t    pi_clight = mad_cst_PI /mad_cst_CLIGHT;
 const num_t twopi_clight = mad_cst_2PI/mad_cst_CLIGHT;
 
-// --- multipoles -------------------------------------------------------------o
-
-template <typename M, typename T=M::T, typename V, typename R=M::R>
-inline void bxby (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
-{
-  bx = R(m.ksl[m.nmul-1]);
-  by = R(m.knl[m.nmul-1]);
-
-  if (m.nmul > 1) {
-    T byt(by);
-    RFOR(i,m.nmul-1) {
-      byt = by*x - bx*y + R(m.knl[i]);
-      bx  = by*y + bx*x + R(m.ksl[i]);
-      by  = byt;
-    }
-  }
-}
-
-template <typename M, typename T=M::T, typename V, typename R=M::R>
-inline void bxbyh (const cflw<M> &m, const V &x, const V &y, T &bx, T &by)
-{
-  T btx(bx), bty(by);
-
-  int k = -1;
-  bx = 0., by = 0.;
-  RFOR(i,m.snm) {
-    btx = 0., bty = 0.;
-
-    RFOR(j,m.snm-i-1) { ++k; // must skip the first iteration
-      btx = (btx + R(m.bfx[k])) * y;
-      bty = (bty + R(m.bfy[k])) * y;
-    }
-
-    ++k;
-    bx = (bx + btx + R(m.bfx[k])) * x;
-    by = (by + bty + R(m.bfy[k])) * x;
-  }
-
-  btx = 0., bty = 0.;
-  RFOR(i,m.snm) { ++k;
-    btx = (btx + R(m.bfx[k])) * y;
-    bty = (bty + R(m.bfy[k])) * y;
-  }
-
-  bx += btx + R(m.bfx[k+1]); // better to enforce associativity in Lua.
-  by += bty + R(m.bfy[k+1]);
-}
-
 // --- patches ----------------------------------------------------------------o
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void xrotation (cflw<M> &m, num_t lw, const V &dphi_)
+// rotation of the angle a (no threshold, a may be a number, a tpsa or a ref)
+template <typename M, typename T=M::T, typename P=M::P, typename V>
+inline void xrotation (cflw<M> &m, const V &a)
 {
-  if (!(fchk(dphi_, minang) || fchk(m.ang, minang))) return;
   mdump(0);
-  lw *= m.edir;
-  P a(R(m.ang));
-  if (fval(dphi_)) a = lw*dphi_; else a = lw*R(m.ang);
   P sa=sin(a), ca=cos(a), ta=tan(a);
 
   FOR(i,m.npar) {
@@ -310,14 +147,10 @@ inline void xrotation (cflw<M> &m, num_t lw, const V &dphi_)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void yrotation (cflw<M> &m, num_t lw, const V &dthe_)
+template <typename M, typename T=M::T, typename P=M::P, typename V>
+inline void yrotation (cflw<M> &m, const V &a)
 {
-  if (!(fchk(dthe_, minang) || fchk(m.ang, minang))) return;
   mdump(0);
-  lw *= -m.edir;
-  P a(R(m.ang));
-  if (fval(dthe_)) a = lw*dthe_; else a = lw*R(m.ang);
   P sa=sin(a), ca=cos(a), ta=tan(a);
 
   FOR(i,m.npar) {
@@ -335,14 +168,10 @@ inline void yrotation (cflw<M> &m, num_t lw, const V &dthe_)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
+template <typename M, typename T=M::T, typename P=M::P, typename V>
+inline void srotation (cflw<M> &m, const V &a)
 {
-  if (!(fchk(dpsi_, minang) || fchk(m.ang, minang))) return;
   mdump(0);
-  lw *= m.edir;
-  P a(R(m.ang));
-  if (fval(dpsi_)) a = lw*dpsi_; else a = lw*R(m.ang);
   P sa=sin(a), ca=cos(a);
 
   FOR(i,m.npar) {
@@ -358,19 +187,47 @@ inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
-inline void translate (cflw<M> &m, num_t lw, const V &dx_, const V &dy_, const V &ds_)
+// rotation of the element angle or of the angle given, weighted by lw and edir
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void xrotation (cflw<M> &m, num_t lw, const V &dphi_)
 {
-  if (!(fchk(dx_, minlen) || fchk(m.dx, minlen) ||
-        fchk(dy_, minlen) || fchk(m.dy, minlen) ||
-        fchk(ds_, minlen) || fchk(m.ds, minlen))) return;
-  mdump(0);
-  P dx(R(m.dx)), dy(R(m.dy)), ds(R(m.ds));
-  if (fval(dx_)) dx = lw*m.edir*dx_; else dx = lw*m.edir*R(m.dx);
-  if (fval(dy_)) dy = lw*m.edir*dy_; else dy = lw*m.edir*R(m.dy);
-  if (fval(ds_)) ds = lw       *ds_; else ds = lw*       R(m.ds);
+  if (!(fchk(dphi_, minang) || fchk(m.ang, minang))) return;
+  P a(R(m.ang));
+  if (fchk(dphi_, minang)) a = lw*m.edir*dphi_; else a = lw*m.edir*R(m.ang);
+  xrotation<M>(m, a);
+}
 
-  if (!fchk(ds, minlen))
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void yrotation (cflw<M> &m, num_t lw, const V &dthe_)
+{
+  if (!(fchk(dthe_, minang) || fchk(m.ang, minang))) return;
+  P a(R(m.ang));
+  if (fchk(dthe_, minang)) a = -lw*m.edir*dthe_; else a = -lw*m.edir*R(m.ang);
+  yrotation<M>(m, a);
+}
+
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void srotation (cflw<M> &m, num_t lw, const V &dpsi_)
+{
+  if (!(fchk(dpsi_, minang) || fchk(m.ang, minang))) return;
+  P a(R(m.ang));
+  if (fchk(dpsi_, minang)) a = lw*dpsi_; else a = lw*R(m.ang); // x-y rotation: no edir
+  srotation<M>(m, a);
+}
+
+// translation (drift without time of flight correction if dz is not null)
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R,
+          typename X, typename Y, typename Z>
+inline void translate (cflw<M> &m, num_t lw, const X &dx_, const Y &dy_, const Z &dz_)
+{
+  if (!(fchk(dx_, 0.0) || fchk(dy_, 0.0) || fchk(dz_, 0.0))) return;
+  mdump(0);
+  P dx(R(m.dx)), dy(R(m.dy)), dz(R(m.ds));
+  dx = lw*dx_; // transverse offsets: no edir
+  dy = lw*dy_;
+  dz = lw       *dz_;
+
+  if (!fchk(dz, 0.0))
     FOR(i,m.npar) {
       M p(m,i);
       p.x -= dx;
@@ -379,13 +236,55 @@ inline void translate (cflw<M> &m, num_t lw, const V &dx_, const V &dy_, const V
   else
     FOR(i,m.npar) {
       M p(m,i);
-      T l_pz = ds*invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
+      T l_pz = dz*invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
 
-      p.x += l_pz*p.px - dx;
-      p.y += l_pz*p.py - dy;
+      p.x = p.x + l_pz*p.px - dx; // same order as the Lua map
+      p.y = p.y + l_pz*p.py - dy;
       p.t -= l_pz*(1/m.beta+p.pt);
     }
   mdump(1);
+}
+
+template <typename M, typename R=M::R>
+inline void translate (cflw<M> &m, num_t lw)
+{
+  translate<M>(m, lw, R(m.dx), R(m.dy), R(m.ds));
+}
+
+// standard rotations of the particles, x' = R(a)*x for Rx, Ry, Rz
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void rot_x (cflw<M> &m, const V &a_)
+{ if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; xrotation<M>(m, a); } }
+
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void rot_y (cflw<M> &m, const V &a_)
+{ if (fchk(a_, 0.0)) { P a(R(m.ang)); a =  a_; yrotation<M>(m, a); } }
+
+template <typename M, typename P=M::P, typename R=M::R, typename V>
+inline void rot_z (cflw<M> &m, const V &a_)
+{ if (fchk(a_, 0.0)) { P a(R(m.ang)); a = -a_; srotation<M>(m, a); } }
+
+// particle-side of survey's changeref (V = V+W*T, W = W*Rf)
+// sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, Rf = rotzxy(-e*dphi, e*dthe, dpsi), e = edir for a patch, 1 for a misalignment
+template <typename M, typename R=M::R>
+inline void rotrf (cflw<M> &m, bool inv)
+{
+  if (inv) { rot_y<M>(m, -(m.edir*R(m.dthe))); rot_x<M>(m,  m.edir*R(m.dphi)); rot_z<M>(m, -R(m.dpsi)); }
+  else     { rot_z<M>(m,  R(m.dpsi)); rot_x<M>(m, -(m.edir*R(m.dphi))); rot_y<M>(m,  m.edir*R(m.dthe)); }
+}
+
+template <typename M, typename R=M::R>
+inline void changeref (cflw<M> &m, bool trn, bool rot)
+{
+  bool inv = m.sdir > 0;
+
+  if (m.sdir > 0) {
+    if (trn) translate<M>(m, m.sdir);
+    if (rot) rotrf<M>(m, inv);
+  } else {
+    if (rot) rotrf<M>(m, inv);
+    if (trn) translate<M>(m, m.sdir);
+  }
 }
 
 template <typename M, typename R=M::R>
@@ -396,90 +295,114 @@ inline void changeref (cflw<M> &m, num_t lw)
 
   if (!trn && !rot) return;
   mdump(0);
-
-  if (rot && lw > 0) {
-    yrotation<M>(m,  1, R(m.dthe));
-    xrotation<M>(m, -1, R(m.dphi));
-    srotation<M>(m,  1, R(m.dpsi));
-  }
-
-  if (trn) translate<M>(m, m.sdir, R(m.dx), R(m.dy), R(m.ds));
-
-  if (rot && lw < 0) {
-    srotation<M>(m, -1, R(m.dpsi));
-    xrotation<M>(m,  1, R(m.dphi));
-    yrotation<M>(m, -1, R(m.dthe));
-  }
+  changeref<M>(m, trn, rot); (void)lw;
   mdump(1);
 }
 
 // --- misalignments ----------------------------------------------------------o
 
-template <typename M, typename R=M::R>
+// x' = M*x for M = Ry(ay)*Rx(ax)*Rz(az) (or its transpose), same angles as survey
+template <typename M, typename P=M::P> MAD_NOFMA
+inline void rotateg (cflw<M> &m, const mat3<P> &W, bool inv)
+{
+  const P &w3 = W.a[inv ? 6 : 2], &w4 = W.a[inv ? 1 : 3], &w5 = W.a[4],
+          &w6 = W.a[inv ? 7 : 5], &w9 = W.a[8];
+
+  P ax = -atan2( w6, sqrt(sqr(w4)+sqr(w5)));
+  P ay = -atan2(-w3, w9);
+  P az = -atan2(-w4, w5);
+
+  rot_z<M>(m, az);
+  rot_x<M>(m, ax);
+  rot_y<M>(m, ay);
+}
+
+template <typename M>
 inline void misalignent (cflw<M> &m)
 {
   mdump(0);
-  num_t tb[3], t[3]={m.edir*fval(m.dx), m.edir*fval(m.dy), fval(m.ds)}; // t needs to be weighted before rotation
-
-  if (m.rot && m.trn){
-    num_t r[3*3];
-    mad_mat_rotyxz(r, m.edir*fval(m.dphi),-m.edir*fval(m.dthe),-m.edir*fval(m.dpsi), false);
-    mad_mat_mul(r, t, tb, 3, 1, 3);
-  }
-
-  if (m.rot && m.sdir > 0) {
-    yrotation<M>(m,  1, R(m.dthe));
-    xrotation<M>(m, -1, R(m.dphi));
-    srotation<M>(m,  1, R(m.dpsi));
-  }
-
-  if (m.rot && m.trn) {
-    translate<M>(m, m.sdir,
-      R(m.dx)-m.edir*(t[0]-tb[0]), R(m.dy)-m.edir*(t[1]-tb[1]), R(m.ds)-(t[2]-tb[2]));
-  }
-  else if (m.trn) {
-    translate<M>(m, m.sdir, R(m.dx), R(m.dy), R(m.ds));
-  }
-
-  if (m.rot && m.sdir < 0) {
-    srotation<M>(m, -1, R(m.dpsi));
-    xrotation<M>(m,  1, R(m.dphi));
-    yrotation<M>(m, -1, R(m.dthe));
-  }
+  const int edir = m.edir;
+  m.edir = 1; // a misalignment is not sensitive to edir
+  changeref<M>(m, m.trn, m.rot);
+  m.edir = edir;
   mdump(1);
 }
 
-template <typename M, typename R=M::R>
+// Rb = We^t*R*We, Tb = We^t*(R*Ve+T-Ve), (Ve,We) = exit of the element in its frame
+// sdir>0: x' = Rb*x+Tb  ; sdir<0: x' = Rb^t*(x-Tb)
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void misalignexi (cflw<M> &m)
 {
   mdump(0);
-  num_t rb[3*3], r[3*3],
-        tb[3]  , t[3]={m.edir*fval(m.dx)  , m.edir*fval(m.dy)  , fval(m.ds)  },
-                 a[3]={m.edir*fval(m.dphi), m.edir*fval(m.dthe), m.edir*fval(m.dpsi)};
+  const int edir = m.edir;
+  P pr(R(m.dx)); // prototype of the shape
+  vec3<P> Ve(pr), T(pr), V(pr), Tb(pr);
+  mat3<P> We(pr), Rm(pr), A(pr), Rb(pr);
 
-  if (m.rot)
-    mad_mat_rotyxz(r, a[0], -a[1], -a[2], true);
+  // (Ve,We): body of the assembly (sref included) or chord and angle of the element
+  if (m.asmb) {
+    FOR(i,3) Ve.a[i] = m.Va[i];
+    FOR(i,9) We.a[i] = m.Wa[i];
+  } else {
+    P el(pr), emang(pr);
+    el = R(m.el);
+    if (fchk(R(m.eld), 0.0)) el = R(m.eld);
+    if (fval(el) < 0) el = -el;
+    emang = edir*R(m.mang);
 
-  // compute Rbar, Tbar
-  mad_mat_rtbar(rb, tb, mad::fabs(m.el), m.edir*fval(m.mang), fval(m.tlt), m.rot ? r:0, t);
-
-  if (m.rot && m.sdir > 0) {
-    num_t v[3];
-    mad_mat_torotyxz(rb, v, true);
-    srotation<M>(m,  1, R(m.dpsi)-m.edir*(a[2]-v[2]));
-    xrotation<M>(m,  1,-R(m.dphi)+m.edir*(a[0]+v[0]));
-    yrotation<M>(m,  1, R(m.dthe)-m.edir*(a[1]-v[1]));
+    Ve.a[1] = 0.0;
+    if (!fchk(emang, minang)) {
+      Ve.a[0] = 0.0;
+      Ve.a[2] = el;
+    } else {
+      P h = 0.5*emang, sh = sinc(h);
+      Ve.a[0] = -el*h*(sh*sh);
+      Ve.a[2] =  el*sinc(emang);
+    }
+    emang = -emang;
+    mat_roty(We, emang);
   }
 
-  translate<M>(m, -m.sdir,
-     R(m.dx)-m.edir*(t[0]-tb[0]), R(m.dy)-m.edir*(t[1]-tb[1]), R(m.ds)-(t[2]-tb[2]));
+  // tilt: conjugation by Rz(tilt)
+  P t(pr);
+  t = R(m.tlt); // x-y roll: no edir
+  if (fchk(t, minang)) {
+    mat3<P> Rt(pr);
+    mat_rotz (Rt, t);
+    mat_mulv (V , Rt, Ve);
+    FOR(i,3) Ve.a[i] = V.a[i];
+    mat_mul  (A , Rt, We);
+    mat_mult (We, A , Rt);
+  }
 
-  if (m.rot && m.sdir < 0) {
-    num_t v[3];
-    mad_mat_torotyxz(rb, v, true);
-    yrotation<M>(m,  1,-R(m.dthe)+m.edir*(a[1]-v[1]));
-    xrotation<M>(m,  1, R(m.dphi)-m.edir*(a[0]+v[0]));
-    srotation<M>(m,  1,-R(m.dpsi)+m.edir*(a[2]-v[2]));
+  // R = Ry(dthe)*Rx(-dphi)*Rz(dpsi), T = (dx,dy,dz) (not sensitive to edir)
+  if (m.rot) {
+    P ax(pr), ay(pr), az(pr);
+    ax = -R(m.dphi); ay = R(m.dthe); az = R(m.dpsi);
+    mat_rotzxy(Rm, ax, ay, az, false);
+  } else
+    mat_eye(Rm);
+
+  if (m.trn) {
+    T.a[0] = R(m.dx);
+    T.a[1] = R(m.dy);
+    T.a[2] = R(m.ds);
+  } else
+    vec_set(T, 0, 0, 0);
+
+  mat_mul  (A , Rm, We);
+  mat_tmul (Rb, We, A );
+  mat_mulv (V , Rm, Ve);
+  vec_add  (V , V , T );
+  vec_sub  (V , V , Ve);
+  mat_tmulv(Tb, We, V );
+
+  if (m.sdir > 0) {
+    rotateg<M>(m, Rb, false);
+    translate<M>(m, -m.sdir, Tb.a[0], Tb.a[1], Tb.a[2]);
+  } else {
+    translate<M>(m, -m.sdir, Tb.a[0], Tb.a[1], Tb.a[2]);
+    rotateg<M>(m, Rb, true);
   }
   mdump(1);
 }
@@ -545,7 +468,7 @@ inline void strex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
   FOR (i,m.npar) {
     M p(m,i);
-    T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+    T bx(p.x), by(bx);
     bxby(m, p.x, p.y, bx, by);
 
     p.px -= wchg*(by-dby);
@@ -558,8 +481,8 @@ template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void strex_kicks (cflw<M> &m, num_t lw, M &p)
 {
   num_t wchg = lw*m.edir*m.charge;
-  P  hss = lw*R(m.lrad)*sqr(R(m.ks));
-  T  _pz = invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
+  P  hss = sqr(wchg)/lw*R(m.lrad)*sqr(R(m.ks)); // (charge*ks)^2
+  T  _pz = invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1/(1+delta) as PTC KICKT: symplectic, reversible
   T  ang = (0.5*wchg)*R(m.lrad)*R(m.ks)*_pz;
   T  ca  = cos(ang), sa = sin(ang);
 
@@ -576,40 +499,53 @@ inline void strex_kicks (cflw<M> &m, num_t lw, M &p)
   p.t  = nt  - 0.125*hss*(1/m.beta+p.pt)*(sqr(nx)+sqr(ny))*pow(_pz,3);
 }
 
-template <typename M, typename T=M::T, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
 {                                             (void)is;
-  if (!m.charge) return;
+  if (!m.charge || (!m.nmul && !fchk(m.ks, 0.))) {
+    if (fchk(m.mang, minang)) yrotation<M>(m, lw, -R(m.mang));
+    return;
+  }
 
   mdump(0);
   num_t wchg = lw*m.edir*m.charge;
 
+  bool rot = fchk(m.mang, minang); // angle: exact frame rotation as survey, split around the kick
+  P a(0.5*lw*m.edir*R(m.mang)), sa=sin(a), ca=cos(a), ta=tan(a);
+
+  auto yrot = [&](M &p) { // eq. 127 in Forest06
+    T   pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
+    T _ptt = p.x/(1 - ta*p.px/pz);
+    T _pzt = ta*_ptt/pz;
+    p.x   = _ptt/ca;
+    p.px  = ca*p.px + sa*pz;
+    p.y  += _pzt*p.py;
+    p.t  -= _pzt*(1/m.beta+p.pt);
+  };
+
   FOR(i,m.npar) {
     M p(m,i);
 
+    if (rot) yrot(p);
+
     if (m.sdir == -1) strex_kicks(m, lw, p);
 
+    // multipole: field kick (fpp_book KICKTR)
     if (m.nmul > 0) {
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
 
       p.px -= wchg*by;
       p.py += wchg*bx;
 
-      if (fchk(m.knl[0], minstr) || fchk(m.ksl[0], minstr)) {
-        T pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
-        p.px += wchg* R(m.knl[0])*pz;
-        p.py -= wchg* R(m.ksl[0])*pz;
-        p.t  -= wchg*(R(m.knl[0])*p.x - R(m.ksl[0])*p.y)*(1/m.beta+p.pt)/pz;
-
-        if (fchk(m.lrad, minlen)) {
-          p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
-          p.py -= lw*sqr(R(m.ksl[0]))/R(m.lrad)*p.y;
-        }
-      }
+      // field curvature
+      if (rot && fchk(m.lrad, minlen))
+        p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
     }
 
     if (m.sdir == 1) strex_kicks(m, lw, p);
+
+    if (rot) yrot(p);
   }
   mdump(1);
 }
@@ -647,7 +583,7 @@ inline void curex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
   FOR(i,m.npar) {
     M p(m,i);
-    T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+    T bx(p.x), by(bx);
     T r = 1+p.x*R(m.eh)*m.edir;
 
     if (m.snm) bxbyh(m, p.x, p.y, bx, by); else bx = 0., by = R(m.knl[0]);
@@ -664,10 +600,67 @@ inline void curex_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
 // --- sbend ---
 
+// exact bodies of bends: the maps of Forest (SSEC, SPAR) divide by the dipole kick and lose digits
+// as 2e-17/|k0 l|, the map of Sagan is regular: the latter below bend_kmin of bending angle per step
+// (kick k0 l lw, or the angle of the reference for a sector body), as the Lua maps
+const num_t bend_kmin  = 1e-3; // sector body (SSEC)
+const num_t rbend_kmin = 1e-5; // straight body (SPAR)
+
+// --- bend without singularity ---
+
+// exact body of a bend, regular at zero field and at zero curvature (D. Sagan, Bmad, exact
+// sector bend), written without the angles of the particle (see the Lua map bend_thick_ds: same
+// operations in the same order, bit identical); 8 costly operations per particle
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
+inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
+{                                              (void)is;
+  mdump(0);
+  P L     = R(m.el)*lw;
+  P ld    = (fval(m.eld) ? R(m.eld) : R(m.el))*lw; // length of the reference (true rbend: arc)
+  P g     = R(m.eh)*m.edir;
+  P theta = g*L;
+  P k0q   = R(m.knl[0])/R(m.el)*m.edir*m.charge;
+  P th2   = sqr(theta);
+  auto [sinc_th_, cos_th_] = sincosq (th2); // sinc(theta), cos(theta)
+  auto [sncm_th_, cosm_th] = sincosmq(th2); // _, (cos(theta)-1)/theta^2
+  P sinc_th = sinc_th_, cos_th = cos_th_;   (void)sncm_th_;
+  P sin_th  = theta*sinc_th;
+  P Lsc     = L*sinc_th;                    // chord of the reference
+  P gLsc    = g*Lsc;
+  P xc      = sqr(L)*g*cosm_th;             // shift of x by the curvature
+  num_t sgn = lw < 0 ? -1 : 1;
+  bool  xi1 = mad::fabs(k0q) <= minstr;       // first form of xi: second undefined at zero field
+
+  FOR(i,m.npar) {
+    M p(m,i);
+    T pw2 = 1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.py);
+    T pz  = sqrt(pw2 - sqr(p.px));
+    T cpp = cos_th*pz - sin_th*p.px;        // pw cos(phi)
+    T spp = sin_th*pz + cos_th*p.px;        // pw sin(phi)
+    T ah  = Lsc + gLsc*p.x;                 // (1+g x) L sinc(theta)
+    T alp = (2*spp - k0q*ah)*ah;            // pw alpha
+    T rt  = sqrt(sqr(cpp) + k0q*alp);
+    T xi  = xi1 || fval(cpp) > 0 ? alp/(rt + cpp) : (rt - cpp)/k0q;
+    T A   = sgn*(Lsc + p.x*sin_th);         // -lcv
+    T r2  = sqr(A) + sqr(xi);
+    T _r  = invsqrt(r2);
+    T thh = theta + atan2(p.px*A - sgn*pz*xi, pz*A + sgn*p.px*xi); // phi - sgn psi
+    T q   = sgn*r2*_r*invsqrt(pw2)/sinc(thh);                    // path length / pw
+
+    p.x  = p.x*cos_th + xc + xi;
+    p.px = ((2*sgn)*xi*A*cpp - (sqr(A) - sqr(xi))*spp)*sqr(_r);
+    p.y += p.py*q;
+    p.t  = p.t - (1/m.beta+p.pt)*q + (1-m.T)/m.beta*ld;
+  }
+  mdump(1);
+}
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick (cflw<M> &m, num_t lw, int is)
-{                                            (void)is;
-  if (!m.charge) return curex_drift<M>(m, lw, is);
+{
+  if (!fchk(R(m.knl[0]), minang)) return curex_drift<M>(m, lw, is); // no field (k0 l: angle)
+  if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < bend_kmin ||
+      mad::fabs(R(m.eh))*mad::fabs(R(m.el))*std::abs(lw) < bend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld  = R(m.el)*lw;
@@ -679,7 +672,8 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
     M p(m,i);
     T  pw2 = 1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.py);
     T   pz = sqrt(pw2 - sqr(p.px));
-    T  pzx = pz - k0q*(rho+p.x);
+    T   ks = k0q*(rho+p.x);
+    T  pzx = pz - ks;
     T  npx = sa*pzx + ca*p.px;
     T  pzs = sqrt(pw2 - sqr(npx));
 
@@ -687,10 +681,10 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
     T  dpz = -dnpx*(npx + p.px)/(pzs + pz);
     T ddpx = -2*pzx*sqr(sa2) - p.px*sa;
     T   dx = (dpz - ddpx)/k0q;
-    T   na = p.px*dpz - pz*dnpx;
-    T   da = pz*pzs + p.px*npx;
-    T dang = atan2(na, da);
-    T  dxs = (ang + dang)/k0q;
+    T   cu = pz*ca - p.px*sa;
+    T   su = p.px*ca + pz*sa;
+    T   da = cu*pzs + su*npx;
+    T  dxs = atan2(ks*sa*(da+pw2), da*(pzs+cu))/k0q;    // stable ang+asin(px/pt)-asin(npx/pt)
 
     // eq. 126 in Forest06
     p.x += dx;
@@ -705,7 +699,7 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 {                                               (void)is;
-  if (!m.charge) return curex_drift<M>(m, lw, is);
+  if (!m.charge || !fchk(R(m.knl[0]), 0.0)) return curex_drift<M>(m, lw, is);
 
   mdump(0);
   P ld  = R(m.el)*lw;
@@ -746,13 +740,14 @@ inline void sbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void rbend_thick (cflw<M> &m, num_t lw, int is)
-{                                            (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
+{
+  if (!fchk(R(m.knl[0]), minang)) return strex_drift<M>(m, lw, is); // no field (k0 l: angle)
+  if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < rbend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
   P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
   P k0q  = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
-  P k0lq = R(m.knl[0])*(lw    * m.edir*m.charge);
+  P k0lq = R(m.knl[0])*lw*m.charge*m.edir; // order of the Lua map
 
   FOR(i,m.npar) {
     M p(m,i);
@@ -811,63 +806,198 @@ inline void rbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
 // --- quadrupole ---
 
+template <typename T>
+inline void quad_coefficients (const T &rho, const T &a, int mo,
+                              T &c0, T &c1, T &s0, T &s1)
+{
+  if (mad::fabs(rho) >= 1e-6) {
+    T z = sqrt(rho);
+    auto [sf_,cf_] = sincosq (z);
+    auto [sd_,cd_] = sincoshq(z);
+    T sf=sf_, cf=cf_, sd=sd_, cd=cd_;
+    c0 = (cf+cd)*.5; c1 = a*(cf-cd)/(2*z);
+    s0 = (sf+sd)*.5; s1 = a*(sf-sd)/(2*z);
+    return;
+  }
+
+  // F_j(rho) = sum rho^n/(4n+j)! is regular at zero field.
+  c0 = 1.; s0 = 1.; c1 = .5; s1 = 1./6;
+  num_t v0=1., v1=1., v2=.5, v3=1./6;
+  T pw(rho); pw = rho;
+  for (int n=1; n<=mo+8; ++n) {
+    if (!fchk(pw,0.)) break;
+    num_t z = 4*n;
+    v0 /= ((z-3)*(z-2)*(z-1)* z   );
+    v1 /= ((z-2)*(z-1)* z   *(z+1));
+    v2 /= ((z-1)* z   *(z+1)*(z+2));
+    v3 /= ( z   *(z+1)*(z+2)*(z+3));
+    c0 += v0*pw; s0 += v1*pw; c1 += v2*pw; s1 += v3*pw;
+    pw = pw*rho;
+  }
+  c1 = -a*c1; s1 = -a*s1;
+}
+
+// uniform field (dipole terms in the exact map): cm(K) = F2 - a F4 K, sm(K) = F3 - a F5 K.
+template <typename T>
+inline void quad_coefficientsd (const T &rho, const T &a, int mo,
+                               T &cm0, T &cm1, T &sm0, T &sm1)
+{
+  if (mad::fabs(rho) >= 1e-6) {
+    T z = sqrt(rho);
+    auto [sf_,cf_] = sincosmq (z); // (sinc-1)/z, (cos-1)/z
+    auto [sd_,cd_] = sincoshmq(z); // (sinhc-1)/z, (cosh-1)/z
+    T sf=sf_, cf=cf_, sd=sd_, cd=cd_;
+    cm0 = (cd-cf)*.5; cm1 = -a*(cf+cd)/(2*z);
+    sm0 = (sd-sf)*.5; sm1 = -a*(sf+sd)/(2*z);
+    return;
+  }
+
+  cm0 = .5; sm0 = 1./6; cm1 = 1./24; sm1 = 1./120;
+  num_t v2=.5, v3=1./6, v4=1./24, v5=1./120;
+  T pw(rho); pw = rho;
+  for (int n=1; n<=mo+8; ++n) {
+    if (!fchk(pw,0.)) break;
+    num_t z = 4*n;
+    v2 /= ((z-1)* z   *(z+1)*(z+2));
+    v3 /= ( z   *(z+1)*(z+2)*(z+3));
+    v4 /= ((z+1)*(z+2)*(z+3)*(z+4));
+    v5 /= ((z+2)*(z+3)*(z+4)*(z+5));
+    cm0 += v2*pw; sm0 += v3*pw; cm1 += v4*pw; sm1 += v5*pw;
+    pw = pw*rho;
+  }
+  cm1 = -a*cm1; sm1 = -a*sm1;
+}
+
+template <typename M, typename T=M::T, typename P=M::P>
+inline void drift_quad_adj (cflw<M> &m, const P &l)
+{
+  if (!fchk(l,minlen)) return;
+  FOR(i,m.npar) {
+    M p(m,i);
+    const auto &pt = p.pt;
+    T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+    T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
+    T u = sqrt(1-q);
+    T den = u*(1+u);
+    T dl = ip*q*l/den;
+    p.x += p.px*dl;
+    p.y += p.py*dl;
+    p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
+  }
+}
+
+// dipole terms in the exact map: px' = -kx x - b, py' = -ky y - bs. The field is the one of a pure
+// quadrupole around its centre (-x0,-y0): shifted coordinates if it is closer than quad_cmax (rounding
+// below 4e-17 m), else the solution regular at k = 0, x1 = integral of x for J.
+const num_t quad_cmax = 0.2; // [m]
+
+template <typename M, typename P=M::P, typename R=M::R>
+inline int quad_centre (cflw<M> &m) // 0: no dipole, 1: close centre, 2: far centre
+{
+  if (!(fchk(R(m.knl[0]),0.) || fchk(R(m.ksl[0]),0.))) return 0;
+  num_t kn  = fval(R(m.knl[1])), ks  = fval(R(m.ksl[1]));
+  num_t kn0 = fval(R(m.knl[0])), ks0 = fval(R(m.ksl[0]));
+  num_t lim = quad_cmax*(kn*kn+ks*ks);
+  return lim > 0 && std::abs(kn*kn0+ks*ks0) <= lim && std::abs(kn*ks0-ks*kn0) <= lim ? 1 : 2;
+}
+
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
+inline void quad_shift (cflw<M> &m, P &x0, P &y0)
+{
+  P kn (R(m.knl[1])), ks (R(m.ksl[1])); kn = R(m.knl[1]); ks = R(m.ksl[1]);
+  P kn0(R(m.knl[0])), ks0(R(m.ksl[0])); kn0 = R(m.knl[0]); ks0 = R(m.ksl[0]);
+  P d = (kn*kn)+(ks*ks);
+  x0 = (kn*kn0+ks*ks0)/d;
+  y0 = (kn*ks0-ks*kn0)/d;
+}
+
+// quadrupole with angle (straight body between the pole faces, as an rbend): the reference runs along the
+// arc eld, the body along the chord el
+template <typename M, typename P=M::P, typename R=M::R>
+inline void quad_tref (cflw<M> &m, num_t lw)
+{
+  if (!fval(m.eld) || m.T) return;
+  P d = (R(m.eld)-R(m.el))*(lw/m.beta);
+  FOR(i,m.npar) { M p(m,i); p.t += d; }
+}
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_thick (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
-
   mdump(0);
-  int ws = fval(m.k1)*m.edir < 0 ? -1 : 1;
   P l = R(m.el)*lw;
-  P cx(R(m.k1)), sx(R(m.k1)), mx1(R(m.k1)), mx2(R(m.k1));
-  P cy(R(m.k1)), sy(R(m.k1)), my1(R(m.k1)), my2(R(m.k1));
+  P k = R(m.k1)*(m.charge*m.edir);
+  int ws = fval(k) < 0 ? -1 : 1;
+  P w = k*ws;
+  auto body = [&]<int D>(const P &u, const P &v) { // D: see quad_centre
+    FOR(i,m.npar) {
+      M p(m,i);
+      const auto &pt = p.pt;
+      if constexpr (D == 1) p.x += u, p.y += v;
+      T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+      T z = ip*(l*l*w);
+      auto [sx_,cx_] = sincosq (z);
+      auto [sy_,cy_] = sincoshq(z);
+      T sx=sx_, cx=cx_, sy=sy_, cy=cy_;
+      T mx1 = ip*sx*l, mx2 = -sx*l*w;
+      T my1 = ip*sy*l, my2 =  sy*l*w;
+      if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
 
-  if (fchk(m.k1, minstr) || fchk(l, minlen)) {
-//  P w = sqrt(abs(R(m.k1)))*(ws*m.sdir*m.edir);
-//  cx = cos (w*l), sx  = sin (w*l);
-//  cy = cosh(w*l), sy  = sinh(w*l);
-//  mx1 = sx/w    , mx2 = -sx*w;
-//  my1 = sy/w    , my2 =  sy*w;
-    P w = R(m.k1)*m.edir*ws;
-    P wl2 = w*sqr(l);
-    std::tie(sx, cx) = sincosq (wl2);
-    std::tie(sy, cy) = sincoshq(wl2);
-    mx1 = l*sx, mx2 = -l*w*sx;
-    my1 = l*sy, my2 =  l*w*sy;
-  } else {
-    sx = 0., cx = 1., mx1 = l, mx2 = 0.;
-    sy = 0., cy = 1., my1 = l, my2 = 0.;
+      T nx = p.x*cx+p.px*mx1, npx = p.x*mx2+p.px*cx;
+      T ny = p.y*cy+p.py*my1, npy = p.y*my2+p.py*cy;
+      T pp = (1/m.beta+pt)*ip;
+      if constexpr (D == 2) { const P &b = u, &bs = v;
+        auto [smx_,cmx_] = sincosmq (z);
+        auto [smy_,cmy_] = sincoshmq(z);
+        T smx=-smx_, cmx=-cmx_, smy=smy_, cmy=cmy_; // (1-sinc)/z, (1-cos)/z
+        T lsx = l*sx, lsy = l*sy; P l2 = l*l;
+        if (ws < 0) swap(lsx,lsy), swap(smx,smy), swap(cmx,cmy);
+        T ax = ip*l2*cmx, ay = ip*l2*cmy;
+        T x1 = lsx*p.x + ax*p.px - ip*l2*l*smx*b;
+        T y1 = lsy*p.y + ay*p.py - ip*l2*l*smy*bs;
+        nx = nx - ax*b; npx = npx - lsx*b;
+        ny = ny - ay*bs; npy = npy - lsy*bs;
+        T J = (l*((sqr(p.px)+sqr(p.py))*ip+k*(sqr(p.x)-sqr(p.y)))
+               +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+        J = J + (2*l*(b*p.x+bs*p.y)-b*x1-bs*y1)*.5;
+        p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+      } else {
+        // J = integral (px^2+py^2)/P ds along the quadratic flow.
+        T J = (l*((sqr(p.px)+sqr(p.py))*ip+k*(sqr(p.x)-sqr(p.y)))
+               +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+        p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+      }
+      p.x=nx; p.px=npx; p.y=ny; p.py=npy;
+      if constexpr (D == 1) p.x -= u, p.y -= v;
+    }
+  };
+
+  switch (quad_centre(m)) {
+  case 0 : body.template operator()<0>(k, k); break;
+  case 1 : { P x0(k), y0(k); quad_shift(m, x0, y0);
+             body.template operator()<1>(x0, y0); break; }
+  default: { P b0 = R(m.knl[0])/R(m.el), bs0 = -R(m.ksl[0])/R(m.el);
+             P b = b0*(m.charge*m.edir), bs = bs0*(m.charge*m.edir);
+             body.template operator()<2>(b, bs); }
   }
-
-  if (ws != m.charge) ws = -ws, swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
-
-  FOR(i,m.npar) {
-    M p(m,i);
-    T nx  = p.x*cx  + p.px*mx1;
-    T npx = p.x*mx2 + p.px*cx;
-    T ny  = p.y*cy  + p.py*my1;
-    T npy = p.y*my2 + p.py*cy;
-
-    p.x  = nx;
-    p.px = npx;
-    p.y  = ny;
-    p.py = npy;
-  }
+  quad_tref<M>(m, lw);
   mdump(1);
 }
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
-inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
+inline void quad_kick (cflw<M> &m, num_t lw, int is)
 {                                          (void)is;
-  if (!m.charge) return;
 
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
   P l   = R(m.el)*lw;
   P ldw = l*dw;
-  P dby(R(m.knl[0]));
-  if (no_k0l) dby = R(m.knl[0]); else dby = 0.;
 
-  if (is >= 0) drift_adj<M>(m, ldw);
+  // no field but k1 and dipole (exact map): null kick, adj(l/2) adj(l/2) = adj(l)
+  if (m.nmul <= 2 && !fchk(R(m.ksl[1]),0.)) {
+    drift_quad_adj<M>(m, l); return;
+  }
+
+  if (is >= 0) drift_quad_adj<M>(m, ldw);
 
   mdump(0);
   if (m.nmul > 0) {
@@ -875,73 +1005,91 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is, bool no_k0l=false)
 
     FOR (i,m.npar) {
       M p(m,i);
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
 
-      p.px -= wchg*(by-dby - R(m.knl[1])*p.x);
-      p.py += wchg*(bx     - R(m.knl[1])*p.y);
+      p.px -= wchg*(by - R(m.knl[0]) - R(m.knl[1])*p.x); // dipole in the exact map
+      p.py += wchg*(bx - R(m.ksl[0]) - R(m.knl[1])*p.y);
     }
   }
   mdump(1);
 
-  if (is <= 0) drift_adj<M>(m, ldw);
+  if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void quad_thicks (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
-
   mdump(0);
-  int ws = fval(m.k1)*m.edir < 0 ? -1 : 1;
-  P l   = R(m.el)*lw;
-//P w   = sqrt(abs(R(m.k1)))*m.sdir*m.edir*ws;
-//P cx  = cos (w*l), sx  = sin (w*l);
-//P cy  = cosh(w*l), sy  = sinh(w*l);
-//P mx1 = sx/w     , mx2 = -sx*w;
-//P my1 = sy/w     , my2 =  sy*w;
-  P w   = abs(R(m.k1));
-  P wl2 = w*sqr(l);
-  auto [sx, cx] = sincosq (wl2);
-  auto [sy, cy] = sincoshq(wl2);
-  P mx1 = l*sx, mx2 = -l*w*sx;
-  P my1 = l*sy, my2 =  l*w*sy;
-  num_t ca = m.ca, sa = m.sa;
+  P l = R(m.el)*lw;
+  P kn = R(m.knl[1])/R(m.el)*(m.charge*m.edir);
+  P ks = R(m.ksl[1])/R(m.el)*(m.charge*m.edir);
+  auto body = [&]<int D>(const P &u, const P &v) { // D: see quad_centre
+    FOR(i,m.npar) {
+      M p(m,i);
+      const auto &pt = p.pt;
+      if constexpr (D == 1) p.x += u, p.y += v;
+      T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+      T a = ip*l*l;
+      T an = a*kn, as = a*ks;
+      T rho = sqr(an)+sqr(as);
+      T c0(rho), c1(rho), s0(rho), s1(rho);
+      int mo = 0;
+      if constexpr (!std::is_same_v<T,num_t>) mo = pt.mo();
+      quad_coefficients(rho,a,mo,c0,c1,s0,s1);
+      T kx  = kn*p.x -ks*p.y , ky  = -ks*p.x -kn*p.y;
+      T kpx = kn*p.px-ks*p.py, kpy = -ks*p.px-kn*p.py;
+      T nx  = c0*p.x +c1*kx +l*ip*(s0*p.px+s1*kpx);
+      T ny  = c0*p.y +c1*ky +l*ip*(s0*p.py+s1*kpy);
+      T npx = c0*p.px+c1*kpx-l*(s0*kx+s1*(kn*kx-ks*ky));
+      T npy = c0*p.py+c1*kpy-l*(s0*ky-s1*(ks*kx+kn*ky));
+      T pp = (1/m.beta+pt)*ip;
+      if constexpr (D == 2) { const P &b = u, &bs = v;
+        T cm0(rho), cm1(rho), sm0(rho), sm1(rho);
+        quad_coefficientsd(rho,a,mo,cm0,cm1,sm0,sm1);
+        P kb = kn*b-ks*bs, kbs = -ks*b-kn*bs;
+        P l2 = l*l;
+        T x1 = l*(s0*p.x+s1*kx) + ip*l2*(cm0*p.px+cm1*kpx) - ip*l2*l*(sm0*b +sm1*kb );
+        T y1 = l*(s0*p.y+s1*ky) + ip*l2*(cm0*p.py+cm1*kpy) - ip*l2*l*(sm0*bs+sm1*kbs);
+        nx  = nx  - ip*l2*(cm0*b +cm1*kb );
+        ny  = ny  - ip*l2*(cm0*bs+cm1*kbs);
+        npx = npx - l*(s0*b +s1*kb );
+        npy = npy - l*(s0*bs+s1*kbs);
+        T J = (l*((sqr(p.px)+sqr(p.py))*ip+kn*(sqr(p.x)-sqr(p.y))-2*ks*p.x*p.y)
+               +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+        J = J + (2*l*(b*p.x+bs*p.y)-b*x1-bs*y1)*.5;
+        p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+      } else {
+        T J = (l*((sqr(p.px)+sqr(p.py))*ip+kn*(sqr(p.x)-sqr(p.y))-2*ks*p.x*p.y)
+               +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+        p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+      }
+      p.x=nx; p.px=npx; p.y=ny; p.py=npy;
+      if constexpr (D == 1) p.x -= u, p.y -= v;
+    }
+  };
 
-  if (ws != m.charge) ws = -ws, swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
-
-  FOR(i,m.npar) {
-    M p(m,i);
-    // srotation
-    T rx  = ca*p.x  + sa*p.y;
-    T rpx = ca*p.px + sa*p.py;
-    T ry  = ca*p.y  - sa*p.x;
-    T rpy = ca*p.py - sa*p.px;
-
-    T nx  = rx*cx  + rpx*mx1;
-    T npx = rx*mx2 + rpx*cx;
-    T ny  = ry*cy  + rpy*my1;
-    T npy = ry*my2 + rpy*cy;
-
-    // srotation^-1
-    p.x   = ca*nx  - sa*ny;
-    p.px  = ca*npx - sa*npy;
-    p.y   = ca*ny  + sa*nx;
-    p.py  = ca*npy + sa*npx;
+  switch (quad_centre(m)) {
+  case 0 : body.template operator()<0>(kn, kn); break;
+  case 1 : { P x0(kn), y0(kn); quad_shift(m, x0, y0);
+             body.template operator()<1>(x0, y0); break; }
+  default: { P b0 = R(m.knl[0])/R(m.el), bs0 = -R(m.ksl[0])/R(m.el);
+             P b = b0*(m.charge*m.edir), bs = bs0*(m.charge*m.edir);
+             body.template operator()<2>(b, bs); }
   }
+  quad_tref<M>(m, lw);
   mdump(1);
 }
 
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void quad_kicks (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
-  if (!m.charge) return;
 
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
   P l   = R(m.el)*lw;
   P ldw = l*dw;
 
-  if (is >= 0) drift_adj<M>(m, ldw);
+  if (is >= 0) drift_quad_adj<M>(m, ldw);
 
   mdump(0);
   if (m.nmul > 0) {
@@ -949,91 +1097,75 @@ inline void quad_kicks (cflw<M> &m, num_t lw, int is)
 
     FOR (i,m.npar) {
       M p(m,i);
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
+      T bx(p.x), by(bx);
       bxby(m, p.x, p.y, bx, by);
 
-      p.px -= wchg*(by - R(m.knl[1])*p.x + R(m.ksl[1])*p.y);
-      p.py += wchg*(bx - R(m.knl[1])*p.y - R(m.ksl[1])*p.x);
+      p.px -= wchg*(by - R(m.knl[0]) - R(m.knl[1])*p.x + R(m.ksl[1])*p.y); // dipole in the map
+      p.py += wchg*(bx - R(m.ksl[0]) - R(m.knl[1])*p.y - R(m.ksl[1])*p.x);
     }
   }
   mdump(1);
 
-  if (is <= 0) drift_adj<M>(m, ldw);
+  if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+// curved quadrupole (fast map): exact flow of the quadratic part at the momentum of each particle,
+//   H2 = (px^2+py^2)/(2P) + (b - h P) x + (kx x^2 + ky y^2)/2,  P = 1+delta,
+//   b = k0 q, kx = (k1 + h k0) q, ky = -k1 q, q = charge*edir, h the curvature of the reference.
+// Time: t' = -(1/beta+pt)/P (1 + h x + (px^2+py^2)/(2 P^2)), with x1 the integral of x and J the one of
+// (px^2+py^2)/P along the flow (as quad_thick). Left to the kick: the drift residual (drift_quad_adj),
+// the kinetic curvature -h x (pz-P) and the field beyond the quadratic part.
+// PTC [PUSHTKT7] takes the matrix at delta = 0 and the momentum dependence in the kick.
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void quad_thickh (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
   mdump(0);
   P l  = R(m.el)*lw;
   P l2 = sqr(l);
-  P eh = R(m.eh)*m.edir;
-  P kx = (R(m.knl[1]) + eh*R(m.knl[0]))/R(m.el);
-  P ky = -R(m.knl[1])/R(m.el);
-  int wxs = fval(kx)*m.edir < 0 ? -1 : 1;
-  int wys = fval(ky)*m.edir < 0 ? -1 : 1;
-  P mx11(kx), mx12(kx), mx13(kx), my11(kx), my12(kx);
-  P mx21(kx), mx22(kx), mx23(kx), my21(kx), my22(kx);
-  P mx31(kx), mx32(kx), mx33(kx);
+  P h  = R(m.eh)*m.edir;
+  P b0 = R(m.knl[0])/R(m.el)*m.edir*m.charge;
+  P kx = (R(m.knl[1]) + h*R(m.knl[0]))/R(m.el)*m.edir*m.charge;
+  P ky = -R(m.knl[1])/R(m.el)*m.edir*m.charge;
+  int xs = fval(kx) < 0 ? -1 : 1;
+  int ys = fval(ky) < 0 ? -1 : 1;
+  P wx = kx*xs, wy = ky*ys;
 
-  if (fchk(kx, minstr) || fchk(l, minlen)) {
-    P w = abs(kx);
-    P wl2 = w*l2;
-    num_t xs = -wxs*m.charge;
-    P sx(R(m.k1)), cx(R(m.k1)), smx(R(m.k1)), cmx(R(m.k1));
+  auto mat = [&](const auto &pt, auto &&use) { // matrix of the momentum pt, handed to use (no copy)
+    T dp1 = sqrt(1 + 2/m.beta*pt + sqr(pt));
+    T ip  = inv(dp1);
+    T b   = b0 - h*dp1;
+    T zx  = ip*(l2*wx);
+    T zy  = ip*(l2*wy);
+    auto [sx_ ,cx_ ] = xs > 0 ? sincosq (zx) : sincoshq (zx);
+    auto [smx_,cmx_] = xs > 0 ? sincosmq(zx) : sincoshmq(zx); // (sinc-1)/z, (cos-1)/z or hyperbolic
+    auto [sy_ ,cy_ ] = ys > 0 ? sincosq (zy) : sincoshq (zy);
+    T sx=sx_, cx=cx_, sy=sy_, cy=cy_, smx=smx_*num_t(-xs), cmx=cmx_*num_t(-xs);
+    T lsx  = l*sx;
+    T mx12 = ip*lsx, mx21 = (lsx*wx)*num_t(-xs);
+    T ax   = ip*(l2*cmx), ix = ip*(l2*l*smx);
+    T my12 = ip*(l*sy), my21 = (l*sy*wy)*num_t(-ys);
+    use(ip, b, cx, cy, mx12, mx21, my12, my21, lsx, ax, ix);
+  };
 
-    if (xs < 0) {
-      std::tie(sx , cx ) = sincosq  (wl2);
-      std::tie(smx, cmx) = sincosmq (wl2);
-    } else {
-      std::tie(sx , cx ) = sincoshq (wl2);
-      std::tie(smx, cmx) = sincoshmq(wl2);
-    }
+  auto push = [&](M &p, const T &ip, const T &b, const T &cx, const T &cy, const T &mx12, const T &mx21,
+                        const T &my12, const T &my21, const T &lsx, const T &ax, const T &ix) {
+    const auto &pt = p.pt;
+    T nx = p.x*cx + p.px*mx12 - ax*b, npx = p.x*mx21 + p.px*cx - lsx*b;
+    T ny = p.y*cy + p.py*my12       , npy = p.y*my21 + p.py*cy;
+    T x1 = lsx*p.x + ax*p.px - ix*b; // integral of x
+    T J  = (l*((sqr(p.px)+sqr(p.py))*ip + kx*sqr(p.x) + ky*sqr(p.y) + 2*b*p.x)
+            + nx*npx-p.x*p.px + ny*npy-p.y*p.py - b*x1)*.5;
+    T pp = (1/m.beta+pt)*ip;
+    p.t = p.t + l*((1-m.T)/m.beta-pp) - pp*(h*x1 + ip*J/2);
+    p.x=nx; p.px=npx; p.y=ny; p.py=npy;
+  };
 
-    mx11 = cx       , mx12 = l*sx, mx13 =     eh *xs*l2*cmx;
-    mx21 = xs*w*l*sx, mx22 = cx  , mx23 =     eh *mx12;
-    mx31 = mx23     , mx32 = mx13, mx33 = sqr(eh)*xs*l*l2*smx;
-  } else {
-    mx11 = 1.  , mx12 = l   , mx13 = eh*l2/2;
-    mx21 = 0.  , mx22 = 1.  , mx23 = eh*l;
-    mx31 = mx23, mx32 = mx13, mx33 = mx13*mx23/3;
-  }
-
-  if (fchk(ky, minstr) || fchk(l, minlen)) {
-    P w = abs(ky);
-    P wl2 = w*l2;
-    num_t ys = -wys*m.charge;
-    P sy(R(m.k1)), cy(R(m.k1));
-
-    if (ys < 0) std::tie(sy, cy) = sincosq (wl2);
-    else        std::tie(sy, cy) = sincoshq(wl2);
-
-    my11 = cy       , my12 = l*sy;
-    my21 = ys*w*l*sy, my22 = cy;
-  } else {
-    my11 = 1., my12 = l ;
-    my21 = 0., my22 = 1.;
-  }
-
-  FOR (i,m.npar) {
-    M p(m,i);
-    T nx  = p.x*mx11 + p.px*mx12 + p.pt*(mx13/m.beta);
-    T npx = p.x*mx21 + p.px*mx22 + p.pt*(mx23/m.beta);
-    T ny  = p.y*my11 + p.py*my12;
-    T npy = p.y*my21 + p.py*my22;
-    T dt  = p.x*(mx31/m.beta) + p.px*(mx32/m.beta) + p.pt*(mx33/sqr(m.beta));
-
-    p.x   = nx;
-    p.y   = ny;
-    p.px  = npx;
-    p.py  = npy;
-    p.t  -= dt;
-  }
+  FOR (i,m.npar) { M p(m,i); mat(p.pt, [&](const auto&... v) { push(p, v...); }); }
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
-inline void quad_kickh (cflw<M> &m, num_t lw, int is)
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
+inline void quad_kickh (cflw<M> &m, num_t lw, int is) // [KICKTKT7] without the momentum terms (in quad_thickh)
 {                                           (void)is;
   num_t dw = is == 0 ? 1./2 : 1.; // drift weight
   P l   = R(m.el)*lw;
@@ -1043,33 +1175,61 @@ inline void quad_kickh (cflw<M> &m, num_t lw, int is)
   P kxl = R(m.knl[1]) + eh*R(m.knl[0]);
   R kyl = R(m.knl[1]);
 
-  if (is >= 0) drift_adj<M>(m, ldw);
+  if (is >= 0) drift_quad_adj<M>(m, ldw);
 
   mdump(0);
-  if (m.nmul > 0) {
+  bool cur = fchk(lh, minang); // curvature of the kinetic term
+  P c = lh/2;
+
+  if (m.nmul > 0 || cur) {
     num_t wchg = lw*m.edir*m.charge;
 
     FOR (i,m.npar) {
       M p(m,i);
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx);
-      T  pz = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.px) - sqr(p.py));
-      T lhx = lh*p.x/pz;
-      T rho = 1 + eh*p.x;
-      T  nx = p.px*lhx;
-      T  ny = p.py*lhx;
+      T bx(p.x), by(bx);
+      T dp1 = sqrt(1 + 2/m.beta*p.pt + sqr(p.pt)); // 1+delta
 
-      bxby(m, p.x, p.y, bx, by);
+      // kinetic term -eh*x*(pz-dp1) left by the matrix and the drift (eh*x*(px^2+py^2)/2 at second
+      // order), each half by its generating function: explicit here, its adjoint after the kick
+      // (closed form), hence symplectic and reversible
+      if (cur) {
+        T p2 = sqr(p.px) + sqr(p.py);
+        T pz = sqrt(sqr(dp1) - p2);
+        p.x  = p.x / (1 - c*p.px/pz);
+        p.y += c*p.x*p.py/pz;
+        p.t -= c*p.x*(1/m.beta+p.pt)*p2/((pz+dp1)*pz*dp1);
+        p.px-= c*p2/(pz+dp1);
+      }
 
-      p.px -= wchg*(by*rho - kxl*p.x - 0.5*eh*kyl*sqr(p.y)) - lh*(pz - (p.pt/m.beta));
-      p.py += wchg*(bx*rho - kyl*p.y);
-      p.t  -= lh*((1/m.beta+p.pt)/pz - 1/m.beta)*p.x;
-      p.x  += nx;
-      p.y  += ny;
+      if (m.nmul > 0) { // field beyond the quadratic part of quad_thickh
+        T rho = 1 + eh*p.x;
+
+        if (m.snm) { // curved reference: field of the curved multipoles (as curex_kick)
+          bxbyh(m, p.x, p.y, bx, by);
+          p.px = p.px - wchg*(by*rho - R(m.knl[0]) - kxl*p.x);
+        } else {     // no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
+          bxby (m, p.x, p.y, bx, by);
+          p.px = p.px - wchg*(by*rho - R(m.knl[0]) - kxl*p.x - 0.5*eh*kyl*sqr(p.y));
+        }
+        p.py += wchg*(bx*rho - kyl*p.y);
+      }
+
+      if (cur) { // adjoint half: px = px0 + c*(pz(px)-dp1) solved for px
+        T a2 = sqr(dp1) - sqr(p.py);
+        T b  = p.px - c*dp1;
+        P c2 = 1 + sqr(c);
+        T pz = (sqrt(c2*a2 - sqr(b)) - c*b)/c2;
+        p.px = b + c*pz;
+        T p2 = sqr(p.px) + sqr(p.py);
+        p.t -= c*p.x*(1/m.beta+p.pt)*p2/((pz+dp1)*pz*dp1);
+        p.y += c*p.x*p.py/pz;
+        p.x  = p.x * (1 + c*p.px/pz);
+      }
     }
   }
   mdump(1);
 
-  if (is <= 0) drift_adj<M>(m, ldw);
+  if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
 // --- solenoid ---
@@ -1109,81 +1269,109 @@ inline void solen_thick (cflw<M> &m, num_t lw, int is)
 
 // --- eseptum ---
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void esept_thick (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
-  if (!m.charge) return strex_drift<M>(m, lw, is);
+  if (!m.echarge) return strex_drift<M>(m, lw, is);
 
   mdump(0);
   P l  = R(m.el)*lw;
-  P k1 = R(m.volt)*(m.edir*m.charge/m.pc);
-  num_t ca = m.ca, sa = m.sa;
+  P kx = R(m.ex)*m.echarge/m.pc, ky = R(m.ey)*m.echarge/m.pc; // electric force: no edir
 
   FOR (i,m.npar) {
     M p(m,i);
-    // srotation
-    T  nx  = ca*p.x  + sa*p.y;
-    T  npx = ca*p.px + sa*p.py;
-    T  ny  = ca*p.y  - sa*p.x;
-    T  npy = ca*p.py - sa*p.px;
+    T  e1 = 1/m.beta+p.pt;
+    T  dp = e1+kx*p.x+ky*p.y;
+    T  lp = l*invsqrt(sqr(dp)-1/sqr(m.betgam)-sqr(p.px)-sqr(p.py));
+    T   z = (sqr(kx)+sqr(ky))*sqr(lp);
+    auto [shc_,chc_] = sincoshq (z);
+    auto [sm_ ,cm_ ] = sincoshmq(z);
+    T shc=shc_, sm=sm_, cm=cm_;
+    T   S = lp*shc, C = sqr(lp)*cm, D = pow(lp,3)*sm;
+    T  kp = kx*p.px+ky*p.py;
+    T  dq = C*dp+D*kp, dpw = C*kp+S*dp;
 
-    T   e1 = 1/m.beta+p.pt;
-    T   dp = e1 + k1*ny;
-    T l_pz = l*invsqrt(sqr(dp) - 1/sqr(m.betgam) - sqr(npx) - sqr(npy));
-    T  arg = k1*l_pz;
-    T  shx = sinhc(arg)*l_pz;
-    T   ch = cosh(arg), sh = sinh(arg);
-    T  chm = sqr(sinh(0.5*arg))*(2/k1);
-    T   dt = chm*npy + sh *ny  + e1*shx;
-    T   yt = ch *ny  + shx*npy + e1*chm;
-    T  pyt = ch *npy + sh*dp;
-
-    nx += npx*l_pz;
-    ny  = yt, npy = pyt;
-
-    // srotation^-1
-    p.x  = ca*nx  - sa*ny;
-    p.px = ca*npx - sa*npy;
-    p.y  = ca*ny  + sa*nx;
-    p.py = ca*npy + sa*npx;
-    p.t  = p.t - dt + (1-m.T)/m.beta*l;
+    p.x  = p.x  + lp*p.px+kx*dq;
+    p.y  = p.y  + lp*p.py+ky*dq;
+    p.px = p.px + kx*dpw;
+    p.py = p.py + ky*dpw;
+    p.t  = p.t  - dpw+(1-m.T)/m.beta*l;
   }
   mdump(1);
 }
 
+// thin limit of esept_thick at first order in volt
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+inline void esept_kick (cflw<M> &m, num_t lw, int is)
+{
+  if (!m.echarge) return;
+
+  mdump(0);
+  num_t bg2 = sqr(m.betgam), wchg = lw*m.echarge/m.pc; // electric force: no edir
+  P kx = R(m.ex)*wchg, ky = R(m.ey)*wchg;
+
+  FOR (i,m.npar) {
+    M p(m,i);
+    T e1 = 1/m.beta+p.pt;
+    T pp = sqrt(sqr(e1) - 1/bg2); // 1+delta
+
+    p.px = p.px + kx*e1/pp;
+    p.py = p.py + ky*e1/pp;
+    p.t  = p.t  + (kx*p.x + ky*p.y)/(bg2*pow(pp,3));
+  }
+  mdump(1);
+
+  strex_kick<M>(m, lw, is);
+}
+
 // --- rfcavity ---
 
-template <typename M, typename P=M::P, typename R=M::R>
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA // rfdf lag shift as the Lua map
 inline void rfcav_kick (cflw<M> &m, num_t lw, int is)
 {                                           (void)is;
   if (!m.charge) return;
 
   mdump(0);
-  P w  = R(m.freq)*twopi_clight;
+  P w0 = R(m.freq)*twopi_clight;
   P vl = R(m.volt)*(lw*m.edir*m.charge/m.pc);
 
   FOR (i,m.npar) {
     M p(m,i);
-    p.pt += vl*sin(R(m.lag) - w*p.t);
+    P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
+    if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
+      lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
+    }
+    p.pt += vl*sin(lag - w*p.t);
   }
   mdump(1);
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
   if (!m.charge) return;
 
   mdump(0);
   num_t wchg = lw*m.edir*m.charge;
-  P w  = R(m.freq)*twopi_clight;
+  P w0 = R(m.freq)*twopi_clight;
   P vl = R(m.volt)*(wchg/m.pc);
+
+  // phases per order: cos(p+ph), sin(p+ph) by angle addition with sa, ca (as madl_dynmap.mad)
+  num_t cpn[nmul_max], spn[nmul_max], cps[nmul_max], sps[nmul_max];
+  if (m.nmul > 0 && m.nrfp) FOR(i,m.nmul) {
+    cpn[i] = cos(m.pnl[i]), spn[i] = sin(m.pnl[i]);
+    cps[i] = cos(m.psl[i]), sps[i] = sin(m.psl[i]);
+  }
 
   FOR (i,m.npar) {
     M p(m,i);
-    T ph = R(m.lag) - w*p.t;
+    P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
+    if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
+      lag += w0*(m.rfdf[i]*m.rfs/m.beta), w = w0*(1+m.rfdf[i]);
+    }
+    T ph = lag - w*p.t;
     T sa = sin(ph), ca = cos(ph);
-    T f(ord(p.x) >= ord(p.y) ? p.x : p.y); f = 1.;
+    T f(p.x); f = 1.;
 
     if (fchk(vl, 0)) {
       if (m.nbsl > 0) {
@@ -1204,8 +1392,8 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
       p.pt += f*sa*vl;
     }
 
-    if (m.nmul > 0) {
-      T bx(ord(p.x) >= ord(p.y) ? p.x : p.y), by(bx), byt(bx);
+    if (m.nmul > 0 && !m.nrfp) { // one phase for the voltage and the multipoles (PTC KICKCAVR)
+      T bx(p.x), by(bx), byt(bx);
       bxby(m, p.x, p.y, bx, by);
 
       p.px += wchg/m.pc*by*ca;
@@ -1223,6 +1411,36 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
       by  = byt;
 
       p.pt -= wchg/m.pc*w*by*sa;
+    } else
+    if (m.nmul > 0) { // phases per order: pnl, psl are their offsets to the phase of the voltage,
+                      // sign of the static multipole at phase 0; the one phase above is the
+                      // offset pi. Kicks from the potential Re sum (k sin)(x+iy)^n/n
+      T bx(p.x), by(bx), ux(bx), uy(bx), byt(bx);
+      bx = 0., by = 0., ux = 0., uy = 0.;
+      RFOR(i,m.nmul) {
+        if (i < m.nmul-1) { // Horner products (zero at the top order)
+          byt = p.x*by - p.y*bx;
+          bx  = p.y*by + p.x*bx;
+          by  = byt;
+          byt = p.x*uy - p.y*ux;
+          ux  = p.y*uy + p.x*ux;
+          uy  = byt;
+        }
+        num_t tol = i ? minstr : minang; // k0 l: angle, higher orders: strengths
+        if (fchk(R(m.knl[i]), tol)) { // zero orders: no phase, no kick
+          by += R(m.knl[i])*(cpn[i]*ca - spn[i]*sa);
+          uy += R(m.knl[i])*(spn[i]*ca + cpn[i]*sa)/(i+1);
+        }
+        if (fchk(R(m.ksl[i]), tol)) {
+          bx += R(m.ksl[i])*(cps[i]*ca - sps[i]*sa);
+          ux += R(m.ksl[i])*(sps[i]*ca + cps[i]*sa)/(i+1);
+        }
+      }
+      byt = p.x*uy - p.y*ux;
+
+      p.px -= wchg/m.pc*by;
+      p.py += wchg/m.pc*bx;
+      p.pt -= wchg/m.pc*w*byt;
     }
   }
   mdump(1);
@@ -1256,13 +1474,17 @@ inline void cav_fringe (cflw<M> &m, num_t lw)
   if (!(fchk(m.el, minlen) && fchk(m.volt, minstr))) return;
 
   mdump(0);
-  P w  = R(m.freq)*twopi_clight;
-  P vl = R(m.volt)/R(m.el)*(0.5*lw*m.edir*m.charge/m.pc);
+  P w0 = R(m.freq)*twopi_clight;
+  P vl = 0.5*lw/R(m.el)*(m.charge/m.pc)*m.edir*R(m.volt); // order of the Lua map
 
   FOR (i,m.npar) {
     M p(m,i);
-    T s1 = sin(R(m.lag) - w*p.t);
-    T c1 = cos(R(m.lag) - w*p.t);
+    P w(w0), lag(R(m.lag)); w = w0, lag = R(m.lag); // ctor from tpsa: no copy
+    if (m.rfdf && m.rfdf[i]) { // f' = f(1+rfdf), absolute phase kept
+      lag += m.rfdf[i]*w0*m.rfs/m.beta, w = w0*(1+m.rfdf[i]);
+    }
+    T s1 = sin(lag - w*p.t);
+    T c1 = cos(lag - w*p.t);
 
     p.px -= vl*s1*p.x;
     p.py -= vl*s1*p.y;
@@ -1276,7 +1498,7 @@ inline void cav_fringe (cflw<M> &m, num_t lw)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
 inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 {                                  (void)lw;
-  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minstr))) return;
+  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minang))) return; // k0 l: angle
 
   mdump(0);
   P k0hq = R(m.knl[0])/R(m.el)*(0.5*h*m.sdir*m.edir*m.charge);
@@ -1305,7 +1527,7 @@ inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
 inline void bend_face (cflw<M> &m, num_t lw, const V &h)
 {                                  (void)lw;
-  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minstr))) return;
+  if (!fchk(h, minang) || !(fchk(m.el, minlen) || fchk(m.knl[0], minang))) return; // k0 l: angle
 
   mdump(0);
   P k0hq = R(m.knl[0])/R(m.el)*(0.5*h*m.sdir*m.edir*m.charge);
@@ -1314,52 +1536,65 @@ inline void bend_face (cflw<M> &m, num_t lw, const V &h)
     M p(m,i);
     if (m.sdir == 1) p.px += k0hq*sqr(p.x);
 
-    T dpp    =  1 + 2/m.beta*p.pt + sqr(p.pt);
-    T y2     = sqr(p.y);
-    T _pt2   =  1/(dpp - sqr(p.px));
-    T xi     =  2*k0hq * sqrt(dpp)*_pt2;
-    T dxi_px =  2*p.px*xi         *_pt2;
+    // Same mixed-variable generator as the Lua map. Solve the implicit
+    // incoming momentum for the inverse before undoing the horizontal kick.
+    T dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
+    T y2 = sqr(p.y), mom = sqrt(dpp);
+    T _pt2 = 1/(dpp-sqr(p.px));
+    T xi = 2*k0hq*mom*_pt2;
+    T dxi_px = 2*p.px*xi*_pt2;
 
     if (m.sdir == -1) {
-      T npx  = p.px - xi*y2;
-      _pt2   = 1/(dpp - sqr(npx));
-      xi     = 2*k0hq * sqrt(dpp)*_pt2;
-      dxi_px = 2*npx*xi          *_pt2;
+      T pxout(p.px), npx(p.px); pxout = p.px, npx = p.px;
+      for (int it=0; it<3; it++) {
+        _pt2 = 1/(dpp-sqr(npx));
+        xi = 2*k0hq*mom*_pt2;
+        dxi_px = 2*npx*xi*_pt2;
+        npx -= (npx+xi*y2-pxout)/(1+dxi_px*y2);
+      }
+      p.px = npx;
+      _pt2 = 1/(dpp-sqr(p.px));
+      xi = 2*k0hq*mom*_pt2;
+      dxi_px = 2*p.px*xi*_pt2;
     }
 
-    T dxi_ddel = -2*xi*(1+p.pt)*_pt2;
+    T dxi_pt = xi*(1/m.beta+p.pt)*(1/dpp-2*_pt2);
 
     if (m.sdir == 1) {
       p.x  /= 1-dxi_px*y2;
       p.px -= xi*y2;
       p.py -= 2*xi*p.x*p.y;
-      p.t  += dxi_ddel*p.x*y2;
+      p.t  += dxi_pt*p.x*y2;
     } else {
-      p.t  += dxi_ddel*p.x*y2;
+      p.t  += dxi_pt*p.x*y2;
       p.py -= 2*xi*p.x*p.y;
       p.x  *= 1+dxi_px*y2;
-      p.px -= xi*y2 - k0hq*sqr(p.x);
+      p.px += k0hq*sqr(p.x);
     }
   }
   mdump(1);
 }
 #endif
 
-template <typename M, typename P=M::P, typename R=M::R, typename V>
+template <typename M, typename P=M::P, typename R=M::R, typename V> MAD_NOFMA
 inline void mad8_wedge (cflw<M> &m, num_t lw, const V &e)
 {                                   (void)lw;
   if (!(fchk(e, minang) || fchk(m.knl[1], minstr))) return;
 
   mdump(0);
-  num_t wc = m.frng <= 1 ? 0 : 0.25;
-  P k1e = R(m.knl[1])/R(m.el)*e;
-  P  c1 = (1+wc)*m.charge*k1e;
-  P  c2 = (1-wc)*m.charge*k1e;
+  // gradient in the wedge of a straight pole face (hard edge limit, exact in e; MAD8 and
+  // PTC: small angle limit e, e and 1.25e, 0.75e with the multipole fringe)
+  num_t wc = (m.frng & fringe_mult) ? 0.25 : 0;
+  num_t chg = m.charge;
+  P k1s = sin(e)*R(m.knl[1])/R(m.el)*m.sdir; // kick inverted backward (edir cancels in e*k1)
+  P ce2 = sqr(cos(e));
+  P  c1 = (ce2+wc)*k1s, c2 = (1-wc)*k1s;   // order of the Lua map
+  P cc1 = chg*c1, cc2 = chg*c2, cc22 = chg*c2*2;
 
   FOR (i,m.npar) {
     M p(m,i);
-    p.px +=   c1*sqr(p.x) - c2*sqr(p.y);
-    p.py -= 2*c2*p.x*p.y;
+    p.px = p.px + cc1*sqr(p.x) - cc2*sqr(p.y);
+    p.py = p.py - cc22*p.x*p.y;
   }
   mdump(1);
 }
@@ -1381,7 +1616,7 @@ template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typenam
 inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
 {                                   (void)lw;
   if (!fchk(e, minang)) return;
-  if (mad::fabs(m.knl[0]) < minstr) return yrotation<M>(m,m.sdir,-e);
+  if (mad::fabs(m.knl[0]) < minang) return yrotation<M>(m,m.sdir,-e); // k0 l: angle
 
   mdump(0);
   P b1 = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
@@ -1391,14 +1626,17 @@ inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
   FOR (i,m.npar) {
     M p(m,i);
     T pzy = 1 + 2/m.beta*p.pt + sqr(p.pt) - sqr(p.py);
-    T _pt = invsqrt(pzy);
     T  pz = sqrt(pzy - sqr(p.px));
     T pzx = pz - b1*p.x;
     T npx = p.px*ca + pzx*sa;
     T pzs = sqrt(pzy - sqr(npx));
-    T dxs = (we + asin(p.px*_pt) - asin(npx*_pt))/b1;
+    T  cu = pz*ca - p.px*sa;
+    T  su = p.px*ca + pz*sa;
+    T  da = cu*pzs + su*npx;
+    T dxs = !m.charge ? p.x*sa/cu // field-free plane intersection
+                     : atan2(b1*p.x*sa*(da+pzy), da*(pzs+cu))/b1;
 
-    p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + pz*ca - p.px*sa);
+    p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + cu);
     p.px  = npx;
     p.y  += dxs*p.py;
     p.t  -= dxs*(1/m.beta+p.pt);
@@ -1434,14 +1672,14 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
     T xyp = xp*yp  ,  yp2 = 1+sqr(yp);
     T xp2 = sqr(xp), _yp2 = 1/yp2;
 
-    T fi0 = atan((xp*_yp2)) - c2*(1 + xp2*(1+yp2))*_pz;
+    T fi0 = atan((xp*_yp2)) - c2*(1 + xp2*(1+yp2))*pz; // PTC: *pz (not /pz)
     T co2 = b0/sqr(cos(fi0));
     T co1 = co2/(1 + sqr(xp*_yp2))*_yp2;
     T co3 = co2*c2;
 
-    T fi1 =    co1          - co3*2*xp*(1+yp2)*_pz;
-    T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *_pz;
-    T fi3 =                 + co3*(1 + xp2*(1+yp2))*_pz2;
+    T fi1 =    co1          - co3*2*xp*(1+yp2)*pz;
+    T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *pz;
+    T fi3 =                 - co3*(1 + xp2*(1+yp2)); // d/dpz
 
     T kx = fi1*(1+xp2)*_pz  + fi2*xyp*_pz      - fi3*xp;
     T ky = fi1*xyp*_pz      + fi2*yp2*_pz      - fi3*yp;
@@ -1466,7 +1704,7 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
   }
   mdump(1);
 }
-#else  // version from J.Gray, slightly improves backtracking (review needed)
+#else
 // Physics model: E. Forest, S. C. Leemann and F. Schmidt,
 // "Fringe Effects in MAD, Part I: Second-Order Fringe in MAD-X for the
 // Module PTC", KEK Preprint 2005-109 (March 2006).
@@ -1483,38 +1721,103 @@ inline void bend_fringe_coefficients (const T &dpp, const X &px, const Y &py,
   T yp2 = 1+sqr(yp);
   T xp2 = sqr(xp), _yp2 = 1/yp2;
 
-  fi0 = atan(xp*_yp2) - c2*(1 + xp2*(1+yp2))*_pz;
+  // The outer tan supplies (1+u^2); normalize it out to reproduce
+  // Forest et al. Eq. (34), including inverse-rigidity scaling off momentum.
+  T u = xp*_yp2, duy = -2*xp*yp*sqr(_yp2);
+  T den = 1/(1+sqr(u));
+  T v = (1+xp2*(1+yp2))*den;
+  fi0 = atan(u)-c2*v*_pz;
   if (kx == nullptr) return;
 
   T xyp = xp*yp, _pz2 = sqr(_pz);
   T co2 = b0/sqr(cos(fi0));
-  T co1 = co2/(1 + sqr(xp*_yp2))*_yp2;
-  T co3 = co2*c2;
-
-  T fi1 =    co1          - co3*2*xp*(1+yp2)*_pz;
-  T fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *_pz;
-  T fi3 =                 + co3*(1 + xp2*(1+yp2))*_pz2;
+  T dvx = (2*xp*(1+yp2)-2*u*_yp2*v)*den;
+  T dvy = (2*xp*xyp-2*u*duy*v)*den;
+  T fi1 = co2*(_yp2*den-c2*dvx*_pz);
+  T fi2 = co2*(duy*den-c2*dvy*_pz);
+  T fi3 = co2*c2*v*_pz2; // derivative at fixed xp, yp
 
   *kx = fi1*(1+xp2)*_pz  + fi2*xyp*_pz      - fi3*xp;
   *ky = fi1*xyp*_pz      + fi2*yp2*_pz      - fi3*yp;
   *kz = fi1*tfac*xp*_pz2 + fi2*tfac*yp*_pz2 - fi3*tfac*_pz;
 }
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
-inline void bend_fringe (cflw<M> &m, num_t lw)
+// hard edge (fh = 0, no SAD term): fi0 = atan(u), tan(fi0) = u and b0/cos(fi0)^2 = b0 (1+u^2)
+// exactly, the coefficients without atan, cos, tan; u = tan(fi0) (same as the Lua map)
+template <typename T, typename X, typename Y, typename P>
+inline void bend_fringe_hard (const T &dpp, const X &px, const Y &py, const P &b0, const T &tfac,
+                              T &u, T *kx=nullptr, T *ky=nullptr, T *kz=nullptr)
 {
-  if (!fchk(m.knl[0], minang)) return;
+  T   pz = sqrt(dpp - sqr(px) - sqr(py));
+  T  _pz = 1/pz;
+  T   xp = px*_pz, yp = py*_pz;
+  T  yp2 = 1+sqr(yp);
+  T _yp2 = 1/yp2;
+  u = xp*_yp2;
+  if (kx == nullptr) return;
+
+  T xyp = xp*yp;
+  T fi1 = b0*_yp2;
+  T fi2 = -2*b0*xyp*sqr(_yp2);
+  *kx = (fi1*(1+sqr(xp)) + fi2*xyp)*_pz;
+  *ky = (fi1*xyp + fi2*yp2)*_pz;
+  *kz = (fi1*xp + fi2*yp)*(tfac*sqr(_pz));
+}
+
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typename V>
+inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated strength of the field
+{
+  if (!fchk(k0l, minang)) return;
 
   mdump(0);
   P fh = 2*R(m.fint)*R(m.hgap);
-  P b0 = R(m.knl[0])/abs(R(m.el))*(lw*m.sdir*m.edir*m.charge);
+  P b0 = k0l/abs(R(m.el))*(lw*m.sdir*m.edir*m.charge);
   P c2 = fh*b0;
   P fsad(fh);
 
-  if (fval(fh)) fsad=1/(36*fh); else fsad = 0.;
+  if (mad::fabs(fh) > minlen) fsad=1/(36*fh); else fsad = 0.; // undefined at zero
+
+  if (!fchk(fh, minlen)) { // hard edge (unless a parameter)
+    FOR (i,m.npar) {
+      M p(m,i);
+      if (!fchk(p.y, minlen)) continue; // no effect: every term has a factor y
+      T  dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
+      T tfac = -1/m.beta - p.pt;
+      T u(p.x), kx(p.x), ky(p.x), kz(p.x);
+
+      if (m.sdir == 1) {
+        bend_fringe_hard<T>(dpp, p.px, p.py, b0, tfac, u, &kx, &ky, &kz);
+        T y  = 2*p.y / (1 + sqrt(1-2*ky*p.y));
+        T y2 = sqr(y);
+
+        p.x  += 0.5*kx*y2;
+        p.py -= b0*u*y;
+        p.t  += 0.5*kz*y2;
+        p.y   = y;
+      } else { // need to reverse y-dependence
+        T y2 = sqr(p.y);
+
+        bend_fringe_hard<T>(dpp, p.px, p.py, b0, tfac, u);
+        for (int it = 0; it < 2; it++) {
+          T npy = p.py + b0*u*p.y;
+          bend_fringe_hard<T>(dpp, p.px, npy, b0, tfac, u);
+        }
+        T npy = p.py + b0*u*p.y;
+        bend_fringe_hard<T>(dpp, p.px, npy, b0, tfac, u, &kx, &ky, &kz);
+
+        p.x  -= 0.5*kx*y2;
+        p.py += b0*u*p.y;
+        p.t  -= 0.5*kz*y2;
+        p.y  -= y2*ky/2;
+      }
+    }
+    mdump(1);
+    return;
+  }
 
   FOR (i,m.npar) {
     M p(m,i);
+    if (!fchk(p.y, minlen)) continue; // no effect: every term has a factor y
     T   dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
     T  relp = invsqrt(dpp);
     T  tfac = -1/m.beta - p.pt;
@@ -1558,9 +1861,15 @@ inline void bend_fringe (cflw<M> &m, num_t lw)
   }
   mdump(1);
 }
+
+template <typename M, typename R=M::R>
+inline void bend_fringe (cflw<M> &m, num_t lw)
+{
+  bend_fringe<M>(m, lw, R(m.knl[0]));
+}
 #endif
 
-template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void qsad_fringe (cflw<M> &m, num_t lw)
 {
   if (!(fchk(m.knl[1], minstr) || fchk(m.ksl[1], minstr))) return;
@@ -1568,11 +1877,11 @@ inline void qsad_fringe (cflw<M> &m, num_t lw)
 
   mdump(0);
   P b2  = sqrt(sqr(R(m.knl[1]))+sqr(R(m.ksl[1])))/R(m.el)*m.edir;
-  P bf1 = (abs(R(m.f1))*R(m.f1)/-24)*b2;
+  P bf1 = -abs(R(m.f1))*R(m.f1)*b2/24;   // order of the Lua map
   P bf2 =               R(m.f2)     *b2*m.sdir;
 
-  num_t a  = -0.5*atan2(fval(m.ksl[1]), fval(m.knl[1]));
-  num_t ca = cos(a), sa = sin(a);
+  P a  = -0.5*atan2(R(m.ksl[1]), R(m.knl[1]));
+  P ca = cos(a), sa = sin(a);
 
   // Lee-Whiting formula, E. Forest ch 13.2.3, eq 13.33
   FOR (i,m.npar) {
@@ -1620,7 +1929,7 @@ inline void mult_fringe (cflw<M> &m, num_t lw)
 
   FOR (i,m.npar) {
     M p(m,i);
-    T u(ord(p.x) >= ord(p.y) ? p.x : p.y), v(u), du(u), dv(u);
+    T u(p.x), v(u), du(u), dv(u);
     T rx (u), ix (u);         rx = 1., ix =0.;
     T fx (u), fxx(u), fxy(u); fx = 0., fxx=0., fxy=0.;
     T fy (u), fyy(u), fyx(u); fy = 0., fyy=0., fyx=0.;
@@ -1656,12 +1965,12 @@ inline void mult_fringe (cflw<M> &m, num_t lw)
       T dux =  j*du, dvx = j*dv;
       T duy = -j*dv, dvy = j*du;
 
-      fx  +=   u*p.x + nf*   v*p.y;
-      fy  +=   u*p.y - nf*   v*p.x;
-      fxx += dux*p.x + nf* dvx*p.y + u;
-      fyy += duy*p.y - nf* dvy*p.x + u;
-      fxy += duy*p.x + nf*(dvy*p.y + v);
-      fyx += dux*p.y - nf*(dvx*p.x + v);
+      fx  = fx  +   u*p.x + nf*   v*p.y;   // order of the Lua map
+      fy  = fy  +   u*p.y - nf*   v*p.x;
+      fxx = fxx + dux*p.x + nf* dvx*p.y + u;
+      fyy = fyy + duy*p.y - nf* dvy*p.x + u;
+      fxy = fxy + duy*p.x + nf*(dvy*p.y + v);
+      fyx = fyx + dux*p.y - nf*(dvx*p.x + v);
       }
     };
 
@@ -1703,7 +2012,7 @@ inline void mult_fringe (cflw<M> &m, num_t lw)
   mdump(1);
 }
 
-template <typename M, typename P=M::P, typename R=M::R>
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void strex_fringe (cflw<M> &m, num_t lw)
 {
   mdump(0);
@@ -1735,6 +2044,24 @@ inline void strex_fringe (cflw<M> &m, num_t lw)
   mdump(1);
 }
 
+// pole face of a wiggler, normal to the axis: step knl[0], ksl[0] of the dipole field (strength
+// after the face minus before, along s); the dipole fringe acts in the plane normal to the field
+template <typename M, typename P=M::P, typename R=M::R> MAD_NOFMA
+inline void wigl_fringe (cflw<M> &m, num_t lw)
+{
+  if (!(m.frng & fringe_bend)) return;
+  if (!fchk(m.ksl[0], minang)) { bend_fringe<M>(m, m.sdir*lw); return; }
+
+  mdump(0);
+  P a = -atan2(R(m.ksl[0]), R(m.knl[0]));
+  P k = sqrt(sqr(R(m.knl[0])) + sqr(R(m.ksl[0])));
+  P b = -a;
+  srotation  <M>(m, a);
+  bend_fringe<M>(m, m.sdir*lw, k);
+  srotation  <M>(m, b);
+  mdump(1);
+}
+
 template <typename M, typename R=M::R>
 inline void curex_fringe (cflw<M> &m, num_t lw)
 {
@@ -1763,7 +2090,7 @@ inline void curex_fringe (cflw<M> &m, num_t lw)
   mdump(1);
 }
 
-template <typename M, typename R=M::R>
+template <typename M, typename R=M::R> MAD_NOFMA // lag shift as the Lua map
 inline void rfcav_fringe (cflw<M> &m, num_t lw)
 {
   mdump(0);
@@ -1826,6 +2153,10 @@ void mad_trk_rfcav_fringe_r (mflw_t *m, num_t lw) {
   assert(m && tolower(m->rflw.knd) == 'r');
   rfcav_fringe<par_t>(m->rflw, lw);
 }
+void mad_trk_wigl_fringe_r (mflw_t *m, num_t lw) {
+  assert(m && tolower(m->rflw.knd) == 'r');
+  wigl_fringe<par_t>(m->rflw, lw);
+}
 
 void mad_trk_strex_fringe_t (mflw_t *m, num_t lw) {
   assert(m && tolower(m->tflw.knd) == 't');
@@ -1839,6 +2170,10 @@ void mad_trk_rfcav_fringe_t (mflw_t *m, num_t lw) {
   assert(m && tolower(m->tflw.knd) == 't');
   rfcav_fringe<map_t>(m->tflw, lw);
 }
+void mad_trk_wigl_fringe_t (mflw_t *m, num_t lw) {
+  assert(m && tolower(m->tflw.knd) == 't');
+  wigl_fringe<map_t>(m->tflw, lw);
+}
 
 void mad_trk_strex_fringe_p (mflw_t *m, num_t lw) {
   assert(m && tolower(m->pflw.knd) == 'p');
@@ -1851,6 +2186,10 @@ void mad_trk_curex_fringe_p (mflw_t *m, num_t lw) {
 void mad_trk_rfcav_fringe_p (mflw_t *m, num_t lw) {
   assert(m && tolower(m->pflw.knd) == 'p');
   rfcav_fringe<prm_t>(m->pflw, lw);
+}
+void mad_trk_wigl_fringe_p (mflw_t *m, num_t lw) {
+  assert(m && tolower(m->pflw.knd) == 'p');
+  wigl_fringe<prm_t>(m->pflw, lw);
 }
 
 // --- patches ---
@@ -1869,7 +2208,7 @@ void mad_trk_srotation_r (mflw_t *m, num_t lw, int is) {
 }
 void mad_trk_translate_r (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->rflw.knd) == 'r');
-  translate<par_t>(m->rflw, lw, 0., 0., 0.); (void)is;
+  translate<par_t>(m->rflw, lw); (void)is;
 }
 void mad_trk_changeref_r (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->rflw.knd) == 'r');
@@ -1890,7 +2229,7 @@ void mad_trk_srotation_t (mflw_t *m, num_t lw, int is) {
 }
 void mad_trk_translate_t (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->tflw.knd) == 't');
-  translate<map_t>(m->tflw, lw, 0., 0., 0.); (void)is;
+  translate<map_t>(m->tflw, lw); (void)is;
 }
 void mad_trk_changeref_t (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->tflw.knd) == 't');
@@ -1911,7 +2250,7 @@ void mad_trk_srotation_p (mflw_t *m, num_t lw, int is) {
 }
 void mad_trk_translate_p (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->pflw.knd) == 'p');
-  translate<prm_t>(m->pflw, lw, 0., 0., 0.); (void)is;
+  translate<prm_t>(m->pflw, lw); (void)is;
 }
 void mad_trk_changeref_p (mflw_t *m, num_t lw, int is) {
   assert(m && tolower(m->pflw.knd) == 'p');
@@ -2189,6 +2528,19 @@ void mad_trk_esept_thick_p (mflw_t *m, num_t lw, int is) {
   esept_thick<prm_t>(m->pflw,lw,is);
 }
 
+void mad_trk_esept_kick_r (mflw_t *m, num_t lw, int is) {
+  assert(m && tolower(m->rflw.knd) == 'r');
+  esept_kick<par_t>(m->rflw,lw,is);
+}
+void mad_trk_esept_kick_t (mflw_t *m, num_t lw, int is) {
+  assert(m && tolower(m->tflw.knd) == 't');
+  esept_kick<map_t>(m->tflw,lw,is);
+}
+void mad_trk_esept_kick_p (mflw_t *m, num_t lw, int is) {
+  assert(m && tolower(m->pflw.knd) == 'p');
+  esept_kick<prm_t>(m->pflw,lw,is);
+}
+
 // --- rfcavity ---
 
 void mad_trk_rfcav_kick_r (mflw_t *m, num_t lw, int is) {
@@ -2342,6 +2694,22 @@ void mad_trk_slice_kmk (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int or
   }
 }
 
+// --- track one Gauss-Legendre slice -----------------------------------------o
+
+// coefficients of the Yoshida composition of Gauss-Legendre steps (glk_coef in
+// madl_symint.mad): n kicks k[0..n-1] between the n+1 drifts d[0..n]
+
+void mad_trk_slice_glk (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int n,
+                        const num_t *d, const num_t *k)
+{
+  int s = m->rflw.sdir; // this is above polymorphic data, hence same for all
+
+  FOR(j,n) {
+    thick(m, lw*d[j], (2*j-n  )*s);
+     kick(m, lw*k[j], (2*j-n+1)*s);
+  } thick(m, lw*d[n], n*s);
+}
+
 // --- track one Teapot slice -------------------------------------------------o
 
 const struct {
@@ -2393,7 +2761,7 @@ void mad_trk_spdtest (int n, int k)
     .el=1, .eld=1, .elc=0, .lrad=0,
     .eh=0, .ehd=0, .ang=0, .mang=0,
 
-    .pc=1, .beta=1, .betgam=0, .charge=1,
+    .pc=1, .beta=1, .betgam=0, .charge=1, .echarge=1,
 
     .sdir=1, .edir=1, .pdir=0, .T=0, .Tbak=-1,
 

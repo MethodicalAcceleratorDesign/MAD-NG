@@ -1,0 +1,28 @@
+local beam, twiss, track, sequence, damap, option, matrix in MAD
+MADX:load("fccee_t.seq", "fccee_t.mad")
+local seq = MADX.fccee_p_ring ; option.nocharge = true
+seq.beam = beam { particle="positron", pc=182.5 }
+seq:cycle"SP.8" ; MADX.lagca1, MADX.lagca2 = 0.5, 0.5
+local tw = twiss { sequence=seq, method=2, info=0, observe=1 }
+local len = seq.l
+local function sd4 (R)
+  local r4 = MAD.range(1,4)
+  local I4 = matrix(4):eye()
+  local D = (I4 - R:getsub(r4,r4)):solve(R:getsub(r4,6))
+  return R:get(5,6) + (R:getsub(5,r4)*D):get(1,1)
+end
+local bm = seq.beam
+track { sequence=seq, X0=damap{nv=6,mo=2}, method=2, save=false, nocavity=true } -- warm up
+local best, sdv = {math.huge, math.huge, math.huge}, {}
+local mk = { function () return damap{nv=6,mo=1} end, function () return damap{nv=6,mo=2} end,
+             function () local X = damap{nv=6,mo=2} ; X:trunc(1) ; return X end }
+for r=1,4 do for k=1,3 do
+  local X = mk[k]()
+  local t0 = os.clock()
+  local _, mf = track { sequence=seq, X0=X, method=2, save=false, nocavity=true }
+  best[k] = math.min(best[k], os.clock()-t0) ; sdv[k] = sd4(mf[1]:get1())
+end end
+io.write(string.format("one turn nocavity: mo=1 %.3f s sd4=%.15e | mo=2 %.3f s sd4=%.15e | mo=2+trunc(1) %.3f s sd4=%.15e\n", best[1], sdv[1], best[2], sdv[2], best[3], sdv[3]))
+io.write(string.format("twiss 6D alfap=%.12e\n", tw.alfap))
+local tw5 = twiss { sequence=seq, method=2, info=0, observe=1, nocavity=true }
+io.write(string.format("twiss 5D alfap=%.12e\n", tw5.alfap))

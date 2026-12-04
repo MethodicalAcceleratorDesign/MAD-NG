@@ -24,9 +24,9 @@
 -- locals ---------------------------------------------------------------------o
 
 local assertFalse, assertNil, assertNotNil, assertEquals, assertStrContains,
-      assertErrorMsgContains      in MAD.utest
+      assertErrorMsgContains, assertAlmostEquals in MAD.utest
 
-local beam in MAD
+local beam, option, element, sequence, track, damap in MAD
 
 -- helpers --------------------------------------------------------------------o
 
@@ -37,6 +37,202 @@ local mth = \f,s,... s[f](s,...)
 TestBeam = {}
 
 function TestBeam:testSimple01()
+end
+
+-- energy is checked once particle and energy are set (any order)
+function TestBeam:testEnergyMass()
+  local msg = "invalid energy (mass < energy expected)"
+  local b = beam {energy=0.5}
+  assertErrorMsgContains(msg, \ -> do b.particle = 'proton' end)
+  assertEquals(b.particle, 'positron')
+  assertErrorMsgContains(msg, mth, 'setvar', beam {energy=0.5}, {particle='proton'})
+  assertErrorMsgContains(msg, beam, {particle='deuteron'})
+  assertEquals(beam {particle='deuteron', pc=0.1}.particle, 'deuteron')
+  assertEquals(beam {energy=0.5}:setvar{particle='proton', energy=2}.energy, 2)
+  local p = beam {energy=7000} ; p.particle = 'proton'
+  assertEquals(p.mass < p.energy, true)
+end
+
+function TestBeam:testSetvarRollback ()
+  local b = beam { particle='electron', energy=0.01 }
+  local state = function () return {b.particle, b.mass, b.charge, b.spin, b.nchg,
+                                    b.echarge, b.energy, b.pc, b.beta, b.ex} end
+  local before = state()
+  assertErrorMsgContains('invalid energy', mth, 'setvar', b, {particle='proton', energy=0.02})
+  assertEquals(state(), before)
+  assertNil(b:raw_get'ex')
+  assertErrorMsgContains('invalid npart', mth, 'setvar', b, {energy=2, ex=0.5, npart=-1})
+  assertEquals(state(), before)
+  assertNil(b:raw_get'ex')
+  assertErrorMsgContains('invalid energy', mth, 'setvar', b,
+                         {particle='utest_rollback', mass=4, charge=1, energy=2})
+  assertEquals(state(), before)
+  b:setvar {particle='utest_rollback', mass=3, charge=1, pc=1}
+  assertEquals(b.mass, 3)
+  assertAlmostEquals(b.pc, 1, 1e-14)
+end
+
+function TestBeam:testMasslessEnergySettings ()
+  for _,k in ipairs{'beta','gamma','betgam'} do
+    local value = k == 'beta' and 0.5 or 2
+    local b = beam {particle='photon',energy=1}
+    assertErrorMsgContains('massive particle', \ -> do b[k]=value end)
+    assertEquals(b.energy,1)
+    assertEquals(b.beta,1)
+    assertErrorMsgContains('massive particle', beam, {particle='photon',[k]=value})
+    assertErrorMsgContains('massive particle', mth, 'setvar', b, {[k]=value})
+  end
+  for _,particle in ipairs{'photon','neutron'} do
+    local b = beam {particle=particle,energy=2}
+    assertErrorMsgContains('charged particle', \ -> do b.brho=2 end)
+    assertEquals(b.energy,2)
+    assertErrorMsgContains('charged particle', beam, {particle=particle,brho=2})
+  end
+  local b = beam {particle='photon',pc=2}
+  assertEquals(b.energy,2)
+  b.pc=3 ; assertEquals(b.energy,3)
+  b.energy=4 ; assertEquals(b.pc,4)
+end
+
+function TestBeam:testDerivedInitialValues ()
+  for _,k in ipairs{'pc','beta','gamma','betgam','brho'} do
+    local b = beam {[k]=k == 'beta' and 0.5 or 2}
+    local energy = b.energy
+    local ref = beam {energy=energy}
+    MAD.utest.assertAlmostEquals(b[k],ref[k],1e-12)
+    b.energy=4
+    assertEquals(b[k],beam {energy=4}[k])
+    b:setvar {energy=5}
+    assertEquals(b[k],beam {energy=5}[k])
+  end
+  for _,k in ipairs{'exn','eyn','etn'} do
+    local b = beam {[k]=2}
+    MAD.utest.assertAlmostEquals(b[k],2,1e-12)
+    b.energy=4
+    assertEquals(b[k],b[k:sub(1,2)]*b.betgam)
+  end
+end
+
+function TestBeam:testParticleEvaluation ()
+  local b, calls = beam {energy=1}, 0
+  b.particle = function ()
+    calls = calls+1
+    return calls == 1 and 'proton' or 'deuteron'
+  end
+  assertEquals(calls, 1)
+  assertEquals(b.particle, 'proton')
+  assertEquals(b.mass < b.energy, true)
+  assertErrorMsgContains('invalid energy', function ()
+    b.particle = function () calls=calls+1 ; return 'deuteron' end
+  end)
+  assertEquals(calls, 2)
+  assertEquals(b.particle, 'proton')
+end
+
+-- option.nocharge: ion (q, m) -> equivalent particle (1, m/|q|), energies per unit charge,
+-- strengths normalized to P/q (MAD-X), radiation of the ion (nchg = |q|)
+function TestBeam:testNoChargeIon ()
+  local m, pc, nc = 3.727378996819726, 2000, option.nocharge
+  local br = beam { particle='he4_utest', mass=m, charge=2, pc=pc }
+  option.nocharge = true
+  local ok, bn = pcall(beam, { particle='he4_utest', pc=pc/2 })
+  option.nocharge = nc
+  assert(ok, bn)
+  assertEquals(bn.charge, 1)
+  assertEquals(bn.nchg  , 2)
+  assertEquals(bn.mass  , m/2)
+  assertAlmostEquals(bn.beta , br.beta , 1e-15)
+  assertAlmostEquals(bn.brho , br.brho , 1e-12)
+  assertAlmostEquals(bn.emrad, br.emrad, 1e-31)
+  assertAlmostEquals(bn.aphot, br.aphot, 1e-12)
+  -- same map with the strengths of the ion (nocharge) or per unit charge (real beam)
+  local function seq (z)
+    return sequence { l=6, refer='entry',
+      element.sbend 'b' { at=0, l=1, angle=0.03, k0=0.03/z, k1=0.2/z, e1=0.01, fringe=3,
+                          hgap=0.03, fint=0.4 },
+      element.quadrupole 'q' { at=1.5, l=0.5, k1=1.2/z, k1s=0.1/z },
+      element.rfcavity   'c' { at=3, l=0.5, volt=500, freq=100, lag=0.1 },
+      element.elseparator 'e' { at=4, l=1, ex=20, ey=10 } }
+  end
+  local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=1e-2, pt=1e-3}
+  local _, mr = track { sequence=seq(2), beam=br, X0=damap{nv=6,mo=2}:set0(X0),
+                        radiate='damping', save=false }
+  local _, mn = track { sequence=seq(1), beam=bn, X0=damap{nv=6,mo=2}:set0(X0),
+                        radiate='damping', save=false }
+  for i=1,6 do assertAlmostEquals((mr[1][i]-mn[1][i]):norm(), 0, 1e-15) end
+end
+
+-- option.nocharge keeps the sign of the charge for the electric fields and the beambeam
+-- charge given alone at the construction (same particle otherwise): nchg and echarge follow.
+-- echarge stayed that of the particle, so elseparator and beambeam kicked with the sign of the
+-- default particle (since the electric elements use echarge)
+function TestBeam:testChargeAlone ()
+  local nc = option.nocharge ; option.nocharge = false
+  local b, c = beam { energy=1, charge=-1 }, beam { energy=1, charge=-2 }
+  option.nocharge = true
+  local ok, d = pcall(beam, { energy=1, charge=-2 })
+  option.nocharge = nc
+  assert(ok, d)
+  assertEquals({b.charge, b.echarge, b.nchg}, {-1, -1, 1})
+  assertEquals({c.charge, c.echarge, c.nchg}, {-2, -2, 1})
+  assertEquals({d.charge, d.echarge, d.nchg}, { 1, -1, 2})
+  assertEquals(b.mass, beam.mass)
+  assertEquals(d.mass, beam.mass/2)
+  local seq = sequence { l=1, refer='entry', element.elseparator 'e' { at=0.5, exl=1 } }
+  local px = {}
+  for i,bm in ipairs{b, c, beam { energy=1 }} do
+    for _,cmap in ipairs{false, true} do
+      local _, m = track { sequence=seq, beam=bm, X0=MAD.damap{nv=6, mo=1}, cmap=cmap, save=false }
+      px[i] = m[1].px:get0()
+    end
+  end
+  assert(px[3] > 0)
+  assertAlmostEquals(px[1]/px[3], -1, 1e-15)
+  assertAlmostEquals(px[2]/px[3], -2, 1e-15)
+end
+
+-- setvar: charge, spin, nchg, echarge without a new particle (mass) were ignored silently,
+-- readonly as the assignment; with mass they define the new particle
+function TestBeam:testSetvarReadonly ()
+  local b = beam { particle='proton', energy=2 }
+  for _,k in ipairs{'charge', 'spin', 'nchg', 'echarge'} do
+    assertErrorMsgContains(k..' is readonly', mth, 'setvar', b, {[k]=-2})
+    assertErrorMsgContains(k..' is readonly', \ -> do b[k] = -2 end)
+  end
+  assertEquals(b.charge, 1) ; assertEquals(b.particle, 'proton')
+  b:setvar { particle='utest_setv', mass=3, charge=-2, spin=0, energy=20 }
+  assertEquals(b.charge, -2) ; assertEquals(b.mass, 3) ; assertEquals(b.echarge, -2)
+end
+
+function TestBeam:testNoChargeSign ()
+  local nc = option.nocharge
+  local er = beam { particle='electron', energy=2 }
+  option.nocharge = true
+  local ok, en = pcall(beam, { particle='electron', energy=2 })
+  option.nocharge = nc
+  assert(ok, en)
+  assertEquals(en.charge , 1)
+  assertEquals(en.echarge, -1)
+  assertEquals(en.nchg   , 1)
+  -- real electron: magnetic strengths and RF phase of the electron; nocharge: as MAD-X
+  local function seq (s, lag)
+    return sequence { l=8, refer='entry',
+      element.sbend 'b' { at=0, l=1, angle=0.05, k0=s*0.05, k1=s*0.2, e1=0.02, fringe=3,
+                          hgap=0.03, fint=0.4 },
+      element.quadrupole  'q'  { at=1.5, l=0.5, k1=s*1.2, k1s=s*0.1 },
+      element.rfcavity    'c'  { at=3, l=0.5, volt=5, freq=100, lag=lag },
+      element.elseparator 'e'  { at=4, l=1, ex=2, ey=1 },
+      element.elseparator 'e0' { at=5.5, l=0, exl=0.5, eyl=-0.3 },
+      element.beambeam    'bb' { at=7, sigx=1e-3, sigy=2e-3, npart=1e11, enabled=true } }
+  end
+  local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=1e-2, pt=1e-3}
+  for _,cmap in ipairs{false, true} do
+    local _, mr = track { sequence=seq(-1, 0.6), beam=er, X0=damap{nv=6,mo=2}:set0(X0),
+                          cmap=cmap, save=false }
+    local _, mn = track { sequence=seq( 1, 0.1), beam=en, X0=damap{nv=6,mo=2}:set0(X0),
+                          cmap=cmap, save=false }
+    for i=1,6 do assertAlmostEquals((mr[1][i]-mn[1][i]):norm(), 0, 1e-15) end
+  end
 end
 
 -- end ------------------------------------------------------------------------o

@@ -227,6 +227,14 @@ void mad_vec_minmax(const num_t x[], log_t absf, idx_t r[2], ssz_t n)
 
 // Neumaier variants of Kahan sum
 
+static inline cpx_t
+cadd_error (cpx_t s, cpx_t v, cpx_t t)
+{
+  num_t sr=creal(s), si=cimag(s), vr=creal(v), vi=cimag(v), tr=creal(t), ti=cimag(t);
+  return CPX2(fabs(sr) >= fabs(vr) ? (sr-tr)+vr : (vr-tr)+sr,
+              fabs(si) >= fabs(vi) ? (si-ti)+vi : (vi-ti)+si);
+}
+
 __attribute__((optimize("no-fast-math")))
 num_t mad_vec_ksum (const num_t x[], ssz_t n)
 { CHKX; ensure(n>0, "invalid vector/matrix size %d", n);
@@ -250,10 +258,7 @@ cpx_t mad_cvec_ksum (const cpx_t x[], ssz_t n)
   FOR(i,1,n) {
     cpx_t xi = x[i];
     t = s + xi;
-    if (cabs(s) >= cabs(xi))
-      c += (s-t) + xi;
-    else
-      c += (xi-t) + s;
+    c += cadd_error(s,xi,t);
     s = t;
   }
   return s + c;
@@ -282,10 +287,7 @@ cpx_t mad_cvec_kdot (const cpx_t x[], const cpx_t y[], ssz_t n)
   FOR(i,1,n) {
     v = conj(x[i])*y[i];
     t = s + v;
-    if (cabs(s) >= cabs(v))
-      c += (s-t) + v;
-    else
-      c += (v-t) + s;
+    c += cadd_error(s,v,t);
     s = t;
   }
   return s + c;
@@ -298,10 +300,7 @@ cpx_t mad_cvec_kdotv (const cpx_t x[], const num_t y[], ssz_t n)
   FOR(i,1,n) {
     v = conj(x[i])*y[i];
     t = s + v;
-    if (cabs(s) >= cabs(v))
-      c += (s-t) + v;
-    else
-      c += (v-t) + s;
+    c += cadd_error(s,v,t);
     s = t;
   }
   return s + c;
@@ -332,6 +331,14 @@ void mad_vec_kadd (int k, const num_t a[], const num_t *x[], num_t r[], ssz_t n)
   ensure(n>=0, "invalid vector/matrix size %d", n);
   ensure(k> 0, "invalid number of vectors");
   int j = k%8;
+  FOR(i,j ? j : 8,k) if (r == x[i]) {
+    mad_alloc_tmp(num_t, t, n);
+    mad_vec_kadd(k, a, x, t, n);
+    mad_vec_copy(t, r, n);
+    mad_free_tmp(t);
+    return;
+  }
+
 
   switch(j) {
   case 0:
@@ -394,7 +401,7 @@ void mad_vec_sort (num_t x[], idx_t r[], ssz_t n)
   CHKX; ensure(n>0, "invalid vector/matrix size %d", n);
   num_t t;
   if (!r) {
-    FOR(i,1,n) RFOR(j,i+1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], t);
+    FOR(i,1,n) RFOR(j,i+1,1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], t);
     return;
   }
 
@@ -403,7 +410,7 @@ void mad_vec_sort (num_t x[], idx_t r[], ssz_t n)
 
   // Sort values by ascending order.
   idx_t tr;
-  FOR(i,1,n) RFOR(j,i+1) if (x[j-1] > x[j]) {
+  FOR(i,1,n) RFOR(j,i+1,1) if (x[j-1] > x[j]) {
     SWAP(x[j-1], x[j], t );
     SWAP(r[j-1], r[j], tr);
   }
@@ -664,6 +671,14 @@ void mad_cvec_kadd (int k, const cpx_t a[], const cpx_t *x[], cpx_t r[], ssz_t n
   ensure(n>=0, "invalid vector/matrix size %d", n);
   ensure(k> 0, "invalid number of vectors");
   int j = k%4;
+  FOR(i,j ? j : 4,k) if (r == x[i]) {
+    mad_alloc_tmp(cpx_t, t, n);
+    mad_cvec_kadd(k, a, x, t, n);
+    mad_cvec_copy(t, r, n);
+    mad_free_tmp(t);
+    return;
+  }
+
 
   switch(j) {
   case 0:
@@ -742,10 +757,12 @@ void mad_ivec_muln (const idx_t x[], idx_t y, idx_t r[], ssz_t n)
 
 void mad_ivec_divn (const idx_t x[], idx_t y, idx_t r[], ssz_t n)
 { CHKXR; ensure(n>=0, "invalid vector/matrix size %d", n);
+  ensure(y!=0, "invalid domain (zero divide)");
   FOR(i,n) r[i] = x[i] / y; }
 
 void mad_ivec_modn (const idx_t x[], idx_t y, idx_t r[], ssz_t n)
 { CHKXR; ensure(n>=0, "invalid vector/matrix size %d", n);
+  ensure(y!=0, "invalid domain (zero divide)");
   FOR(i,n) r[i] = x[i] % y; }
 
 void mad_ivec_minmax(const idx_t x[], log_t absf, idx_t r[2], ssz_t n)
@@ -793,7 +810,7 @@ ssz_t mad_ivec_sort (idx_t x[], ssz_t n, log_t rmdup)
   idx_t ti;
 
   // Sort indexes by ascending order.
-  FOR(i,1,n) RFOR(j,i+1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], ti);
+  FOR(i,1,n) RFOR(j,i+1,1) if (x[j-1] > x[j]) SWAP(x[j-1], x[j], ti);
 
   // Remove duplicates.
   if (rmdup) {

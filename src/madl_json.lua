@@ -24,6 +24,17 @@
 
 local json = { _version = "0.1.2" }
 
+local byte = string.byte
+
+-- MAD: json.null stands for JSON null when nulls must be kept (decode option null, encode)
+json.null = setmetatable({}, { __tostring = function() return "null" end })
+
+-- MAD: json.object(t) marks t as a JSON object, encoded {} when empty (an empty table is []);
+-- the empty objects decoded are marked
+local object_mt = {}
+function json.object (t) return setmetatable(t or {}, object_mt) end
+function json.is_object (t) return getmetatable(t) == object_mt end
+
 -------------------------------------------------------------------------------
 -- Encode
 -------------------------------------------------------------------------------
@@ -55,17 +66,29 @@ local function encode_nil(val)
   return "null"
 end
 
+-- MAD: options of encode (indent: nil (compact), number of spaces or string; allow_nan;
+-- short: shortest digits that read back the same double, default %.17g; both are exact)
+local o_indent, o_nan, o_short
 
-local function encode_table(val, stack)
+local function indent_of(lvl)
+  if not o_indent then return nil end
+  return "\n" .. string.rep(o_indent, lvl)
+end
+
+
+local function encode_table(val, stack, lvl)
+  if val == json.null then return "null" end
   local res = {}
   stack = stack or {}
+  lvl = lvl or 0
+  local nl0, nl1 = indent_of(lvl), indent_of(lvl+1)
 
   -- Circular reference?
   if stack[val] then error("circular reference") end
 
   stack[val] = true
 
-  if rawget(val, 1) ~= nil or next(val) == nil then
+  if rawget(val, 1) ~= nil or next(val) == nil and getmetatable(val) ~= object_mt then
     -- Treat as array -- check keys are valid and it is not sparse
     local n = 0
     for k in pairs(val) do
@@ -79,20 +102,32 @@ local function encode_table(val, stack)
     end
     -- Encode
     for i, v in ipairs(val) do
-      table.insert(res, encode(v, stack))
+      table.insert(res, encode(v, stack, lvl+1))
     end
     stack[val] = nil
+    if nl0 and #res > 0 then
+      return "[" .. nl1 .. table.concat(res, "," .. nl1) .. nl0 .. "]"
+    end
     return "[" .. table.concat(res, ",") .. "]"
 
   else
-    -- Treat as an object
-    for k, v in pairs(val) do
+    -- Treat as an object, keys in sorted order (MAD: reproducible output)
+    local keys = {}
+    for k in pairs(val) do
       if type(k) ~= "string" then
         error("invalid table: mixed or invalid key types")
       end
-      table.insert(res, encode(k, stack) .. ":" .. encode(v, stack))
+      table.insert(keys, k)
+    end
+    table.sort(keys)
+    local sep = nl0 and ": " or ":"
+    for _, k in ipairs(keys) do
+      table.insert(res, encode(k, stack) .. sep .. encode(val[k], stack, lvl+1))
     end
     stack[val] = nil
+    if nl0 and #res > 0 then
+      return "{" .. nl1 .. table.concat(res, "," .. nl1) .. nl0 .. "}"
+    end
     return "{" .. table.concat(res, ",") .. "}"
   end
 end
@@ -104,11 +139,22 @@ end
 
 
 local function encode_number(val)
-  -- Check for NaN, -inf and inf
+  -- Check for NaN, -inf and inf (MAD: NaN, Infinity, -Infinity of Python json if allow_nan)
   if val ~= val or val <= -math.huge or val >= math.huge then
+    if o_nan then
+      return val ~= val and "NaN" or val > 0 and "Infinity" or "-Infinity"
+    end
     error("unexpected number value '" .. tostring(val) .. "'")
   end
-  return string.format("%.14g", val)
+  -- MAD: no digit lost (exchange format): default %.17g, short: the shortest of 15, 16 or 17
+  -- significant digits that reads back the same double (as Python repr)
+  if not o_short then return string.format("%.17g", val) end
+  local s = string.format("%.15g", val)
+  if tonumber(s) ~= val then
+    s = string.format("%.16g", val)
+    if tonumber(s) ~= val then s = string.format("%.17g", val) end
+  end
+  return s
 end
 
 
@@ -121,18 +167,25 @@ local type_func_map = {
 }
 
 
-encode = function(val, stack)
+encode = function(val, stack, lvl)
   local t = type(val)
   local f = type_func_map[t]
   if f then
-    return f(val, stack)
+    return f(val, stack, lvl)
   end
   error("unexpected type '" .. t .. "'")
 end
 
 
-function json.encode(val)
-  return ( encode(val) )
+function json.encode(val, opt_)
+  if not opt_ then return ( encode(val) ) end
+  local ind = opt_.indent
+  o_indent, o_nan, o_short = type(ind) == "number" and string.rep(" ", ind) or ind,
+                             opt_.allow_nan, opt_.short
+  local ok, res = pcall(encode, val)
+  o_indent, o_nan, o_short = nil, nil, nil
+  if not ok then error(res, 0) end
+  return res
 end
 
 
@@ -153,13 +206,18 @@ end
 local space_chars   = create_set(" ", "\t", "\r", "\n")
 local delim_chars   = create_set(" ", "\t", "\r", "\n", "]", "}", ",")
 local escape_chars  = create_set("\\", "/", '"', "b", "f", "n", "r", "t", "u")
-local literals      = create_set("true", "false", "null")
+local literals      = create_set("true", "false", "null", "NaN", "Infinity")
 
 local literal_map = {
-  [ "true"  ] = true,
-  [ "false" ] = false,
-  [ "null"  ] = nil,
+  [ "true"     ] = true,
+  [ "false"    ] = false,
+  [ "null"     ] = nil,
+  [ "NaN"      ] = 0/0,      -- MAD: as Python json
+  [ "Infinity" ] = math.huge, -- MAD: as Python json
 }
+
+-- MAD: options of decode (null: value of JSON null, e.g. json.null, default nil)
+local dopt = {}
 
 
 local function next_char(str, idx, set, negate)
@@ -231,9 +289,12 @@ local function parse_string(str, i)
       j = j + 1
       local c = str:sub(j, j)
       if c == "u" then
-        local hex = str:match("^[dD][89aAbB]%x%x\\u%x%x%x%x", j + 1)
+        local hex = str:match("^[dD][89aAbB]%x%x\\u[dD][c-fC-F]%x%x", j + 1)
                  or str:match("^%x%x%x%x", j + 1)
                  or decode_error(str, j - 1, "invalid unicode escape in string")
+        if #hex == 4 and hex:find("^[dD][89a-fA-F]") then -- MAD: lone surrogate (no UTF-8)
+          decode_error(str, j - 1, "invalid unicode escape (lone surrogate) in string")
+        end
         res = res .. parse_unicode_escape(hex)
         j = j + #hex
       else
@@ -256,10 +317,35 @@ local function parse_string(str, i)
 end
 
 
+local function isdig (c) return c and c >= 48 and c <= 57 end -- '0'..'9'
+local function jnum (s)
+  local b, i = byte(s, 1), 1
+  if b == 45 then i = 2 ; b = byte(s, 2) end                   -- '-'
+  if b == 48 then i = i+1                                      -- '0'
+  elseif isdig(b) then repeat i = i+1 until not isdig(byte(s, i))
+  else return false end
+  b = byte(s, i)
+  if b == 46 then                                              -- '.'
+    if not isdig(byte(s, i+1)) then return false end
+    repeat i = i+1 until not isdig(byte(s, i))
+    b = byte(s, i)
+  end
+  if b == 101 or b == 69 then                                  -- 'e', 'E'
+    i = i+1 ; b = byte(s, i)
+    if b == 43 or b == 45 then i = i+1 end                     -- '+', '-'
+    if not isdig(byte(s, i)) then return false end
+    repeat i = i+1 until not isdig(byte(s, i))
+  end
+  return i == #s+1
+end
+
 local function parse_number(str, i)
   local x = next_char(str, i, delim_chars)
   local s = str:sub(i, x - 1)
-  local n = tonumber(s)
+  if s == "-Infinity" then return -math.huge, x end -- MAD: as Python json
+  -- MAD: JSON grammar -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? (bytes: compiled by
+  -- the JIT); what tonumber accepts beyond it is refused (01, 1., 1.e5, hexadecimal)
+  local n = jnum(s) and tonumber(s)
   if not n then
     decode_error(str, i, "invalid number '" .. s .. "'")
   end
@@ -273,6 +359,7 @@ local function parse_literal(str, i)
   if not literals[word] then
     decode_error(str, i, "invalid literal '" .. word .. "'")
   end
+  if word == "null" then return dopt.null, x end
   return literal_map[word], x
 end
 
@@ -286,6 +373,7 @@ local function parse_array(str, i)
     i = next_char(str, i, space_chars, true)
     -- Empty / end of array?
     if str:sub(i, i) == "]" then
+      if n > 1 then decode_error(str, i, "unexpected ']' after ','") end -- MAD: no trailing comma
       i = i + 1
       break
     end
@@ -306,15 +394,18 @@ end
 
 local function parse_object(str, i)
   local res = {}
+  local first = true
   i = i + 1
   while 1 do
     local key, val
     i = next_char(str, i, space_chars, true)
     -- Empty / end of object?
     if str:sub(i, i) == "}" then
+      if not first then decode_error(str, i, "unexpected '}' after ','") end -- MAD: no trailing comma
       i = i + 1
       break
     end
+    first = false
     -- Read key
     if str:sub(i, i) ~= '"' then
       decode_error(str, i, "expected string for key")
@@ -337,6 +428,7 @@ local function parse_object(str, i)
     if chr == "}" then break end
     if chr ~= "," then decode_error(str, i, "expected '}' or ','") end
   end
+  if next(res) == nil then setmetatable(res, object_mt) end -- MAD: empty object
   return res, i
 end
 
@@ -357,6 +449,8 @@ local char_func_map = {
   [ "t" ] = parse_literal,
   [ "f" ] = parse_literal,
   [ "n" ] = parse_literal,
+  [ "N" ] = parse_literal, -- MAD: NaN
+  [ "I" ] = parse_literal, -- MAD: Infinity
   [ "[" ] = parse_array,
   [ "{" ] = parse_object,
 }
@@ -372,10 +466,7 @@ parse = function(str, idx)
 end
 
 
-function json.decode(str)
-  if type(str) ~= "string" then
-    error("expected argument of type string, got " .. type(str))
-  end
+local function decode(str)
   local res, idx = parse(str, next_char(str, 1, space_chars, true))
   idx = next_char(str, idx, space_chars, true)
   if idx <= #str then
@@ -384,25 +475,37 @@ function json.decode(str)
   return res
 end
 
+function json.decode(str, opt_)
+  if type(str) ~= "string" then
+    error("expected argument of type string, got " .. type(str))
+  end
+  dopt = opt_ or {}
+  local ok, res = pcall(decode, str)
+  dopt = {}
+  if not ok then error(res, 0) end
+  return res
+end
+
 -- MAD extensions --------------------------------------------------------------
 
-function json.write (filnam_, val)
+function json.write (filnam_, val, opt_)
+  local str = json.encode(val, opt_)
   local file = assert(MAD.utility.openfile(filnam_, 'w'),
                       "unable to open JSON file in write mode")
-  file:write(json.encode(val))
-  if is_string(filnam_) then file:close() else file:flush() end
+  file:write(str)
+  if type(filnam_) == 'string' then file:close() else file:flush() end
 end
 
-function json.print (val)
-  json.write(io.stdout, val)
+function json.print (val, opt_)
+  json.write(io.stdout, val, opt_)
 end
 
-function json.read (filnam_)
+function json.read (filnam_, opt_)
   local file = assert(MAD.utility.openfile(filnam_, 'r'),
                       "unable to open JSON file in read mode")
-  local val = json.decode(file:read("*a"))
-  if is_string(filnam_) then file:close() end
-  return val
+  local str = file:read("*a")
+  if type(filnam_) == 'string' then file:close() end
+  return json.decode(str, opt_)
 end
 
 return { json = json } -- MAD

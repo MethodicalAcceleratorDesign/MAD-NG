@@ -1,0 +1,312 @@
+local beam, sequence, damap, survey, track, twiss, plot, option in MAD
+local printf, tblcat, timeit, errorf                            in MAD.utility
+local is_nil, is_callable, is_nznatural, is_string              in MAD.typeid
+
+local dosrv = false
+local dotrk = false
+local dotws = false
+local dordt = true
+local doprm = false
+local doplt = true
+local dopdf = true
+
+-- set version to first argument of 92a as default
+local ver = arg[1] or "92a" -- "92a" "92b" "24z" "24t"
+
+-- sequence --------------------------------------------------------------------
+
+local rngnam, rnglbl, rngbeam, rngtyp
+
+-- load/convert fccee
+
+if ver == '92a' then
+  rngtyp, rngnam, rnglbl = "locc", "ring_full", "FCCee-92a107"
+  rngbeam = beam { particle="positron", energy=45.6 }
+  timeit(\ -> MADX:load("FCC_92a_107_save.md8", rnglbl..".mad", {reload=true, mad8=true}),
+         "load/convert seq from file")
+  MADX.cs_frac = 0.8
+  MADX.cs_comp = 0.6
+  MADX.rf_on = 1
+  MADX.sxt_on = 1
+  MADX.dogleg_on = 0
+
+elseif ver == '92b' then
+  rngtyp, rngnam, rnglbl = "locc", "ring_full", "FCCee-92b4"
+  rngbeam = beam { particle="positron", energy=182.5 }
+  timeit(\ -> MADX:load("FCC_92b4_save.md8", rnglbl..".mad", {reload=true, mad8=true}),
+         "load/convert seq from file")                          -- mad8
+  MADX.cs_frac = 0.4
+  MADX.cs_comp = 0.1
+  MADX.rf_on = 1
+  MADX.sxt_on = 1
+  MADX.dogleg_on = 0
+
+elseif ver == '24z' then
+  rngtyp, rngnam, rnglbl = "ghc", "fccee_p_ring", "FCCee-v24.1-z"
+  rngbeam = beam { particle="positron", energy=45.6 }
+  timeit(\ -> MADX:load("FCC_v24.1_z.seq", rnglbl..".mad", {reload=true}),
+         "load/convert seq from file")                         -- madx
+
+elseif ver == '24t' then
+  rngtyp, rngnam, rnglbl = "ghc", "fccee_p_ring", "FCCee-v24.1-t"
+  rngbeam = beam { particle="positron", energy=182.5 }
+  timeit(\ -> MADX:load("FCC_v24.1_t.seq", rnglbl..".mad", {reload=true}),
+         "load/convert seq from file")                         -- madx
+
+else
+  errorf("unsupported lattice version %s (expecting 92a, 92b, 24z or 24t)", tostring(ver))
+end
+
+assert(rngtyp == "ghc" or rngtyp == "locc",
+       "invalid lattice type (expecting ghc or locc)")
+
+-- sequence ans beam -----------------------------------------------------------
+
+-- slice doublets around IPs with ns slices
+local function slcipmag (seq, ns_)
+  if seq.QD0AR and seq.QD0AR[1] and not seq.QD0AR[1].nslice then
+    for _,lr in ipairs {"L","R"} do
+    for _,ab in ipairs {"A","B"} do
+    for _,fd in ipairs {"QD0","QF1"} do
+    for _, m in ipairs (seq[fd..ab..lr]) do
+      m.nslice = math.max(ns_ or 3,3)
+    end end end end
+  end
+  return seq
+end
+
+-- make a sequence from a bline (if needed) and attach beam
+local function getseq (nam)
+  if MADX[nam].kind == 'bline' then
+    MADX[nam] = timeit(\-> sequence(nam, {MADX[nam]}), "build seq "..nam)
+    printf("beamline '%s' converted (%d elements, L=%.4f [m])\n",
+           nam, #MADX[nam], MADX[nam].l)
+  end
+  if is_nil(MADX[nam].beam) then
+       MADX[nam].beam = rngbeam -- attach beam
+  end
+  return slcipmag(MADX[nam])
+end
+
+-- survey ----------------------------------------------------------------------
+
+if dosrv then
+
+local seq = getseq(rngnam)
+local srv = timeit(\ survey { sequence=seq, --[[save='atentex']] }, "survey")
+--    :remove \row -> row.kind == "drift"
+      :write(rnglbl.."_ring_sv")
+
+end -- dosrv
+
+-- track -----------------------------------------------------------------------
+
+if dotrk then
+
+local seq = getseq(rngnam)
+local trk, mflw = timeit(\ track { sequence=seq, mapdef=2, observe=0, info=2 }, "track")
+trk:write(rnglbl.."_ring_tk")
+-- mflw[1]:print("OTM")
+
+end -- dotrk
+
+-- twiss -----------------------------------------------------------------------
+
+local function mktws (nam, lbl)
+  local seq = getseq(nam)
+  local tbl = timeit(\ twiss { sequence=seq,
+                               nslice=#seq < 250 and 10 or 1,
+                                 save=#seq < 250 and 'atstd' or nil, info=2 },
+                       "twiss "..nam)
+              :write(rnglbl.."_"..lbl.."_tw")
+  return tbl
+end
+
+local function pltws(tbl, lbl, rng)
+  if not doplt then return tbl end
+  local seq = tbl.__seq
+  plot {
+    title=rnglbl.." ("..lbl..")",
+    table=tbl, tablerange=rng,
+    sequence=seq,   range=rng, s0=rng and seq:spos(rng[1]) or 0,
+    xlabel = "s [m]", ylabel = "\u{03b2}_{x,y} [m]",
+    x1y1 = { s={'beta11', 'beta22'} },
+    x1y2 = { s={'mu1', 'mu2'} },
+    styles = 'lines',
+    output = dopdf and rnglbl..'.pdf' or nil,
+--  scrdump = tbl.name .. "_" .. lbl .. "_tws.gp",
+  }
+  return tbl
+end
+
+--------------
+
+if dotws then
+
+local tr = mktws(rngnam, 'ring')
+
+if rngtyp == "ghc" then
+  pltws(tr, 'ring'  )
+  pltws(tr, 'sector', {"IP.1","IP.2"})
+  pltws(tr, 'ip'    , {"FFI.1","FDIA.2"})
+  pltws(tr, 'cell'  , {"QF2.3","QF2.8"})
+
+else assert(rngtyp == "locc")
+  pltws(tr, 'ring'  )
+  pltws(tr, 'sector', {"SCENTER[2]","SCENTER[3]"})
+  pltws(tr, 'ip'    , {"IPIMAG4[2]","IPIMAG4[3]"})
+
+  local tc = mktws("cell_u", 'cell')
+  pltws(tc, 'cell'  )
+end
+
+printf("*** ring info ***\n")
+printf("seq='%s', length=%.5f\n", tr.name, tr.length);
+printf("q1=%.5f, dq1=%.2f, betxmax=%.3f, dxmax=%.5f\n",
+        tr.q1,   tr.dq1,  tr.beta11:max(), tr.dx:max())
+printf("q2=%.5f, dq2=%.2f, betymax=%.3f, dymax=%.5f\n",
+        tr.q2,   tr.dq2,  tr.beta22:max(), tr.dy:max())
+printf("alpha=%.5e, gammatr=%.5f\n", tr.alfap, tr.gammatr);
+
+end -- dotws
+
+-- RDTs ------------------------------------------------------------------------
+
+local function mkrdt (nam, lbl, rdt, x0, n)
+  local seq = getseq(nam)
+
+  -- multiply sequence
+  if is_nznatural(n) then
+    seq = sequence { n*seq, beam=seq.beam }
+    nam = n.."*"..nam
+  end
+  local rng = nil
+  if is_string(n) then rng=n end
+
+  -- twiss with RDTs
+  local tbl = timeit(\ twiss { sequence=seq, X0=x0, range=rng, trkrdt=rdt, info=2 },
+                       "twiss rdt "..nam)
+              : write(rnglbl.."_"..lbl.."_rdt")
+  return tbl
+end
+
+local function pltrdt (tbl, lbl, rdt, rng)
+  if not doplt then return tbl end
+  local seq = tbl.__seq
+  plot {
+    title=rnglbl.." RDTs ("..lbl..")",
+    table=tbl, tablerange=rng,
+    sequence=seq,   range=rng, s0=rng and seq:spos(rng[1]) or 0,
+    xlabel = "s [m]", ylabel = "|f_{jklm}|",
+    x1y1 = { s=rdt }, -- cols of |F|
+    styles = 'lines',
+    output = dopdf and rnglbl..'.pdf' or nil,
+--  scrdump = tbl.name .. "_" .. lbl .. "_rdt.gp",
+  }
+  return tbl
+end
+
+--------------
+
+if dordt then
+
+-- list of RDTs
+local rdts = {"f4000","f3100","f2020","f1120","f0040"}
+local X0   = damap {nv=6, mo=4}
+local trr
+
+if rngtyp == "ghc" then
+         trr = mkrdt(rngnam, 'ring', rdts, X0)
+  pltrdt(trr, 'ring'  , rdts)
+  pltrdt(trr, 'sector', rdts, {"IP.1" ,"IP.2"  })
+  pltrdt(trr, 'ip'    , rdts, {"FFI.1","FDIA.2"})
+  pltrdt(trr, 'cell'  , rdts, {"QF2.3","QF2.8" })
+
+else assert(rngtyp == "locc")
+         trr = mkrdt(rngnam, 'ring', rdts, X0)
+  pltrdt(trr, 'ring', rdts)
+  pltrdt(trr, 'sect', rdts, {"SCENTER[2]","SCENTER[3]"})
+  pltrdt(trr, 'ip'  , rdts, {"IPIMAG4[2]","IPIMAG4[3]"})
+
+--option.debug=4
+  for n=1,1 do
+    local  trc = mkrdt("cell_u", n..'cell', rdts, X0, n)
+    trc:write("RDT.tfs", {"name", "s", "l", "f4000","f3100","f2020","f1120","f0040"})
+    pltrdt(trc, n..'cell', rdts)
+--  option.debug=0
+  end
+end
+
+-- print summary at ring$end
+--for _,k in ipairs(rdts) do
+--  printf("|%s| = % -.6e\n", k, trr[k][#trr]:abs())
+--end
+
+end -- dordt
+
+-- Parametric RDTs -------------------------------------------------------------
+
+if doprm then
+
+--MAD._C.mad_tpsa_dbga = 2 -- only in debug mode...
+
+-- list of parameters
+local prms
+
+if rngtyp == "ghc" then
+  error("Parametric RDTs not yet supported for GHC (need to know the knobs...)")
+
+else assert(rngtyp == "locc")
+  prms = {"ksffam1","ksdfam1","ksffam2","ksdfam2","kcrabl"}
+      -- {'ksf1', 'ksd1', 'ksf2', 'ksd2', 'ksf3', 'ksd3', 'ksf4', 'ksd4'}
+end
+
+-- list of parametric RDTs
+local rdts1 = {"f20200000000","f20200010000","f20200001000","f20200000100","f20200000010","f20200000001"}
+local rdts2 = {"f11200000000","f11200010000","f11200001000","f11200000100","f11200000010","f11200000001"}
+local rdts  = tblcat(rdts1,rdts2)
+
+-- print knobs
+for _,k in ipairs(prms) do printf("%-7s = % -.7f\n", k, MADX[k]) end
+
+local X0 = damap {nv=6, mo=4, np=#prms, pn=prms}
+
+-- backup knobs expressions
+local ks_bak = MADX:getvar(prms, true)
+
+-- create knobs
+for _,k in ipairs(prms) do MADX[k] = MADX[k] + X0[k] end
+
+if rngtyp == "ghc" then
+
+  local tpr = mkrdt(rngnam, 'ring-p', rdts, X0)
+
+  -- restore knobs expressions
+  MADX:setvar(ks_bak)
+
+  pltrdt(tpr, 'ring-f2020', rdts1)
+  pltrdt(tpr, 'ring-f1120', rdts2)
+
+else assert(rngtyp == "locc")
+
+  local tpc = mkrdt("cell_u", 'cell-p', rdts, X0)
+  local tpr = mkrdt(rngnam  , 'ring-p', rdts, X0) -- long
+
+  tpc:write"cell_rdt.tfs"
+  tpr:write"ring_rdt.tfs"
+
+  -- restore knobs expressions
+  MADX:setvar(ks_bak)
+
+  pltrdt(tpr, 'ring-f2020', rdts1)
+  pltrdt(tpr, 'ring-f1120', rdts2)
+  pltrdt(tpr, 'sect-f2020', rdts1, {"SCENTER[2]","SCENTER[3]"})
+  pltrdt(tpr, 'sect-f1120', rdts2, {"SCENTER[2]","SCENTER[3]"})
+  pltrdt(tpr, 'ip-f2020'  , rdts1, {"IPIMAG4[2]","IPIMAG4[3]"})
+  pltrdt(tpr, 'ip-f1120'  , rdts2, {"IPIMAG4[2]","IPIMAG4[3]"})
+  pltrdt(tpc, 'cell-f2020', rdts1)
+  pltrdt(tpc, 'cell-f1120', rdts2)
+
+end
+
+end -- doprm

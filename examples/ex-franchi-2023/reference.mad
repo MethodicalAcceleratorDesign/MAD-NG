@@ -1,0 +1,250 @@
+local C=require 'common'
+local pi=math.pi
+local sin,cos,sqrt,abs,acos,atan2=math.sin,math.cos,math.sqrt,math.abs,math.acos,MAD.gmath.atan2
+local R={}
+
+local function drift (l, p)
+  local r=C.eye();r[1][2]=l/p;r[3][4]=l/p;return r
+end
+
+local function quad (e, p)
+  local r=C.eye()
+  if e.l==0 then r[2][1]=-e.kn;r[2][3]=e.ks;r[4][1]=e.ks;r[4][3]=e.kn;return r end
+  assert(e.ks==0,'analytic thick reference is uncoupled')
+  for plane=1,2 do
+    local i=2*plane-1;local k=(plane==1 and e.kn or -e.kn)/e.l
+    if k==0 then r[i][i+1]=e.l/p
+    else
+      local w=sqrt(abs(k)/p);local a=w*e.l
+      local cs=k>0 and cos(a) or math.cosh(a)
+      local sn=k>0 and sin(a) or math.sinh(a)
+      r[i][i]=cs;r[i+1][i+1]=cs;r[i][i+1]=sn/(w*p);r[i+1][i]=-k*sn/w
+    end
+  end
+  return r
+end
+
+function R.model (opt, delta, extra) -- extra: thin quadrupole events added to the lattice
+  local events,len=C.lattice(opt);local p=1+(delta or 0)
+  if extra then
+    for _,e in ipairs(extra) do events[#events+1]=e end
+    table.sort(events,function(a,b)return a.s<b.s end)
+  end
+  local model={events=events,len=len,p=p}
+  function model.transport (a,b)
+    local r,pos=C.eye(),a
+    for _,e in ipairs(events) do if e.kind=='q' then
+      if e.l==0 and e.s>=a and e.s<b then
+        r=C.mul(drift(e.s-pos,p),r);r=C.mul(quad(e,p),r);pos=e.s
+      elseif e.l>0 and e.s<b and e.s+e.l>a then
+        local entry,exit=math.max(a,e.s),math.min(b,e.s+e.l)
+        local part=C.copy(e);part.l=exit-entry;part.kn=e.kn*part.l/e.l
+        r=C.mul(drift(entry-pos,p),r);r=C.mul(quad(part,p),r);pos=exit
+      end
+    end end
+    return C.mul(drift(b-pos,p),r)
+  end
+  model.turn=model.transport(0,len)
+  return model
+end
+
+function R.optics (opt, delta, extra)
+  local m=R.model(opt,delta,extra);local q,b0,a0={},{},{}
+  for plane=1,2 do
+    local i=plane*2-1;local a,b=m.turn[i][i],m.turn[i][i+1]
+    local c,d=m.turn[i+1][i],m.turn[i+1][i+1]
+    C.near(a*d-b*c,1,2e-13,'analytic determinant')
+    local cs=(a+d)/2;assert(abs(cs)<1,'unstable analytic ring')
+    local mu=acos(cs);if b<0 then mu=2*pi-mu end
+    q[plane]=mu/(2*pi);b0[plane]=b/sin(mu);a0[plane]=(a-d)/(2*sin(mu))
+  end
+  local cache={}
+  local function covariance(s)
+    if cache[s] then return cache[s] end
+    local t=m.transport(0,s);local out={s=s}
+    for plane=1,2 do
+      local i=2*plane-1;local a,b,c,d=t[i][i],t[i][i+1],t[i+1][i],t[i+1][i+1]
+      local be,al=b0[plane],a0[plane];local ga=(1+al*al)/be
+      out[plane]={beta=a*a*be-2*a*b*al+b*b*ga,
+                  alfa=-a*c*be+(a*d+b*c)*al-b*d*ga}
+    end
+    cache[s]=out;return out
+  end
+  local function advance(a,b,plane)
+    local t=m.transport(a,b);local i=2*plane-1;local old=covariance(a)[plane]
+    local v=atan2(t[i][i+1],t[i][i]*old.beta-t[i][i+1]*old.alfa)
+    return v<0 and v+2*pi or v
+  end
+  local locations={[0]=true,[m.len]=true};local anchors={}
+  for _,e in ipairs(m.events) do locations[e.s]=true;locations[e.s+e.l]=true end
+  for s in pairs(locations) do anchors[#anchors+1]=s end;table.sort(anchors)
+  covariance(0)[1].phi=0;covariance(0)[2].phi=0
+  for i=2,#anchors do
+    local a,b=anchors[i-1],anchors[i]
+    for plane=1,2 do covariance(b)[plane].phi=covariance(a)[plane].phi+advance(a,b,plane) end
+  end
+  for plane=1,2 do q[plane]=covariance(m.len)[plane].phi/(2*pi) end
+  local function at(s)
+    local out=covariance(s)
+    if not out[1].phi then
+      local a=0;for _,b in ipairs(anchors) do if b>s then break end;a=b end
+      for plane=1,2 do out[plane].phi=covariance(a)[plane].phi+advance(a,s,plane) end
+    end
+    return out
+  end
+  return {q=q,at=at,model=m}
+end
+
+function R.phase (o, s, w, plane)
+  local d=o.at(s)[plane].phi-o.at(w)[plane].phi
+  return s<w and d+2*pi*o.q[plane] or d
+end
+
+function R.green (o, s, w, plane)
+  local be=o.at(s)[plane].beta*o.at(w)[plane].beta
+  return sqrt(be)*cos(R.phase(o,s,w,plane)-pi*o.q[plane])/(2*sin(pi*o.q[plane]))
+end
+
+function R.orm22 (o,s,w,m,plane)
+  local qx,qy=o.q[1],o.q[2]
+  local xj,yj=R.phase(o,s,m,1)-pi*qx,R.phase(o,s,m,2)-pi*qy
+  local xw,yw=R.phase(o,w,m,1)-pi*qx,R.phase(o,w,m,2)-pi*qy
+  local x,y=R.phase(o,s,w,1)-pi*qx,R.phase(o,s,w,2)-pi*qy
+  local a,b
+  if plane==1 then
+    a=(cos(xj-yj+y)/sin(pi*qy)-cos(xw-yw+x)/sin(pi*qx))/sin(pi*(qx-qy))
+    b=(cos(xj+yj-y)/sin(pi*qy)+cos(xw+yw+x)/sin(pi*qx))/sin(pi*(qx+qy))
+  else
+    a=(-cos(xj-yj-x)/sin(pi*qx)+cos(xw-yw-y)/sin(pi*qy))/sin(pi*(qx-qy))
+    b=(cos(xj+yj-x)/sin(pi*qx)+cos(xw+yw+y)/sin(pi*qy))/sin(pi*(qx+qy))
+  end
+  return sqrt(o.at(s)[plane].beta*o.at(w)[3-plane].beta*o.at(m)[1].beta*o.at(m)[2].beta)*(a+b)/8
+end
+
+function R.response (model, s, w, plane)
+  local v={0,0,0,0};v[plane==1 and 2 or 4]=1
+  local endkick=C.mv(model.transport(w,model.len),v)
+  local a=C.eye();for i=1,4 do for j=1,4 do a[i][j]=a[i][j]-model.turn[i][j] end end
+  local x=C.mv(model.transport(0,s),C.solve(a,endkick))
+  if s>=w then
+    local y=C.mv(model.transport(w,s),v);for i=1,4 do x[i]=x[i]+y[i] end
+  end
+  return x
+end
+
+function R.dispersion (o, s)
+  local dx,dy=0,0
+  for _,e in ipairs(o.model.events) do if e.kind=='bend' then
+    dx=dx+e.kn*R.green(o,s,e.s,1);dy=dy-e.ks*R.green(o,s,e.s,2)
+  end end
+  return dx,dy
+end
+
+function R.chromatic (o, s)
+  local dq,db={0,0},{-1,-1}
+  for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
+    local dx,dy=(o.dispersion or R.dispersion)(o,e.s)
+    local f=e.kind=='q' and e.kn or -e.kn*dx+e.ks*dy
+    for plane=1,2 do
+      local sign=plane==1 and 1 or -1;local beta=o.at(e.s)[plane].beta
+      dq[plane]=dq[plane]-sign*f*beta/(4*pi)
+      db[plane]=db[plane]+sign*f*beta*cos(2*R.phase(o,s,e.s,plane)-2*pi*o.q[plane])/(2*sin(2*pi*o.q[plane]))
+    end
+  end end
+  return dq,db
+end
+
+function R.dphase (o, s, w, plane)
+  local v=0;local function before(a,b)return a<b and 1 or 0 end
+  for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
+    local dx,dy=(o.dispersion or R.dispersion)(o,e.s)
+    local f=e.kind=='q' and e.kn or -e.kn*dx+e.ks*dy
+    local a=(s==e.s and 2*pi*o.q[plane] or R.phase(o,s,e.s,plane))-pi*o.q[plane]
+    local b=(w==e.s and 2*pi*o.q[plane] or R.phase(o,w,e.s,plane))-pi*o.q[plane]
+    v=v+f*o.at(e.s)[plane].beta*(2*(before(e.s,s)-before(e.s,w)+before(s,w))+(sin(2*a)-sin(2*b))/sin(2*pi*o.q[plane]))
+  end end
+  return (plane==1 and -1 or 1)*v/4
+end
+
+function R.dispersion2 (o, s, plane)
+  local dx,dy=R.dispersion(o,s);local value=-2*(plane==1 and dx or dy)
+  for _,e in ipairs(o.model.events) do if e.kind=='q' or e.kind=='sext' then
+    local x,y=R.dispersion(o,e.s)
+    local kick
+    if e.kind=='q' then kick=plane==1 and 2*e.kn*x or -2*e.kn*y
+    else kick=plane==1 and -e.kn*(x*x-y*y)+2*e.ks*x*y or 2*e.kn*x*y+e.ks*(x*x-y*y) end
+    value=value+kick*R.green(o,s,e.s,plane)
+  end end
+  return value
+end
+
+function R.phase_response (o,j,w,m,plane)
+  local function before(a,b)return a<b and 1 or 0 end
+  local a=(j==m and 2*pi*o.q[plane] or R.phase(o,j,m,plane))-pi*o.q[plane]
+  local b=(w==m and 2*pi*o.q[plane] or R.phase(o,w,m,plane))-pi*o.q[plane]
+  local v=2*(before(m,j)-before(m,w)+before(j,w))
+          +(math.sin(2*a)-math.sin(2*b))/math.sin(2*C.pi*o.q[plane])
+  return (plane==1 and 1 or -1)*o.at(m)[plane].beta*v/4
+end
+
+function R.orm14 (o, j, w, m, plane)
+  local sin,cos=math.sin,math.cos
+  local q=o.q[plane];local function tau(s,t)return R.phase(o,s,t,plane)-C.pi*q end
+  local wj,mj,mw=tau(j,w),tau(j,m),tau(w,m)
+  local function before(a,b)return a<b and 1 or 0 end
+  local v=cos(wj)*(cos(2*mj)+cos(2*mw))/(4*sin(2*C.pi*q))
+         +sin(wj)*(sin(2*mj)-sin(2*mw))/(4*sin(2*C.pi*q))
+         +.5*sin(wj)*(before(m,j)-before(m,w)+before(j,w))
+         +cos(R.phase(o,j,w,plane))/(4*sin(C.pi*q))
+  return (plane==1 and -1 or 1)*math.sqrt(o.at(j)[plane].beta*o.at(w)[plane].beta)
+         *o.at(m)[plane].beta*v/(2*sin(C.pi*q))
+end
+
+function R.rdt (o, s, strength)
+  local m=.5;local factor=strength*math.sqrt(o.at(m)[1].beta*o.at(m)[2].beta)/4
+  local px,py=R.phase(o,s,m,1),R.phase(o,s,m,2)
+  local exp=MAD.gmath.exp
+  return factor*exp(1i*(px-py))/(1-exp(2i*C.pi*(o.q[1]-o.q[2]))),
+         factor*exp(1i*(px+py))/(1-exp(2i*C.pi*(o.q[1]+o.q[2])))
+end
+
+function R.chromatic_rdt (o, s)
+  local exp=MAD.gmath.exp
+  local dq=R.chromatic(o,0)
+  local geometric,direct,extra={0i,0i},{0i,0i},{0i,0i}
+  for _,e in ipairs(o.model.events) do
+    if e.kind=='q' or e.kind=='sext' then
+      local beta=o.at(e.s);local scale=sqrt(beta[1].beta*beta[2].beta)/4
+      local dx,dy=(o.dispersion or R.dispersion)(o,e.s)
+      local skew=e.kind=='q' and e.ks or 0
+      local feed=e.kind=='sext' and (e.kn*dy+e.ks*dx) or 0
+      local _,db=R.chromatic(o,e.s)
+      -- Paper betas use geometric slopes; native betas use canonical momenta.
+      local amplitude=(db[1]+db[2]+2)/2
+      for mode,sign in ipairs{-1,1} do
+        local phase=R.phase(o,s,e.s,1)+sign*R.phase(o,s,e.s,2)
+        local q=o.q[1]+sign*o.q[2];local qp=dq[1]+sign*dq[2]
+        local kernel=scale*exp(1i*phase)/(1-exp(2i*pi*q))
+        local dp=R.dphase(o,s,e.s,1)+sign*R.dphase(o,s,e.s,2)
+        geometric[mode]=geometric[mode]+skew*kernel
+        direct[mode]=direct[mode]+(feed-skew)*kernel
+        extra[mode]=extra[mode]+skew*kernel*(amplitude+1i*dp+2i*pi*qp/(exp(-2i*pi*q)-1))
+      end
+    end
+  end
+  return geometric,{direct[1]+extra[1],direct[2]+extra[2]},direct,extra
+end
+
+function R.beta_integral (be,al,k,l,ga_)
+  local ga=ga_ or (1+al*al)/be
+  if k==0 then return be*l-al*l*l+ga*l^3/3 end
+  local w=math.sqrt(math.abs(k));local a=w*l
+  local sn=k>0 and math.sin(a) or math.sinh(a)
+  local s2=k>0 and math.sin(2*a) or math.sinh(2*a)
+  local cc=l/2+s2/(4*w)
+  local ss=k>0 and l/(2*w*w)-s2/(4*w^3) or -l/(2*w*w)+s2/(4*w^3)
+  return be*cc-2*al*sn^2/(2*w*w)+ga*ss
+end
+R.quad = quad
+
+return R

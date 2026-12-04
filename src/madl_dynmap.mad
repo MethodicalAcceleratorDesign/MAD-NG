@@ -39,7 +39,13 @@
 local M = {}
 
 -- settings
-local bend_exact = false -- true [Sagan]
+-- exact bodies of bends: the maps of Forest (SSEC, SPAR) divide by the dipole kick and lose digits
+-- as 2e-17/|k0 l| (damaps order 2 at 1 mm: 2e-13 at 1e-4, 2e-9 for k0=1e-8 in a curvature 1e-2),
+-- the map of Sagan is regular but 1.2 to 1.8 times slower: the latter below bend_kmin of bending
+-- angle per step (kick k0 l lw, or the angle of the reference for a sector body); no field: the
+-- exact drifts
+local bend_kmin  = 1e-3 -- sector body (SSEC)
+local rbend_kmin = 1e-5 -- straight body (SPAR: no loss measured down to 1e-5, one digit at 1e-8)
 
 --[=[
 Notes about directions and quantities:
@@ -75,20 +81,24 @@ Notes and questions:
 -- locals ---------------------------------------------------------------------o
 
 local assert in _G
-local abs, min, max in math
+local abs, min in math
 
-local _C, vector, matrix, option                                 in MAD
-local is_nil, is_number, is_damap                                in MAD.typeid
-local minlen, minang, minstr, clight, qelect, pi, twopi, pi_2    in MAD.constant
+local vector, option                                             in MAD
+local is_number, is_damap                                        in MAD.typeid
+local minlen, minang, minstr, clight, qelect, pi, twopi, mu0     in MAD.constant
 local printf                                                     in MAD.utility
-local pt2beta                                                    in MAD.gphys
+local fnil                                                       in MAD.gfunc
 
-local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin, acos,
-      atan, atan2, sinh, cosh, sinc, sinhc, asinc, fval, fabs, fchk,
-      sincosq, sincoshq, sincosmq, sincoshmq                     in MAD.gmath
+local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin,
+      atan, atan2, sinc, fval, fabs, fchk,
+      sincosq, sincoshq, sincosmq, sincoshmq, cplx, real, imag   in MAD.gmath
+
+local vec, mat in require("madl_tmat")
 
 local    pi_clight =    pi/clight
 local twopi_clight = twopi/clight
+local rfcav_bc, rfcav_kn, rfcav_ks = {}, {}, {} -- rfcav_kickn: invariants of the particles
+local rfcav_cn, rfcav_sn, rfcav_cs, rfcav_ss = {}, {}, {}, {} -- cos, sin of pnl, psl
 
 -- field mutipoles ------------------------------------------------------------o
 
@@ -104,13 +114,43 @@ local function bxby (nmul, knl, ksl, x, y)
   return bx, by
 end
 
-local function bxbyh (snm, bfx, bfy, x, y)
-  local bx, by, k = 0, 0, 0
+-- field of the curved multipoles: polynomial of degree snm-1 in (x,y), coefficient of x^i y^j at
+-- kc(i)-j with kc(i) = 1+(snm-i)*(snm-i+3)/2 (see getanbnr). The terms of degree snm are null by
+-- construction: skipped (same operations on the others, same results). snp: no skew component,
+-- bx is odd and by is even in y (midplane symmetry), Horner in y^2 on the non null half
+local function bxbyh (snm, bfx, bfy, x, y, snp)
+  local bx, by = 0, 0
 
-  for i = snm,1,-1 do
+  if snp then
+    local y2 = (y*y)
+    local kc = 1                                 -- constant of the row x^snm
+    for i = snm-1,0,-1 do
+      local d = snm-1-i                          -- degree in y of the row x^i
+      local btx, bty = 0, 0
+      kc = kc + d + 2
+
+      for j = d-d%2,2,-2 do bty = (bty + bfy[kc-j]) * y2 end
+      bty = bty + bfy[kc]
+
+      local jo = d-1+d%2                         -- highest odd power
+      if jo >= 1 then
+        for j = jo,3,-2 do btx = (btx + bfx[kc-j]) * y2 end
+        btx = (btx + bfx[kc-1]) * y
+      end
+
+      if i > 0
+      then bx, by = (bx + btx) * x, (by + bty) * x
+      else bx, by =  bx + btx     ,  by + bty      end
+    end
+    return bx, by
+  end
+
+  local k = 1                                    -- row x^snm: null
+  for i = snm-1,1,-1 do
     local btx, bty = 0, 0
 
-    for j = snm-i,1,-1 do
+    k = k+1                                      -- y^(snm-i): null
+    for j = snm-1-i,1,-1 do
       k = k+1
       btx = (btx + bfx[k]) * y
       bty = (bty + bfy[k]) * y
@@ -122,7 +162,8 @@ local function bxbyh (snm, bfx, bfy, x, y)
   end
 
   local btx, bty = 0, 0
-  for i = snm,1,-1 do
+  k = k+1                                        -- y^snm: null
+  for i = snm-1,1,-1 do
     k = k+1
     btx = (btx + bfx[k]) * y
     bty = (bty + bfy[k]) * y
@@ -141,20 +182,16 @@ M.bxbyh = bxbyh
 
 -- X-rotation
 
-local function xrotation (elm, m, lw_, dphi_)  -- Rx(ax) [ROT_YZ]             -- checked
-  local ax = dphi_ or m.ang
-  if not fchk(ax, minang) then return end
-
+local function xrot (elm, m, ax)                                              -- checked
   m.atdebug(elm, m, 'xrotation:0')
 
-  local ax = ax*(lw_ or m.sdir)*m.edir
   local sa, ca, ta = sin(ax), cos(ax), tan(ax)
   local beta = m.beam.beta
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local   pz = sqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+    local   pz = sqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
     local  ptt = 1 - ta*py/pz
     local _ptt = y/ptt
     local _pzt = ta*_ptt/pz
@@ -169,24 +206,25 @@ local function xrotation (elm, m, lw_, dphi_)  -- Rx(ax) [ROT_YZ]             --
   m.atdebug(elm, m, 'xrotation:1')
 end
 
+local function xrotation (elm, m, lw_, dphi_)  -- Rx(ax) [ROT_YZ]             -- checked
+  local ax = dphi_ or m.ang
+  if fchk(ax, minang) then xrot(elm, m, ax*(lw_ or m.sdir)*m.edir) end
+end
+
 M.xrotation = xrotation
 
 -- Y-rotation
 
-local function yrotation (elm, m, lw_, dthe_)  -- Ry(ay) [ROT_XZ]             -- checked
-  local ay = dthe_ or m.ang
-  if not fchk(ay, minang) then return end
-
+local function yrot (elm, m, ay, ip_)                                         -- checked
   m.atdebug(elm, m, 'yrotation:0')
 
-  local ay = -ay*(lw_ or m.sdir)*m.edir -- minus sign, eq. 127 is for clockwise yrotation
   local sa, ca, ta = sin(ay), cos(ay), tan(ay)
   local beta = m.beam.beta
 
-  for i=1,m.npar do
+  for i=ip_ or 1,ip_ or m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local   pz = sqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+    local   pz = sqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
     local  ptt = 1 - ta*px/pz
     local _ptt = x/ptt
     local _pzt = ta*_ptt/pz
@@ -201,17 +239,18 @@ local function yrotation (elm, m, lw_, dthe_)  -- Ry(ay) [ROT_XZ]             --
   m.atdebug(elm, m, 'yrotation:1')
 end
 
+local function yrotation (elm, m, lw_, dthe_)  -- Ry(ay) [ROT_XZ]             -- checked
+  local ay = dthe_ or m.ang -- minus sign, eq. 127 is for clockwise yrotation
+  if fchk(ay, minang) then yrot(elm, m, -ay*(lw_ or m.sdir)*m.edir) end
+end
+
 M.yrotation = yrotation
 
 -- S-rotation
 
-local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             -- checked
-  local az = dpsi_ or m.ang
-  if not fchk(az, minang) then return end
-
+local function srot (elm, m, az)                                              -- checked
   m.atdebug(elm, m, 'srotation:0')
 
-  local az = az*(lw_ or m.sdir)*m.edir
   local sa, ca = sin(az), cos(az)
 
   for i=1,m.npar do
@@ -228,6 +267,11 @@ local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             --
   m.atdebug(elm, m, 'srotation:1')
 end
 
+local function srotation (elm, m, lw_, dpsi_)  -- Rz(az) [ROT_XY]             -- checked
+  local az = dpsi_ or m.ang
+  if fchk(az, minang) then srot(elm, m, az*(lw_ or m.sdir)) end -- x-y rotation: no edir
+end
+
 M.srotation = srotation
 
 M.tilt = \elm, m, lw_ -> srotation(elm, m, lw_*m.sdir, m.tlt) -- to get opposite angle of the exit when sdir = 1 compared to entry of sdir = -1
@@ -237,18 +281,17 @@ M.tilt = \elm, m, lw_ -> srotation(elm, m, lw_*m.sdir, m.tlt) -- to get opposite
 local function translate (elm, m, lw_, dx_, dy_, ds_) -- [TRANS]              -- checked
   local dx = dx_ or m.dx
   local dy = dy_ or m.dy
-  local ds = ds_ or m.ds
-  if not (fchk(dx, minlen) or fchk(dy, minlen) or fchk(ds, minlen)) then return end
+  local ds = ds_ or m.dz
+  if not (fchk(dx, 0) or fchk(dy, 0) or fchk(ds, 0)) then return end
 
   m.atdebug(elm, m, 'translate:0')
 
-  local edir, sdir in m
-  local lw = lw_ or sdir
-  dx = dx*lw*edir
-  dy = dy*lw*edir
+  local lw = lw_ or m.sdir
+  dx = dx*lw -- transverse offsets: no edir
+  dy = dy*lw
   ds = ds*lw
 
-  if not fchk(ds, minlen) then
+  if not fchk(ds, 0) then
     for i=1,m.npar do
       local x, y in m[i]
       m[i].x = x - dx
@@ -259,7 +302,7 @@ local function translate (elm, m, lw_, dx_, dy_, ds_) -- [TRANS]              --
     for i=1,m.npar do
       local x, px, y, py, t, pt, beam in m[i]
       local beta = beam and beam.beta or beta
-      local l_pz = ds*invsqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+      local l_pz = ds*invsqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
       m[i].x = x + px*l_pz - dx
       m[i].y = y + py*l_pz - dy
       m[i].t = t - l_pz*(1/beta+pt)
@@ -271,41 +314,49 @@ end
 
 M.translate = translate
 
--- Changeref (generic patch, lw_>0: RT, lw_<0: TR)
+-- Changeref (generic patch) ---------------------------------------------------o
+
+-- particle rotation x' = R(a)*x for the standard rotation matrices Rx,Ry,Rz
+local function rotx (elm, m, a) if fchk(a, 0) then xrot(elm, m, -a) end end
+local function roty (elm, m, a) if fchk(a, 0) then yrot(elm, m,  a) end end
+local function rotz (elm, m, a) if fchk(a, 0) then srot(elm, m, -a) end end
+
+-- x' = R*x or R^t*x with R = Ry(dthe)*Rx(-dphi)*Rz(dpsi) (angles may be tpsa)
+local function rotrf (elm, m, dthe, dphi, dpsi, inv)
+  if inv then
+    roty(elm, m, -dthe) ; rotx(elm, m, dphi) ; rotz(elm, m, -dpsi)
+  else
+    rotz(elm, m,  dpsi) ; rotx(elm, m, -dphi) ; roty(elm, m, dthe)
+  end
+end
+
+-- particle-side of survey's changeref (V = V+W*T, W = W*Rf | V = V-W*T, W = W*Rf)
+-- sdir>0: x' = Rf^t*(x-T)  ; sdir<0: x' = Rf^t*x+T, with Rf^t = rotzxy(..., edir*sdir>0)
+
+local function changeref (elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot, e_)
+  local sdir, edir in m
+  local e = e_ or edir -- e = 1 for a misalignment, edir for a patch (dthe, dphi only)
+  local inv = sdir > 0
+
+  if sdir > 0 then
+    if trn then translate(elm, m, sdir, dx, dy, ds) end
+    if rot then rotrf(elm, m, e*dthe, e*dphi, dpsi, inv) end
+  else
+    if rot then rotrf(elm, m, e*dthe, e*dphi, dpsi, inv) end
+    if trn then translate(elm, m, sdir, dx, dy, ds) end
+  end
+end
 
 function M.changeref (elm, m)                                                 -- checked
-  local dx, dy, ds, dthe, dphi, dpsi in m
+  local dx, dy, dthe, dphi, dpsi in m
+  local ds = m.dz
   local trn = fchk(dx  , minlen) or fchk(dy  , minlen) or fchk(ds  , minlen)
   local rot = fchk(dthe, minang) or fchk(dphi, minang) or fchk(dpsi, minang)
 
   if not (trn or rot) then return end
 
   m.atdebug(elm, m, 'changeref:0')
-
-  -- forward : x1' = R*x1+T
-  -- backward: x1  = R^-1*(x1'-T)
-
-  local sdir, edir in m
-
-  -- rotate
-  if rot and sdir > 0 then
-    yrotation(elm, m,  1,  dthe)
-    xrotation(elm, m,  1, -dphi)
-    srotation(elm, m,  1,  dpsi)
-  end
-
-  -- translate
-  if trn then -- translate does everything
-    translate(elm, m, m.sdir, dx, dy, ds)
-  end
-
-  -- rotate
-  if rot and sdir < 0 then
-    srotation(elm, m, -1,  dpsi)
-    xrotation(elm, m, -1, -dphi)
-    yrotation(elm, m, -1,  dthe)
-  end
-
+  changeref(elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot)
   m.atdebug(elm, m, 'changeref:1')
 end
 
@@ -315,11 +366,38 @@ function M.changedir (elm, m)                                                 --
   m.atdebug(elm, m, 'changedir:0')
 
   m.edir = -m.edir
+  m.tdir = m.sdir*m.edir
 
   m.atdebug(elm, m, 'changedir:1')
 end
 
 -- Changenrj (change frame energy)
+
+-- update the beam of the C/C++ flows (cmap), also of the sub-elements flow
+function M.sync_cbeam (m)
+  m = m.mflw or m
+  local beam, samebeam = m.beam, true
+  for i=1,m.npar do
+    local b = m[i].beam
+    if b and (b.beta ~= beam.beta or b.pc ~= beam.pc or
+              b.betgam ~= beam.betgam or b.charge ~= beam.charge or
+              b.echarge ~= beam.echarge) then
+      samebeam = false ; break
+    end
+  end
+  if not samebeam then
+    m.cmap, m.lcmap, m.xflw = false, nil, fnil
+    if m.__sdat then
+      m.__sdat.cmap, m.__sdat.lcmap, m.__sdat.xflw = false, nil, fnil
+    end
+  end
+  if not (m.tflw or m.pflw) then return samebeam end
+  for _,f in ipairs{ m.tflw or false, m.pflw or false,
+                     m.__sdat and m.__sdat.tflw or false, m.__sdat and m.__sdat.pflw or false } do
+    if f then f.beta, f.pc, f.betgam = beam.beta, beam.pc, beam.betgam end
+  end
+  return samebeam
+end
 
 function M.changenrj (elm, m)                                                 -- unchecked
   local dnrj in m
@@ -336,135 +414,115 @@ function M.changenrj (elm, m)                                                 --
     -- scale momenta of particles attached to the reference beam only
     if not m[i].beam then
       local px, py, pt in m[i]
-      local dp2 = a^2*(1 + (2*_b0)*pt + pt^2) -- new (1+dp)^2
+      local dp2 = (a*a)*(1 + (2*_b0)*pt + (pt*pt)) -- new (1+dp)^2
       m[i].px = a*px
       m[i].py = a*py
-      m[i].pt = sqrt(dp2 + 1/beta^2 - 1) - 1/beta
+      m[i].pt = sqrt(dp2 + 1/(beta*beta) - 1) - 1/beta
     end
   end
+
+  M.sync_cbeam(m)
 
   m.atdebug(elm, m, 'changenrj:1')
 end
 
 -- misalignments --------------------------------------------------------------o
 
-local _T  = vector(3) -- misalignment translation
-local _R  = matrix(3) -- misalignment rotation
-local _Tb = vector(3) -- misalignment translation at exit (Tbar)
-local _Rb = matrix(3) -- misalignment rotation    at exit (Rbar)
-
-local misalignent, misalignexi -- forward declaration
-
--- Misalign (lw_>0: entry, lw_<0: exit)
-
-function M.misalign (elm, m, lw_)                                             -- checked
-  if (lw_ or 1) >= 0
-  then misalignent(elm, m,  1)
-  else misalignexi(elm, m, -1)
-  end
-end
-
-function misalignent (elm, m, lw)                                             -- checked
+local function misalignent (elm, m)                                           -- checked
   m.atdebug(elm, m, 'misalignent:0')
 
-  local sdir, edir, algn, ptcmodel in m
-  local dthe, dphi, dpsi, dx, dy, ds, rot, trn in algn
+  local algn in m
+  local dthe, dphi, dpsi, dx, dy, rot, trn in algn
+  local ds = algn.dz
 
-  -- misalignment at entry and local/global frames
-  -- forward : x1' = R*x1+T
-  -- backward: x1  = R^-1*(x1'-T)
-
-  -- rotate
-  if rot and sdir > 0 then -- MADX survey does Ry(theta) o Rx(-phi) o Rz(psi) (X)
-    if not ptcmodel then
-      yrotation(elm, m,  1,  dthe)
-      xrotation(elm, m,  1, -dphi)
-      srotation(elm, m,  1,  dpsi)
-    else
-      xrotation(elm, m,  1, -dphi)
-      yrotation(elm, m,  1,  dthe)
-      srotation(elm, m,  1,  dpsi)
-    end
-  end
-
-  -- translate
-  if trn then
-    if rot then -- rotate T
-      _T:fill{edir*dx, edir*dy, ds}
-      if not ptcmodel
-      then _R:rotzxy(-edir*dphi, edir*dthe, edir*dpsi, true):mul(_T, _T)
-      else _R:rotzyx(-edir*dphi, edir*dthe, edir*dpsi, true):mul(_T, _T)
-      end
-      translate(elm, m, sdir, edir*_T[1], edir*_T[2], _T[3])
-    else
-      translate(elm, m, sdir, dx, dy, ds)
-    end
-  end
-
-  -- rotate
-  if rot and sdir < 0 then
-    srotation(elm, m, -1,  dpsi)
-    xrotation(elm, m, -1, -dphi)
-    yrotation(elm, m, -1,  dthe)
-  end
+  changeref(elm, m, dx, dy, ds, dthe, dphi, dpsi, trn, rot, 1)
 
   m.atdebug(elm, m, 'misalignent:1')
 end
 
-function misalignexi (elm, m, lw)                                             -- checked
+-- survey misalignexi (Rbar,Tbar from mad_mat_rtbar), generic in number and tpsa
+-- sdir>0: x' = Rb*x+Tb  ; sdir<0: x' = Rb^t*(x-Tb)
+-- Rb = We^t*R*We, Tb = We^t*(R*Ve+T-Ve), (Ve,We) = exit of the element in its frame
+
+-- atan2 for numbers or tpsa (a number is promoted to a constant tpsa if the other is a tpsa)
+local function atan2g (y, x)
+  if is_number(y) and is_number(x) then return atan2(y, x) end
+  if is_number(y) then y = x*0 + y end
+  if is_number(x) then x = y*0 + x end
+  return atan2(y, x)
+end
+
+-- x' = M*x for M = Ry(ay)*Rx(ax)*Rz(az), same angles as torotzxy
+local function rotateg (elm, m, W)
+  local ax = -atan2g(W[6], sqrt(W[4]*W[4] + W[5]*W[5]))
+  local ay = -atan2g(-W[3], W[9])
+  local az = -atan2g(-W[4], W[5])
+  rotz(elm, m, az) ; rotx(elm, m, ax) ; roty(elm, m, ay)
+end
+
+-- exit frame (Ve,We) of an assembly: body (Va,Wa) of the survey, conjugated by its sref
+local function asmframe (m)
+  local _Va, _Wa, _sref, edir in m
+  if not _sref then return _Va, _Wa end
+  local Ws = mat():rotzxy(-(_sref.dphi or 0), _sref.dtheta or 0, _sref.dpsi or 0, edir < 0)
+  local Vs = vec{edir*(_sref.dx or 0), edir*(_sref.dy or 0), _sref.dz or 0}
+  return Ws:t()*(_Wa*Vs + _Va - Vs), Ws:t()*_Wa*Ws
+end
+
+M.asmframe = asmframe
+
+local function misalignexi (elm, m)                                           -- checked
   m.atdebug(elm, m, 'misalignexi:0')
 
-  local el, eld, mang, tlt, sdir, edir, algn, ptcmodel in m
-  local dthe, dphi, dpsi, dx, dy, ds, rot, trn in algn
+  local el, eld, mang, tlt, sdir, edir, algn, ex, ez in m
+  local dthe, dphi, dpsi, dx, dy, rot, trn in algn
+  local dz = algn.dz
 
-  -- translation
-  if trn
-  then _T:fill{edir*dx, edir*dy, ds}
-  else _T:zeros()
-  end
-
-  -- rotation
-  if rot then
-    if not ptcmodel
-    then _R:rotzxy(-edir*dphi, edir*dthe, edir*dpsi)
-    else _R:rotzyx(-edir*dphi, edir*dthe, edir*dpsi)
+  local Ve, We
+  if elm.kind == 'assembly' then
+    Ve, We = asmframe(m)
+  else
+    local el = eld or el
+    if fval(el) < 0 then el = -el end
+    local emang = edir*mang
+    if not ex then
+      if not fchk(emang, minang) then
+        ex, ez = 0, el
+      else
+        local h = 0.5*emang
+        local sh = sinc(h)
+        ex, ez = -el*h*(sh*sh), el*sinc(emang)
+      end
     end
+    Ve, We = vec{ex, 0, ez}, mat():roty(-emang)
   end
 
-  -- compute Rbar, Tbar
-  _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, fabs(eld or el), edir*mang, edir*tlt, rot and _R._dat or nil, _T._dat)
-
-  -- misalignment at exit and local/global frames
-  -- forward : x2  = Rb^-1*(x2'-Tb)
-  -- backward: x2' = Rb*x2+Tb
-
-  -- rotate
-  if rot and sdir > 0 then
-    if not ptcmodel then
-      local ax, ay, az = _Rb:torotzxy()
-      srotation(elm, m, -edir, az)
-      xrotation(elm, m, -edir, ax)
-      yrotation(elm, m, -edir, ay)
-    else
-      local ax, ay, az = _Rb:torotzyx(true)
-      xrotation(elm, m,  edir, ax)
-      yrotation(elm, m,  edir, ay)
-      srotation(elm, m,  edir, az)
-    end
+  local t = tlt -- x-y roll: no edir
+  if fchk(t, minang) then
+    local Rt = mat():rotz(t)
+    Ve, We = Rt*Ve, Rt*We*Rt:t()
   end
 
-  -- translate
-  translate(elm, m, -sdir, edir*_Tb[1], edir*_Tb[2], _Tb[3])
+  local R = rot and mat():rotzxy(-dphi, dthe, dpsi, false) or mat():eye()
+  local T = trn and vec{dx, dy, dz} or vec()
+  local Rb, Tb = We:tmul(R*We), We:tmul(R*Ve + T - Ve)
 
-  -- rotate
-  if rot and sdir < 0 then
-    local ax, ay, az = _Rb:torotzxy()
-    yrotation(elm, m, edir, ay)
-    xrotation(elm, m, edir, ax)
-    srotation(elm, m, edir, az)
+  if sdir > 0 then
+    rotateg(elm, m, Rb)
+    translate(elm, m, -sdir, Tb[1], Tb[2], Tb[3])
+  else
+    translate(elm, m, -sdir, Tb[1], Tb[2], Tb[3])
+    rotateg(elm, m, Rb:t())
   end
 
   m.atdebug(elm, m, 'misalignexi:1')
+end
+
+function M.misalign (elm, m, lw_)                                             -- checked
+  if (lw_ or 1) >= 0
+  then misalignent(elm, m)
+  else misalignexi(elm, m)
+  end
 end
 
 -- [INTER_STREX, INTER_TEAPOT, H3 adjustment] ---------------------------------o
@@ -479,7 +537,7 @@ local function drift_adj (elm, m, l) -- [KICKPATH] drift adjustment           --
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local l_pz = l*invsqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+    local l_pz = l*invsqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
 
     m[i].x = x + px*(l_pz-l)
     m[i].y = y + py*(l_pz-l)
@@ -490,8 +548,6 @@ local function drift_adj (elm, m, l) -- [KICKPATH] drift adjustment           --
 end
 
 -- DKD [INTER_STREX] ----------------------------------------------------------o
-
-local is_tpsa in MAD.typeid
 
 function M.strex_drift (elm, m, lw, istp) -- [DRIFT]                          -- checked
   local el, eld in m
@@ -505,7 +561,7 @@ function M.strex_drift (elm, m, lw, istp) -- [DRIFT]                          --
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local l_pz = l*invsqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+    local l_pz = l*invsqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
 
     m[i].x = x + px*l_pz
     m[i].y = y + py*l_pz
@@ -540,8 +596,8 @@ local function strex_kicks(elm, m, lw, i, wchg, beta)
   local ks, lrad in m
   local x, px, y, py, pt in m[i]
 
-  local  hss = lw*lrad*ks^2 -- 4 H(s_0)^2/ds
-  local  _pz = invsqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+  local  hss = (wchg*wchg)/lw*lrad*(ks*ks) -- 4 H(s_0)^2/ds, (charge*ks)^2
+  local  _pz = invsqrt(1 + 2/beta*pt + (pt*pt)) -- 1/(1+delta) as PTC KICKT: symplectic, reversible
   local  ang = (0.5*wchg)*lrad*ks*_pz
   local ca, sa = cos(ang), sin(ang)
 
@@ -549,13 +605,13 @@ local function strex_kicks(elm, m, lw, i, wchg, beta)
   local npx = ca*px + sa*py
   local ny  = ca* y - sa* x
   local npy = ca*py - sa*px
-  local nt  = m[i].t - ang*(1/beta+pt)*(y*px - x*py)*_pz^2
+  local nt  = m[i].t - ang*(1/beta+pt)*(y*px - x*py)*(_pz*_pz)
 
   m[i].x  = nx
   m[i].px = npx - (0.25 *hss)*nx*_pz
   m[i].y  = ny
   m[i].py = npy - (0.25 *hss)*ny*_pz
-  m[i].t  = nt  - (0.125*hss)*(1/beta+pt)*(nx^2+ny^2)*_pz^3
+  m[i].t  = nt  - (0.125*hss)*(1/beta+pt)*((nx*nx)+(ny*ny))*_pz^3
 end
 
 function M.strex_kickhs (elm, m, lw, istp) -- [KICKT]                         -- checked
@@ -571,9 +627,18 @@ function M.strex_kickhs (elm, m, lw, istp) -- [KICKT]                         --
     local wchg = beam and lw*edir*beam.charge or wchg
     local beta = beam and beam.beta or beta
 
+    if wchg == 0 or nmul == 0 and not fchk(m.ks, 0) then
+      if fchk(m.mang, minang) then yrot(elm, m, lw*edir*m.mang, i) end
+      goto continue
+    end
+
+    local rot = fchk(m.mang, minang) -- angle: exact frame rotation as survey, split around the kick
+
+    if rot then yrot(elm, m, 0.5*lw*edir*m.mang, i) end
+
     if sdir == -1 then strex_kicks(elm, m, lw, i, wchg, beta) end
 
-    -- multipole
+    -- multipole: field kick (fpp_book KICKTR)
     if nmul > 0 then
       local x, y in m[i]
       local bx,by = bxby(nmul, knl, ksl, x, y)
@@ -581,23 +646,17 @@ function M.strex_kickhs (elm, m, lw, istp) -- [KICKT]                         --
       m[i].px = m[i].px - wchg*by -- With 0 el and ksi ~= 0, we get problems with the multipole
       m[i].py = m[i].py + wchg*bx
 
-      if fchk(knl[1], minstr) or fchk(ksl[1], minstr) then
-       local px, py, t, pt in m[i]
-       local pz = sqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
-        m[i].px = px + (wchg* knl[1])*pz
-        m[i].py = py - (wchg* ksl[1])*pz
-        m[i].t  = t  -  wchg*(knl[1]*x - ksl[1]*y)*(1/beta+pt)/pz
-
-        -- field curvature
-        if fchk(lrad, minlen) then
-          m[i].px = m[i].px - lw*(knl[1]^2/lrad)*x
-          m[i].py = m[i].py - lw*(ksl[1]^2/lrad)*y
-        end
+      -- field curvature
+      if rot and fchk(lrad, minlen) then
+        m[i].px = m[i].px - lw*((knl[1]*knl[1])/lrad)*x
       end
     end
 
     if sdir == 1 then strex_kicks(elm, m, lw, i, wchg, beta) end
 
+    if rot then yrot(elm, m, 0.5*lw*edir*m.mang, i) end
+
+    ::continue::
   end
 
   m.atdebug(elm, m, 'strex_kickhs:1')
@@ -616,12 +675,12 @@ function M.curex_drift (elm, m, lw, istp) -- [SPROT]                          --
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local   pz = sqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+    local   pz = sqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
     local  pxt = px/pz
     local _ptt = 1/(ca - sa*pxt)
     local  pst = (x+rho)*sa*_ptt/pz
 
-    m[i].x  = (x + rho*(2*sa2^2 + sa*pxt))*_ptt
+    m[i].x  = (x + rho*(2*(sa2*sa2) + sa*pxt))*_ptt
     m[i].px = ca*px + sa*pz
     m[i].y  = y + pst*py
     m[i].t  = t - pst*(1/beta+pt) + (1-m.T)/beta*ld
@@ -633,7 +692,7 @@ end
 function M.curex_kick (elm, m, lw, istp, no_k0l) -- [SKICK]                   -- checked
   m.atdebug(elm, m, 'curex_kick:0')
 
-  local el, eh, edir, snm, knl, bfx, bfy, beam in m
+  local el, eh, edir, snm, snp, knl, bfx, bfy, beam in m
   local bdir = lw*edir*beam.charge
   local bx, by = 0, knl[1] -- i.e. nmul == 1 and ksl[1] == 0
 
@@ -642,7 +701,7 @@ function M.curex_kick (elm, m, lw, istp, no_k0l) -- [SKICK]                   --
     local bdir = beam and lw*edir*beam.charge or bdir
     local r = 1+eh*x*edir
 
-    if snm > 0 then bx, by = bxbyh(snm, bfx, bfy, x, y) end
+    if snm > 0 then bx, by = bxbyh(snm, bfx, bfy, x, y, snp) end
 
     m[i].px = px - bdir*by*r
     m[i].py = py + bdir*bx*r
@@ -656,67 +715,59 @@ end
 
 -- [SAGAN] exact singularity-free dipole body ---------------------------------o
 
-local function bend_thick_ds (elm, m, lw, istp)
+local function bend_thick_ds (elm, m, lw, istp) -- exact, regular at zero field and curvature
   m.atdebug(elm, m, 'bend_thick:0')
 
-  local el, eh, edir, knl, beam in m
+  -- D. Sagan (Bmad) exact sector bend, written without the angles of the particle: with pw the
+  -- transverse momentum, phi = theta + asin(px/pw) and psi the angle of the chord, pw cos(phi),
+  -- pw sin(phi) are products, the half angle phi - psi of the chord is one atan2 (difference of two
+  -- angles) and pw sin(phi - 2 psi) is algebraic; pw cancels in xi (exact identities, 8 costly
+  -- operations per particle instead of 15)
+  local el, eld, eh, edir, knl, beam in m
   local L     = el*lw
+  local ld    = (eld or el)*lw          -- length of the reference (true rbend: arc)
   local g     = eh*edir
   local theta = g*L
   local k0    = knl[1]/el*edir
   local beta0 = beam.beta
 
-  local th2 = theta^2
+  local th2 = (theta*theta)
   local sinc_th, cos_th = sincosq(th2)  -- sinc(theta), cos(theta)
   local _, cosm_th      = sincosmq(th2) -- _, (cos(theta)-1)/theta^2
-  local sin_th          = theta*sinc_th
-  local cosc_th         = -cosm_th      -- (1-cos(theta))/theta^2
-
-  local sgn = lw < 0 and -1 or 1
+  local sin_th = theta*sinc_th
+  local Lsc    = L*sinc_th              -- chord of the reference
+  local gLsc   = g*Lsc
+  local xc     = (L*L)*g*cosm_th        -- shift of x by the curvature
+  local sgn    = lw < 0 and -1 or 1
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta0
     local k0q  = beam and k0*beam.charge or k0*m.beam.charge
 
-    local relp = 1/beta + pt
-    local pw2  = 1 + 2/beta*pt + pt^2 - py^2
-    local pw   = sqrt(pw2)
-
-    -- phi = theta + asin(px/pw), but use atan2 for branch consistency.
-    local pz0  = sqrt(pw2 - px^2)
-    local phi0 = atan2(px, pz0)
-    local phi  = theta + phi0
-
-    local gp   = k0q / pw
-    local h    = 1 + g*x
-    local cp   = cos(phi)
-    local sp   = sin(phi)
-
-    local ahelp = h*L*sinc_th
-    local alpha = 2*h*sp*L*sinc_th - gp*ahelp^2
-    local root  = sqrt(cp^2 + gp*alpha)
-
+    local pw2 = 1 + 2/beta*pt + (pt*pt) - (py*py)
+    local pz  = sqrt(pw2 - (px*px))
+    local cpp = cos_th*pz - sin_th*px   -- pw cos(phi)
+    local spp = sin_th*pz + cos_th*px   -- pw sin(phi)
+    local ah  = Lsc + gLsc*x            -- (1+g x) L sinc(theta)
+    local alp = (2*spp - k0q*ah)*ah     -- pw alpha
+    local rt  = sqrt((cpp*cpp) + k0q*alp)
     local xi
-    if not fchk(gp, minstr) or fval(cp) > 0 then
-      xi = alpha/(root + cp)
+    if fabs(k0q) <= minstr or fval(cpp) > 0 then -- second form undefined at zero field
+      xi = alp/(rt + cpp)
     else
-      xi = (root - cp)/gp
+      xi = (rt - cpp)/k0q
     end
+    local A   = sgn*(Lsc + x*sin_th)    -- -lcv
+    local r2  = (A*A) + (xi*xi)
+    local _r  = invsqrt(r2)
+    local thh = theta + atan2(px*A - sgn*pz*xi, pz*A + sgn*px*xi) -- phi - sgn psi
+    local q   = sgn*r2*_r*invsqrt(pw2)/sinc(thh)                  -- path length / pw
 
-    local lcv   = -sgn*(L*sinc_th + x*sin_th)
-    local thp   = 2*(phi - sgn*atan2(xi, -lcv))
-    local Lp    = sgn*sqrt(lcv^2 + xi^2)/sinc(thp/2)
-
-    local nx  = x*cos_th - L^2*g*cosc_th + xi
-    local npx = pw*sin(phi - thp)
-    local ny  = y + py*Lp/pw
-    local nt  = t - relp*Lp/pw + (1-m.T)/beta*L
-
-    m[i].x  = nx
-    m[i].px = npx
-    m[i].y  = ny
-    m[i].t  = nt
+    m[i].x  = x*cos_th + xc + xi
+    m[i].px = ((2*sgn)*xi*A*cpp - ((A*A) - (xi*xi))*spp)*(_r*_r)
+    m[i].y  = y + py*q
+    m[i].t  = t - (1/beta+pt)*q + (1-m.T)/beta*ld
   end
 
   m.atdebug(elm, m, 'bend_thick:1')
@@ -731,12 +782,12 @@ local function curex_drift0 (elm, m, lw, i, ld, ca, sa, sa2, rho)
 
   local x, px, y, py, t, pt in m[i]
   local beta = (m[i].beam or m.beam).beta
-  local   pz = sqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+  local   pz = sqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
   local  pxt = px/pz
   local _ptt = 1/(ca - sa*pxt)
   local  pst = (x+rho)*sa*_ptt/pz
 
-  m[i].x  = (x + rho*(2*sa2^2 + sa*pxt))*_ptt
+  m[i].x  = (x + rho*(2*(sa2*sa2) + sa*pxt))*_ptt
   m[i].px = ca*px + sa*pz
   m[i].y  = y + pst*py
   m[i].t  = t - pst*(1/beta+pt) + (1-m.T)/beta*ld
@@ -745,9 +796,14 @@ local function curex_drift0 (elm, m, lw, i, ld, ca, sa, sa2, rho)
 end
 
 local function sbend_thick (elm, m, lw, istp) -- [SSEC]                       -- checked
+  local el, eh, edir, knl, beam in m
+  if not fchk(knl[1], minang) then return M.curex_drift(elm, m, lw, istp) end -- no field (k0 l: angle)
+  if fabs(knl[1])*fabs(lw*beam.charge) < bend_kmin or fabs(eh)*fabs(el)*fabs(lw) < bend_kmin then
+    return bend_thick_ds(elm, m, lw, istp)
+  end
+
   m.atdebug(elm, m, 'sbend_thick:0')
 
-  local el, eh, edir, knl, beam in m
   local ld, ang, rho, k0 = el*lw, eh*el*lw*edir, 1/eh*edir, knl[1]/el*edir
   local beta, k0q = beam.beta, k0*beam.charge
   local ca, sa, sa2 = cos(ang), sin(ang), sin(ang/2)
@@ -763,20 +819,21 @@ local function sbend_thick (elm, m, lw, istp) -- [SSEC]                       --
     end
 
     -- eq. 126 in Forest06
-    local  pw2 = 1 + 2/beta*pt + pt^2 - py^2
-    local   pz = sqrt(pw2 - px^2)                                       -- PZ
-    local  pzx = pz - k0q*(rho+x)      -- could be numerically unstable
+    local  pw2 = 1 + 2/beta*pt + (pt*pt) - (py*py)
+    local   pz = sqrt(pw2 - (px*px))                                       -- PZ
+    local   ks = k0q*(rho+x)
+    local  pzx = pz - ks
     local  npx = sa*pzx + ca*px                                         -- XN(2)
-    local  pzs = sqrt(pw2 - npx^2)                                      -- PZS
+    local  pzs = sqrt(pw2 - (npx*npx))                                      -- PZS
 
     local dnpx = npx - px
     local  dpz = -dnpx*(npx + px)/(pzs + pz)
-    local ddpx = -2*pzx*sa2^2 - px*sa
+    local ddpx = -2*pzx*(sa2*sa2) - px*sa
     local   dx = (dpz - ddpx)/k0q
-    local   na = px*dpz - pz*dnpx
-    local   da = pz*pzs + px*npx
-    local dang = atan2(na, da)
-    local  dxs = (ang + dang)/k0q
+    local   cu = pz*ca - px*sa
+    local   su = px*ca + pz*sa
+    local   da = cu*pzs + su*npx
+    local  dxs = atan2(ks*sa*(da+pw2), da*(pzs+cu))/k0q    -- stable ang+asin(px/pt)-asin(npx/pt)
 
     m[i].x  = x + dx
     m[i].px = npx                                                       -- XN(2)
@@ -789,7 +846,8 @@ local function sbend_thick (elm, m, lw, istp) -- [SSEC]                       --
   m.atdebug(elm, m, 'sbend_thick:1')
 end
 
-M.sbend_thick = bend_exact and bend_thick_ds or sbend_thick
+M.bend_thick_ds = bend_thick_ds -- regular at zero field and curvature (Lua and C++)
+M.sbend_thick   = sbend_thick   -- bend_thick_ds below bend_kmin
 M.sbend_kick  = \el,m,lw,istp -> M.curex_kick(el,m,lw,istp,true) ;            -- checked
 
 -- TKT [INTER_STREX] ----------------------------------------------------------o
@@ -801,7 +859,7 @@ local function strex_drift0 (elm, m, lw, i, l, ld)                            --
 
   local x, px, y, py, t, pt in m[i]
   local beta = (m[i].beam or m.beam).beta
-  local l_pz = l*invsqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
+  local l_pz = l*invsqrt(1 + 2/beta*pt + (pt*pt) - (px*px) - (py*py))
 
   m[i].x = x + px*l_pz
   m[i].y = y + py*l_pz
@@ -811,9 +869,14 @@ local function strex_drift0 (elm, m, lw, i, l, ld)                            --
 end
 
 local function rbend_thick (elm, m, lw, istp) -- [SPAR]                       -- checked
+  local el, eld, edir, knl, beam in m
+  if not fchk(knl[1], minang) then return M.strex_drift(elm, m, lw, istp) end -- no field (k0 l: angle)
+  if fabs(knl[1])*fabs(lw*beam.charge) < rbend_kmin then
+    return bend_thick_ds(elm, m, lw, istp)
+  end
+
   m.atdebug(elm, m, 'rbend_thick:0')
 
-  local el, eld, edir, knl, beam in m
   local l, ld, k0 = el*lw, (eld or el)*lw, knl[1]/el*edir
   local beta, k0q, k0lq = beam.beta, k0*beam.charge, knl[1]*lw*beam.charge*edir
 
@@ -830,9 +893,9 @@ local function rbend_thick (elm, m, lw, istp) -- [SPAR]                       --
     -- eq. 129 in Forest06
     local k0lq = beam and knl[1]*lw*beam.charge*edir or k0lq
     local  npx = px - k0lq
-    local  pw2 = 1 + 2*pt/beta + pt^2 - py^2
-    local   pz = sqrt(pw2 - px^2)
-    local  pzs = sqrt(pw2 - npx^2)
+    local  pw2 = 1 + 2/beta*pt + (pt*pt) - (py*py)
+    local   pz = sqrt(pw2 - (px*px))
+    local  pzs = sqrt(pw2 - (npx*npx))
     local  dxs
 
     local dnpx = npx - px
@@ -852,145 +915,328 @@ local function rbend_thick (elm, m, lw, istp) -- [SPAR]                       --
   m.atdebug(elm, m, 'rbend_thick:1')
 end
 
-M.rbend_thick = bend_exact and bend_thick_ds or rbend_thick
+M.rbend_thick = rbend_thick -- bend_thick_ds below bend_kmin
 M.rbend_kick  = \el,m,lw,istp -> M.strex_kick(el,m,lw,istp,true)              -- checked
 
 -- TKT [INTER_TKTF] -----------------------------------------------------------o
 
-function M.quad_thick (elm, m, lw, istp) -- [PUSHTKT7]                        -- checked
-  m.atdebug(elm, m, 'quad_thick:0')
-
-  local el, sdir, edir, k1, beam in m
-  local l = el*lw
-  local chg = beam.charge
-
-  -- [GETMAT7]
-  local ws = fval(k1)*edir < 0 and -1 or 1
-  local cx, sx, mx1, mx2
-  local cy, sy, my1, my2
-
-  if fchk(k1, minstr) or fchk(l, minlen) then                                 -- k1 as prm
---  local w = sqrt(abs(k1))*sdir*edir*ws
---  cx, sx = cos (w*l), sin (w*l)
---  cy, sy = cosh(w*l), sinh(w*l)
---  mx1, mx2 = sx/w, -sx*w
---  my1, my2 = sy/w,  sy*w
-    local w = k1*edir*ws
-    local wl2 = w*l^2
-    sx, cx = sincosq (wl2)
-    sy, cy = sincoshq(wl2)
-    mx1, mx2 = l*sx, -l*w*sx
-    my1, my2 = l*sy,  l*w*sy
-  else
-    sx, cx, mx1, mx2 = 0, 1, l, 0
-    sy, cy, my1, my2 = 0, 1, l, 0
+-- H_quad = -P + (px^2+py^2)/(2P) + q^T K q/2, P = 1+delta.
+local function quad_coefficients (rho, a, mo)
+  if fabs(rho) >= 1e-6 then
+    local z = sqrt(rho)
+    local sf, cf = sincosq (z)
+    local sd, cd = sincoshq(z)
+    return (cf+cd)/2, a*(cf-cd)/(2*z), (sf+sd)/2, a*(sf-sd)/(2*z)
   end
 
+  -- F_j(rho) = sum rho^n/(4n+j)! is regular at zero field.
+  local f0, f1, f2, f3 = 1, 1, 1/2, 1/6
+  local v0, v1, v2, v3 = 1, 1, 1/2, 1/6
+  local pw = rho
+  for n=1,mo+8 do
+    if not fchk(pw, 0) then break end
+    local z = 4*n
+    v0 = v0/((z-3)*(z-2)*(z-1)* z   )
+    v1 = v1/((z-2)*(z-1)* z   *(z+1))
+    v2 = v2/((z-1)* z   *(z+1)*(z+2))
+    v3 = v3/( z   *(z+1)*(z+2)*(z+3))
+    f0, f1, f2, f3 = f0+v0*pw, f1+v1*pw, f2+v2*pw, f3+v3*pw
+    pw = pw*rho
+  end
+  return f0, -a*f2, f1, -a*f3
+end
+
+-- uniform field (dipole terms in the exact map): cm(K) = F2 - a F4 K, sm(K) = F3 - a F5 K.
+local function quad_coefficientsd (rho, a, mo)
+  if fabs(rho) >= 1e-6 then
+    local z = sqrt(rho)
+    local sf, cf = sincosmq (z) -- (sinc-1)/z, (cos-1)/z
+    local sd, cd = sincoshmq(z) -- (sinhc-1)/z, (cosh-1)/z
+    return (cd-cf)/2, -a*(cf+cd)/(2*z), (sd-sf)/2, -a*(sf+sd)/(2*z)
+  end
+
+  local f2, f3, f4, f5 = 1/2, 1/6, 1/24, 1/120
+  local v2, v3, v4, v5 = 1/2, 1/6, 1/24, 1/120
+  local pw = rho
+  for n=1,mo+8 do
+    if not fchk(pw, 0) then break end
+    local z = 4*n
+    v2 = v2/((z-1)* z   *(z+1)*(z+2))
+    v3 = v3/( z   *(z+1)*(z+2)*(z+3))
+    v4 = v4/((z+1)*(z+2)*(z+3)*(z+4))
+    v5 = v5/((z+2)*(z+3)*(z+4)*(z+5))
+    f2, f3, f4, f5 = f2+v2*pw, f3+v3*pw, f4+v4*pw, f5+v5*pw
+    pw = pw*rho
+  end
+  return f2, -a*f4, f3, -a*f5
+end
+
+-- H_res = P - sqrt(P^2-px^2-py^2) - (px^2+py^2)/(2P).
+local function drift_quad_adj (elm, m, l)
+  if not fchk(l, minlen) then return end
+  local beta0 = m.beam.beta -- beam attributes read once (object lookup)
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
-    local chg = beam and beam.charge or chg
-
-    if ws ~= chg then -- swap x <-> y
-      ws, cx, cy, mx1, my1, mx2, my2 =
-     -ws, cy, cx, my1, mx1, my2, mx2
-    end
-
-    local nx  = x*cx  + px*mx1
-    local npx = x*mx2 + px*cx
-    local ny  = y*cy  + py*my1
-    local npy = y*my2 + py*cy
-
-    m[i].x  = nx
-    m[i].px = npx
-    m[i].y  = ny
-    m[i].py = npy
+    local beta = beam and beam.beta or beta0
+    local ip = invsqrt(1+2/beta*pt+(pt*pt))
+    local q = ((px*px)+(py*py))*(ip*ip)
+    local u = sqrt(1-q)
+    local den = u*(1+u)
+    local dl = ip*q*l/den
+    m[i].x = x + px*dl
+    m[i].y = y + py*dl
+    m[i].t = t - l*(1/beta+pt)*ip*(q*q)*(u+2)/(2*den*(1+u))
   end
+end
 
+-- dipole terms in the exact map: px' = -kx x - b, py' = -ky y - bs. The field is the one of a pure
+-- quadrupole around its centre (-x0,-y0): shifted coordinates if it is closer than quad_cmax (rounding
+-- below 4e-17 m), else the solution regular at k = 0, x1 = integral of x for J.
+local quad_cmax = 0.2 -- [m]
+
+local function quad_centre (m) -- centre (opposite) if close, else dipole strengths, nil: no dipole
+  local knl, ksl, el in m
+  if not (fchk(knl[1], 0) or fchk(ksl[1], 0)) then return end
+  local kn, ks, kn0, ks0 = fval(knl[2]), fval(ksl[2]), fval(knl[1]), fval(ksl[1])
+  local lim = quad_cmax*(kn*kn+ks*ks)
+  if lim > 0 and fabs(kn*kn0+ks*ks0) <= lim and fabs(kn*ks0-ks*kn0) <= lim then
+    local kn, ks, kn0, ks0 = knl[2], ksl[2], knl[1], ksl[1]
+    local d = (kn*kn)+(ks*ks)
+    return (kn*kn0+ks*ks0)/d, (kn*ks0-ks*kn0)/d
+  end
+  return nil, nil, knl[1]/el, -ksl[1]/el
+end
+
+-- several particles (not damaps) whose first and last have the same pt (4D, 5D)
+local function same_pt (m)
+  local n = m.npar
+  if n < 2 then return false end
+  local pt = m[1].pt
+  return type(pt) == 'number' and pt == m[n].pt
+end
+
+-- quadrupole with angle (straight body between the pole faces, as an rbend): the reference runs along the
+-- arc eld, the body along the chord el
+local function quad_tref (m, lw)
+  local d, beta0 = (m.eld-m.el)*lw*(1-m.T), m.beam.beta
+  for i=1,m.npar do
+    local t, beam in m[i]
+    m[i].t = t + d/(beam and beam.beta or beta0)
+  end
+end
+
+-- quad_thick, quad_thicks for particles of the same pt, without far dipole centre: the matrix depends on pt,
+-- beta and charge only, kept while they are those of the previous particle (same operations, same results).
+-- Apart from the general maps: their loop is left as it is (compiled traces, 1 particle)
+local function quad_thick_same (m, l, x0, y0)
+  local beta0, chg0 = m.beam.beta, m.beam.charge
+  local pt0, beta1, chg1, ip, k, cx, cy, mx1, mx2, my1, my2
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta, chg = beta0, chg0
+    if x0 then x, y = x+x0, y+y0 end
+    if beam then beta, chg = beam.beta, beam.charge end
+    local num = type(pt) == 'number'
+    if not (num and pt == pt0 and beta == beta1 and chg == chg1) then
+      ip = invsqrt(1+2/beta*pt+(pt*pt))
+      k = m.k1*chg*m.edir
+      local ws = fval(k) < 0 and -1 or 1
+      local w = k*ws
+      local z = ip*(l*l*w)
+      local sx, sy
+      sx, cx = sincosq (z)
+      sy, cy = sincoshq(z)
+      mx1, mx2 = ip*sx*l, -sx*l*w
+      my1, my2 = ip*sy*l,  sy*l*w
+      if ws < 0 then cx, cy, mx1, my1, mx2, my2 = cy, cx, my1, mx1, my2, mx2 end
+      pt0, beta1, chg1 = num and pt or nil, beta, chg
+    end
+    local nx, npx = x*cx+px*mx1, x*mx2+px*cx
+    local ny, npy = y*cy+py*my1, y*my2+py*cy
+    local J = (l*(((px*px)+(py*py))*ip+k*((x*x)-(y*y)))+nx*npx-x*px+ny*npy-y*py)/2
+    local pp = (1/beta+pt)*ip
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*ip*J/2
+    if x0 then nx, ny = nx-x0, ny-y0 end
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
+  end
+end
+
+local function quad_thicks_same (m, l, kn0, ks0, x0, y0)
+  local beta0, chg0 = m.beam.beta, m.beam.charge
+  local pt0, beta1, chg1, ip, kn, ks, c0, c1, s0, s1
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta, chg = beta0, chg0
+    if beam then beta, chg = beam.beta, beam.charge end
+    if x0 then x, y = x+x0, y+y0 end
+    local num = type(pt) == 'number'
+    if not (num and pt == pt0 and beta == beta1 and chg == chg1) then
+      ip = invsqrt(1+2/beta*pt+(pt*pt))
+      kn, ks = kn0*chg*m.edir, ks0*chg*m.edir
+      local a = ip*l*l
+      local an, as = a*kn, a*ks
+      local rho = (an*an)+(as*as)
+      local mo = num and 0 or pt.mo
+      c0, c1, s0, s1 = quad_coefficients(rho, a, mo)
+      pt0, beta1, chg1 = num and pt or nil, beta, chg
+    end
+    local kx , ky  = kn*x -ks*y , -ks*x -kn*y
+    local kpx, kpy = kn*px-ks*py, -ks*px-kn*py
+    local nx  = c0*x +c1*kx +l*ip*(s0*px+s1*kpx)
+    local ny  = c0*y +c1*ky +l*ip*(s0*py+s1*kpy)
+    local npx = c0*px+c1*kpx-l*(s0*kx+s1*(kn*kx-ks*ky))
+    local npy = c0*py+c1*kpy-l*(s0*ky-s1*(ks*kx+kn*ky))
+    local J = (l*(((px*px)+(py*py))*ip+kn*((x*x)-(y*y))-2*ks*x*y)+nx*npx-x*px+ny*npy-y*py)/2
+    local pp = (1/beta+pt)*ip
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*ip*J/2
+    if x0 then nx, ny = nx-x0, ny-y0 end
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
+  end
+end
+
+function M.quad_thick (elm, m, lw, istp)
+  m.atdebug(elm, m, 'quad_thick:0')
+  local l = m.el*lw
+  local beta0, chg0 = m.beam.beta, m.beam.charge -- read once (object lookup)
+  local x0, y0, b0, bs0 = quad_centre(m)
+  if not b0 and same_pt(m) and type(l) == 'number' and type(m.k1) == 'number' then
+    quad_thick_same(m, l, x0, y0)
+    if m.eld then quad_tref(m, lw) end
+    m.atdebug(elm, m, 'quad_thick:1')
+    return
+  end
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta, chg = beta0, chg0
+    if x0 then x, y = x+x0, y+y0 end
+    if beam then beta, chg = beam.beta, beam.charge end
+    local ip = invsqrt(1+2/beta*pt+(pt*pt))
+    local k = m.k1*chg*m.edir
+    local ws = fval(k) < 0 and -1 or 1
+    local w = k*ws
+    local z = ip*(l*l*w)
+    local sx, cx = sincosq (z)
+    local sy, cy = sincoshq(z)
+    local mx1, mx2 = ip*sx*l, -sx*l*w
+    local my1, my2 = ip*sy*l,  sy*l*w
+    if ws < 0 then cx, cy, mx1, my1, mx2, my2 = cy, cx, my1, mx1, my2, mx2 end
+
+    local nx, npx = x*cx+px*mx1, x*mx2+px*cx
+    local ny, npy = y*cy+py*my1, y*my2+py*cy
+    local b, bs, x1, y1
+    if b0 then
+      b, bs = b0*chg*m.edir, bs0*chg*m.edir
+      local smx, cmx = sincosmq (z)
+      local smy, cmy = sincoshmq(z)
+      local lsx, lsy, l2 = l*sx, l*sy, l*l
+      smx, cmx = -smx, -cmx -- (1-sinc)/z, (1-cos)/z
+      if ws < 0 then lsx, lsy, smx, smy, cmx, cmy = lsy, lsx, smy, smx, cmy, cmx end
+      local ax, ay = ip*l2*cmx, ip*l2*cmy
+      x1 = lsx*x + ax*px - ip*l2*l*smx*b
+      y1 = lsy*y + ay*py - ip*l2*l*smy*bs
+      nx, npx = nx - ax*b, npx - lsx*b
+      ny, npy = ny - ay*bs, npy - lsy*bs
+    end
+    -- J = integral (px^2+py^2)/P ds along the quadratic flow.
+    local J = (l*(((px*px)+(py*py))*ip+k*((x*x)-(y*y)))+nx*npx-x*px+ny*npy-y*py)/2
+    if b0 then J = J + (2*l*(b*x+bs*y)-b*x1-bs*y1)/2 end
+    local pp = (1/beta+pt)*ip
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*ip*J/2
+    if x0 then nx, ny = nx-x0, ny-y0 end
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
+  end
+  if m.eld then quad_tref(m, lw) end
   m.atdebug(elm, m, 'quad_thick:1')
 end
 
-function M.quad_kick_ (elm, m, lw, istp, no_k0l) -- [KICKTKT7]                -- checked
+function M.quad_kick_ (elm, m, lw, istp) -- [KICKTKT7]                         -- checked
   local l = m.el*lw
-  if istp >= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  local ksl = m.ksl -- no field but k1 and dipole (exact map): null kick, adj(l/2) adj(l/2) = adj(l)
+  if m.nmul <= 2 and not fchk(ksl[2] or 0, 0) then
+    drift_quad_adj(elm, m, l) return
+  end
+  if istp >= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 
   m.atdebug(elm, m, 'quad_kick:0')
   if m.nmul > 0 then
     local edir, nmul, knl, ksl, beam in m
     local wchg = lw*edir*beam.charge
-    local dby  = no_k0l == true and knl[1] or 0
 
     for i=1,m.npar do
       local x, px, y, py, beam in m[i]
       local  wchg = beam and lw*edir*beam.charge or wchg
       local bx,by = bxby(nmul, knl, ksl, x, y)
 
-      m[i].px = px - wchg*(by-dby - knl[2]*x)
-      m[i].py = py + wchg*(bx     - knl[2]*y)
+      m[i].px = px - wchg*(by - knl[1] - knl[2]*x)
+      m[i].py = py + wchg*(bx - ksl[1] - knl[2]*y)
     end
   end
   m.atdebug(elm, m, 'quad_kick:1')
 
-  if istp <= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp <= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 end
 
 M.quad_kick = \elm, m, lw, istp -> M.quad_kick_(elm, m, lw, 0)
 
 -- skew (tilted by k1s)
 
-function M.quad_thicks (elm, m, lw, istp) -- [PUSHTKT7]                       -- checked
+function M.quad_thicks (elm, m, lw, istp)
   m.atdebug(elm, m, 'quad_thicks:0')
-
-  local el, sdir, edir, k1, ca, sa, beam in m
-  local l = el*lw
-  local chg = beam.charge
-
-  -- [GETMAT7]
-  local ws = fval(k1)*edir < 0 and -1 or 1
---local w  = sqrt(abs(k1))*sdir*edir*ws
---local cx, sx = cos (w*l), sin (w*l)
---local cy, sy = cosh(w*l), sinh(w*l)
---local mx1, mx2 = sx/w, -sx*w
---local my1, my2 = sy/w,  sy*w
-  local w = abs(k1)
-  local wl2 = w*l^2
-  local sx, cx = sincosq (wl2)
-  local sy, cy = sincoshq(wl2)
-  local mx1, mx2 = l*sx, -l*w*sx
-  local my1, my2 = l*sy,  l*w*sy
-
+  local l = m.el*lw
+  local kn0, ks0 = m.knl[2]/m.el, m.ksl[2]/m.el
+  local x0, y0, b0, bs0 = quad_centre(m)
+  if not b0 and same_pt(m) and type(l) == 'number' and type(kn0) == 'number' and type(ks0) == 'number' then
+    quad_thicks_same(m, l, kn0, ks0, x0, y0)
+    if m.eld then quad_tref(m, lw) end
+    m.atdebug(elm, m, 'quad_thicks:1')
+    return
+  end
+  local beta0, chg0 = m.beam.beta, m.beam.charge -- read once (object lookup)
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
-    local chg = beam and beam.charge or chg
-
-    if ws ~= chg then -- swap x <-> y
-       ws, cx, cy, mx1, my1, mx2, my2 =
-      -ws, cy, cx, my1, mx1, my2, mx2
+    local beta, chg = beta0, chg0
+    if beam then beta, chg = beam.beta, beam.charge end
+    if x0 then x, y = x+x0, y+y0 end
+    local ip = invsqrt(1+2/beta*pt+(pt*pt))
+    local kn, ks = kn0*chg*m.edir, ks0*chg*m.edir
+    local a = ip*l*l
+    local an, as = a*kn, a*ks
+    local rho = (an*an)+(as*as)
+    local mo = type(pt) == 'number' and 0 or pt.mo
+    local c0, c1, s0, s1 = quad_coefficients(rho, a, mo)
+    local kx , ky  = kn*x -ks*y , -ks*x -kn*y
+    local kpx, kpy = kn*px-ks*py, -ks*px-kn*py
+    local nx  = c0*x +c1*kx +l*ip*(s0*px+s1*kpx)
+    local ny  = c0*y +c1*ky +l*ip*(s0*py+s1*kpy)
+    local npx = c0*px+c1*kpx-l*(s0*kx+s1*(kn*kx-ks*ky))
+    local npy = c0*py+c1*kpy-l*(s0*ky-s1*(ks*kx+kn*ky))
+    local b, bs, x1, y1
+    if b0 then
+      b, bs = b0*chg*m.edir, bs0*chg*m.edir
+      local cm0, cm1, sm0, sm1 = quad_coefficientsd(rho, a, mo)
+      local kb, kbs = kn*b-ks*bs, -ks*b-kn*bs
+      local l2 = l*l
+      x1  = l*(s0*x+s1*kx) + ip*l2*(cm0*px+cm1*kpx) - ip*l2*l*(sm0*b +sm1*kb )
+      y1  = l*(s0*y+s1*ky) + ip*l2*(cm0*py+cm1*kpy) - ip*l2*l*(sm0*bs+sm1*kbs)
+      nx  = nx  - ip*l2*(cm0*b +cm1*kb )
+      ny  = ny  - ip*l2*(cm0*bs+cm1*kbs)
+      npx = npx - l*(s0*b +s1*kb )
+      npy = npy - l*(s0*bs+s1*kbs)
     end
-
-    -- srotation
-    local nx  = ca*x  + sa*y
-    local npx = ca*px + sa*py
-    local ny  = ca*y  - sa*x
-    local npy = ca*py - sa*px
-
-    x  = nx*cx  + npx*mx1
-    px = nx*mx2 + npx*cx
-    y  = ny*cy  + npy*my1
-    py = ny*my2 + npy*cy
-
-    -- srotation^-1
-    m[i].x  = ca*x  - sa*y
-    m[i].px = ca*px - sa*py
-    m[i].y  = ca*y  + sa*x
-    m[i].py = ca*py + sa*px
+    local J = (l*(((px*px)+(py*py))*ip+kn*((x*x)-(y*y))-2*ks*x*y)+nx*npx-x*px+ny*npy-y*py)/2
+    if b0 then J = J + (2*l*(b*x+bs*y)-b*x1-bs*y1)/2 end
+    local pp = (1/beta+pt)*ip
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*ip*J/2
+    if x0 then nx, ny = nx-x0, ny-y0 end
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
   end
-
+  if m.eld then quad_tref(m, lw) end
   m.atdebug(elm, m, 'quad_thicks:1')
 end
 
 function M.quad_kicks_ (elm, m, lw, istp) -- [KICKTKT7]                       -- checked
   local l = m.el*lw
-  if istp >= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp >= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 
   m.atdebug(elm, m, 'quad_kicks:0')
   if m.nmul > 0 then
@@ -1002,142 +1248,151 @@ function M.quad_kicks_ (elm, m, lw, istp) -- [KICKTKT7]                       --
       local  wchg = beam and lw*edir*beam.charge or wchg
       local bx,by = bxby(nmul, knl, ksl, x, y)
 
-      m[i].px = px - wchg*(by - knl[2]*x + ksl[2]*y)
-      m[i].py = py + wchg*(bx - knl[2]*y - ksl[2]*x)
+      m[i].px = px - wchg*(by - knl[1] - knl[2]*x + ksl[2]*y) -- dipole in the exact map
+      m[i].py = py + wchg*(bx - ksl[1] - knl[2]*y - ksl[2]*x)
     end
   end
   m.atdebug(elm, m, 'quad_kicks:1')
 
-  if istp <= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp <= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 end
 
 M.quad_kicks = \elm, m, lw, istp -> M.quad_kicks_(elm, m, lw, 0)
 
--- fast curved quad approx.
--- exact for eh = 0, approx. or eh ~= 0 with k0 = eh and k1 ~= 0
-
-function M.quad_thickh (elm, m, lw, istp) -- [PUSHTKT7]                       -- unchecked (checked for sdir=1)
+-- curved quadrupole (fast map): exact flow of the quadratic part at the momentum of each particle,
+--   H2 = (px^2+py^2)/(2P) + (b - h P) x + (kx x^2 + ky y^2)/2,  P = 1+delta,
+--   b = k0 q, kx = (k1 + h k0) q, ky = -k1 q, q = charge*edir, h the curvature of the reference.
+-- Time: t' = -(1/beta+pt)/P (1 + h x + (px^2+py^2)/(2 P^2)), with x1 the integral of x and J the one of
+-- (px^2+py^2)/P along the flow (as quad_thick). Left to the kick: the drift residual (drift_quad_adj),
+-- the kinetic curvature -h x (pz-P) and the field beyond the quadratic part.
+-- PTC [PUSHTKT7] takes the matrix at delta = 0 and the momentum dependence in the kick.
+-- The matrix depends on pt, beta and charge only: kept while they are those of the previous particle
+function M.quad_thickh (elm, m, lw, istp)
   m.atdebug(elm, m, 'quad_thickh:0')
 
   local el, eh, edir, knl, beam in m
-  local l, eh = el*lw, eh*edir
-  local chg, beta = beam.charge, beam.beta
-  local l2 = l^2
-
-  -- [GETMAT7, w ~= 0]
-  local kx  = (knl[2]+eh*knl[1])/el
-  local ky  = -knl[2]/el
-  local wxs = fval(kx)*edir < 0 and -1 or 1
-  local wys = fval(ky)*edir < 0 and -1 or 1
-  local mx11, mx12, mx13, mx21, mx22, mx23, mx31, mx32, mx33
-  local my11, my12,       my21, my22
-
-  if not fchk(kx, minstr) then
-    mx11, mx12, mx13 = 1   , l   , eh*l2/2
-    mx21, mx22, mx23 = 0   , 1   , eh*l
-    mx31, mx32, mx33 = mx23, mx13, mx13*mx23/3
-  end
-
-  if not fchk(ky, minstr) then
-    my11, my12 = 1, l
-    my21, my22 = 0, 1
-  end
+  local l, h = el*lw, eh*edir
+  local chg0, beta0 = beam.charge, beam.beta
+  local l2  = (l*l)
+  local b0  = knl[1]/el*edir
+  local kx0 = (knl[2]+h*knl[1])/el*edir
+  local ky0 = -knl[2]/el*edir
+  local pt1, beta1, chg1, dp1, ip, b, kx, ky, cx, cy, mx12, mx21, my12, my21, lsx, ax, ix
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
-    local chg  = beam and beam.charge or chg
-    local beta = beam and beam.beta   or beta
+    local beta, chg = beta0, chg0
+    if beam then beta, chg = beam.beta, beam.charge end
+    local num = type(pt) == 'number'
 
-    if fchk(kx, minstr) then
-      local w   = abs(kx)
-      local wl2 = w*l2
-      local xs  = -wxs*chg
-      local cx, sx, cmx, smx
+    if not (num and pt == pt1 and beta == beta1 and chg == chg1) then
+      dp1 = sqrt(1 + 2/beta*pt + (pt*pt))
+      ip  = 1/dp1
+      b, kx, ky = b0*chg - h*dp1, kx0*chg, ky0*chg
 
-      if xs < 0
-      then sx , cx  = sincosq  (wl2)
-           smx, cmx = sincosmq (wl2)
-      else sx , cx  = sincoshq (wl2)
-           smx, cmx = sincoshmq(wl2) end
+      local xs = fval(kx) < 0 and -1 or 1
+      local wx = kx*xs
+      local zx = ip*(l2*wx)
+      local sx, smx, cmx
+      if xs > 0
+      then sx , cx  = sincosq  (zx)
+           smx, cmx = sincosmq (zx) ; smx, cmx = -smx, -cmx -- (1-sinc)/z, (1-cos)/z
+      else sx , cx  = sincoshq (zx)
+           smx, cmx = sincoshmq(zx) end                      -- (sinhc-1)/z, (cosh-1)/z
+      lsx        = l*sx
+      mx12, mx21 = ip*lsx, -xs*(lsx*wx)
+      ax  , ix   = ip*(l2*cmx), ip*(l2*l*smx)
 
-      mx11, mx12, mx13 =  cx       , l*sx,  eh*xs*l2*cmx
-      mx21, mx22, mx23 =  xs*w*l*sx, cx  ,  eh*mx12
-      mx31, mx32, mx33 =  mx23     , mx13,  eh^2*xs*l*l2*smx
+      local ys = fval(ky) < 0 and -1 or 1
+      local wy = ky*ys
+      local zy = ip*(l2*wy)
+      local sy
+      if ys > 0
+      then sy, cy = sincosq (zy)
+      else sy, cy = sincoshq(zy) end
+      my12, my21 = ip*(l*sy), -ys*(l*sy*wy)
+
+      pt1, beta1, chg1 = num and pt or nil, beta, chg
     end
 
-    if fchk(ky, minstr) then
-      local w   = abs(ky)
-      local wl2 = w*l2
-      local ys  = -wys*chg
-      local cy, sy
+    local nx, npx = x*cx + px*mx12 - ax*b, x*mx21 + px*cx - lsx*b
+    local ny, npy = y*cy + py*my12       , y*my21 + py*cy
+    local x1 = lsx*x + ax*px - ix*b -- integral of x
+    local J  = (l*(((px*px)+(py*py))*ip + kx*(x*x) + ky*(y*y) + 2*b*x) + nx*npx-x*px + ny*npy-y*py - b*x1)/2
+    local pp = (1/beta+pt)*ip
 
-      if ys < 0
-      then sy, cy = sincosq (wl2)
-      else sy, cy = sincoshq(wl2) end
-
-      my11, my12 = cy       , l*sy
-      my21, my22 = ys*w*l*sy, cy
-    end
-
---[[ PTC matrix form (linear approx of combined function with disp coupling)
-    { cx      , sx/wx          ,  h*(cx-1)/wx2*ws     ,
-      sx*wx*ws, cx             ,  h*sx/wx             ,
-      h*sx/wx , h*(cx-1)/wx2*ws, -h^2*(l-sx/wx)/wx2*ws }
-    { cy      , sy/wy          ,  0                   ,
-      sy*wy*ws, cy             ,  0                    }
---]]
-
-    local nx  = x*mx11 + px*mx12 + pt*(mx13/beta)
-    local npx = x*mx21 + px*mx22 + pt*(mx23/beta)
-    local ny  = y*my11 + py*my12
-    local npy = y*my21 + py*my22
-    local dt  = x*(mx31/beta) + px*(mx32/beta) + pt*(mx33/beta^2)
-
-    m[i].x   = nx
-    m[i].y   = ny
-    m[i].px  = npx
-    m[i].py  = npy
-    m[i].t   = t - dt
+    m[i].t = t + l*((1-m.T)/beta-pp) - pp*(h*x1 + ip*J/2)
+    m[i].x, m[i].px, m[i].y, m[i].py = nx, npx, ny, npy
   end
 
   m.atdebug(elm, m, 'quad_thickh:1')
 end
 
-function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7]                       -- unchecked (checked for sdir=1 and eh=0)
+function M.quad_kickh_ (elm, m, lw, istp) -- [KICKTKT7] without the momentum terms (in quad_thickh)
   local l = m.el*lw
-  if istp >= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp >= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 
   m.atdebug(elm, m, 'quad_kickh:0')
-  if m.nmul > 0 then
-    local eh, edir, nmul, knl, ksl, beam in m
-    local   eh = eh*edir
-    local   lh = l*eh
-    local beta = beam.beta
-    local wchg = lw*edir*beam.charge
-    local kxl  = knl[2]+eh*knl[1]
-    local kyl  = knl[2]
+  local eh, edir, nmul, knl, ksl, beam, snm, snp, bfx, bfy in m
+  local   eh = eh*edir
+  local   lh = l*eh
+  local beta = beam.beta
+  local wchg = lw*edir*beam.charge
+  local kxl  = knl[2]+eh*knl[1]
+  local kyl  = knl[2]
 
+  local c = fchk(lh, minang) and lh/2 -- curvature of the kinetic term (false: none)
+
+  if nmul > 0 or c then
     for i=1,m.npar do
       local x, px, y, py, t, pt, beam in m[i]
       local  beta = beam and beam.beta or beta
       local  wchg = beam and lw*edir*beam.charge or wchg
-      local    pz = sqrt(1 + 2/beta*pt + pt^2 - px^2 - py^2)
-      local   lhx = lh*x/pz
-      local   rho = 1 + eh*x
-      local    nx = px*lhx
-      local    ny = py*lhx
-      local bx,by = bxby(nmul, knl, ksl, x, y)
+      local   dp1 = c and sqrt(1 + 2/beta*pt + (pt*pt)) -- 1+delta
 
-      m[i].px = px - wchg*(by*rho - kxl*x - 0.5*eh*kyl*y^2) + lh*(pz - pt/beta)
-      m[i].py = py + wchg*(bx*rho - kyl*y)
-      m[i].t  = t  - lh*((1/beta+pt)/pz - 1/beta)*x
-      m[i].x  = x  + nx
-      m[i].y  = y  + ny
+      -- kinetic term -eh*x*(pz-dp1) left by the matrix and the drift (eh*x*(px^2+py^2)/2 at second
+      -- order), each half by its generating function: explicit here, its adjoint after the kick
+      -- (closed form), hence symplectic and reversible
+      if c then
+        local p2 = (px*px) + (py*py)
+        local pz = sqrt((dp1*dp1) - p2)
+        x  = x / (1 - c*px/pz)
+        y  = y + c*x*py/pz
+        t  = t - c*x*(1/beta+pt)*p2/((pz+dp1)*pz*dp1)
+        px = px - c*p2/(pz+dp1)
+      end
+
+      if nmul > 0 then -- field beyond the quadratic part of quad_thickh
+        local rho = 1 + eh*x
+        if snm > 0 then -- curved reference: field of the curved multipoles (as curex_kick)
+          local bx, by = bxbyh(snm, bfx, bfy, x, y, snp)
+          px = px - wchg*(by*rho - knl[1] - kxl*x)
+          py = py + wchg*(bx*rho - kyl*y)
+        else            -- no curved field (dipole alone, killed body): first order, -eh*k1*y^2/2
+          local bx, by = bxby(nmul, knl, ksl, x, y)
+          px = px - wchg*(by*rho - knl[1] - kxl*x - 0.5*eh*kyl*(y*y))
+          py = py + wchg*(bx*rho - kyl*y)
+        end
+      end
+
+      if c then -- adjoint half: px = px0 + c*(pz(px)-dp1) solved for px
+        local a2 = (dp1*dp1) - (py*py)
+        local b  = px - c*dp1
+        local c2 = 1 + c*c
+        local pz = (sqrt(c2*a2 - (b*b)) - c*b)/c2
+        px = b + c*pz
+        local p2 = (px*px) + (py*py)
+        t  = t - c*x*(1/beta+pt)*p2/((pz+dp1)*pz*dp1)
+        y  = y + c*x*py/pz
+        x  = x * (1 + c*px/pz)
+      end
+
+      m[i].x, m[i].px, m[i].y, m[i].py, m[i].t = x, px, y, py, t
     end
   end
   m.atdebug(elm, m, 'quad_kickh:1')
 
-  if istp <= 0 then drift_adj(elm, m, istp == 0 and l/2 or l) end
+  if istp <= 0 then drift_quad_adj(elm, m, istp == 0 and l/2 or l) end
 end
 
 M.quad_kickh = \elm, m, lw, istp -> M.quad_kickh_(elm, m, lw, 0)
@@ -1155,19 +1410,19 @@ function M.solen_thick (elm, m, lw, istp) -- [KICK_SOL]                       --
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local bsol = beam and ks*wchg or bsol
+    local bsol = beam and ks*(0.5*beam.charge*edir) or bsol
     local   xp = px + bsol*y
     local   yp = py - bsol*x
-    local l_pz = l*invsqrt(1 + 2/beta*pt + pt^2 - xp^2 - yp^2)
+    local l_pz = l*invsqrt(1 + 2/beta*pt + (pt*pt) - (xp*xp) - (yp*yp))
     local  ang = l_pz*bsol
 
     local ca, sa, sc = cos(ang), sin(ang), sinc(ang)
 
     local lsc = l_pz*sc
     local xt  = ca*x  + lsc*px
-    local pxt = ca*px - lsc*x *bsol^2
+    local pxt = ca*px - lsc*x *(bsol*bsol)
     local yt  = ca*y  + lsc*py
-    local pyt = ca*py - lsc*y *bsol^2
+    local pyt = ca*py - lsc*y *(bsol*bsol)
 
     m[i].x  = ca*xt  + sa*yt
     m[i].px = ca*pxt + sa*pyt
@@ -1184,48 +1439,60 @@ end
 function M.esept_thick (elm, m, lw, istp) -- [SEP]                            -- checked
   m.atdebug(elm, m, 'elsep_thick:0')
 
-  local el, ca, sa, volt, edir, beam in m
+  local el, beam in m
+  local ex, ey = m.eex, m.eey -- field in GV/m, numbers or knobs
+  local l = el*lw
+
+  for i=1,m.npar do
+    local x, px, y, py, t, pt, pb in m[i]
+    local bm = pb or beam
+    local kx, ky = ex*bm.echarge/bm.pc, ey*bm.echarge/bm.pc
+    local e1 = 1/bm.beta+pt
+    local dp = e1+kx*x+ky*y
+    local lp = l*invsqrt((dp*dp)-1/(bm.betgam*bm.betgam)-(px*px)-(py*py)) -- betgam^2: as C++ (cflw has betgam)
+    local z = ((kx*kx)+(ky*ky))*(lp*lp)
+    local shc = sincoshq(z)
+    local sm, cm = sincoshmq(z)
+    local S, C, D = lp*shc, (lp*lp)*cm, lp^3*sm
+    local kp = kx*px+ky*py
+    local dq, dpw = C*dp+D*kp, C*kp+S*dp
+
+    m[i].x  = x  + lp*px+kx*dq
+    m[i].y  = y  + lp*py+ky*dq
+    m[i].px = px + kx*dpw
+    m[i].py = py + ky*dpw
+    m[i].t  = t  - dpw+(1-m.T)/bm.beta*l
+  end
+
+  m.atdebug(elm, m, 'elsep_thick:1')
+end
+
+function M.esept_kick (elm, m, lw, istp) -- thin limit of esept_thick at first order in volt
+  m.atdebug(elm, m, 'elsep_kick:0')
+
+  local beam in m
   local beta = beam.beta
-  local  bg2 = beam.betgam2
-  local wchg = beam.charge/beam.pc
-  local   k1 = edir*volt*wchg
-  local    l = el*lw
+  local  bg2 = (beam.betgam*beam.betgam) -- as C++ (cflw has betgam)
+  local ex, ey = m.eex, m.eey -- integrated field in GV (thin), numbers or knobs
+  local wchg = lw*beam.echarge/beam.pc -- electric force: no edir
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
-    local  bg2 = beam and beam.betgam2 or bg2
-    local   k1 = beam and k1*beam.charge/(wchg*beam.pc) or k1
-    local   e1 = 1/beta+pt
+    local  bg2 = beam and (beam.betgam*beam.betgam) or bg2
+    local wchg = beam and lw*beam.echarge/beam.pc or wchg
+    local kx, ky = ex*wchg, ey*wchg
+    local e1 = 1/beta+pt
+    local pp = sqrt((e1*e1) - 1/bg2) -- 1+delta
 
-    -- srotation
-    local   nx  = ca*x  + sa*y
-    local   npx = ca*px + sa*py
-    local   ny  = ca*y  - sa*x
-    local   npy = ca*py - sa*px
-
-    local    dp = e1 + k1*ny
-    local  l_pz = l*invsqrt(dp^2 - 1/bg2 - npx^2 - npy^2)
-    local   arg = k1*l_pz
-    local   shx = sinhc(arg)*l_pz
-    local ch,sh = cosh(arg), sinh(arg)
-    local   chm = sinh(0.5*arg)^2*(2/k1) -- was sinhc(0.5*arg)*sinh(0.5*arg)/l_pz
-    local    dt = chm*npy + sh *ny  + e1*shx
-    local    yt = ch *ny  + shx*npy + e1*chm
-    local   pyt = ch *npy + sh*dp
-
-    nx = nx + npx*l_pz
-    ny, npy = yt, pyt
-
-    -- srotation^-1
-    m[i].x  = ca*nx  - sa*ny
-    m[i].px = ca*npx - sa*npy
-    m[i].y  = ca*ny  + sa*nx
-    m[i].py = ca*npy + sa*npx
-    m[i].t  = t - dt + (1-m.T)/beta*l
+    m[i].px = px + kx*e1/pp
+    m[i].py = py + ky*e1/pp
+    m[i].t  = t  + (kx*x + ky*y)/(bg2*pp^3)
   end
 
-  m.atdebug(elm, m, 'elsep_thick:1')
+  M.strex_kick(elm, m, lw, istp)
+
+  m.atdebug(elm, m, 'elsep_kick:1')
 end
 
 -- DKD, TKT [INTER_CAV4] ------------------------------------------------------o
@@ -1233,18 +1500,23 @@ end
 function M.rfcav_kick (elm, m, lw, istp) -- [KICKCAV, FEVAL_CAVR?]            -- checked
   m.atdebug(elm, m, 'rfcav_kick:0')
 
-  local volt, freq, lag, edir, beam in m
+  local volt, freq, lag, edir, beam, rfs in m
+  local pc    = m.rfpc or beam.pc -- pc, beta: deferred beam attributes, cached by the element
+  local beta  = m.rfbeta
   local omega = freq*twopi_clight
   local phase = lag
-  local  wchg = beam.charge/beam.pc
-  local    vl = lw*wchg*edir*volt
+  local    vl = volt*(lw*edir*beam.charge/pc) -- as mad_dynmap.cpp
 
-!  printf('@@ vl=% -.16e, omega=% -.16e, phase=% -.16e, p0c=% -.16e, yl=% -.16e\n',
-!          vl, omega, phase, beam.pc, m.el*lw, beam.beta)
+--  printf('@@ vl=% -.16e, omega=% -.16e, phase=% -.16e, p0c=% -.16e, yl=% -.16e\n',
+--          vl, omega, phase, beam.pc, m.el*lw, beam.beta)
 
   for i=1,m.npar do
-    local t, pt, beam in m[i]
-    local vl = beam and vl*beam.charge/(beam.pc*wchg) or vl
+    local t, pt, beam, rfdf in m[i]
+    local vl = beam and volt*(lw*edir*beam.charge/beam.pc) or vl
+    local phase, omega = phase, omega
+    if rfdf then -- f' = f(1+rfdf), absolute phase kept
+      phase, omega = phase + omega*(rfdf*rfs/(beam and beam.beta or beta or m.beam.beta)), omega*(1+rfdf)
+    end
 
     -- energy kick
     m[i].pt = pt + vl*sin(phase - omega*t)
@@ -1256,63 +1528,109 @@ end
 function M.rfcav_kickn (elm, m, lw, istp) -- [KICKCAV, nmul~=0 or nbsl~=0]    -- checked
   m.atdebug(elm, m, 'rfcav_kickn:0')
 
-  local volt, freq, lag, edir, nbsl, nmul, knl, ksl, beam in m
+  local volt, freq, lag, edir, nbsl, nmul, knl, ksl, pnl, psl, beam, rfs in m
   local omega = freq*twopi_clight
   local phase = lag
-  local _pc   = 1/beam.pc
+  local pc    = m.rfpc or beam.pc -- pc, beta: deferred beam attributes, cached by the element
+  local beta  = m.rfbeta
   local chg   = beam.charge
   local bdir  = lw*chg*edir
-  local vl    = bdir*volt
+  local vl    = volt*(bdir/pc) -- scalars grouped as in mad_dynmap.cpp
+  local vlnz  = fchk(vl, 0)
+
+  -- invariants of the particles without own beam or rfdf (same expressions as in the loop)
+  local vlo = nbsl > 0 and vl/omega
+  for i=1,nbsl do rfcav_bc[i] = (omega*omega)/(4*((i+1)*(i+1))) end
+  if not pnl then
+    for i=1,nmul do rfcav_kn[i], rfcav_ks[i] = knl[i]/i, ksl[i]/i end
+  else -- phases per order: cos(p+ph), sin(p+ph) by angle addition with sa, ca (as mad_dynmap.cpp)
+    for i=1,nmul do
+      rfcav_cn[i], rfcav_sn[i] = cos(pnl[i]), sin(pnl[i])
+      rfcav_cs[i], rfcav_ss[i] = cos(psl[i]), sin(psl[i])
+    end
+  end
 
   for i=1,m.npar do
-    local x, px, y, py, t, pt, beam in m[i]
-    local ph = phase - omega*t
+    local x, px, y, py, t, pt, beam, rfdf in m[i]
+    local omega = omega
+    local ph = phase
+    if rfdf then -- f' = f(1+rfdf), absolute phase kept
+      ph, omega = ph + omega*(rfdf*rfs/(beam and beam.beta or beta or m.beam.beta)), omega*(1+rfdf)
+    end
+    ph = ph - omega*t
     local sa, ca = sin(ph), cos(ph)
-    local _pc, vl, bdir = _pc, vl, bdir
+    local pc, vl, bdir, vlnz = pc, vl, bdir, vlnz
     local f = 1
 
     if beam then
-      _pc, vl, bdir = 1/beam.pc, vl*chg*beam.charge, bdir*chg*beam.charge
+      pc, bdir = beam.pc, lw*beam.charge*edir
+      vl = volt*(bdir/pc)
+      vlnz = fchk(vl, 0)
     end
 
-    if fchk(vl, 0) then
+    if vlnz then
       -- bessel modes (single mode ko=1)
       if nbsl > 0 then
         local df, r2 = 0, 1
 
         for i=1,nbsl do
-          r2 = -r2*omega^2/(4*(i+1)^2)
-          df =  df + 2*r2*i
-          r2 =  r2*(x^2+y^2)
+          r2 = -r2*(rfdf and (omega*omega)/(4*((i+1)*(i+1))) or rfcav_bc[i])
+          df =  df + r2*(i*2)
+          r2 =  r2*((x*x)+(y*y))
           f  =  f + r2
         end
 
-        local c1 = df*vl*_pc*ca/omega
+        local c1 = (beam or rfdf) and vl/omega*df*ca or vlo*df*ca
         px = px + x*c1
         py = py + y*c1
       end
 
       -- energy kick
-      pt = pt + f*vl*_pc*sa
+      pt = pt + f*sa*vl
     end
 
     if nmul > 0 then
+      if not pnl then -- one phase for the voltage and the multipoles (PTC KICKCAVR)
       local bx, by, byt = bxby(nmul, knl, ksl, x, y)
-      px = px + bdir*_pc*by*ca
-      py = py - bdir*_pc*bx*ca
+      px = px + bdir/pc*by*ca
+      py = py - bdir/pc*bx*ca
 
-      by = -knl[nmul]/nmul
-      bx = -ksl[nmul]/nmul
+      by = -rfcav_kn[nmul] -- -(k/n) = (-k)/n exactly
+      bx = -rfcav_ks[nmul]
       for i=nmul-1,1,-1 do
-        byt = x*by - y*bx - knl[i]/i
-        bx  = y*by + x*bx - ksl[i]/i
+        byt = x*by - y*bx - rfcav_kn[i]
+        bx  = y*by + x*bx - rfcav_ks[i]
         by  = byt
       end
       byt = x*by - y*bx
       bx  = y*by + x*bx
       by  = byt
 
-      pt = pt - bdir*_pc*omega*by*sa
+      pt = pt - bdir/pc*omega*by*sa
+      else -- phases per order: pnl, psl are their offsets to the phase of the voltage (which follows
+           -- the transit time of a thick cavity), sign of the static multipole at phase 0; the one
+           -- phase above is the offset pi. Kicks from the potential Re sum (k sin)(x+iy)^n/n
+      local bx, by, ux, uy = 0, 0, 0, 0
+      for i=nmul,1,-1 do
+        if i < nmul then -- Horner products (zero at the top order)
+          by, bx = x*by - y*bx, y*by + x*bx
+          uy, ux = x*uy - y*ux, y*uy + x*ux
+        end
+        local kn, ks = knl[i], ksl[i] -- zero orders: no phase, no kick
+        local tol = i == 1 and minang or minstr -- k0 l: angle, higher orders: strengths
+        if fchk(kn, tol) then
+          by = by + kn*(rfcav_cn[i]*ca - rfcav_sn[i]*sa) ; uy = uy + kn*(rfcav_sn[i]*ca + rfcav_cn[i]*sa)/i
+        end
+        if fchk(ks, tol) then
+          bx = bx + ks*(rfcav_cs[i]*ca - rfcav_ss[i]*sa) ; ux = ux + ks*(rfcav_ss[i]*ca + rfcav_cs[i]*sa)/i
+        end
+      end
+      local byt = x*uy - y*ux
+
+      px = px - bdir/pc*by
+      py = py + bdir/pc*bx
+      pt = pt - bdir/pc*omega*byt
+      end
     end
 
     m[i].px = px
@@ -1357,6 +1675,7 @@ function M.acquad_kick(elm, m, lw, istp)
   local wchg = lw*edir*beam.charge
 
   for i=1, m.npar do
+    local beam in m[i]
     local wchg = beam and lw*edir*beam.charge or wchg
     m[i][pcor] = m[i][pcor] + wchg*egrad * m[i][cor]
   end
@@ -1370,10 +1689,10 @@ function M.wire_kick (elm, m, lw, istp)                                       --
   m.atdebug(elm, m, 'wire_kick:0')
 
   local korb = elm.kckorbit or option.kckorbit
-  local sdir, beam in m
-  local nwire, xma, yma, l_int, l_phy, current, dpx, dpy in m
+  local beam in m
+  local nwire, xma, yma, l_int, l_phy, current, dpx, dpy, edir in m
   local pc, chg = beam.pc, beam.charge
-  local lwa = 1e-16*clight*lw
+  local lwa = 1e-9*mu0/(4*pi)*clight*lw*edir -- magnetic force: flips with the velocity (edir)
 
   for i=1,m.npar do
     if not (korb or is_damap(m[i])) then goto continue end
@@ -1385,26 +1704,30 @@ function M.wire_kick (elm, m, lw, istp)                                       --
     local wpx, wpy = 0, 0
 
     for j=1,nwire do
+      if not (fchk(current[j], 0) and fchk(l_int[j], 0) and fchk(l_phy[j], 0)) then
+        goto next_wire
+      end
       local dx  = x - xma[j]
       local dy  = y - yma[j]
-      local r2  = dx^2+dy^2
-      local l21 = (l_int[j]+l_phy[j])^2
-      local l22 = (l_int[j]-l_phy[j])^2
+      local r2  = (dx*dx)+(dy*dy)
+      local l1p = l_int[j]+l_phy[j] ; local l21 = l1p*l1p
+      local l1m = l_int[j]-l_phy[j] ; local l22 = l1m*l1m
       local c1  = c0*current[j]*(sqrt(l21+4*r2) - sqrt(l22+4*r2))/r2
       local kx  = c1*dx
       local ky  = c1*dy
 
       wpx = wpx + kx
       wpy = wpy + ky
+      ::next_wire::
     end
 
-    if not korb then -- clear orbit kick
+    if not korb and not is_number(wpx) then -- clear orbit kick
       wpx:set0(0)
       wpy:set0(0)
     end
 
-    m[i].px = px - sdir*wpx - dpx
-    m[i].py = py - sdir*wpy - dpy
+    m[i].px = px - wpx - lw*edir*dpx -- lw carries sdir (backward inverse)
+    m[i].py = py - wpy - lw*edir*dpy
   ::continue::
   end
 
@@ -1422,20 +1745,25 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
   local korb = elm.kckorbit or option.kckorbit
   local sdir, beam in m
   local pc, beta in beam
-  local npart = bbeam and bbeam.npart  or npart
+  local chg   = beam.echarge -- charge of the tracked particles (elm.charge: the other beam)
+  local npart = bbeam and bbeam.npart  or npart or beam.npart -- MAD-X: npart of the beam
   local bbeta = bbeam and bbeam.beta   or beta
-  local bbchg = bbeam and bbeam.charge or charge
-  local bbkck = -1e-9*qelect*npart*bbchg*bbdir
+  local bbchg = bbeam and bbeam.echarge*bbeam.nchg or charge
+  local bbkck = 1e-9*qelect*npart*bbchg -- repulsive for charges of the same sign
+  local bdir  = bbdir < 0 and -1 or bbdir > 0 and 1 or 0 -- -1: opposite beams, 1: same direction
 
   for i=1,m.npar do
     if not (korb or is_damap(m[i])) then goto continue end
 
-    local x, px, y, py, pt, beam in m[i]
+    local x, px, y, py, beam in m[i]
 
-    if beam then pc, beta = beam.pc, beam.beta end
+    local pc   = beam and beam.pc     or pc
+    local beta = beam and beam.beta   or beta
+    local chg  = beam and beam.echarge or chg
 
-    local bet = pt2beta(pt, beta)
-    local kck = bbkck * (1 + bet*bbeta)/(pc * (bet+bbeta))
+    -- force q*(E+v*B) at the reference velocity: 4D kick, symplectic (fpp_book BBKICKn, fk)
+    -- opposite beams: (1+beta*beta2)/(beta+beta2), same direction: (1-beta*beta2)/beta (MAD-X fk)
+    local kck = bbkck*chg * (1 - bdir*beta*bbeta)/(pc * (beta + 0.5*(bdir-1)*bdir*bbeta))
 
     x = x - xma
     y = y - yma
@@ -1451,8 +1779,8 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
       bpy:set0(0)
     end
 
-    m[i].px = px + sdir*bpx - dpx
-    m[i].py = py + sdir*bpy - dpy
+    m[i].px = px + sdir*(bpx - dpx) -- backward inverse
+    m[i].py = py + sdir*(bpy - dpy)
 
     ::continue::
   end
@@ -1480,42 +1808,18 @@ function M.nllens_kick (elm, m, lw, istp)                                     --
   assert(cnll ~= 0, "invalid cnll (non-zero expected)")
   knll = knll/cnll
 
+  -- Danilov-Nagaitsev potential U = Re F(z), F(z) = -z asin(z)/sqrt(1-z^2), z = (x+iy)/cnll;
+  -- dU/dx = Re F', dU/dy = -Im F': analytic for |x|<1 at y=0 (elliptic u,v are singular there)
   for i=1,m.npar do
     local x, px, y, py, beam in m[i]
     local chg = beam and beam.charge*edir*sdir or chg
 
-    x = x/cnll
-    y = y/cnll
+    local  z = cplx(x/cnll, y/cnll)
+    local  w = 1 - z*z
+    local dF = -(z/w + asin(z)/(w*sqrt(w)))
 
-    local  xp1 = x+1
-    local  xm1 = x-1
-    local  xpy = 0.5*sqrt(xp1^2+y^2)
-    local  xmy = 0.5*sqrt(xm1^2+y^2)
-    local _xpy = 0.25/xpy
-    local _xmy = 0.25/xmy
-
-    local    u = xmy + xpy
-    local    v = xpy - xmy
-    local   u2 = u^2
-    local   v2 = v^2
-    local _uv2 = 1/(u2-v2)
-    local  um1 = sqrt(u2-1)
-    local  mv1 = sqrt(1-v2)
-    local  lum = log(u+um1)*um1
-    local  acv = (acos(v)-pi_2)*mv1
-    local  duv = 1 - 2*(u*lum+v*acv)*_uv2
-    local   dd = u == 1 and 0 or lum*(u/um1)^2
-
-    local  dUu = (lum+dd            + u*duv)*_uv2
-    local  dUv = (acv*(1-(v/mv1)^2) - v*duv)*_uv2
-
-    local  dux = xm1*_xmy + xp1*_xpy
-    local  duy =  y *_xmy +  y *_xpy
-    local  dvx = xp1*_xpy - xm1*_xmy
-    local  dvy =  y *_xpy -  y *_xmy
-
-    m[i].px = px + (chg*knll)*(dUu*dux + dUv*dvx)
-    m[i].py = py + (chg*knll)*(dUu*duy + dUv*dvy)
+    m[i].px = px + (chg*knll)*real(dF)
+    m[i].py = py - (chg*knll)*imag(dF)
   end
 
   m.atdebug(elm, m, 'nllens_kick:1')
@@ -1532,21 +1836,21 @@ function M.linm_thin (elm, m, lw, istp)                                       --
   local bet0, bet1 in elm
   local sdir in m
 
-      if is_nil(bet0) then bet0 = {}
-  elseif is_nil(bet1) then bet1 = {} end
+  bet0, bet1 = bet0 or {}, bet1 or {}
+  if sdir < 0 then bet0, bet1 = bet1, bet0 end -- backward: inverse map, from 1 to 0
 
-  local bx0 =       bet0.beta11 or bet1.beta11  or 1
-  local by0 =       bet0.beta22 or bet1.beta22  or 1
-  local bx1 =       bet1.beta11 or bet0.beta11  or 1
-  local by1 =       bet1.beta22 or bet0.beta22  or 1
-  local ax0 = sdir*(bet0.alfa11 or bet1.alfa11) or 0
-  local ay0 = sdir*(bet0.alfa22 or bet1.alfa22) or 0
-  local ax1 = sdir*(bet1.alfa11 or bet0.alfa11) or 0
-  local ay1 = sdir*(bet1.alfa22 or bet0.alfa22) or 0
-  local ux0 = sdir*(bet0.mu1    or bet1.mu1)    or 0
-  local uy0 = sdir*(bet0.mu2    or bet1.mu2)    or 0
-  local ux1 = sdir*(bet1.mu1    or bet0.mu1)    or 0
-  local uy1 = sdir*(bet1.mu2    or bet0.mu2)    or 0
+  local bx0 = bet0.beta11 or bet1.beta11 or 1
+  local by0 = bet0.beta22 or bet1.beta22 or 1
+  local bx1 = bet1.beta11 or bet0.beta11 or 1
+  local by1 = bet1.beta22 or bet0.beta22 or 1
+  local ax0 = bet0.alfa11 or bet1.alfa11 or 0
+  local ay0 = bet0.alfa22 or bet1.alfa22 or 0
+  local ax1 = bet1.alfa11 or bet0.alfa11 or 0
+  local ay1 = bet1.alfa22 or bet0.alfa22 or 0
+  local ux0 = bet0.mu1    or bet1.mu1    or 0
+  local uy0 = bet0.mu2    or bet1.mu2    or 0
+  local ux1 = bet1.mu1    or bet0.mu1    or 0
+  local uy1 = bet1.mu2    or bet0.mu2    or 0
 
   local sx , cx  = sin(twopi*(ux1 - ux0)), cos(twopi*(ux1 - ux0))
   local sy , cy  = sin(twopi*(uy1 - uy0)), cos(twopi*(uy1 - uy0))
@@ -1557,12 +1861,12 @@ function M.linm_thin (elm, m, lw, istp)                                       --
   local mx00 = bxr * (cx+ax0*sx)
   local mx01 = bxp *  sx
   local mx10 = ((ax0-ax1)*cx - (1+ax0*ax1)*sx) / bxp
-  local mx11 = (cx-ax1*sx0) / bxr
+  local mx11 = (cx-ax1*sx ) / bxr
 
   local my00 = byr * (cy+ay0*sy)
   local my01 = byp *  sy
   local my10 = ((ay0-ay1)*cy - (1+ay0*ay1)*sy) / byp
-  local my11 = (cy-ay1*sy0) / byr
+  local my11 = (cy-ay1*sy ) / byr
 
   -- TODO: dispersion
 
@@ -1593,7 +1897,11 @@ function M.genm_thick (elm, m, lw, istp)                                      --
 
   local damap in elm
 
-  if m.sdir == -1 then damap = damap^-1 end -- backtracking
+  if m.sdir == -1 then -- backtracking: x = L^-1(y-c), damap^-1 ignores the constant part c
+    local L, S = damap:copy(), damap:copy()
+    for i=1,#damap do L[i]:set0(0) ; S[i]:setvar(-damap[i]:get0(), i) end
+    damap = (L^-1):compose(S)
+  end
 
   for i=1,m.npar do
     local m = m[i]
@@ -1607,6 +1915,12 @@ function M.genm_thick (elm, m, lw, istp)                                      --
   end
 
   m.atdebug(elm, m, 'genm_thick:1')
+end
+
+function M.genm_thin (elm, m, lw, istp) -- thin lens: half kick, map, half kick
+  M.strex_kick(elm, m, 0.5*lw, istp)
+  M.genm_thick(elm, m,     lw, istp)
+  M.strex_kick(elm, m, 0.5*lw, istp)
 end
 
 -- fringes --------------------------------------------------------------------o
@@ -1625,9 +1939,6 @@ M.fringe = {
   -- sbend+quadrupole
   comb   = fset(fbit(0),fbit(1)),
   combqs = fset(fbit(0),fbit(1),fbit(2)), -- with fsad
-
-  -- special mad8 mode
-  mad8   = true,
 }
 -- for k,v in pairs(M.fringe) do print(k,v) end
 
@@ -1775,6 +2086,34 @@ function M.curex_fringe (elm, m, lw_) -- [FRINGE_TEAPOT]                      --
   m.atdebug(elm, m, 'curex_fringe:1')
 end
 
+function M.wigl_fringe (elm, m, lw_, pole_) -- [FRINGE_DIPOLE] at a pole face         -- checked
+  -- pole face of a wiggler, normal to the axis: step knl[1], ksl[1] of the dipole field (strength
+  -- after the face minus before, along s); the dipole fringe acts in the plane normal to the
+  -- field, hence the rotation of the transverse plane; pole_: face between two poles (never killed)
+  local lw = lw_ or 1
+
+  if not pole_ and (lw == 1 and elm.kill_ent_fringe or lw == -1 and elm.kill_exi_fringe)
+  then m.frng = 0
+  else m.frng = fcut(m.fringe, elm.fringe)
+  end
+
+  if not ftst(m.frng, fringe.bend) then return end
+
+  local knl, ksl in m
+  if not fchk(ksl[1], minang) then return bend_fringe(elm, m, m.sdir*lw) end
+
+  m.atdebug(elm, m, 'wigl_fringe:0')
+
+  local kn, a = knl[1], -atan2g(ksl[1], knl[1])
+  knl[1] = sqrt((kn*kn) + (ksl[1]*ksl[1]))
+  srot(elm, m,  a)
+  bend_fringe(elm, m, m.sdir*lw)
+  srot(elm, m, -a)
+  knl[1] = kn
+
+  m.atdebug(elm, m, 'wigl_fringe:1')
+end
+
 function M.solen_fringe (elm, m, lw_)
   m.atdebug(elm, m, 'solen_fringe:0')
 
@@ -1785,9 +2124,9 @@ function M.solen_fringe (elm, m, lw_)
   end
 
   if ftst(m.frng, fringe.solen) then
--- lw ==  1: 'forward entry' or 'backward exit'
--- lw == -1: 'forward exit'  or 'backward entry'
-    sol_fringe(elm, m, sdir*lw)
+-- sdir*lw ==  1: 'forward entry' or 'backward exit' (inverse of exit = I.entrance.I)
+-- sdir*lw == -1: 'forward exit'  or 'backward entry'
+    sol_fringe(elm, m, m.sdir*lw, m.sdir == -1)
   end
 
   m.atdebug(elm, m, 'solen_fringe:1')
@@ -1796,12 +2135,11 @@ end
 local function adjust_time (m)
   if not fchk(m.el, minlen) then return end
 
-  local Tl = (m.T-m.Tbak)*m.el*m.sdir
-  local beta = m.beam.beta
+  local dT, el, sdir = m.T-m.Tbak, m.el, m.sdir
+  local Tl = dT/m.beam.beta*el*sdir -- scalars grouped as in mad_dynmap.cpp
   for i=1,m.npar do
     local t, beam in m[i]
-    local beta = beam and beam.beta or beta
-    m[i].t = t + Tl/beta -- adjust time of flight
+    m[i].t = t + (beam and dT/beam.beta*el*sdir or Tl) -- adjust time of flight
   end
 end
 
@@ -1820,7 +2158,7 @@ function M.rfcav_fringe (elm, m, lw_) -- [ADJUST_TIME_CAV4, FRINGECAV]        --
 -- print(lw == 1 and 'forward entry' or 'backward exit', 'T=', m.T, elm.totalpath)
     assert(m.Tbak < 0, "inconsistent totalpath when entering rfcavity")
     if m.Tbak == -1 then
-      m.lag = m.lag - m.freq*abs(m.el)*pi_clight/beam.beta -- t=0 => accel=0
+      m.lag = m.lag - m.freq*abs(m.el)*(pi_clight/beam.beta) -- t=0 => accel=0 (as mad_dynmap.cpp)
       m.Tbak, m.T = m.T, 1
     else
       m.Tbak, m.T = m.T, 0
@@ -1842,7 +2180,7 @@ end
 function bend_face (elm, m, lw, h) -- [NEWFACE]                               -- checked
   if not fchk(h, minang) then return end
   local el, knl in m
-  if not (fchk(el, minlen) or fchk(knl[1], minstr)) then return end
+  if not (fchk(el, minlen) or fchk(knl[1], minang)) then return end -- k0 l: angle
 
   m.atdebug(elm, m, 'bend_face:0')
 
@@ -1859,35 +2197,43 @@ function bend_face (elm, m, lw, h) -- [NEWFACE]                               --
     local k0hq = k0h*chg -- k0hq must be weighted by bdir
 
     if sdir == 1 then -- to insure reversal symmetry ; horizontal wedge (only sdir) -> PTC uses edir, and if we do this, reversing edir does not give the same result
-      px = px + k0hq*x^2
+      px = px + k0hq*(x*x)
     end
 
-    -- This is still not fully revesible in 4th order, due to dependancy of x on px and vice versa.
-    local dpp    = 1 + 2/beta*pt + pt^2
-    local y2     = y^2
-    local _pt2   = 1/(dpp - px^2)
-    local xi     = 2*k0hq*sqrt(dpp)*_pt2
-    local dxi_px = 2*px*xi         *_pt2
+    -- F(p_old,q_new) = p_old.q_new - xi(px,pt)*X*y^2. Reverse
+    -- solves px_out = px_in-xi(px_in)*y^2 before undoing the first kick.
+    local dpp = 1 + 2/beta*pt + (pt*pt)
+    local y2, p = (y*y), sqrt(dpp)
+    local _pt2 = 1/(dpp-(px*px))
+    local xi = 2*k0hq*p*_pt2
+    local dxi_px = 2*px*xi*_pt2
 
     if sdir == -1 then
-      local npx = px - xi*y2
-      _pt2   = 1/(dpp - npx^2)
-      xi     = 2*k0hq*sqrt(dpp)*_pt2
-      dxi_px = 2*npx*xi        *_pt2
+      local pxout, npx = px, px
+      for _=1,3 do
+        _pt2 = 1/(dpp-(npx*npx))
+        xi = 2*k0hq*p*_pt2
+        dxi_px = 2*npx*xi*_pt2
+        npx = npx-(npx+xi*y2-pxout)/(1+dxi_px*y2)
+      end
+      px = npx
+      _pt2 = 1/(dpp-(px*px))
+      xi = 2*k0hq*p*_pt2
+      dxi_px = 2*px*xi*_pt2
     end
 
-    local dxi_ddel = -2*xi*(1+pt)*_pt2
+    local dxi_pt = xi*(1/beta+pt)*(1/dpp-2*_pt2)
 
     if sdir == 1 then
-      x  = x  / (1-dxi_px*y2)
-      px = px - xi*y2
-      py = py - 2*xi*x*y
-      t  = t  + dxi_ddel*x*y2
+      x  = x/(1-dxi_px*y2)
+      px = px-xi*y2
+      py = py-2*xi*x*y
+      t  = t+dxi_pt*x*y2
     else
-      t  = t  + dxi_ddel*x*y2
-      py = py - 2*xi*x*y
-      x  = x  * (1+dxi_px*y2)
-      px = px - xi*y2 + k0hq*x^2
+      t  = t+dxi_pt*x*y2
+      py = py-2*xi*x*y
+      x  = x*(1+dxi_px*y2)
+      px = px+k0hq*(x*x)
     end
 
     m[i].x  = x
@@ -1903,18 +2249,21 @@ function mad8_wedge (elm, m, lw_, e)     -- [FRINGE_TEAPOT:MAD8_WEDGE]        --
   if not (fchk(e, minang) or fchk(m.knl[2], minstr)) then return end
   m.atdebug(elm, m, 'mad8_wedge:0')
 
-  local el, edir, knl, frng, beam in m
-  local   w8 = fringe.mad8 and 0 or 0.25
-  local   wc = frng <= 1   and 0 or 0.25-w8
-  local  k1e = e*knl[2]/el
-  local   c1 = (1+wc     )*k1e
-  local   c2 = (1-wc-2*w8)*k1e
+  -- gradient in the wedge of a straight pole face (hard edge limit, exact in e; MAD8 and
+  -- PTC: small angle limit e, e and 1.25e, 0.75e with the multipole fringe)
+  local el, sdir, knl, frng, beam in m
+  local  k1s = sin(e)*knl[2]/el*sdir -- kick inverted backward (edir cancels in e*k1)
+  local   ce = cos(e)
+  local  ce2 = ce*ce
+  local   wc = ftst(frng, fringe.mult) and 0.25 or 0
+  local   c1 = (ce2+wc)*k1s
+  local   c2 = (1-wc  )*k1s
   local  chg = beam.charge
 
   for i=1,m.npar do
     local x, px, y, py, beam in m[i]
     local chg = beam and beam.charge or chg
-    m[i].px = px + (chg*c1  )*x^2 - (chg*c2)*y^2
+    m[i].px = px + (chg*c1  )*(x*x) - (chg*c2)*(y*y)
     m[i].py = py - (chg*c2*2)*x*y
   end
 
@@ -1923,7 +2272,7 @@ end
 
 function bend_wedge (elm, m, lw_, e) -- [WEDGE] see also [sr]bend_thick       -- checked
   if not fchk(e, minang) then return end
-  if fabs(m.knl[1]) < minstr then return yrotation(elm,m,m.sdir,-e) end
+  if fabs(m.knl[1]) < minang then return yrotation(elm,m,m.sdir,-e) end -- k0 l: angle
   m.atdebug(elm, m, 'bend_wedge:0')
 
   local el, sdir, edir, knl, beam in m
@@ -1935,26 +2284,26 @@ function bend_wedge (elm, m, lw_, e) -- [WEDGE] see also [sr]bend_thick       --
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
-    -- Note: for now, ignore wedge for photons to avoid NaN due to b1=0
-    if beam and beam.charge == 0 then goto continue end
-
     local beta = beam and beam.beta or beta
     local   b1 = beam and k0*beam.charge or b1
 
-    local pzy = 1 + 2/beta*pt + pt^2 - py^2
-    local _pt = invsqrt(pzy)
-    local  pz = sqrt(pzy - px^2)
+    local pzy = 1 + 2/beta*pt + (pt*pt) - (py*py)
+    local  pz = sqrt(pzy - (px*px))
     local pzx = pz - b1*x
     local npx = px*ca + pzx*sa
-    local pzs = sqrt(pzy - npx^2)
-    local dxs = (e + asin(px*_pt) - asin(npx*_pt))/b1
+    local pzs = sqrt(pzy - (npx*npx))
+    local  cu = pz*ca - px*sa
+    local  su = px*ca + pz*sa
+    local  da = cu*pzs + su*npx
+    local dxs
+    if not fchk(b1, 0) then dxs = x*sa/cu -- field-free plane intersection
+    else dxs = atan2(b1*x*sa*(da+pzy), da*(pzs+cu))/b1 end
 
-    m[i].x  = x*(ca + (px*s2a + sa^2*(pz+pzx))/(pzs + pz*ca - px*sa))
+    m[i].x  = x*(ca + (px*s2a + (sa*sa)*(pz+pzx))/(pzs + cu))
     m[i].px = npx
     m[i].y  = y + dxs*py
     m[i].t  = t - dxs*(1/beta+pt)
 
-    ::continue::
   end
 
   m.atdebug(elm, m, 'bend_wedge:1')
@@ -1962,24 +2311,29 @@ end
 
 local function bend_fringe_param (dpp, px, py, c2, b0, tfac, angle_only)
   -- This map could do with some cleaning, use of pz, _pz and _pz2 is inconsistent
-  local   pz = sqrt(dpp - px^2 - py^2)
+  local   pz = sqrt(dpp - (px*px) - (py*py))
   local  _pz = 1/pz
-  local _pz2 = _pz^2
+  local _pz2 = (_pz*_pz)
 
   local xp,  yp  = px/pz, py/pz
-  local xyp, yp2 = xp*yp, 1+yp^2
-  local xp2,_yp2 = xp^2 , 1/yp2
+  local xyp, yp2 = xp*yp, 1+(yp*yp)
+  local xp2,_yp2 = (xp*xp) , 1/yp2
 
-  local fi0 = atan((xp*_yp2)) - c2*(1 + xp2*(1+yp2))*_pz
+  -- Match the finite-width force through second order in field strength:
+  -- the outer tan supplies (1+u^2), and rigidity requires 1/pz.
+  local u, dux, duy = xp*_yp2, _yp2, -2*xyp*(_yp2*_yp2)
+  local den = 1/(1+(u*u))
+  local v = (1+xp2*(1+yp2))*den
+  local fi0 = atan(u)-c2*v*_pz
   if angle_only then return fi0 end
 
-  local co2 = b0/cos(fi0)^2
-  local co1 = co2/(1 + (xp*_yp2)^2)*_yp2
-  local co3 = co2*c2
-
-  local fi1 =    co1          - co3*2*xp*(1+yp2)*_pz
-  local fi2 = -2*co1*xyp*_yp2 - co3*2*xp*xyp    *_pz
-  local fi3 =                 + co3*(1 + xp2*(1+yp2))*_pz2
+  local cf0 = cos(fi0)
+  local co2 = b0/(cf0*cf0)
+  local dvx = (2*xp*(1+yp2)-2*u*dux*v)*den
+  local dvy = (2*xp*xyp-2*u*duy*v)*den
+  local fi1 = co2*(dux*den-c2*dvx*_pz)
+  local fi2 = co2*(duy*den-c2*dvy*_pz)
+  local fi3 = co2*c2*v*_pz2 -- derivative at fixed xp, yp
 
   local kx = fi1*(1+xp2)*_pz  + fi2*xyp*_pz      - fi3*xp
   local ky = fi1*xyp*_pz      + fi2*yp2*_pz      - fi3*yp
@@ -1988,43 +2342,89 @@ local function bend_fringe_param (dpp, px, py, c2, b0, tfac, angle_only)
 end
 
 
+-- hard edge (fh = 0, no SAD term): fi0 = atan(u), tan(fi0) = u and b0/cos(fi0)^2 = b0 (1+u^2)
+-- exactly, the coefficients without atan, cos, tan; returns u = tan(fi0) (same as the C++ map)
+local function bend_fringe_hard (dpp, px, py, b0, tfac, angle_only)
+  local   pz = sqrt(dpp - (px*px) - (py*py))
+  local  _pz = 1/pz
+  local xp, yp = px*_pz, py*_pz
+  local  yp2 = 1+(yp*yp)
+  local _yp2 = 1/yp2
+  local    u = xp*_yp2
+  if angle_only then return u end
+
+  local xyp = xp*yp
+  local fi1 = b0*_yp2
+  local fi2 = -2*b0*xyp*(_yp2*_yp2)
+  local  kx = (fi1*(1+(xp*xp)) + fi2*xyp)*_pz
+  local  ky = (fi1*xyp + fi2*yp2)*_pz
+  local  kz = (fi1*xp + fi2*yp)*(tfac*(_pz*_pz))
+  return u, kx, ky, kz
+end
+
 function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- checked
-  if not fchk(m.knl[1], minang) then return end
+  if not fchk(m.knl[1] or 0, minang) then return end -- no multipole (e.g. separator)
   m.atdebug(elm, m, 'bend_fringe:0')
 
   local el, sdir, edir, beam in m
   local   fh = 2*elm.hgap*(sdir*lw == -1 and elm.fintx or elm.fint)
-  local fsad = fh ~= 0 and 1/(36*fh) or 0
+  local fsad = fabs(fh) > minlen and 1/(36*fh) or 0 -- undefined at zero (parameter or not)
+  local hard = not fchk(fh, minlen)                         -- hard edge (unless a parameter)
   local  k0w = m.knl[1]/abs(el)*edir*sdir*lw
   local   b0 = k0w*beam.charge
   local beta = beam.beta
 
-! printf("lw=% d, sdir=% d, el=% -.4f, fh=% -.5e, b0=% -.5e\n",
-!         lw, sdir, el, fh, b0)
+-- printf("lw=% d, sdir=% d, el=% -.4f, fh=% -.5e, b0=% -.5e\n",
+--         lw, sdir, el, fh, b0)
 
   for i=1,m.npar do
     local x, px, y, py, t, pt, beam in m[i]
+    if not fchk(y, minlen) then goto continue end -- no effect: every term has a factor y
     local beta = beam and beam.beta or beta
     local   b0 = beam and k0w*beam.charge or b0
-    local   c2 = b0*fh
-
-    local  dpp = 1 + 2/beta*pt + pt^2
-    local relp = invsqrt(dpp)
+    local  dpp = 1 + 2/beta*pt + (pt*pt)
     local tfac = -(1/beta + pt)
-    local   c3 = b0^2*fsad*relp
+
+    if hard then
+    if sdir == 1 then
+      local u, kx, ky, kz = bend_fringe_hard(dpp, px, py, b0, tfac)
+      local ny  = 2*y / (1 + sqrt(1-2*ky*y))
+      local ny2 = (ny*ny)
+
+      m[i].x  = x  + 0.5*kx*ny2
+      m[i].py = py - b0*u*ny
+      m[i].t  = t  + 0.5*kz*ny2
+      m[i].y  = ny
+    else -- need to reverse y-dependence
+      local y2 = (y*y)
+      local u  = bend_fringe_hard(dpp, px, py, b0, tfac, true)
+      for _ = 1, 2 do
+        u = bend_fringe_hard(dpp, px, py + b0*u*y, b0, tfac, true)
+      end
+      local u, kx, ky, kz = bend_fringe_hard(dpp, px, py + b0*u*y, b0, tfac)
+
+      m[i].x  = x  - 0.5*kx*y2
+      m[i].py = py + b0*u*y
+      m[i].t  = t  - 0.5*kz*y2
+      m[i].y  = y - y2*ky/2
+    end
+    else
+    local   c2 = b0*fh
+    local relp = invsqrt(dpp)
+    local   c3 = (b0*b0)*fsad*relp
 
     local fi0, kx, ky, kz
     if sdir == 1 then
       fi0, kx, ky, kz = bend_fringe_param(dpp, px, py, c2, b0, tfac)
       local ny = 2*y / (1 + sqrt(1-2*ky*y))
-      local ny2 = ny^2
+      local ny2 = (ny*ny)
 
       m[i].x  = x  + 0.5*kx*ny2
       m[i].py = py - (4*c3*ny2 + b0*tan(fi0))*ny
-      m[i].t  = t  + (0.5*kz  + c3*ny2*relp^2*tfac)*ny2
+      m[i].t  = t  + (0.5*kz  + c3*ny2*(relp*relp)*tfac)*ny2
       m[i].y  = ny
     else -- need to reverse y-dependence
-      local y2 = y^2
+      local y2 = (y*y)
 
       -- Recover the incoming py from the fringe angle. The first three
       -- evaluations only need fi0; calculate kx, ky and kz once at the end.
@@ -2038,16 +2438,18 @@ function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- 
 
       m[i].x  = x  - 0.5*kx*y2
       m[i].py = py + (4*c3*y2 + b0*tan(fi0))*y
-      m[i].t  = t  - (0.5*kz + c3*y2*relp^2*tfac)*y2
+      m[i].t  = t  - (0.5*kz + c3*y2*(relp*relp)*tfac)*y2
       m[i].y  = y - y2*ky/2
     end
+    end
+    ::continue::
   end
 
   m.atdebug(elm, m, 'bend_fringe:1')
 end
 
-function qsad_fringe (elm, m, lw) -- [FRINGE2QUAD]                           -- unchecked
-  if not (fchk(m.knl[2], minstr) or fchk(m.ksl[2], minstr)) then return end  -- need SAD f1 & f2
+function qsad_fringe (elm, m, lw) -- [FRINGE2QUAD]                           -- checked
+  if not (fchk(m.knl[2] or 0, minstr) or fchk(m.ksl[2] or 0, minstr)) then return end -- need SAD f1 & f2
   local f1, f2 in elm
   if not (fchk(f1, minstr) or fchk(f2, minstr)) then return end
 
@@ -2061,8 +2463,8 @@ function qsad_fringe (elm, m, lw) -- [FRINGE2QUAD]                           -- 
   local  chg = beam.charge
 
   local sdir, edir, knl, ksl in m
-  local a  = -0.5*atan2(fval(ksl[2]), fval(knl[2]))
-  local b2 = sqrt(knl[2]^2 + ksl[2]^2)/el*edir
+  local a  = -0.5*atan2g(ksl[2], knl[2])
+  local b2 = sqrt((knl[2]*knl[2]) + (ksl[2]*ksl[2]))/el*edir
   local ca, sa = cos(a), sin(a)
 
   f1 = -abs(f1)*f1*b2/24
@@ -2073,7 +2475,7 @@ function qsad_fringe (elm, m, lw) -- [FRINGE2QUAD]                           -- 
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
     local  chg = beam and beam.charge or chg
-    local  _pz = invsqrt(1 + 2/beta*pt + pt^2)
+    local  _pz = invsqrt(1 + 2/beta*pt + (pt*pt))
     local   dt = (1/beta+pt)*_pz
 
     local f1 = (lw*chg*f1)*_pz
@@ -2115,9 +2517,9 @@ local function mult_fringe_terms (x, y, n, knl, ksl, _l, wchg, no_k1)
       local kj, ksj = knl[j]*_l, ksl[j]*_l
       local u, v, du, dv
 
-!      printf("lw=% d, sdir=% d, j=%d, nj=% -.5f, nf=% -.5f, rx=% -.16e, ix=% -.16e, \z
-!              drx=% -.16e, dix=% -.16e, kj=% -.16e, ksj=% -.16e, ",
-!              lw, sdir, j, nj, nf, rx, ix, drx, dix, kj, ksj)
+--      printf("lw=% d, sdir=% d, j=%d, nj=% -.5f, nf=% -.5f, rx=% -.16e, ix=% -.16e, \z
+--              drx=% -.16e, dix=% -.16e, kj=% -.16e, ksj=% -.16e, ",
+--              lw, sdir, j, nj, nf, rx, ix, drx, dix, kj, ksj)
 
       if j == 1 and no_k1 then
         u  = nj*(       - ksj*ix )
@@ -2134,7 +2536,7 @@ local function mult_fringe_terms (x, y, n, knl, ksl, _l, wchg, no_k1)
       local dux, dvx =  j*du, j*dv
       local duy, dvy = -j*dv, j*du
 
-!      printf("u=% -.16e, v=% -.16e, du=% -.16e, dv=% -.16e, ", u, v, du, dv)
+--      printf("u=% -.16e, v=% -.16e, du=% -.16e, dv=% -.16e, ", u, v, du, dv)
 
       fx  = fx  +   u*x + nf*   v*y
       fy  = fy  +   u*y - nf*   v*x
@@ -2143,8 +2545,8 @@ local function mult_fringe_terms (x, y, n, knl, ksl, _l, wchg, no_k1)
       fxy = fxy + duy*x + nf*(dvy*y + v)
       fyx = fyx + dux*y - nf*(dvx*x + v)
 
-!      printf("fx=% -.16e, fy=% -.16e, fxx=% -.16e, fyy=% -.16e, fxy=% -.16e, fyx=% -.16e\n",
-!              fx, fy, fxx, fyy, fxy, fyx)
+--      printf("fx=% -.16e, fy=% -.16e, fxx=% -.16e, fyy=% -.16e, fxy=% -.16e, fyx=% -.16e\n",
+--              fx, fy, fxx, fyy, fxy, fyx)
   end
 
   return fx, fxx, fxy, fy, fyx, fyy
@@ -2168,7 +2570,7 @@ function mult_fringe (elm, m, lw) -- [MULTIPOLE_FRINGE]                      -- 
     local x, px, y, py, t, pt, beam in m[i]
     local beta = beam and beam.beta or beta
     local wchg = beam and beam.charge*lw*sdir or wchg
-    local  _pz = invsqrt(1 + 2/beta*pt + pt^2)
+    local  _pz = invsqrt(1 + 2/beta*pt + (pt*pt))
     local _pz3 = _pz^3
 
     local fx, fxx, fxy, fy, fyx, fyy =
@@ -2219,76 +2621,154 @@ function mult_fringe (elm, m, lw) -- [MULTIPOLE_FRINGE]                      -- 
   m.atdebug(elm, m, 'mult_fringe:1')
 end
 
-function sol_fringe (elm, m, lw)                                             -- unchecked
-  -- TODO: shortcut
-  m.atdebug(elm, m, 'solent_fringe:0')
+-- Gorlov, Paraxial optics of charged particles in solenoids, PRAB 23 034001 (2020)
+-- eqs (28,29) in cartesian form (regular at J=0 and r=0), series in u=kJ
 
+local sol_cg, sol_ch, sol_cf, sol_cs, sol_cc, sol_cdg, sol_cl = {}, {}, {}, {}, {}, {}, {}
+do
+  local fn = {[0]=1} ; for n=1,40 do fn[n] = fn[n-1]*n end
+  for i=0,15 do
+    sol_cg[i] = 4^(-1-i)/fn[i+2]                -- (4e^{u/4}-4-u)/u^2
+    sol_ch[i] = 4*(-0.25)^(i+2)*(i+1)/fn[i+2]   -- (4-e^{-u/4}(4+u))/u^2
+    sol_cf[i] = -4^(-2-i)/fn[i+3]               -- (4(1-e^{u/4})+u(1+u/8))/u^3
+    sol_cs[i] = (-1)^i/fn[2*i+1]                -- sin(t)/t, z=t^2
+    sol_cc[i] = (-1)^i/fn[2*i]                  -- cos(t)  , z=t^2
+    sol_cdg[i] = (i+1)*sol_cg[i] -- g(u)+u*g'(u)
+  end
+  local ct = {}
+  for n=0,15 do
+    local v = sol_cs[n]
+    for j=1,n do v = v-sol_cc[j]*ct[n-j] end
+    ct[n], sol_cl[n] = v, -0.5*v/(n+1) -- log(cos(sqrt(z)))/z
+  end
+end
+
+local function horner (c, u)
+  local r = c[15] ; for i=14,0,-1 do r = r*u + c[i] end ; return r
+end
+
+local function sol_ghf (u)
+  if abs(fval(u)) < 1 then
+    return horner(sol_cg,u), horner(sol_ch,u), horner(sol_cf,u), horner(sol_cdg,u)
+  end
+  local e4, u2 = exp(0.25*u), (u*u)
+  local g = (4*e4-4-u)/u2
+  return g, (4-(4+u)/e4)/u2, (4*(1-e4)+u*(1+0.125*u))/(u2*u), (e4-1)/u-g
+end
+
+local function sol_tanc2 (z) -- tan(sqrt(z))/sqrt(z), z >= 0
+  if fval(z) < 1 then return horner(sol_cs, z)/horner(sol_cc, z) end
+  local t = sqrt(z) ; return tan(t)/t
+end
+
+-- Canonical 6D completion of the transverse Gorlov map. In polar canonical
+-- variables its entrance generator is R(r,L,p)*P_R + phi*L + V(r,p).
+-- The time increment is (dR/dp*P_R+dV/dp)*dp/dpt, with zero on-axis gauge.
+local function sol_dt (r2, Q, k, J, E2, dpdpt, m1, m2, p0, s0, g, dg)
+  local k2, u, v = (k*k), k*J, (k*k)*m2
+  local A = exp(0.25*u)/E2
+  local rho2 = 1/(A-k2*r2*g)
+  local z = 0.375*E2*(k2*k2)*(m1*m1)*r2
+  local lc = abs(fval(z)) < 0.1 and horner(sol_cl,z) or log(abs(cos(sqrt(z))))/z
+  local Rdp = 0.5*Q*rho2*(A*(0.5*u+v)-2*k2*r2*dg)
+  local Vdp = k2*(0.5*E2*m1*r2*(3*lc+(2-0.5*v)*sol_tanc2(z))
+                  -p0*(r2*r2)/32-s0*r2^3/512)
+  return dpdpt*(Rdp+Vdp)
+end
+
+function sol_fringe (elm, m, lw, mir)
+  m.atdebug(elm, m, 'sol_fringe:0')
+
+  local ks, beam, edir in m
   local m1, m2, p0, s0 in elm
-  local ksi, beam in m
-  local k , k2 = ksi, ksi^2
-  local    ekm = exp(0.25*k2*m2)
-  local   _ekm = 1/ekm
-  local c1, c2 = sqrt(2/3)*_ekm, sqrt(3/8)*_ekm
+  local bsol = 0.5*ks*beam.charge*edir
+  local beta = beam.beta
 
   for i=1,m.npar do
-    local x, px, y, py, beam in m[i]
+    local x, px, y, py, t, pt, beam in m[i]
+    local beta = beam and beam.beta or beta
+    local bsol = beam and 0.5*ks*beam.charge*edir or bsol
+    local p = sqrt(1 + 2/beta*pt + (pt*pt))
+    local k = 2*bsol/p
+    local k2, E4 = (k*k), exp(-0.25*(k*k)*m2)
+    local E2 = (E4*E4)
 
-    local r2 = x^2+y^2
-    local  J = x*py - y*px ; if lw == -1 then J = J + 0.5*k*r2 end
-    local  q = x*px + y*py
-    local J2, kJ, r, phi = J^2, k*J, sqrt(r2), atan2(y,x)
-    local  J_r = J/r
-    local  ekJ = exp(0.25*kJ)
-    local _ekJ = 1/ekJ
+    -- slopes (outside: canonical = mechanical), mirror for backtracking
+    local xp, yp
+    if lw == 1 then xp, yp = px/p, py/p else xp, yp = (px+bsol*y)/p, (py-bsol*x)/p end
+    if mir then x, yp = -x, -yp end
 
-    local R, Q, P, R2
-    if lw == 1 then
-      R = sqrt(J2 / (4+kJ + ekJ*((J_r*ekm)^2-4)))
-      Q = (1 - (4-_ekJ*(4+kJ))*r2/J2*_ekm^2)
-          *(c1*r*tan((c2*k2*m1)*r) - (0.125*k2)*r2^2*(p0+(3/32*s0)*r2) + q)
-      P = phi - Q*(0.125*k-J*(R/J2)^2*(4*(1-ekJ)+kJ*(1+0.125*kJ)))
-    else -- lw == -1
-      R = ekm * sqrt(J2 / (4 + _ekJ*(J_r^2-4-kJ))) ; R2 = R^2
-      Q = q/(1 - (4-_ekJ*(4+kJ))*R2/J2*_ekm^2)
-          + c1*R*tan((c2*k2*m1)*R) - (0.125*k2)*R2^2*(p0+(3/32*s0)*R2)
-      P = phi + q*(0.125*k-J*(r/J2)^2*(4*(1-ekJ)+kJ*(1+0.125*kJ)))
+    local r2 = (x*x)+(y*y)
+    local  q = x*xp + y*yp
+    local  J = x*yp - y*xp ; if lw == -1 then J = J + 0.5*k*r2 end
+    local g, h, f, dg = sol_ghf(k*J)
+
+    local rho, a, b, nxp, nyp
+    if lw == 1 then -- entrance (28)
+      rho = invsqrt(exp(0.25*k*J)/E2 - k2*r2*g)
+      local F  = 1 - h*k2*r2*E2
+      local Wr = 0.5*E2*k2*m1*sol_tanc2(0.375*E2*(k2*k2)*(m1*m1)*r2) - 0.125*k2*r2*(p0+3/32*s0*r2)
+      local d  = F*(q+r2*Wr)*k*(0.125-(rho*rho)*r2*k2*f)
+      local c, s = cos(d), sin(d)
+      a, b = x*c+y*s, y*c-x*s
+      nxp = (F*(c*xp+s*yp) - h*k2*E2*J*b + F*a*Wr)/rho + 0.5*k*rho*b
+      nyp = (F*(c*yp-s*xp) + h*k2*E2*J*a + F*b*Wr)/rho - 0.5*k*rho*a
+    else -- exit (29)
+      local rho2 = 1/(E2*(k2*r2*h + exp(-0.25*k*J)))
+      local G  = 1 - h*k2*rho2*r2*E2
+      local Wr = 0.5*E2*k2*m1*rho2*sol_tanc2(0.375*E2*(k2*k2)*(m1*m1)*rho2*r2)
+               - 0.125*k2*(rho2*rho2)*r2*(p0+3/32*s0*rho2*r2)
+      local d  = -q*k*(0.125-r2*k2*f)
+      local H  = h*k2*rho2*E2/G
+      local c, s = cos(d), sin(d)
+      rho, a, b = sqrt(rho2), x*c+y*s, y*c-x*s
+      nxp = (c*xp+s*yp - 0.5*k*b + H*q*a + a*Wr)/rho
+      nyp = (c*yp-s*xp + 0.5*k*a + H*q*b + b*Wr)/rho
     end
 
-    local cP, sP = cos(P), sin(P)
-    local Q_R, J_R = Q/R, J/R
+    x, y = rho*a, rho*b
+    -- Exit is I.entrance^-1.I; its entrance point is the reflected output.
+    -- I is anti-symplectic and changes the sign of the time increment.
+    local r2e = lw == 1 and r2 or (x*x)+(y*y)
+    local Qe  = lw == 1 and x*nxp+y*nyp or -q
+    local dt = sol_dt(r2e,Qe,k,J,E2,(1/beta+pt)/p,m1,m2,p0,s0,g,dg)
+    m[i].t = t+(mir and -dt or dt)
+    if mir then x, nyp = -x, -nyp end
 
-    if lw == 1 then J_R = J_R - (0.5*k)*R end
-
-    m[i].x  =   R*cP
-    m[i].px = Q_R*cP - J_R*sP
-    m[i].y  =   R*sP
-    m[i].px = Q_R*sP + J_R*cP
+    -- canonical momenta (inside: mechanical - vector potential)
+    if lw == 1 then px, py = p*nxp-bsol*y, p*nyp+bsol*x else px, py = p*nxp, p*nyp end
+    m[i].x, m[i].px, m[i].y, m[i].py = x, px, y, py
   end
 
-  m.atdebug(elm, m, 'solent_fringe:1')
+  m.atdebug(elm, m, 'sol_fringe:1')
 end
 
 function cav_fringe (elm, m, lw) -- [FRINGECAV]                              -- checked
   if not (fchk(m.el, minlen) or fchk(m.volt, minstr)) then return end
   m.atdebug(elm, m, 'cav_fringe:0')
 
-  local el, volt, freq, lag, edir, beam in m
+  local el, volt, freq, lag, edir, beam, rfs in m
   local    w = freq*twopi_clight
-  local wchg = beam.charge/beam.pc
+  local wchg = beam.charge/(m.rfpc or beam.pc) -- pc, beta: deferred beam attributes, cached
+  local beta = m.rfbeta                        -- by the element
   local   vl = 0.5*lw/el*wchg*edir*volt
 
-!  printf('@@ vl=% -.16e, omega=% -.16e, phase=% -.16e, p0c=% -.16e, yl=% -.16e\n',
-!          vl, w, lag, beam.pc, m.el*lw)
+--  printf('@@ vl=% -.16e, omega=% -.16e, phase=% -.16e, p0c=% -.16e, yl=% -.16e\n',
+--          vl, w, lag, beam.pc, m.el*lw)
 
   for i=1,m.npar do
-    local x, px, y, py, t, pt, beam in m[i]
-    local  vl = beam and vl*beam.charge/(beam.pc*wchg) or vl
+    local x, px, y, py, t, pt, beam, rfdf in m[i]
+    local  vl = beam and 0.5*lw/el*(beam.charge/beam.pc)*edir*volt or vl
+    local lag, w = lag, w
+    if rfdf then -- f' = f(1+rfdf), absolute phase kept
+      lag, w = lag + rfdf*w*rfs/(beam and beam.beta or beta or m.beam.beta), w*(1+rfdf)
+    end
     local  s1 = sin(lag - w*t)
     local  c1 = cos(lag - w*t)
 
     m[i].px = px - vl*s1*x
     m[i].py = py - vl*s1*y
-    m[i].pt = pt + (0.5*vl*w)*c1*(x^2 + y^2)
+    m[i].pt = pt + (0.5*vl*w)*c1*((x*x) + (y*y))
   end
 
   m.atdebug(elm, m, 'cav_fringe:1')
@@ -2324,7 +2804,8 @@ function M.dipeg_fringe (elm, m, lw_) -- [MADX dipedge]                      -- 
 
   local chg = beam.charge
   local r21 = k0*tan(e)
-  local r43 = corr == 0 and -r21 or -k0 * tan(e - corr/cos(e)*(1+sin(e)^2))
+  local se  = sin(e)
+  local r43 = corr == 0 and -r21 or -k0 * tan(e - corr/cos(e)*(1+se*se))
 
   for i=1,m.npar do
     local x, px, y, py, beam in m[i]

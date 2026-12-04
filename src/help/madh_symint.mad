@@ -22,19 +22,114 @@ local __help = {}
 
 __help.symint = [=[
 NAME
-  symint -- Symplectic integrator schemes
+  symint -- symplectic integrators and slices selectors
 
 SYNOPSIS
-  TODO
+  track { ..., method=4, model='TKT', nslice=n }   -- order, model, slices
+  track { ..., nslice={0.1, 0.4, 0.4, 0.1} }        -- weights of the slices
+  track { ..., save='atbody' }                      -- save at selected slices
+  local atmid, atbody in MAD.symint.slcsel          -- slices selectors
 
 DESCRIPTION
-  The module symint provides...
+  The module symint provides the catalog of symplectic integrators from 1st to
+  8th order used by track and survey, and the selectors of the slices used by
+  the actions and the save and aper attributes of the commands.
+  - Integrators are called as integrate(elm, mflw, elw, thick, kick) with the
+    maps thick and kick of dynmap called as map(elm, mflw, slw, stp) for each
+    integration step, and the action mflw.atslice called after each slice.
+  - The schemes by order (method 1..8) are the Yoshida schemes DKD (2, 4, 6,
+    8) for the models DKD and TKT (also elseparator with multipoles), and the
+    schemes KMK (2..12) kept for the integrators of the users (no element
+    uses them, genmap is a thin lens); named schemes are simple, collim,
+    teapot2, teapot3 and teapot4 (e.g. method='teapot2').
+  - GLK (thick rfcavity, crabcavity, rfmultipole): the Yoshida scheme of the
+    method where each sub-step kicks at N Gauss-Legendre nodes [Abramowitz
+    25.4.29], N smallest with the exact quadrature error of exp(i theta s)
+    (theta = 2 pi f l lw/(beta c)) times the kick bound below 1e-16 in pt;
+    N = 1 is Yoshida (bitwise, e.g. no_cavity_totalpath); nslice unchanged.
+    The remaining error is the energy-time coupling, of the order of the
+    method.
+    option.nocavglk: Yoshida kicks (as PTC).
+  - teapot2/3/4 and collim are of order 2. KMK (2..12) are the weights of
+    Newton-Cotes quadratures, but with positive steps the splitting is of
+    order 2 (Sheng-Suzuki): a field in the kicks converges as 1/nslice^2 for
+    every method.
+  - nslice (of the element or of the command) is a positive integer or a list
+    of length weights; on an element a function is a deferred expression
+    \e -> ... returning them, on a command it is the generator slc(elm, mflw,
+    lw) returning a number or the weights.
+  - The slices indexes islc are: -1 entry, -3 begin, 0..nsl slices, -4 end,
+    -2 exit. A selector is given by name to save (survey, track, cofind,
+    twiss) and aper (not survey): save=true is 'atexit', aper=true 'atend';
+    or as the predicate slcsel.name to savesel and apersel (called also with
+    elm=nil to know the actions to install). The selectors in slcsel are
+    predicates sel(elm, mflw, lw, islc):
+      atentry, atbegin, atfirst, atmid, atlast, atend, atexit (single),
+      atenbeex, atentex, atpatch, atslice, atslicel, atslicer, atcore,
+      atbody, atborder (multiple), atfront, atback, atfull, atstd, atstd1,
+      atbound, atsample (composed), atall, atnone.
+  - actionat(act, sel) and action(act) build actions calling mflw[act] at the
+    selected slices (a field of the map flow, e.g. atsave, ataper), redo and
+    noredo select the slices repeated (radiation). A user action selects its
+    slices itself, e.g. atslice=\e,m,w,i -> slcsel.atmid(e,m,w,i) and f(...).
 
 RETURN VALUES
-  The symint integrator schemes for survey and track commands
+  The module symint with the schemes DKD, TKT, GLK, KMK, thinonly, driftonly,
+  thickonly, the selectors slcsel, their bits slcbit and getslcbit, and the
+  helpers get_slicing, actionat, action, redo, noredo.
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local quadrupole in MAD.element
+  local atmid in MAD.symint.slcsel
+  local seq = sequence 'line' { l=3, refer='entry',
+    quadrupole 'q' { at=0, l=1, k1=0.5 } }
+  seq.beam = beam { particle='proton', energy=1 }
+  local t = track { sequence=seq, X0={x=1e-3}, nslice=4, save='atslice',
+                    observe=0 }                 -- observe all elements
+  print(t[2].name, t[2].slc, t[4].slc, t.s[4])  -- q 0 2 0.5 (t[1]: $start)
+  local t = track { sequence=seq, X0={x=1e-3}, nslice=3, savesel=atmid,
+                    observe=0 }
+  print(#t, t[2].slc, t.s[2])                   -- 4 2 0.66666666666667
+                -- ($start, q, the next implicit drift, $end: one marker row)
 
 SEE ALSO
-  survey, track
+  track, survey, dynmap, help 'track save'
+]=]
+
+__help['symint selectors'] = [=[
+NAME
+  symint selectors -- selectors of the slices (save, aper, actions)
+
+DESCRIPTION
+  An element is tracked by steps identified by the slice index islc: -1 entry
+  (before the misalignment and the tilt), -3 begin (after them), 0, 1, ...,
+  nsl slices of the body (0 before the first step), -4 end (before the inverse
+  tilt and misalignment), -2 exit. The selectors of MAD.symint.slcsel are
+  predicates sel(elm, mflw, lw, islc) selecting:
+    atentry  -1         atbegin  -3         atend    -4         atexit   -2
+    atfirst  0          atmid    ceil(nsl/2) atlast  nsl
+    atenbeex <0 (entry, begin, end, exit)   atentex  -1, -2
+    atpatch  -3, -4                         atslice  0..nsl
+    atslicel 1..nsl     atslicer 0..nsl-1   atcore   1..nsl-1
+    atbody   1..nsl-1 (or the single slice of nsl=1)
+    atborder 0, nsl     atfront  -1, -3     atback   -2, -4
+    atfull   0..nsl, -2 (slices and exit)   atstd    1..nsl-1, -2
+    atstd1   atbody, -2                     atbound  <=0, nsl
+    atsample <=0, ceil(nsl/2), nsl          atall    all       atnone none
+  A marker has one step, its exit (-2), without slice, tilt or misalignment:
+  only atexit is called, it gives one row whatever save, and savesel saves it
+  if it accepts the element at one of -2, -1, 0, 1, -3, -4. A multipole
+  without strength and nllens, beambeam not enabled (default) are markers.
+  survey and track have the same steps, e.g. with nslice=3 atentry, atexit,
+  atmid, atbody, atslice, atbound, atall give 1,1,1,2,4,6,8 rows for a thick
+  quadrupole, 1,1,1,1,2,6,6 for a thin multipole or a monitor, 1 for a marker.
+  save, aper and the actions (atentry, atslice, atexit, ...) of the commands
+  accept these names, e.g. save='atbody' saves the inner slices of the
+  elements, aper='atfull' checks the aperture at all slices and at the exit.
+
+SEE ALSO
+  track save, symint.
 ]=]
 
 -- end ------------------------------------------------------------------------o

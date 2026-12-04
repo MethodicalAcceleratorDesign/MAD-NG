@@ -235,14 +235,8 @@ function TestGmath:testFrac()
   local n,f
   n,f = modf( inf) assertEquals( 1/f ,  inf )
   n,f = modf(-inf) assertEquals( 1/f , -inf )
--- The problem is coming from combining second() and modf() in frac()
---  if false then -- expected
-  assertEquals( frac(  inf) , 0 ) -- interpreter -> nan, pb with modf [BUG] (Passes on Ubuntu 22.04.1 LTS)
-  assertEquals( frac(- inf) , 0 ) -- interpreter -> nan, pb with modf [BUG]
---  else          -- actual [BUG]
---    assertNaN( frac(  inf) )        -- jit ->  0 [CORRECT]
---    assertNaN( frac(- inf) )        -- jit -> -0 [CORRECT]
---  end
+  assertEquals( frac(  inf) , 0 ) -- modf(+-inf) gives +-0 (C11 F.10.3.12)
+  assertEquals( frac(- inf) , 0 )
 end
 
 function TestGmath:testTrunc()
@@ -289,7 +283,7 @@ function TestGmath:testTrunc()
 end
 
 function TestGmath:testRound()
-  local c = 0x1.fffffffffffffp-2 ! 0.49999999999999994
+  local c = 0x1.fffffffffffffp-2 -- 0.49999999999999994
   assertEquals( 1/round( tiny) ,   inf ) -- check for +0
   assertEquals( 1/round(  0.1) ,   inf ) -- check for +0
   assertEquals( 1/round(   c ) ,   inf ) -- check for +0
@@ -1149,7 +1143,7 @@ function TestGmath:testWf()
       end
     end
     if x < inf then
-      ! erfcx(-1i*inf) is NaN, while wf(inf) is a scalar
+      -- erfcx(-1i*inf) is NaN, while wf(inf) is a scalar
       assertEquals( wf(complex(x, 0)) - erfcx(-1i*x), 0 + 0*1i)
       assertEquals( wf(x) - real(erfcx(-1i*x)), 0) --The evaluation of purely real values returns Re(w(z))
     end
@@ -2131,7 +2125,7 @@ function TestGmath:testMin()
 end
 
 function TestGmath:testDeg()
-  local r = 57.29577951308232 !08768 -- 180/pi, see LJ lib_math.c math_deg
+  local r = 57.29577951308232 --08768 -- 180/pi, see LJ lib_math.c math_deg
   for _,v in ipairs(values.rad) do
     assertEquals( deg( v) ,  v*r )
     assertEquals( deg(-v) , -v*r )
@@ -2165,7 +2159,7 @@ function TestGmath:testDeg()
 end
 
 function TestGmath:testRad()
-  local r = 0.017453292519943295 !8 -- pi/180, see LJ lib_math.c math_rad
+  local r = 0.017453292519943295 --8 -- pi/180, see LJ lib_math.c math_rad
   for _,v in ipairs(values.deg) do
     assertEquals( rad( v) ,  v*r )
     assertEquals( rad(-v) , -v*r )
@@ -2749,6 +2743,15 @@ function TestGmath:testEpow()
   end
 end
 
+function TestGmath:testPowiWide()
+  for _,n in ipairs {2^31, 2^32, 2^32+1, 2^52} do
+    assertEquals(powi(.5, n), 0)
+    assertEquals(powi(2, -n), 0)
+    assertEquals(powi(-1, n), (-1)^n)
+    assertEquals(powi(-1,-n), (-1)^n)
+  end
+end
+
 function TestGmath:testPowi()
   for _, x in ipairs(values.deg) do
     if x > 2*eps then
@@ -2904,14 +2907,21 @@ function TestGmath:testRand()
   end
   assertEquals(actual, expected)
   assertNotEquals(actual, expected2) --Check for no overlap
-  local actual = {}
-  prng = randnew() --Check that this does not overlapp with other prngs
-  for x = 1, 12 do
-    actual[x] = prng:rand()
-  end
-  assertNotEquals(actual, expected) --Check for no overlap
-  assertEquals(actual, expected2) --Should work given the initial seed for randnew is the same everytime
+end
 
+function TestGmath:testRandnewStreams()
+  local n = 12
+  local g1, g2, g3 = randnew(), randnew(), randnew()
+  local s1, s2, s3 = {}, {}, {}
+  for i=1,n do s1[i], s2[i], s3[i] = g1:rand(), g2:rand(), g3:rand() end
+  for i=1,n do -- successive generators are distinct streams
+    assertNotEquals(s1[i], s2[i])
+    assertNotEquals(s2[i], s3[i])
+    assertNotEquals(s1[i], s3[i])
+  end
+  local g = randnew() ; randseed(g, 123456789) -- start of the reference stream
+  local g4 = randnew()
+  for i=1,n do assertNotEquals(g:rand(), g4:rand()) end
 end
 
 function TestGmath:testXrand()
@@ -3043,6 +3053,70 @@ function TestGmath:testRandp()
   assertEquals(actual2, expected2)
 end
 
+function TestGmath:testRandpLarge() -- gaussian approximation: integer, mean lambda
+  local prng, n, s = randnew(), 20000, 0
+  prng:randseed(123)
+  for i=1,n do
+    local x = prng:randp(400)
+    assertEquals(x, floor(x))
+    s = s + x
+  end
+  assertTrue(abs(s/n - 400) < 4*sqrt(400/n)) -- was 400.5
+end
+
+function TestGmath:testCosmrtSmall()
+  local cosmrt, coshmrt in MAD.gmath
+  for _,x in ipairs {0, 2^-1074, 2^-1070, 1e-310, 1e-100, 1e-12, 1e-4} do
+    for _,sgn in ipairs {-1,1} do
+      local z = sgn*x
+      local ref = -1/2 + z*(1/24 - z*(1/720 - z/40320))
+      assertAlmostEquals(cosmrt(z), ref, eps)
+      assertAlmostEquals(coshmrt(-z), -ref, eps)
+      assertTrue(cabs(cosmrt(complex(z))-ref) <= eps)
+      local c = complex(z,z)
+      local cr = -1/2 + c*(1/24 - c*(1/720 - c/40320))
+      assertTrue(cabs(cosmrt(c)-cr) <= (cabs(c) < 1e-4 and 1 or 4)*eps) -- formula: 4 complex operations
+      if cabs(c) < 1e-4 then
+        assertTrue(abs(imag(cosmrt(c))-imag(cr)) <= eps*abs(imag(cr))+2^-1074)
+      end
+    end
+  end
+end
+
+-- (sinc(sqrt(x))-1)/x: no cancellation, references from the series in multiprecision
+function TestGmath:testSincmrt()
+  local sincmrt, sinhcmrt in MAD.gmath
+  local ref = { {1e-4, -1.66665833335317454e-01, 1.66667500001984131e-01},
+                {1e-3, -1.66658333531743280e-01, 1.66675000198415441e-01},
+                {1e-2, -1.66583353171847692e-01, 1.66750019844025821e-01},
+                {0.1 , -1.65835314707089149e-01, 1.67501986885222859e-01},
+                {0.4 , -1.63364903637928993e-01, 1.70031923041570610e-01} }
+  for _,r in ipairs(ref) do
+    local x, s, sh = r[1], r[2], r[3]
+    assertTrue( abs(sincmrt ( x)-s ) <= 2*eps*abs(s ), "sincmrt "..x )
+    assertTrue( abs(sinhcmrt( x)-sh) <= 2*eps*abs(sh), "sinhcmrt "..x )
+    assertTrue( abs(sincmrt (-x)+sh) <= 2*eps*abs(sh), "sincmrt -"..x )
+    assertTrue( cabs(sincmrt(complex(x))-s) <= 2*eps*abs(s), "sincmrt complex "..x )
+  end
+end
+
+function TestGmath:testBinom() -- was (n!/k!)/(n-k)!: inexact from n=23 (2023.99.. for C(24,3)), inf/nan above 170
+  local binom in MAD.gmath
+  for n=0,50 do -- exact integers (recurrence below 2^53)
+    local r = 1
+    for k=0,n do
+      assertEquals(binom(n,k), r, n..' '..k)
+      r = r*(n-k)/(k+1)
+    end
+  end
+  assertEquals(binom(171,1), 171)
+  assertEquals(binom(1000,3), 166167000)
+  assertAlmostEquals(binom(1024,512)/4.481254552098971e306, 1, 8*eps)
+  assertEquals(binom(2048,1024), inf)
+  assertEquals(binom(5,6), 0)
+  assertEquals(binom(5,-1), 0)
+end
+
 function TestGmath:testFact()
   local expected = { --Results from https://www.wolframalpha.com/ (to 20 s.f.)
     1, 3628800, 2432902008176640000, 2.6525285981219105864e32,
@@ -3148,9 +3222,9 @@ function TestGmath:testDelegation()
   setmetatable(mock , mmock)
   setmetatable(mock2, mmock)
 
-  local set = \a,k => a[k] = (a[k] or 0) + 1 end
+  local set = \a,k -> do a[k] = (a[k] or 0) + 1 end
   local get = \a,k -> a[k]
-  local inc = \a,k => set(a,k) return get(a,k) end
+  local inc = \a,k -> do set(a,k) return get(a,k) end
 
   mmock.__unm = \a   inc(a, 'unm')    assertEquals(     -  mock , get(mock, 'unm'))
   mmock.__len = \a   inc(a, 'len')    assertEquals(     #  mock , get(mock, 'len'))
@@ -3183,4 +3257,30 @@ function TestGmath:testDelegation()
                                       assertEquals(get(mock2, 'le'), 1)
 end
 
+-- randset failed (undeclared is_arandgen): both kinds of generators are accepted
+function TestGmath:testRandset ()
+  local assertTrue in MAD.utest
+  local randnew, xrandnew, randset in MAD.gmath
+  for _,r in ipairs{ randnew(), xrandnew() } do
+    local old = randset(r)
+    assertTrue(randset(old) == r)
+  end
+end
+
 -- end ------------------------------------------------------------------------o
+
+function TestGmath:testRandnZeroRadius ()
+  local draws, i = {.5,.5,.7,.6}, 0
+  local fake = {x=0/0,rand=\ -> do i=i+1 return draws[i] end}
+  local rng = randnew()
+  local x = rng.randn(fake)
+  assertEquals(i,4)
+  assertAlmostEquals(x,.4*sqrt(-2*log(.2)/.2),1e-14)
+end
+
+function TestGmath:testRandtnInvalidCut ()
+  local assertErrorMsgContains in MAD.utest
+  local rng=randnew()
+  assertErrorMsgContains("nonzero cut",rng.randtn,rng,0)
+  assertErrorMsgContains("nonzero cut",rng.randtn,rng,0/0)
+end

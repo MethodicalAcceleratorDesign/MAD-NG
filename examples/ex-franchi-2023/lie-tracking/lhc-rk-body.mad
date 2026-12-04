@@ -1,0 +1,117 @@
+local beam, damap, rkint, sequence, symint, track in MAD
+local sqrt in MAD.gmath
+local path = assert(arg[1], 'pass the directory containing the frozen LHC inputs')
+MADX.option.warn = false
+MADX:load(path..'/lhcb1.mad')
+MADX:load(path..'/lhc_var0.mad')
+local lhc = MADX.lhcb1
+lhc.dir = 1
+
+local function straight_rhs(z, beta, fx, fy)
+  local px, py, pt = z.px,z.py,z.pt
+  local pz = sqrt(1+2*pt/beta+pt^2-px^2-py^2)
+  local f = z:same()
+  f.x,f.px,f.y,f.py = px/pz,fx,py/pz,fy
+  f.t,f.pt = 1/beta-(1/beta+pt)/pz,0*pt
+  return f
+end
+
+local fields = {
+  ['MB.A13R2.B1'] = function (e, _, z, b)
+    local h = e.angle/e.l
+    local px, py, pt = z.px,z.py,z.pt
+    local pz = sqrt(1+2*pt/b.beta+pt^2-px^2-py^2)
+    local k = (1+h*z.x)/pz
+    local f = z:same()
+    f.x,f.px,f.y,f.py = k*px,h*(pz-1-h*z.x),k*py,0*py
+    f.t,f.pt = 1/b.beta-k*(1/b.beta+pt),0*pt
+    return f
+  end,
+  ['MQ.12R2.B1'] = function (e, _, z, b)
+    return straight_rhs(z,b.beta,-e.k1*z.x,e.k1*z.y)
+  end,
+  ['MS.13R2.B1'] = function (e, _, z, b)
+    return straight_rhs(z,b.beta,-e.k2*(z.x^2-z.y^2)/2,e.k2*z.x*z.y)
+  end,
+}
+
+local first,last
+lhc:foreach(function (e,i)
+  if e.name=='MQ.12R2.B1' then first=i end
+  if e.name=='MQ.14R2.B1' then last=i end
+end)
+assert(first and last and last>first, 'LHC cell endpoints not found')
+local start = lhc:spos(first)
+local length = lhc:spos(last)-start
+
+local function cell(n, use_rk)
+  local entries, selected = {l=length,refer='entry'}, 0
+  for i=first,last-1 do
+    local e = lhc[i]
+    local clone = e {name=e.name..'.cell',at=lhc:spos(i)-start}
+    local rhs = fields[e.name]
+    if rhs then
+      selected = selected+1
+      if e.name=='MB.A13R2.B1' then
+        assert(math.abs(e.k0-e.angle/e.l)<2e-15, 'reference sector field expected')
+      else
+        assert(e.angle==0, 'straight body expected')
+      end
+      clone.nslice, clone.method = n, 8
+      if use_rk then
+        clone.model, clone.method, clone.rk_rhs = 'DKD','rk8',rhs
+      end
+    end
+    entries[#entries+1] = clone
+  end
+  assert(selected==3, 'expected three selected bodies')
+  return sequence(entries)
+end
+
+local proton = beam {particle='proton',energy=6800}
+local initial = damap {nv=6,mo=3}:set0 {x=.001,px=.0001,y=.0002,py=-.00005,pt=.0002}
+local function propagate(seq)
+  local _,m,err = track {sequence=seq,beam=proton,X0=initial,cmap=false,method=4,save=false}
+  assert(not err and m.npar==1, 'LHC cell tracking failed')
+  return m[1]
+end
+
+local scales = {1e-3,1e-4,1e-3,1e-4,1e-2,1e-3}
+local function residual(a,b)
+  local err, mono = 0,MAD.monomial(6)
+  for i=1,6 do
+    for _,v in (a[i]-b[i]):iter(mono) do
+      local w = math.abs(v)/scales[i]
+      for j=1,6 do w = w*scales[j]^mono[j] end
+      assert(w < math.huge, 'nonfinite coefficient residual')
+      err = math.max(err,w)
+    end
+  end
+  return err
+end
+
+local ref = propagate(cell(32,false))
+local floor = residual(ref,propagate(cell(16,false)))
+assert(floor < 1e-11, 'native reference has not converged')
+local calls = {}
+local previous = symint.DKD.rk8
+symint.DKD.rk8 = rkint.body(function (e,u,z,b)
+  local rhs = assert(e:var_get('rk_rhs'), 'missing field for '..e.name)
+  calls[e.name] = (calls[e.name] or 0)+1
+  return e.l*rhs(e,u,z,b)
+end,{order=8})
+local ok, err = pcall(function ()
+  print(string.format('LHC B1 cell %.6f m; native refinement %.3e',length,floor))
+  for _,n in ipairs {1,2,4,8} do
+    calls = {}
+    local delta = residual(propagate(cell(n,true)),ref)
+    for name in pairs(fields) do
+      assert(calls[name..'.cell']==11*n, 'unexpected RK call count for '..name)
+    end
+    print(string.format('  RK8 steps/body %d   residual %.3e',n,delta))
+    if n==8 then assert(delta < 2e-11, 'hybrid map disagrees with native tracking') end
+  end
+end)
+symint.DKD.rk8 = previous
+assert(ok,err)
+print('PASS')

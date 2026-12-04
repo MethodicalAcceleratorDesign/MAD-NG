@@ -39,10 +39,9 @@ local fbit                                                       in MAD.gfunc
 local selected, implicit                                         in flags
 local check_kpairs                                               in toolbox
 
-local generate = false
-local srcdir   = \s -> '../share/'    ..(s or '')
-local refdir   = \s -> 'sequence_ref/'..(s or '')
-local rundir   = \s -> 'sequence_run/'..(s or '')
+local generate = toolbox.generate
+local srcdir   = toolbox.share
+local refdir, rundir = toolbox.dirs('sequence')
 
 local bflg = 28 -- bit used for flag tests.
 
@@ -67,47 +66,13 @@ local function assertElem(actual, expected)
   assertEquals(actual, expected)
 end
 
-local function assertFiles (name)
-  if generate then return end
-  local ref  = assert(io.open(refdir(name), "r"))
-  local run  = assert(io.open(rundir(name), "r"))
-  local reftbl, sref = strsplitall(ref:read("*all"), " \n,:;[]")
-  local runtbl, srun = strsplitall(run:read("*all"), " \n,:;[]")
-  assertEquals(sref, srun)
-  ref:close(); run:close()
-  for i=1,sref do
-    reftbl[i] = tonumber(reftbl[i]) or reftbl[i]
-    runtbl[i] = tonumber(runtbl[i]) or runtbl[i]
-    if is_number(reftbl[i]) then
-      local approx = abs(runtbl[i]-reftbl[i])
-      if 14*eps < approx then
-        local div = min(runtbl[i], reftbl[i])
-        if div == 0 then
-          assertAlmostEquals(approx, 0, 1.1e-5)
-        else
-          assertAlmostEquals((runtbl[i]-reftbl[i])/div, 0, 1.1e-6)
-        end
-      end
-    else
-      assertEquals(runtbl[i], reftbl[i])
-    end
-  end
-  if not generate then
-    os.remove(rundir(name))
-    filesys.rmdir(rundir(""))
-  end
-end
+local assertFiles = toolbox.filechecker(refdir, rundir, {generate=generate})
 
 -- regression test suite ------------------------------------------------------o
 
 TestSequenceOrig = {}
 
-function TestSequenceOrig:setUp()
-  filesys.mkdir(rundir())
-end
-
-function TestSequenceOrig:tearDown()
-end
+toolbox.fixture(TestSequenceOrig, {rundir=rundir})
 
 function TestSequenceOrig:testNegativeDrift()
   local msg = "invalid element position at s = 0.5m [0.5m] (negative drift -0.5m) "..
@@ -197,6 +162,318 @@ function TestSequenceOrig:testConvertFiveCell2File()
   assertEquals(#fivecell, 81)
   assertEquals(fivecell:spos(#fivecell), 534.6)
   MADX.fivecell = nil -- cleanup
+end
+
+-- MAD-NG chunks: no empty line between chunks (was 'end' expected), CRLF (was one chunk > 65536 cst)
+function TestSequenceOrig:testLoadChunks()
+  local fnam = rundir('madxcnk.mad')
+  for _,eol in ipairs{'\n', '\r\n'} do
+    local f = io.open(fnam, 'wb')
+    for c=0,1 do
+      f:write("do  -- BEGOFCHUNK", eol)
+      for i=1,35000 do f:write("madxcnk = ", c*35000+i, ".5", eol) end
+      f:write("end -- ENDOFCHUNK", eol)
+    end
+    f:close()
+    MADX:load(fnam)
+    assertEquals(MADX.madxcnk, 70000.5)
+    MADX.madxcnk = nil -- cleanup
+  end
+end
+
+-- MADX convert_name compiled at load (was inlined in __index/__newindex traces depending on hot counters)
+function TestSequenceOrig:testConvertNameCompiled()
+  local nidx, cvn = getmetatable(MADX).__newindex
+  for i=1,10 do local n,v = debug.getupvalue(nidx, i) ; if n == 'convert_name' then cvn = v end end
+  local op = \f -> bit.band(require'jit.util'.funcbc(f, 0), 0xff)
+  assertEquals(op(cvn), op(\-> 1)+2) -- JFUNCF = FUNCF+2
+end
+
+-- MAD-X translation ds was ignored (MAD-NG dz), elseparator without ex_l, ey_l failed (exl nil)
+function TestSequenceOrig:testConvertTranslationSeparator()
+  local assertTrue in MAD.utest
+  local fnam = rundir('madxconv.seq')
+  local f = io.open(fnam, 'w')
+  f:write("tr: translation, dx=0.01, dy=-0.02, ds=0.03;\n",
+          "es: elseparator, l=1, ey=2;\n",
+          "madxconv: sequence, l=4, refer=entry; tr, at=1; es, at=2; endsequence;\n")
+  f:close()
+  MADX:load(fnam)
+  local madxconv in MADX
+  local sv = MAD.survey { sequence=madxconv }
+  assertTrue(math.abs(sv.z[#sv]-4.03) < 1e-15 and math.abs(sv.x[#sv]-0.01) < 1e-15)
+  local _, m = MAD.track { sequence=madxconv, beam=MAD.beam { particle='positron', energy=3 },
+                           X0={0,0,0,0,0,0}, save=false }
+  assertTrue(math.abs(m[1].px)+math.abs(m[1].py) > 1e-4)
+  MADX.madxconv = nil -- cleanup
+end
+
+-- MAD-X comments scanned from left to right: ! inside a block, block after ! (were dropping lines)
+function TestSequenceOrig:testConvertComments()
+  local fnam = rundir('madxcmt.seq')
+  local f = io.open(fnam, 'w')
+  f:write("/* old block\n",
+          "cmtx: quadrupole, l=1; ! old */\n",
+          "cmtf: quadrupole, l=1, k1=0.1;\n",
+          "cmta: quadrupole, l=1; /* c1 */ cmtb: quadrupole, l=2; /* c2\n",
+          " c2 */ cmtc: quadrupole, l=3; ! end /* not a block\n",
+          "cmtd: quadrupole, l=4, apertype='a!b/*c'; // last\n")
+  f:close()
+  local warn = MADX.option.warn ; MADX.option.warn = false
+  MADX:load(fnam)
+  MADX.option.warn = warn
+  assertNil(rawget(MADX.__var, 'cmtx'))
+  for i,n in ipairs{'cmtf','cmta','cmtb','cmtc','cmtd'} do
+    assertEquals(MADX[n].l, i == 1 and 1 or i-1, n)
+  end
+  assertEquals(MADX.cmtd.apertype, 'a!b/*c')
+  MADX.cmtf, MADX.cmta, MADX.cmtb, MADX.cmtc, MADX.cmtd = nil, nil, nil, nil, nil -- cleanup
+end
+
+-- MAD-X logical attributes: name is true, -name is false (was true)
+function TestSequenceOrig:testConvertLogical()
+  local fnam = rundir('madxlog.seq')
+  local f = io.open(fnam, 'w')
+  f:write("mblog: sbend, l=2, angle=0.1, kill_ent_fringe, -kill_exi_fringe;\n",
+          "qlog: quadrupole, l=1, k1=0.1, -thick, kill_body=true;\n")
+  f:close()
+  MADX:load(fnam)
+  local mblog, qlog in MADX
+  assertEquals(mblog.kill_ent_fringe, true )
+  assertEquals(mblog.kill_exi_fringe, false)
+  assertEquals(qlog.thick, false)
+  assertEquals(qlog.kill_body, true)
+  MADX.mblog, MADX.qlog = nil, nil -- cleanup
+end
+
+-- Imported expressions use native MAD-NG exponentiation, including nested and deferred powers.
+function TestSequenceOrig:testConvertPower()
+  local fnam = rundir('madxpow.seq')
+  local f = io.open(fnam, 'w')
+  f:write("powa = 1.5; pow1 = 2^3^2; pow2 = powa^2^3; pow3 = (1+powa)^2^2; pow4 = -2^2^2;\n",
+          "pow5 = 1e-1^2^2; pow6 = 3*2^2^2+1; pow7 = 2^(1+1)^3; pow8 := powa ^ 2 ^ 2;\n",
+          "pow9 = 2^(2^2^2)^2; pow10 = (2^3)^2;\n")
+  f:close()
+  MADX:load(fnam)
+  local a = 1.5
+  local ref = {2^3^2, a^2^3, (1+a)^2^2, -2^2^2, 1e-1^2^2,
+               3*2^2^2+1, 2^(1+1)^3, a^2^2, 2^(2^2^2)^2, (2^3)^2}
+  for i,v in ipairs(ref) do assertEquals(MADX['pow'..i], v, i) ; MADX['pow'..i] = nil end
+  MADX.powa = nil -- cleanup
+end
+
+-- MAD-X names that are Lua keywords (were a Lua syntax error): name_, true and false kept
+function TestSequenceOrig:testConvertLuaKeywords()
+  local fnam = rundir('madxkwd.seq')
+  local f = io.open(fnam, 'w')
+  f:write("end: marker; in: marker; and: quadrupole, l=1, k1=0.1, thick=true, -kill_body;\n",
+          "not = 2; do := not*3;\n",
+          "kwdseq: sequence, l=4, refer=entry; end, at=1; in, at=1.5; and, at=2; endsequence;\n",
+          "end, apertype=circle;\n")
+  f:close()
+  MADX:load(fnam)
+  local kwdseq in MADX
+  assertEquals(kwdseq[2].name, 'END')
+  assertEquals(kwdseq[4].name, 'AND')
+  assertEquals(kwdseq[4].thick, true)
+  assertEquals(kwdseq[4].kill_body, false)
+  assertEquals(MADX['and'].k1, 0.1)
+  assertEquals(MADX['do'], 6)
+  assertEquals(MADX.END.apertype, 'circle')
+  assertEquals(MADX.end_, MADX['end'])
+  MADX.kwdseq, MADX['end'], MADX['in'], MADX['and'], MADX['not'], MADX['do'] = nil -- cleanup
+end
+
+-- MAD-X constants: degrad, raddeg, erad, prad were undefined (zero); the values are those of MAD
+-- (never MAD-X ones): equal to MAD-X 5.09.03 except hbar (MAD: h/(2 pi e) exact, MAD-X: 10 digits)
+function TestSequenceOrig:testConvertConstants()
+  local C = MAD.constant
+  local mad = { pi=C.pi, twopi=C.twopi, degrad=C.rad2deg, raddeg=C.deg2rad, e=C.e,
+    emass=C.emass, pmass=C.pmass, nmass=C.nmass, umass=C.umass, mumass=C.mumass,
+    clight=C.clight, qelect=C.qelect, hbar=C.hbar, erad=C.eradius,
+    prad=C.eradius*C.emass/C.pmass }
+  local madx = { -- MAD-X 5.09.03, set, format="25.17g"
+    pi=3.1415926535897931, twopi=6.2831853071795862, degrad=57.295779513082323,
+    raddeg=0.017453292519943295, e=2.7182818284590451, emass=0.00051099895000000003,
+    pmass=0.93827208815999996, nmass=0.93956542052000003, umass=0.93149410241999997,
+    mumass=0.1056583755, clight=299792458, qelect=1.6021766339999999e-19,
+    hbar=6.5821195689999996e-25, erad=2.8179403262e-15, prad=1.5346982671888944e-18 }
+  local fnam, f = rundir('madxcst.seq'), io.open(rundir('madxcst.seq'), 'w')
+  for k in pairs(mad) do f:write("cst_", k, " = ", k, ";\n") end
+  f:close()
+  MADX:load(fnam)
+  for k,v in pairs(mad) do
+    assertEquals(MADX['cst_'..k], v, k)
+    if k ~= 'hbar' then assertEquals(v, madx[k], k) end
+    MADX['cst_'..k] = nil
+  end
+  assertAlmostEquals(C.hbar/madx.hbar-1, 7.73408e-11, 1e-15)
+end
+
+-- MAD-X 'from' is the centre of the element whatever refer (was its refer point: refer=entry failed)
+function TestSequenceOrig:testConvertFromRefer()
+  local fnam = rundir('madxfrom.seq')
+  local ref = { centre={2.5, 6, 6.5, 9}, entry={3, 7, 7.5, 10.5}, exit={2, 5, 5.5, 7.5} } -- MAD-X 5.09.03
+  for r,v in pairs(ref) do
+    local f = io.open(fnam, 'w')
+    f:write("fq: quadrupole, l=1; fb: sbend, l=2, angle=0.01; fm: marker;\n",
+            "madxfrom: sequence, l=20, refer=", r, ";\n",
+            "fq1: fq, at=2; fb1: fb, at=5; fm1: fm, at=1.5, from=fb1; fq2: fq, at=2, from=fm1;\n",
+            "endsequence;\n")
+    f:close()
+    MADX:load(fnam)
+    local madxfrom in MADX
+    for i,n in ipairs{'fq1', 'fb1', 'fm1', 'fq2'} do
+      local j = madxfrom:index_of(n:upper())
+      assertEquals(madxfrom:spos(j)+madxfrom[j].l, v[i], n..' '..r)
+    end
+    MADX.madxfrom, MADX.fq, MADX.fb, MADX.fm = nil, nil, nil, nil -- cleanup
+  end
+end
+
+-- MAD-X octagon {w, h, angle1, angle2} (was undefined and taken as MAD-NG {w, h, l1, l2})
+function TestSequenceOrig:testConvertOctagon()
+  local fnam = rundir('madxoct.seq')
+  local w, h, a1, a2 = 0.03, 0.02, 0.3, 1.2
+  local f = io.open(fnam, 'w')
+  f:write("oq: quadrupole, l=0.1, apertype=octagon, aperture={", w, ",", h, ",", a1, ",", a2, "};\n",
+          "madxoct: sequence, l=2, refer=entry; oq, at=1; endsequence;\n")
+  f:close()
+  MADX:load(fnam)
+  local madxoct in MADX
+  local X0, inside = {}, {}
+  local x1, y1, x2, y2 = w, w*math.tan(a1), h/math.tan(a2), h -- MAD-X vertices
+  for i=-9,8 do for j=-9,8 do
+    local x, y = (i+0.37)*w/8, (j+0.29)*h/8 -- off the edges
+    local ax, ay = math.abs(x), math.abs(y)
+    local ins = ax < w and ay < h and (x2-x1)*(ay-y1) - (y2-y1)*(ax-x1) > 0 -- inside the cut
+    X0[#X0+1], inside[#X0+1] = {x=x, y=y}, ins
+  end end
+  local _, m = MAD.track { sequence=madxoct, beam=MAD.beam, X0=X0, save=false }
+  local n = 0 for _,v in ipairs(inside) do if v then n = n+1 end end
+  assertEquals(m.npar, n)
+  for i=1,m.npar do assertTrue(inside[m[i].id]) end
+  MADX.madxoct, MADX.oq = nil, nil -- cleanup
+end
+
+-- MAD-X aperture types rectangle, lhcscreen, rectcircle, racetrack were undefined (zero)
+function TestSequenceOrig:testConvertApertype()
+  local assertEquals in MAD.utest
+  local fnam = rundir('madxaper.seq')
+  local X0 = { {x=0.0205, y=0}, {x=0.019, y=0}, {x=0.0215, y=0.0165}, {x=0, y=0.0175}, {x=0.029, y=0.0195} }
+  for _,c in ipairs{ {"rectangle, aperture={0.02,0.015}", 'rectangle', 1},
+                     {"lhcscreen, aperture={0.022,0.017,0.022}", 'rectcircle', 2},
+                     {"rectcircle, aperture={0.022,0.017,0.022}", 'rectcircle', 2},
+                     {"racetrack, aperture={0.03,0.02,0.005,0.005}", 'racetrack', 4} } do
+    local f = io.open(fnam, 'w')
+    f:write("ap: quadrupole, l=0.1, apertype=", c[1], ";\n",
+            "madxaper: sequence, l=2, refer=entry; ap, at=1; endsequence;\n")
+    f:close()
+    MADX:load(fnam)
+    local madxaper in MADX
+    assertEquals(madxaper[2].apertype, c[2])
+    local _, m = MAD.track { sequence=madxaper, beam=MAD.beam, X0=X0, save=false }
+    assertEquals(m.npar, c[3], c[1])
+    MADX.madxaper, MADX.ap = nil, nil -- cleanup
+  end
+end
+
+-- MAD-X hacdipole, vacdipole and matrix were undefined (zero)
+function TestSequenceOrig:testConvertACDipoleMatrix()
+  local assertAlmostEquals in MAD.utest
+  local beam, track in MAD
+  local pi in MAD.constant
+  local fnam = rundir('madxacmat.seq')
+  local f = io.open(fnam, 'w')
+  f:write("hac: hacdipole, l=0, volt=0.5, freq=0.27, lag=0.1, ramp1=1, ramp2=3, ramp3=5, ramp4=8;\n",
+          "vac: vacdipole, l=0.2, volt=0.3, freq=0.31, lag=0.2, ramp1=0, ramp2=2, ramp3=4, ramp4=6;\n",
+          "mat: matrix, l=1.5, kick1=1e-3, kick4=-2e-4, rm12=1.5, rm34=1.5, rm56=0.1, tm111=2, tm126=0.5;\n",
+          "madxac: sequence, l=10, refer=centre; hac, at=2; vac, at=5; endsequence;\n",
+          "madxmat: sequence, l=1.5, refer=centre; mat, at=0.75; endsequence;\n")
+  f:close()
+  MADX:load(fnam)
+  local madxac, madxmat in MADX
+  local bm = beam { particle='proton', energy=450 }
+
+  -- MAD-X tthacdip/ttvacdip: kick 0.3 volt/pc sin(2pi(freq turn + lag)), ramped
+  local mtbl = track { sequence=madxac, beam=bm, nturn=10 }
+  local vs = \t,r -> t < r[1] and 0 or t < r[2] and (t-r[1])/(r[2]-r[1]) or t < r[3] and 1
+                  or t < r[4] and (r[4]-t)/(r[4]-r[3]) or 0
+  local px, py = 0, 0
+  for t=1,10 do
+    px = px + 0.3*0.5/bm.pc*vs(t,{1,3,5,8})*math.sin(2*pi*(0.27*t+0.1))
+    py = py + 0.3*0.3/bm.pc*vs(t,{0,2,4,6})*math.sin(2*pi*(0.31*t+0.2))
+  end
+  assertAlmostEquals(mtbl.px[#mtbl], px, 1e-18)
+  assertAlmostEquals(mtbl.py[#mtbl], py, 1e-18)
+
+  -- MAD-X tmtrak: x_i = kick_i + rm_ij x_j + tm_ijk x_j x_k, rm defaults to identity
+  local x, px, y, py, t, pt = 1e-3, 2e-4, -1e-3, 3e-4, 1e-4, 2e-3
+  local _, m = track { sequence=madxmat, beam=bm, X0={x,px,y,py,t,pt}, save=false }
+  local ref = {1e-3+x+1.5*px+2*x^2+0.5*px*pt, px, y+1.5*py, py-2e-4, t+0.1*pt, pt}
+  for i,k in ipairs{'x','px','y','py','t','pt'} do assertAlmostEquals(m[1][k], ref[i], 1e-18, k) end
+  MADX.madxac, MADX.madxmat, MADX.hac, MADX.vac, MADX.mat = nil, nil, nil, nil, nil -- cleanup
+end
+
+-- errors: clear always failed (misalign of nil); save, clear and table round trip
+-- errors fcomp given as a table: all elements shared the same dknl table, and fadd accumulated the
+-- errors of the previous elements in it
+function TestSequenceOrig:testErrorsFcompShared()
+  local errors in MAD
+  local function mk () return sequence 's' { l=10, refer='entry', quadrupole 'q1' { l=1, at=1 },
+    quadrupole 'q2' { l=1, at=3, dknl={0, 5e-5} }, quadrupole 'q3' { l=1, at=5 } } end
+  local seq = mk()
+  errors { sequence=seq, fcomp={dknl={0,1e-4}}, select={pattern='^q'} }
+  assertTrue(not rawequal(seq.q1.dknl, seq.q3.dknl))
+  seq.q1.dknl[2] = 0
+  assertEquals(seq.q3.dknl[2], 1e-4)
+  seq = mk()
+  errors { sequence=seq, fcomp={dknl={0,1e-4}}, fadd=true, select={pattern='^q[23]'} }
+  assertAlmostEquals(seq.q2.dknl[2], 1.5e-4, 1e-19)
+  assertEquals(seq.q3.dknl[2], 1e-4)
+end
+
+function TestSequenceOrig:testErrorsFaddEmpty()
+  local errors in MAD
+  local q = quadrupole 'q' {l=2, k1=0.3}
+  local seq = sequence 's' {q}
+  errors {sequence=seq, fcomp={dknl={0,1e-4}, dksl={0,2e-4}}}
+  for _,f in ipairs{{}, \e -> {}} do
+    errors {sequence=seq, fcomp=f, fadd=true}
+    assertEquals(q.dknl, {0,1e-4})
+    assertEquals(q.dksl, {0,2e-4})
+  end
+  errors {sequence=seq, fcomp={}, fadd=false}
+  assertEquals(q.dknl, {})
+  assertEquals(q.dksl, {})
+end
+
+function TestSequenceOrig:testErrorsRoundTrip()
+  local assertTrue, assertEquals in MAD.utest
+  local errors in MAD
+  local quadrupole, sbend, monitor in MAD.element
+  local els = {}
+  for c=0,3 do
+    els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.2, at=10*c }
+    els[#els+1] = monitor  ('bpm'..c) { at=10*c+1.5 }
+    els[#els+1] = sbend     ('mb'..c) { l=2, angle=0.1, at=10*c+2 }
+    els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.2, at=10*c+5 }
+  end
+  local seq = sequence 'errs' { l=40, refer='entry', table.unpack(els) }
+  local n = 0
+  local function nxt () n = n+1 return n end
+  errors { sequence=seq, align=\e -> {dx=1e-4*nxt(), dpsi=1e-3*n},
+           fcomp=\e -> {dknl={0, 1e-4*nxt()}, dksl={0,0,2e-3*n}}, mrerr=\e -> {mredx=1e-3*nxt()} }
+  local t1 = errors { sequence=seq, save=true }
+  errors { sequence=seq, clear=true }
+  assertEquals(#errors { sequence=seq, save=true, compact=true }, 0)
+  errors { sequence=seq, table=t1 }
+  local t2 = errors { sequence=seq, save=true }
+  for _,c in ipairs(t1:colnames()) do
+    if c ~= 'name' and c ~= 'ename' then
+      for i=1,#t1 do assertEquals(t2[c][i], t1[c][i], c) end
+    end
+  end
 end
 
 function TestSequenceOrig:testConvertFiveCell2Mem()
@@ -324,7 +601,8 @@ function TestSequenceOrig:testFlatten_sequ ()
     elm.seq2     {at=0},
   }
 
-  local bl = sbend + drift + vector(3)
+  -- a vector is not an element, it cannot be added to a bline
+  assertErrorMsgContains("elements expected", function () return sbend + drift + vector(3) end)
   --local seq3 =  sequence {refer = 'entry', ip, qf, vector{1} } -- 351 line no indx in flatten_sequ
   --local seq3 =  sequence {refer = 'entry', ip, qf, bl        } -- 332 -> seq_err again
 end
@@ -348,7 +626,6 @@ end
 function TestSequenceOrig:testWriteAccess() -- same as simple02
   local msg = {
     "invalid sequence write access (use replace method)",
-    "invalid use of object <sequence count: 0x",
   }
   local marker, quadrupole, sequence in MAD.element
   local mk = marker     'mk' {}
@@ -358,13 +635,13 @@ function TestSequenceOrig:testWriteAccess() -- same as simple02
     mq 'mq' { at = 0 },
     mk 'mk' { at = mq.l },
   }
-  local set = \s,k,v => s[k]=v end
+  local set = \s,k,v -> do s[k]=v end
   assertErrorMsgContains( msg[1], set, seq   , 1   , mk )
   assertErrorMsgContains( msg[1], set, seq   , 10  , mk )
   assertErrorMsgContains( msg[1], set, seq   , 'mq', mq )
   assertErrorMsgContains( msg[1], set, seq   , 'mk', mk )
-  assertErrorMsgContains( msg[2], set, seq.mk, 1   , mk )
-  assertErrorMsgContains( msg[2], set, seq.mk, 10  , mk )
+  assertErrorMsgContains( msg[1], set, seq.mk, 1   , mk )
+  assertErrorMsgContains( msg[1], set, seq.mk, 10  , mk )
 end
 
 function TestSequenceOrig:testIndex_of()
@@ -380,49 +657,13 @@ function TestSequenceOrig:testIndex_of()
 
   assertEquals( s:index_of('IP1' ), 2   )
   assertEquals( s:index_of( 1.0  ), 4   )
-  -- assertEquals( s:index_of(-1.5  ), 4   )
+  assertEquals( s:index_of(-1.5  ), nil ) -- outside [0, seq.l]
   assertEquals( s:index_of(elm.ip), nil )
   assertEquals( s:index_of(elm.qf), 4   )
-  --assertEquals( s:index_of(ds[1]), nil   )
-  --print( s[ds.name] )
-  --print( s:index_of(ds[1]) )
   for i=1,#elm.seq do
     assertEquals( elm.seq:index_of(elm.seq[i]), i )
-    --assertEquals( seq:index_of( i   ), i        )
-    --assertEquals( seq:index_of(-i   ), #seq-i+1 )
   end
 end
-
-function TestSequenceOrig:testSfind_index()
-  --for i=1,#spos do
-  --  local s = seq.spos[i]
-  --  print( seq:sfind_index(s) )
-  --end
-end
-
-function TestSequenceOrig:testLfind_index()
-  local elm = createOrigSeq()
-  for i=1,#elm.seq do
-    local name = elm.seq[i].kind
-    --print( seq:lfind_index() )
-  end
-end
-
--- Must be replaced by iterator tests...
--- function TestSequenceOrig:testRange_indexes()
---   local msg = {
---     "invalid range start",
---     "invalid range stop" ,
---   }
---   assertEquals( {seq:range_indexes()   }, {1,#seq} )
---   assertEquals( {seq:range_indexes'1/5'}, {1,5} )
---   assertEquals( {seq:range_indexes{1,5}}, {1,5} )
---
---   assertEquals( {seq:range_indexes{2,1}}, {2,1} )
---   assertEquals( {seq:range_indexes'2/1'}, {2,1} )
---
---   assertEquals( {seq:range_indexes{-1,1}},{#seq,1} )
--- end
 
 function TestSequenceOrig:testForeach()
   local msg = {
@@ -462,6 +703,7 @@ function TestSequenceOrig:testIs_selected() end
 -------------------------------------------------------------------------------o
 
 TestSequence = {}
+toolbox.fixture(TestSequence, {rundir=rundir})
 TestSequenceDebug = {}
 
 function TestSequenceDebug:Setup()
@@ -480,24 +722,6 @@ function TestSequence:testIsSequence()
   assertTrue (is_sequence(seq12))
   assertFalse(is_sequence({}))
   assertFalse(is_sequence(mtable {}))
-end
-
-function TestSequence:testIsView()
-  local seq1 = sequence "seq1" { marker {} }
-  local seq2 = seq1     "seq2" { }
-  local seq3 = seq2     "seq3" { owner=true }
-  assertFalse (sequence:is_view())
-  assertFalse (seq1    :is_view())
-  assertTrue  (seq2    :is_view())
-  assertFalse (seq3    :is_view())
-end
-
-function TestSequence:testView()
-  local seq1 = getIdxSeq()
-  local seq2 = seq1 "seq2" { owner=false }
-  seq2:check_sequ()
-  for i=1,#seq1 do assertIs(seq2[i], seq1[i]) end
-  assertEquals(#seq2, #seq1)
 end
 
 function TestSequence:testInit()
@@ -521,16 +745,6 @@ function TestSequence:testInit()
     assertTrue  (seq2[i].is_marker)
     assertEquals(seq2[i].eid, i-1)
   end
-end
-
-function TestSequence:testInitOwner()
-  local seq1 = sequence { owner = true }
-  local seq2 = sequence { marker { } }
-  local seq3 = seq2 { owner = true }
-  assertFalse(seq1:is_view())
-  assertFalse(seq3:is_view())
-  assertEquals(#seq1, 2)
-  assertEquals(#seq3, 2)
 end
 
 function TestSequence:testInitSimpleSpos()
@@ -597,11 +811,11 @@ function TestSequence:testInitElemFromPos()
   local nxt   = drift "nxt" { l = 1 }
   local froms = {
     start      = 2,
-    prev       = 1,
+    prev       = 0,    -- 'prev' is the exit of the previous element
     next       =-1,
     ["end"]    =-2,
-    prv        = 1,
-    nxt        =-1,
+    prv        = 0.5,  -- from an element: its centre (MAD-X)
+    nxt        =-1.5,
     ["$start"] = 2,
     ["$end"]   =-2,
     [false]    =-2,
@@ -615,17 +829,26 @@ function TestSequence:testInitElemFromPos()
   end
 end
 
+-- 'from' is an element of the sequence (the object, not a name), also when it precedes the element
+function TestSequence:testInitElemFromPosWithElement()
+  local a = drift "a" { l = 1, at = 2 }
+  local b = drift "b" { l = 1, at = 0.5, from = a } -- from the centre of a (MAD-X)
+  local seq = sequence "seq" { l = 6, refer = "entry", a, b }
+  assertEquals(seq:upos(2), 2)
+  assertEquals(seq:upos(3), 3)
+end
+
 function TestSequence:testInitElemFromPosWithName()
   local params = {
-    ["name1"    ] = 1,
-    ["name1[1]" ] = 1,
-    ["name1[2]" ] =-1,
-    ["name1[3]" ] =-2,
-    ["name1[-1]"] =-2,
-    ["name1[-2]"] =-1,
-    ["name1[-3]"] = 1,
-    ["name1{1}" ] =-1,
-    ["name1{-1}"] = 1,
+    ["name1"    ] = 0.5, -- from the centre of name1 (MAD-X)
+    ["name1[1]" ] = 0.5,
+    ["name1[2]" ] =-1.5,
+    ["name1[3]" ] =-2.5,
+    ["name1[-1]"] =-2.5,
+    ["name1[-2]"] =-1.5,
+    ["name1[-3]"] = 0.5,
+    ["name1{1}" ] =-1.5,
+    ["name1{-1}"] = 0.5,
   }
 
   for from,at in pairs(params) do
@@ -668,7 +891,7 @@ function TestSequence:testInitElemFromPosInvalid()
   local msg   = {
     "invalid from='selected' detected in sequence \z
       'seq' for element 'elm' at index 3",
-    "invalid element position at s = 3m [3m] (negative drift -1m) \z
+    "invalid element position at s = 3m [3m] (negative drift -2m) \z
       in sequence 'seq' for element 'nxt' at index 4",
     "cycling dependencies detected in sequence 'seq' for element 'elm' at index 3",
     "invalid refpos to subelement 'invalid' in sequence '$start' at index 1",
@@ -781,8 +1004,8 @@ end
 function TestSequence:testInitFlattenSeq()
   local case = {
     { at = 2                , refpos = "entry" },
-    { at =-3  , from = "d2'", refpos = "entry" },
-    { at =-1.5, from = "d2'", refpos = "d2"    },
+    { at =-3.5, from = "d2'", refpos = "entry" }, -- from the centre of d2' (MAD-X)
+    { at =-2  , from = "d2'", refpos = "d2"    },
     { at = 3.5, l    = 3    , refpos = "centre"},
   }
   local elms = \ -> {
@@ -951,16 +1174,19 @@ function TestSequence:testIndexOfString()
   assertEquals(seq:index_of("name1{2}" ,-4), 5)
   assertEquals(seq:index_of("name1{-1}", 3), 2)
   assertEquals(seq:index_of("name1{-1}",-4), 2)
-  assertEquals(seq:index_of("name1{-1}", 2), 2)
-  assertEquals(seq:index_of("name1{-1}",-5), 2)
-  assertEquals(seq:index_of("name1{-2}", 4), 2)
-  assertEquals(seq:index_of("name1{-2}",-3), 2)
-  assertEquals(seq:index_of("name1{-1}", 4), 4)
-  assertEquals(seq:index_of("name1{-1}",-3), 4)
-  assertEquals(seq:index_of("name1{-2}", 5), 4)
-  assertEquals(seq:index_of("name1{-2}",-2), 4)
-  assertEquals(seq:index_of("name1{-3}", 5), 2)
-  assertEquals(seq:index_of("name1{-3}",-2), 2)
+  -- {-1} is the first strictly before ref (the element on ref is {1}): inverse of name_of
+  assertNil   (seq:index_of("name1{-1}", 2)   )
+  assertNil   (seq:index_of("name1{-1}",-5)   )
+  assertNil   (seq:index_of("name1{-2}", 4)   )
+  assertNil   (seq:index_of("name1{-2}",-3)   )
+  assertEquals(seq:index_of("name1{-1}", 4), 2)
+  assertEquals(seq:index_of("name1{-1}",-3), 2)
+  assertEquals(seq:index_of("name1{-1}", 5), 4)
+  assertEquals(seq:index_of("name1{-1}",-2), 4)
+  assertEquals(seq:index_of("name1{-2}", 5), 2)
+  assertEquals(seq:index_of("name1{-2}",-2), 2)
+  assertNil   (seq:index_of("name1{-3}", 5)   )
+  assertNil   (seq:index_of("name1{-3}",-2)   )
   assertEquals(seq:index_of("name2{-1}", 4), 3)
   assertEquals(seq:index_of("name2{-1}",-3), 3)
   assertErrorMsgContains(msg[1], sequence.index_of, seq, "name1{0}", 2)
@@ -1054,6 +1280,30 @@ function TestSequence:testNameOfCnt()
   assertEquals(seq:name_of(2,-2), "name1{-2}")
 end
 
+-- name_of(i, ref) and index_of(name, ref) are inverse for every element and reference:
+-- one relative name per element ({1} at or after ref, {-1} strictly before; index_of counted
+-- the element on ref as {-1} too, and a single name before ref had no relative name)
+function TestSequence:testNameIndexBijection ()
+  local m, d = marker 'm' {}, drift 'd' { l=1 }
+  local seq = sequence 'seq' { marker 'p' {}, m, d, m, d, m, d, m, marker 'q' {} }
+  for ref=1,#seq do
+    local seen = {}
+    for i=1,#seq do
+      local nam = seq:name_of(i, ref)
+      assertNil   (seen[nam], nam)                 ; seen[nam] = i
+      assertEquals(seq:index_of(nam, ref), i, nam.." ref="..ref)
+      assertEquals(seq:name_of(i, ref-#seq-1), nam)        -- ref counted from the end
+      assertEquals(seq:index_of(nam, ref-#seq-1), i)
+    end
+  end
+  assertEquals(seq:name_of(2, 5), 'p{-1}')
+  assertEquals(seq:name_of(2, 1), 'p'    )
+  assertEquals(seq:index_of('m{-1}', 5), 3)        -- m on ref is m{1}
+  assertEquals(seq:index_of('m{1}' , 5), 5)
+  assertNil   (seq:index_of('q{-1}', 10))          -- q on ref
+  assertEquals(seq:index_of('q{-1}', 11), 10)
+end
+
 function TestSequence:testRangeOfNum()
   local seq = getIdxSeq()
   local msg = {
@@ -1096,10 +1346,10 @@ function TestSequence:testRangeOfStringPositive()
   assertEquals(table.pack(seq:range_of("name1{1} /name1{2} ", 4)), {4,5,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{1} /name1{2} ",-3)), {4,5,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{1}           ",-3)), {4,4,1, n=3})
-  assertEquals(table.pack(seq:range_of("name1{-1}/name1{1} ", 4)), {4,4,1, n=3})
-  assertEquals(table.pack(seq:range_of("name1{-1}/name1{1} ",-3)), {4,4,1, n=3})
-  assertEquals(table.pack(seq:range_of("name1{-2}/name1{-1}", 5)), {4,5,1, n=3})
-  assertEquals(table.pack(seq:range_of("name1{-2}/name1{-1}",-2)), {4,5,1, n=3})
+  assertEquals(table.pack(seq:range_of("name1{-1}/name1{1} ", 4)), {2,4,1, n=3})
+  assertEquals(table.pack(seq:range_of("name1{-1}/name1{1} ",-3)), {2,4,1, n=3})
+  assertEquals(table.pack(seq:range_of("name1{-2}/name1{-1}", 5)), {2,4,1, n=3})
+  assertEquals(table.pack(seq:range_of("name1{-2}/name1{-1}",-2)), {2,4,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{-1}/name1{1} ", 3)), {2,4,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{-1}/name1{1} ",-4)), {2,4,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{-1}/name1{2} ", 3)), {2,5,1, n=3})
@@ -1126,8 +1376,8 @@ function TestSequence:testRangeOfStringNegative()
   assertEquals(table.pack(seq:range_of("name1{2} /name1{1} ",-4)), {5,4,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{2} /name1{1} ", 4)), {5,4,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{2} /name1{1} ",-3)), {5,4,1, n=3})
-  assertEquals(table.pack(seq:range_of("name1{-1}/name1{-2}", 5)), {5,4,1, n=3})
-  assertEquals(table.pack(seq:range_of("name1{-1}/name1{-2}",-2)), {5,4,1, n=3})
+  assertEquals(table.pack(seq:range_of("name1{-1}/name1{-2}", 5)), {4,2,1, n=3})
+  assertEquals(table.pack(seq:range_of("name1{-1}/name1{-2}",-2)), {4,2,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{1} /name1{-1}", 3)), {4,2,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{1} /name1{-1}",-4)), {4,2,1, n=3})
   assertEquals(table.pack(seq:range_of("name1{2} /name1{-1}", 3)), {5,2,1, n=3})
@@ -1227,11 +1477,11 @@ function TestSequence:testRangeOfTableStringPositiveRelative()
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{2} "},-4)), {4,5,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{2} "}, 4)), {4,5,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{2} "},-3)), {4,5,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} "}, 4)), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}"             }, 4)), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} "},-3)), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}"}, 5)), {4,5,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}"},-2)), {4,5,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} "}, 4)), {2,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}"             }, 4)), {2,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} "},-3)), {2,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}"}, 5)), {2,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}"},-2)), {2,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} "}, 3)), {2,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} "},-4)), {2,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{-1}", "name1{2} "}, 3)), {2,5,1,n=3})
@@ -1248,10 +1498,10 @@ function TestSequence:testRangeOfTableStringPositiveRelative()
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{2} ",-4})), {4,5,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{2} ", 4})), {4,5,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{2} ",-3})), {4,5,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} ", 4})), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} ",-3})), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}", 5})), {4,5,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}",-2})), {4,5,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} ", 4})), {2,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} ",-3})), {2,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}", 5})), {2,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-2}", "name1{-1}",-2})), {2,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} ", 3})), {2,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{-1}", "name1{1} ",-4})), {2,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{-1}", "name1{2} ", 3})), {2,5,1,n=3})
@@ -1286,10 +1536,10 @@ function TestSequence:testRangeOfTableStringNegativeRelative()
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{1} "},-4)), {5,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{1} "}, 4)), {5,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{1} "},-3)), {5,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}"}, 4)), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}"},-3)), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}"}, 5)), {5,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}"},-2)), {5,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}"}, 4)), {4,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}"},-3)), {4,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}"}, 5)), {4,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}"},-2)), {4,2,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}"}, 3)), {4,2,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}"},-4)), {4,2,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{-1}"}, 3)), {5,2,1,n=3})
@@ -1306,10 +1556,10 @@ function TestSequence:testRangeOfTableStringNegativeRelative()
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{1} ",-4})), {5,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{1} ", 4})), {5,4,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{1} ",-3})), {5,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}", 4})), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}",-3})), {4,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}", 5})), {5,4,1,n=3})
-  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}",-2})), {5,4,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}", 4})), {4,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}",-3})), {4,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}", 5})), {4,2,1,n=3})
+  assertEquals(tpack(seq:range_of({"name1{-1}", "name1{-2}",-2})), {4,2,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}", 3})), {4,2,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{1} ", "name1{-1}",-4})), {4,2,1,n=3})
   assertEquals(tpack(seq:range_of({"name1{2} ", "name1{-1}", 3})), {5,2,1,n=3})
@@ -1370,10 +1620,10 @@ end
 
 function TestSequence:testRangeOfRange()
   local seq = getIdxSeq()
-  assertEquals(table.pack(seq:range_of( 1 ..  4 )), {2,5,1,n=3})
-  assertEquals(table.pack(seq:range_of( 2 ..  3 )), {3,4,1,n=3})
-  assertEquals(table.pack(seq:range_of( 4 ..  1 )), {5,2,1,n=3})
-  assertEquals(table.pack(seq:range_of( 3 ..  2 )), {4,3,1,n=3})
+  assertEquals(table.pack(seq:range_of(MAD.range(1,4))), {2,5,1,n=3})
+  assertEquals(table.pack(seq:range_of(MAD.range(2,3))), {3,4,1,n=3})
+  assertEquals(table.pack(seq:range_of(MAD.range(4,1))), {5,2,1,n=3})
+  assertEquals(table.pack(seq:range_of(MAD.range(3,2))), {4,3,1,n=3})
 end
 
 function TestSequence:testRangeOfNumFloatingPointWithDrift()
@@ -1504,12 +1754,11 @@ end
 function TestSequence:testIterEmptySeq()
   local seq = sequence "seq" { }
 
-  for j,elm,s in seq:iter() do
-    error("Empty sequence iterator should iter for 0 step")
-  end
-
-  for j,elm,s in seq:iter(nil,nil,-1) do
-    error("Empty sequence iterator should iter for 0 step")
+  -- an empty sequence holds the two markers $start and $end
+  for _,dir in ipairs{1,-1} do
+    local n = 0
+    for j,elm,s in seq:iter(nil,nil,dir) do n = n + 1 end
+    assertEquals(n, 2)
   end
 end
 
@@ -1595,7 +1844,7 @@ function TestSequence:testIterRangeRange()
   local seq, i = getIdxSeq()
   -- first/last iterator
   i = 1
-  for j,elm,s in seq:iter(0..4.9) do
+  for j,elm,s in seq:iter(MAD.range(0,4.9)) do
     assertIs    (elm, seq[j]     )
     assertEquals(j  , i          )
     assertEquals(s  , seq:spos(j))
@@ -1605,7 +1854,7 @@ function TestSequence:testIterRangeRange()
 
   -- 2nd/3rd iterator
   i = 2
-  for j,elm,s in seq:iter(1..1) do
+  for j,elm,s in seq:iter(MAD.range(1,1)) do
     assertIs    (elm, seq[j]       )
     assertEquals(j  , i            )
     assertEquals(s  , seq:spos(j)-1)
@@ -1792,63 +2041,72 @@ end
 
 function TestSequence:testCycleNum()
   local seq = getIdxSeq()
-  local idx = { 4, 5, 6, 1, 2, 3 }
-  local i, c = 1, seq:index_of(3)
-  seq:cycle(3) -- 3m is at index 4
+  local idx = { 5, 6, 1, 2, 3, 4, 5 }
+  local i, c = 1, seq:index_of(4)
+  seq:cycle(4) -- 4m is at index 5 (marker)
+  for j,elm in seq:siter() do
+    if not elm:is_implicit() then
+      assertIs(elm, seq[j])
+      assertEquals(j, idx[i])
+      i = i + 1
+    end
+  end
+  assertEquals(i, 8)
+  i = 1 -- iter ignores cycle
   for j,elm in seq:iter() do
-    assertIs(elm, seq[j])
-    assertEquals(j, idx[i])
+    assertEquals(j, i)
     i = i + 1
   end
   assertEquals(i, 7)
 end
 
 function TestSequence:testCycleName()
+  -- cycling is allowed on markers (and zero-length drifts) only, the cycle point is both
+  -- the first and the last step of the iteration
   local seq  = getIdxSeq()
-  local idx1 = { 3, 4, 5, 6, 1, 2 }
-  local idx2 = { 4, 5, 6, 1, 2, 3 }
+  local idx1 = { 2, 3, 4, 5, 6, 1, 2 }
+  local idx2 = { 5, 6, 1, 2, 3, 4, 5 }
   local i = 1
-  seq:cycle("name2")
-  for j,elm in seq:iter() do
-    assertIs(elm, seq[j])
-    assertEquals(j, idx1[i])
-    i = i + 1
+  seq:cycle("name1[1]")
+  for j,elm in seq:siter() do
+    if not elm:is_implicit() then
+      assertIs(elm, seq[j])
+      assertEquals(j, idx1[i])
+      i = i + 1
+    end
   end
-  assertEquals(i, 7)
+  assertEquals(i, 8)
 
   i = 1
-  seq:cycle("name1[2]")
-  for j,elm in seq:iter() do
-    assertIs    (elm, seq [j])
-    assertEquals(j  , idx2[i])
-    i = i + 1
+  seq:cycle("name1[3]")
+  for j,elm in seq:siter() do
+    if not elm:is_implicit() then
+      assertIs    (elm, seq [j])
+      assertEquals(j  , idx2[i])
+      i = i + 1
+    end
   end
-  assertEquals(i, 7)
+  assertEquals(i, 8)
 end
 
 function TestSequence:testCycleInvalid()
   local seq = getIdxSeq()
   local msg = {
     "invalid argument #2 (valid reference expected)",
-    "invalid write access to readonly sequence",
   }
   assertErrorMsgContains(msg[1], sequence.cycle, seq, 5.1   )
   assertErrorMsgContains(msg[1], sequence.cycle, seq,-5.1   )
   assertErrorMsgContains(msg[1], sequence.cycle, seq, "none")
-
-  seq:set_readonly()
-  assertErrorMsgContains(msg[2], sequence.cycle, seq, 1)
 end
 
 function TestSequence:testSiterEmptySeq()
   local seq = sequence "seq" { }
 
-  for j,elm,s in seq:siter() do
-    error("Empty sequence iterator should iter for 0 step")
-  end
-
-  for j,elm,s in seq:siter(nil,nil,-1) do
-    error("Empty sequence iterator should iter for 0 step")
+  -- an empty sequence holds the two markers $start and $end
+  for _,dir in ipairs{1,-1} do
+    local n = 0
+    for j,elm,s in seq:siter(nil,nil,dir) do n = n + 1 end
+    assertEquals(n, 2)
   end
 end
 
@@ -1961,7 +2219,7 @@ function TestSequence:testSiterRangeRange()
   local seq, i = getIdxSeq()
   -- first/last iterator
   i = 1
-  for j,elm,s in seq:siter(0..4.9) do
+  for j,elm,s in seq:siter(MAD.range(0,4.9)) do
     if i%2 == 1 then
       assertIs(elm, seq[j])
       assertEquals(s, seq:spos(j))
@@ -1976,7 +2234,7 @@ function TestSequence:testSiterRangeRange()
 
   -- 2nd/3rd iterator
   i = 2
-  for j,elm,s in seq:siter(1..1) do
+  for j,elm,s in seq:siter(MAD.range(1,1)) do
     assertIs    (elm, seq[j]       )
     assertEquals(j  , i            )
     assertEquals(s  , seq:spos(j)-1)
@@ -2232,7 +2490,7 @@ end
 function TestSequence:testForeach()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2244,7 +2502,7 @@ end
 function TestSequence:testForeachNot()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \=> i=i+1 end
+  local act = \-> do i=i+1 end
   seq:foreach(act, nil, nil, true)
   assertEquals(i, 1)
 end
@@ -2252,7 +2510,7 @@ end
 function TestSequence:testForeachRangeNum()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2271,7 +2529,7 @@ end
 function TestSequence:testForeachRangeName()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2293,7 +2551,7 @@ end
 function TestSequence:testForeachFlags()
   local seq     = getIdxSeq()
   local flg, i  = fbit(bflg), 2
-  local act     = \elm,idx =>
+  local act     = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2308,7 +2566,7 @@ function TestSequence:testForeachPattern()
   local seq  = getIdxSeq()
   local idxs = { 2, 4, 5 }
   local i    = 1
-  local act  = \elm,idx =>
+  local act  = \elm,idx -> do
     assertIs    (elm, seq[idxs[i]])
     assertEquals(idx, idxs[i]     )
     i = i + 1
@@ -2320,7 +2578,7 @@ end
 function TestSequence:testForeachClass()
   local seq = getIdxSeq()
   local i   = 3
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2333,7 +2591,7 @@ end
 function TestSequence:testForeachSelect()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2354,7 +2612,7 @@ end
 function TestSequence:testForeachTable()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2363,11 +2621,25 @@ function TestSequence:testForeachTable()
   assertEquals(i, 7)
 end
 
+function TestSequence:testForeachNameSet()
+  local seq   = getIdxSeq()
+  local names = \sel -> do
+    local t = {}
+    seq:foreach(\e -> do t[#t+1] = e.name end, nil, sel)
+    return table.concat(t, ',')
+  end
+  assertEquals(names{'name2'}            , 'name2'            ) -- raw list of names
+  assertEquals(names{name2=true}         , 'name2'            ) -- raw dict of names
+  assertEquals(names{list ={'name2'}}    , 'name2'            ) -- attribute list
+  assertEquals(names{table={name2=true}} , 'name2'            ) -- attribute table
+  assertEquals(names{'name1','name2'}    , 'name1,name2,name1,name1')
+end
+
 function TestSequence:testForeachTableNot()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \=> i=i+1 end
-  seq:foreach{action=act, default=true  }
+  local act = \-> do i=i+1 end
+  seq:foreach{action=act, default="none"}
   seq:foreach{action=act, default="none"}
   assertEquals(i, 1)
 end
@@ -2375,7 +2647,7 @@ end
 function TestSequence:testForeachTableRangeNum()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2398,7 +2670,7 @@ end
 function TestSequence:testForeachTableRangeName()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2420,7 +2692,7 @@ end
 function TestSequence:testForeachTableSelect()
   local seq = getIdxSeq()
   local i   = 1
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2441,7 +2713,7 @@ end
 function TestSequence:testForeachTableClass()
   local seq = getIdxSeq()
   local i   = 3
-  local act = \elm,idx =>
+  local act = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2455,7 +2727,7 @@ function TestSequence:testForeachTablePattern()
   local seq  = getIdxSeq()
   local idxs = { 2, 4, 5 }
   local i    = 1
-  local act  = \elm,idx =>
+  local act  = \elm,idx -> do
     assertIs    (elm, seq[idxs[i]])
     assertEquals(idx, idxs[i]     )
     i = i + 1
@@ -2467,7 +2739,7 @@ end
 function TestSequence:testForeachTableFlags()
   local seq     = getIdxSeq()
   local flg, i  = fbit(bflg), 2
-  local act     = \elm,idx =>
+  local act     = \elm,idx -> do
     assertIs    (elm, seq[idx])
     assertEquals(idx, i       )
     i = i + 1
@@ -2490,7 +2762,7 @@ function TestSequence:testForeachAndedSelection()
     drift      "name1" { l = 1 }:select(flg), -- ruled out by "range"
   }
 
-  local assertTest = \e,i => assertIs(e, elm); assertEquals(i, 3) end
+  local assertTest = \e,i -> do assertIs(e, elm); assertEquals(i, 3) end
 
   -- test the "and" of the different selections
   seq:foreach{
@@ -2506,7 +2778,7 @@ end
 function TestSequence:testSelect()
   local seq = getIdxSeq()
   local flg = fbit(bflg)
-  local assertSelect = \seq,min,max =>
+  local assertSelect = \seq,min,max -> do
     for i=1,#seq do
       if min <= i and i < max
       then assertTrue (seq[i]:is_selected(flg))
@@ -2533,7 +2805,7 @@ end
 function TestSequence:testSelectTable()
   local seq = getIdxSeq()
   local flg = fbit(bflg)
-  local assertSelect = \seq,min,max =>
+  local assertSelect = \seq,min,max -> do
     for i=1,#seq do
       if min <= i and i < max
       then assertTrue (seq[i]:is_selected(flg))
@@ -2544,13 +2816,7 @@ function TestSequence:testSelectTable()
   end
 
   assertSelect(seq:select(flg, {})                                      , 1, 7)
-  assertSelect(seq:select(flg, {default=true})                          , 1, 1)
-  assertSelect(seq:select(flg, {default="none"})                        , 1, 1)
-  assertSelect(seq:select(flg, {range={2,4} })                          , 3, 6)
-  assertSelect(seq:select(flg, {range={2,4}, default=true })            , 3, 6)
-  assertSelect(seq:select(flg, {range={2,4}, default="none" })          , 3, 6)
   assertSelect(seq:select(flg, {select=\e,i -> 2 < i and i < 4 })       , 3, 4)
-  assertSelect(seq:select(flg, {range={2,4}, select=\e,i ->1<i and i<4}), 3, 4)
   assertSelect(seq:select(flg, {select=\e,i -> e.at and e.eid >=5 })    , 5, 7)
   assertSelect(seq:select(flg, {class=quadrupole})                      , 3, 5)
 
@@ -2563,7 +2829,7 @@ function TestSequence:testSelectPattern()
   local seq  = getIdxSeq()
   local test = { false, true, false, true, true, false }
   local flg  = fbit(bflg)
-  local assertSelect = \seq =>
+  local assertSelect = \seq -> do
     for i=1,#seq do
       if test[i]
       then assertTrue (seq[i]:is_selected(flg))
@@ -2579,7 +2845,7 @@ end
 
 function TestSequence:testSelectDefaultFlag()
   local seq = getIdxSeq()
-  local assertSelect = \seq,min,max =>
+  local assertSelect = \seq,min,max -> do
     for i=1,#seq do
       if min <= i and i < max
       then assertTrue (seq[i]:is_selected())
@@ -2590,13 +2856,12 @@ function TestSequence:testSelectDefaultFlag()
   end
 
   assertSelect(seq:select(nil,  {2,4},         "name1"), 4, 6)
-  assertSelect(seq:select{range={2,4}, pattern="name1"}, 4, 6)
 end
 
 function TestSequence:testDeselect()
   local seq = getIdxSeq()
   local flg = fbit(bflg)
-  local assertDeselect = \seq,min,max =>
+  local assertDeselect = \seq,min,max -> do
     for i=1,#seq do
       if min <= i and i < max
       then assertFalse(seq[i]:is_selected(flg))
@@ -2624,7 +2889,7 @@ end
 function TestSequence:testDeselectTable()
   local seq = getIdxSeq()
   local flg = fbit(bflg)
-  local assertDeselect = \seq,min,max =>
+  local assertDeselect = \seq,min,max -> do
     for i=1,#seq do
       if min <= i and i < max
       then assertFalse(seq[i]:is_selected(flg))
@@ -2636,13 +2901,7 @@ function TestSequence:testDeselectTable()
 
   for i=1,#seq do seq[i]:select(flg) end
   assertDeselect(seq:deselect(flg, {})                                      , 1, 7)
-  assertDeselect(seq:deselect(flg, {default=true})                          , 1, 1)
-  assertDeselect(seq:deselect(flg, {default="none"})                        , 1, 1)
-  assertDeselect(seq:deselect(flg, {range={2,4} })                          , 3, 6)
-  assertDeselect(seq:deselect(flg, {range={2,4}, default=true })            , 3, 6)
-  assertDeselect(seq:deselect(flg, {range={2,4}, default="none" })          , 3, 6)
   assertDeselect(seq:deselect(flg, {select=\e,i -> 2 < i and i < 4 })       , 3, 4)
-  assertDeselect(seq:deselect(flg, {range={2,4}, select=\e,i ->1<i and i<4}), 3, 4)
   assertDeselect(seq:deselect(flg, {select=\e,i -> e.eid >=5 })             , 5, 7)
   assertDeselect(seq:deselect(flg, {class=quadrupole})                      , 3, 5)
 
@@ -2655,7 +2914,7 @@ function TestSequence:testDeselectPattern()
   local seq  = getIdxSeq()
   local test = { false, true, false, true, true, false }
   local flg  = fbit(bflg)
-  local assertDeselect = \seq =>
+  local assertDeselect = \seq -> do
     for i=1,#seq do
       if test[i]
       then assertFalse(seq[i]:is_selected(flg))
@@ -2672,7 +2931,7 @@ end
 
 function TestSequence:testDeselectDefaultFlag()
   local seq = getIdxSeq()
-  local assertDeselect = \seq,min,max =>
+  local assertDeselect = \seq,min,max -> do
     for i=1,#seq do
       if min <= i and i < max
       then assertFalse(seq[i]:is_selected())
@@ -2684,12 +2943,11 @@ function TestSequence:testDeselectDefaultFlag()
 
   for i=1,#seq do seq[i]:select() end
   assertDeselect(seq:deselect(nil,  {2,4},         "name1"), 4, 6)
-  assertDeselect(seq:deselect{range={2,4}, pattern="name1"}, 4, 6)
 end
 
 function TestSequence:testFilter()
   local seq = getIdxSeq()
-  local assertFilter = \idx,min,max =>
+  local assertFilter = \idx,min,max -> do
     local j = 1
     for i=min,max-1 do
       assertEquals(idx[j], i)
@@ -2713,7 +2971,7 @@ end
 
 function TestSequence:testFilterTable()
   local seq = getIdxSeq()
-  local assertFilter = \idx,min,max =>
+  local assertFilter = \idx,min,max -> do
     local j = 1
     for i=min,max-1 do
       assertEquals(idx[j], i)
@@ -2722,13 +2980,7 @@ function TestSequence:testFilterTable()
   end
 
   assertFilter(seq:filter({})                                      , 1, 7)
-  assertFilter(seq:filter({default=true})                          , 1, 1)
-  assertFilter(seq:filter({default="none"})                        , 1, 1)
-  assertFilter(seq:filter({range={2,4} })                          , 3, 6)
-  assertFilter(seq:filter({range={2,4}, default=true })            , 3, 6)
-  assertFilter(seq:filter({range={2,4}, default="none" })          , 3, 6)
   assertFilter(seq:filter({select=\e,i -> 2 < i and i < 4 })       , 3, 4)
-  assertFilter(seq:filter({range={2,4}, select=\e,i ->1<i and i<4}), 3, 4)
   assertFilter(seq:filter({select=\e,i -> e.eid >=5 })             , 5, 7)
   assertFilter(seq:filter({class=quadrupole})                      , 3, 5)
 
@@ -2740,7 +2992,7 @@ end
 function TestSequence:testFilterPattern()
   local seq  = getIdxSeq()
   local test = { 2, 4, 5 }
-  local assertFilter = \idx =>
+  local assertFilter = \idx -> do
     for i,v in ipairs(test) do
       assertEquals(idx[i], v)
     end
@@ -2757,48 +3009,18 @@ function TestSequence:testCopy()
   for i=1,6 do
     assertElem(cpy[i], seq[i])
   end
-  assertFalse(cpy:is_view())
 end
 
-function TestSequence:testCopyView()
-  local seq = getIdxSeq()
-  local viw = seq "view" { var1=42, var2="test", var3=true, var4=false }
-  local cpy = viw:copy()
-  assertTrue  (viw:is_view())
-  assertTrue  (cpy:is_view())
-  assertEquals(cpy.var1, 42    )
-  assertEquals(cpy.var2, "test")
-  assertEquals(cpy.var3, true  )
-  assertEquals(cpy.var4, false )
-  for i=1,6 do
-    assertElem(cpy[i], viw[i])
-    assertElem(cpy[i], seq[i])
-  end
-end
-
-function TestSequence:testCopyViewName()
-  local seq  = getIdxSeq()
-  local cpy1 = seq:copy()
-  local cpy2 = seq:copy("seq2")
-  assertEquals(cpy1.name, seq.name)
-  assertEquals(cpy2.name, "seq2")
-end
-
-function TestSequence:testCopyViewOwner()
-  local seq  = getIdxSeq()
-  local view = seq "view" { }
-  local cpy1 = view:copy()
-  local cpy2 = view:copy(nil, true)
-  local cpy3 = view:copy(true)      -- shift right
-  for _,cpy in ipairs{cpy1, cpy2, cpy3} do
-    assertEquals(#cpy, #seq)
-    for i=1,4 do
-      assertElem(cpy[i], seq[i])
-    end
-  end
-  assertTrue (cpy1:is_view())
-  assertFalse(cpy2:is_view())
-  assertFalse(cpy3:is_view())
+-- copy of a sequence with an element shared by two positions: two independent copies
+-- (sharing lost), now one copy at both positions
+function TestSequence:testCopyShared()
+  local q   = quadrupole 'q' { l=1, k1=0.1 }
+  local seq = sequence 'sq' { l=10, refer='entry', q { at=1, shared=true }, q { at=5, shared=true } }
+  assertTrue(rawequal(seq[2], seq[3]))
+  local cpy = seq:copy()
+  assertTrue(rawequal(cpy[2], cpy[3]) and not rawequal(cpy[2], seq[2]))
+  cpy[2].k1 = 0.3
+  assertEquals({cpy[3].k1, q.k1}, {0.3, 0.1})
 end
 
 function TestSequence:testCopyDict()
@@ -2861,7 +3083,6 @@ end
 
 function TestSequence:testFlags()
   local clr, flgs = object.clear_flags, {}
-  local fbit in MAD.operator
   local seq = getIdxSeq()
   for i=1,#seq do clr(seq[i],-1) seq[i]:set_flags(  fbit(2) ) end flgs[1] = seq:save_flags()
   for i=1,#seq do clr(seq[i],-1) seq[i]:set_flags(  fbit(3) ) end flgs[2] = seq:save_flags()
@@ -2906,6 +3127,18 @@ function TestSequence:testInstallMulti()
     assertEquals(seq:spos(i), spos[i])
   end
   assertEquals(#seq, 7)
+end
+
+function TestSequence:testInstallEmptySubSeq ()
+  local sub=sequence 'empty' {l=2,at=1,refer='entry'}
+  local seq=sequence 'parent' {l=5,refer='entry'}
+  local ref=sequence 'reference' {l=5,refer='entry',sub}
+  assertTrue(rawequal(seq:install(sub),seq))
+  assertEquals(#seq,#ref)
+  for i=1,#seq do
+    assertEquals(seq[i].kind,ref[i].kind)
+    assertEquals(seq:spos(i),ref:spos(i))
+  end
 end
 
 function TestSequence:testInstallSubSeq()
@@ -3100,8 +3333,8 @@ function TestSequence:testReplaceSingleEmpty()
   local df  = drift    "df"  { l = 1 , at = 1, from = "prev" }
   local elm_r, idx_r = seq:replace(df)
   assertEquals(#seq, 2)
-  assertNil(elm_r)
-  assertNil(idx_r)
+  assertEquals(elm_r, {})
+  assertEquals(idx_r, {})
 end
 
 function TestSequence:testReplaceSingle()
@@ -3181,7 +3414,7 @@ function TestSequence:testReplaceMultiRecycle1()
 
   local elm_r, idx_r = seq:replace(df, {1,3})
 
-  local spos = { 0       , 1   , 2   , 3   , 10     }
+  local spos = { 0       , 1   , 3   , 5   , 10     } -- 'prev' is the exit of the previous element
   local name = { "$start", "df", "df", "df", "$end" }
   for i=1,#seq do
     assertEquals(seq[i].name, name[i])
@@ -3206,7 +3439,7 @@ function TestSequence:testReplaceMultiRecycleN()
 
   local elm_r, idx_r = seq:replace(tbl, {1,3})
 
-  local spos = { 0       , 1    , 2    , 3    , 10     }
+  local spos = { 0       , 1    , 3    , 5    , 10     } -- 'prev' is the exit of the previous element
   local name = { "$start", "df1", "df2", "df1", "$end" }
   for i=1,#seq do
     assertEquals(seq[i].name, name[i])
@@ -3215,6 +3448,146 @@ function TestSequence:testReplaceMultiRecycleN()
   assertEquals(elm_r, elms)
   assertEquals(idx_r, {2,3,4})
   assertEquals(#seq, 5)
+end
+
+-- sub-elements are identified by (eidx, sidx), not by sat (sa at 0, sb and sd at the same sat)
+local function getSubSeq()
+  return sequence 's' { l=10, quadrupole 'qa' { l=2, at=3, marker 'sa' { sat=0   },
+           marker 'sb' { sat=0.3 }, marker 'sd' { sat=0.3 }, marker 'sc' { sat=1 } },
+           quadrupole 'qb' { l=1, at=6 } }
+end
+
+function TestSequence:testSubelemInstallBounds ()
+  local function ring ()
+    return sequence {l=10,refer='entry', quadrupole 'p1' {at=1,l=2},
+                     quadrupole 'p2' {at=5,l=4}}
+  end
+  for _,at in ipairs{1,2.75} do
+    local seq = ring()
+    seq:install {drift 's' {at=at,l=.25},subelem=true}
+    assertEquals(#seq.p1,1)
+    assertAlmostEquals(seq.p1[1].sat,(at-1)/2,1e-15)
+  end
+  for _,at in ipairs{0,2.8,9.5} do
+    local seq = ring()
+    assertErrorMsgContains('invalid subelement', function ()
+      seq:install {drift 's' {at=at,l=.5},subelem=true}
+    end)
+    assertEquals(#seq.p1,0)
+    assertEquals(#seq.p2,0)
+  end
+  local seq, child = ring(), drift 's' {at=.1,l=.25,from='selected'}
+  seq:install {elements={child},pattern='^p',subelem=true}
+  assertAlmostEquals(seq.p1[1].sat,.55,1e-15)
+  assertAlmostEquals(seq.p2[1].sat,.525,1e-15)
+  assertTrue(not rawequal(seq.p1[1],seq.p2[1]))
+end
+
+function TestSequence:testSubelemReplaceBounds ()
+  local seq = sequence {l=2,refer='entry',quadrupole 'p' {at=0,l=2,
+    marker 'a' {sat=.25}, marker 'b' {sat=.5}}}
+  assertErrorMsgContains('invalid subelement', function ()
+    seq:replace(drift 'bad' {l=1}, {subelem=true,pattern='^a$'})
+  end)
+  assertEquals(seq.p[1].name,'a')
+  seq:replace(marker 'new' {}, {subelem=true,pattern='^[ab]$'})
+  assertEquals(seq.p[1].sat,.25)
+  assertEquals(seq.p[2].sat,.5)
+  assertTrue(not rawequal(seq.p[1],seq.p[2]))
+end
+
+function TestSequence:testSubelemFilter()
+  local seq = getSubSeq()
+  local ei, n, si = seq:filter{subelem=true, pattern='^[qs]a$'}
+  assertEquals(n, 2) ; assertEquals(ei, {2,2}) ; assertEquals(si, {0,1})
+  ei, n, si = seq:filter{subelem=true, pattern='^s'}
+  assertEquals(n, 4) ; assertEquals(ei, {2,2,2,2}) ; assertEquals(si, {1,2,3,4})
+end
+
+function TestSequence:testSubelemRemove()
+  local seq = getSubSeq()
+  local elm_r, idx_r, sdx_r = seq:remove{subelem=true, pattern='^s[ad]$'}
+  assertEquals(#seq, 4) ; assertEquals(#seq.qa, 2)
+  assertEquals(seq.qa[1].name, 'sb') ; assertEquals(seq.qa[2].name, 'sc')
+  assertEquals(elm_r[1].name, 'sa') ; assertEquals(elm_r[2].name, 'sd')
+  assertEquals(idx_r, {2,2}) ; assertEquals(sdx_r, {1,3})
+end
+
+function TestSequence:testSubelemReplace()
+  local seq = getSubSeq()
+  local elm_r = seq:replace(marker 'new' {}, {subelem=true, pattern='^sd$'})
+  assertEquals(elm_r[1].name, 'sd')
+  assertEquals(seq.qa[2].name, 'sb') ; assertEquals(seq.qa[3].name, 'new')
+  assertEquals(seq.qa[3].sat, 0.3)
+end
+
+-- empty selection: move returns the sequence, remove/replace return empty lists
+function TestSequence:testEmptySelection()
+  local seq, none = getSubSeq(), {pattern='^none$'}
+  assertIs(seq:move(none), seq)
+  assertEquals({seq:remove(none)}, {{},{},{}})
+  assertEquals({seq:replace(marker 'm' {}, none)}, {{},{},{}})
+  assertEquals({seq:replace({}, 2)}, {{},{},{}})
+end
+
+-- replace returns the indexes of replaced elements and sub-elements
+function TestSequence:testReplaceIndexes()
+  local seq = getSubSeq()
+  local elm_r, idx_r, sdx_r = seq:replace(marker 'new' {}, {subelem=true, pattern='^s[ad]$'})
+  assertEquals(#elm_r, 2) ; assertEquals(idx_r, {2,2}) ; assertEquals(sdx_r, {1,3})
+end
+
+-- count proxy: index -> element (negative from the end), key -> common value or all elements
+function TestSequence:testCountProxy()
+  local q = quadrupole 'q' { l=1, k1=0.1 }
+  local seq = sequence 's' { l=10, q { at=2 }, q { at=5, k1=0.2 } }
+  assertEquals(#seq.q, 2) ; assertIs(seq.q[1], seq[2]) ; assertIs(seq.q[-1], seq[3])
+  assertNil(seq.q[3]) ; assertNil(seq.q.n)
+  assertEquals(seq.q.l, 1) ; assertEquals(seq.q.name, 'q')
+  assertErrorMsgContains("'q.k1' differs between the 2 elements", \ seq.q.k1)
+  assertErrorMsgContains("invalid method 'q.select'", \ -> do seq.q:select() end)
+  seq.q.k1 = 0.3
+  assertEquals(seq.q.k1, 0.3) ; assertEquals(seq.q[2].k1, 0.3) ; assertEquals(q.k1, 0.1)
+  assertErrorMsgContains("invalid sequence write access", \ -> do seq.q[1] = q end)
+end
+
+-- the dictionary follows the renaming of elements after make_dict
+function TestSequence:testMakeDict()
+  local seq = sequence 's' { l=10, quadrupole 'qa' { l=1, at=2 }, marker 'mk' { at=5 } }
+  seq.qa.name = 'qx'
+  assertNil(seq.qx)
+  assertEquals(seq:make_dict(), seq)
+  assertEquals(seq.qx.name, 'qx') ; assertNil(seq.qa) ; assertEquals(seq:index_of('qx'), 2)
+end
+
+-- object array methods are disabled
+function TestSequence:testDisabledArray()
+  local seq = sequence 's' { l=10, marker 'mk' { at=5 } }
+  for _,f in ipairs{'is_selected', 'insert', 'sort', 'bsearch', 'lsearch', 'clear_array'} do
+    assertErrorMsgContains("invalid sequence operation", seq[f], seq, 1)
+  end
+end
+
+-- install accepts gfunc names as comparison (as object:sort)
+function TestSequence:testInstallCmpName()
+  local mk = \ -> sequence 's' { l=10, marker 'm1' { at=5 } }
+  local s1, s2 = mk(), mk()
+  s1:install({marker 'm2' { at=5 }}, nil, nil, '<=')
+  s2:install({marker 'm2' { at=5 }}, nil, nil, 'le')
+  assertEquals(s1:index_of('m2'), s2:index_of('m2'))
+  assertEquals(s2[s2:index_of('m1')-1].name, 'm2') -- 'le': before an element at the same s
+end
+
+-- thin element at the entry of a thick one goes before it (s may differ by roundoff)
+function TestSequence:testInstallThinAtEntry()
+  local L, at = 3.492, 129.398123456789
+  local names = \s -> do local a = {} for i=1,#s do a[i] = s[i].name end return a end
+  local s1 = sequence 's1' { l=200, marker 'ip' {at=10}, drift 'd' {l=L, at=at, from='ip'} }
+  s1:install {marker 'ma' {at=at-L/2, from='ip'}, marker 'mb' {at=at+L/2, from='ip'}}
+  assertEquals(names(s1), {'$start','ip','ma','d','mb','$end'})
+  local s2 = sequence 's2' { l=10, marker 'm' {at=5} }
+  s2:install({drift 'd' {l=1, at=5.5}}, nil, nil, 'le')
+  assertEquals(names(s2), {'$start','m','d','$end'})
 end
 
 function TestSequence:testReplaceInvalidElem()
@@ -3493,7 +3866,7 @@ function TestSequence:testSharedElementBuild()
   local df  = drift "df" { l = 1, refpos = "entry", shared = true }
   local seq = sequence "seq" { l = 5,
     df "df1" { at = 1, from = "start" },
-    df "df2" { at = 1, from = "prev"  },
+    df "df2" { at = 0, from = "prev"  },
     df "df3" { at =-2, from = "end"   },
     df "df4" { at =-1, form = "next"  },
   }
@@ -3507,7 +3880,7 @@ function TestSequence:testSharedElementBuildUpdate()
   local df  = drift "df" { l = 1, refpos = "entry" }
   local seq = sequence "seq" { l = 5,
     df "df1" { at = 1, from = "start", shared = true },
-    df "df2" { at = 1, from = "prev" , shared = true },
+    df "df2" { at = 0, from = "prev" , shared = true },
     df "df3" { at =-2, from = "end"  , shared = true },
     df "df4" { at =-1, form = "next" , shared = true },
   }
@@ -3550,75 +3923,11 @@ function TestSequence:testSharedElementInvalid()
   assertErrorMsgContains(msg[1], seqrepl, seq2, df { l = 1 }, {1,1})
 end
 
-function TestSequence:testSetReadOnlyOwner()
-  local seq1 = sequence "seq1" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local seq2 = sequence "seq2" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local msg = {
-    "invalid write access to readonly sequence",
-  }
-  -- seq1 (owner) is readonly
-  seq1:set_readonly()
-  assertErrorMsgContains(msg[1], sequence.remove , seq1)
-  assertErrorMsgContains(msg[1], sequence.replace, seq1)
-  assertErrorMsgContains(msg[1], sequence.install, seq1)
-  assertErrorMsgContains(msg[1], sequence.unique , seq1)
-  assertErrorMsgContains(msg[1], sequence.share  , seq1, seq2)
-  assertErrorMsgContains(msg[1], sequence.share  , seq2, seq1)
-end
-
-function TestSequence:testSetReadOnlyView()
-  local seq1 = sequence "seq1" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local seq2 = sequence "seq2" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local view1 = seq1 "view1" { }
-  local view2 = seq2 "view2" { }
-  local msg = {
-    "invalid write access to readonly sequence",
-  }
-  -- view1 (view) is readonly, seq1 (owner) is not readonly
-  view1:set_readonly()
-  assertErrorMsgContains(msg[1], sequence.remove , view1)
-  assertErrorMsgContains(msg[1], sequence.replace, view1)
-  assertErrorMsgContains(msg[1], sequence.install, view1)
-  assertErrorMsgContains(msg[1], sequence.unique , view1)
-  assertErrorMsgContains(msg[1], sequence.share  , view1, view2)
-  assertErrorMsgContains(msg[1], sequence.share  , view2, view1)
-end
-
-function TestSequence:testSetReadOnlyOwnerView()
-  local seq1 = sequence "seq1" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local seq2 = sequence "seq2" { l = 2, refer = "entry",
-    drift "df" { at = 1, l = 1 },
-  }
-  local view1 = seq1 "view1" { }
-  local view2 = seq2 "view2" { }
-  local msg = {
-    "invalid write access to readonly sequence",
-  }
-  -- view1 (view) is not readonly, seq1 (owner) is readonly
-  seq1:set_readonly()
-  assertErrorMsgContains(msg[1], sequence.remove , view1)
-  assertErrorMsgContains(msg[1], sequence.replace, view1)
-  assertErrorMsgContains(msg[1], sequence.install, view1)
-  assertErrorMsgContains(msg[1], sequence.unique , view1)
-  assertErrorMsgContains(msg[1], sequence.share  , view1, view2)
-  assertErrorMsgContains(msg[1], sequence.share  , view2, view1)
-end
-
 function TestSequence:testSetUnsetReadOnly()
   local seq = sequence "seq" { l = 2, refer = "entry",
     drift "df" { at = 1, l = 1 },
   }
-  local assign = \seq,a,b => seq[a] = b end
+  local assign = \seq,a,b -> do seq[a] = b end
   local msg = {
     "forbidden write access to 'seq.test' (readonly object, method or variable)",
   }
@@ -3652,7 +3961,7 @@ function Test_Sequence:testIterNTurnForwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm in lhcb1:iter(nil, 7.5e2, 1) do
-    assert(elm.is_element, elm.name)
+    assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3662,7 +3971,7 @@ function Test_Sequence:testIterNTurnBackwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm in lhcb1:iter(nil, 2e2,-1) do
-    assert(elm.is_element, elm.name)
+    assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3673,7 +3982,7 @@ function Test_Sequence:testIterNTimesForwardLHC()
   local t0 = os.clock()
   for i=1,7e2 do
     for i, elm in lhcb1:iter(nil, nil, 1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
@@ -3685,7 +3994,7 @@ function Test_Sequence:testIterNTimesBackwardLHC()
   local t0 = os.clock()
   for i=1,2e2 do
     for i, elm in lhcb1:iter(nil, nil,-1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
@@ -3696,7 +4005,7 @@ function Test_Sequence:testSiterNTurnForwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm, s in lhcb1:siter(nil, 1.2e2, 1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3706,7 +4015,7 @@ function Test_Sequence:testSiterNTurnBackwardLHC()
   local lhcb1 = toolbox.loadLHC()
   local t0 = os.clock()
   for i, elm, s in lhcb1:siter(nil, 70,-1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
@@ -3717,7 +4026,7 @@ function Test_Sequence:testSiterNTimesForwardLHC()
   local t0 = os.clock()
   for i=1,1e2 do
     for i, elm, s in lhcb1:siter(nil, nil, 1) do
-        assert(elm.is_element, elm.name)
+        assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
@@ -3729,11 +4038,295 @@ function Test_Sequence:testSiterNTimesBackwardLHC()
   local t0 = os.clock()
   for i=1,55 do
     for i, elm, s in lhcb1:siter(nil, nil,-1) do
-      assert(elm.is_element, elm.name)
+      assert(is_element(elm), elm.name)
     end
   end
   local dt = os.clock() - t0
   assertAlmostEquals( dt, 0.5, 1 )
+end
+
+
+-- errors command: the longitudinal displacement column is 'dz' or the MAD-X name 'ds'
+TestSequenceErrorsAlign = {}
+
+function TestSequenceErrorsAlign:testColumns ()
+  local sequence, errors = MAD.sequence, MAD.errors
+  local drift, quadrupole = MAD.element.drift, MAD.element.quadrupole
+  local function run (cols, row)
+    local q   = quadrupole 'q' { l=1, k1=0.1 }
+    local seq = sequence 'seq' { refer='entry', drift 'd' {l=1}, q }
+    local mt  = mtable 'e' { {'name'}, table.unpack(cols) } + row
+    errors { sequence=seq, table=mt }
+    return seq:ealign(seq:index_of(q))
+  end
+  for _,col in ipairs{'ds', 'dz', 'DZ'} do
+    local al = run({'dx', col}, {'q', 1e-3, 2e-3})
+    assertEquals( al.dx, 1e-3, col )
+    assertEquals( al.dz, 2e-3, col )
+  end
+  assertEquals( run({'ds', 'dz'}, {'q', 1e-3, 5e-3}).dz, 5e-3 )   -- dz wins over ds
+  assertEquals( run({'ds', 'dz'}, {'q', 1e-3, 0}).dz or 0, 0 )
+  assertEquals( run({'DS', 'DZ'}, {'q', 1e-3, -5e-3}).dz, -5e-3 )
+end
+
+-- index_of(elm, ref, dir): same rule for unique and repeated elements
+function TestSequenceErrorsAlign:testSharedOccurrences ()
+  local errors in MAD
+  local q = quadrupole 'q' { l=1 }
+  local seq = sequence { refer='entry', q, q }
+  local n = 0
+  errors { sequence=seq, align=\e -> do n=n+1 return {dx=n*1e-3} end }
+  assertEquals(seq:ealign(2).dx,1e-3)
+  assertEquals(seq:ealign(3).dx,2e-3)
+  seq:misalign('place',{dy=4e-3},{3,3,'idx'})
+  errors { sequence=seq, clear=true, range={3,3,'idx'} }
+  assertEquals(seq:ealign(2).dx,1e-3)
+  assertNil(seq:ealign(3))
+  assertEquals(seq:align(3).dy,4e-3)
+  errors { sequence=seq, clear=true }
+  assertNil(seq:ealign(2))
+  assertNil(seq:ealign(3))
+  errors { sequence=seq, align={dx=1e-3} }
+  errors { sequence=seq, align=\e -> nil, range={3,3,'idx'} }
+  assertEquals(seq:ealign(2).dx,1e-3)
+  assertNil(seq:ealign(3))
+  seq:misalign(nil)
+  assertNil(seq:ealign(2))
+  assertEquals(seq:align(3).dy,4e-3)
+end
+
+function TestSequenceErrorsAlign:testIndexOfElemDir ()
+  local mk  = marker 'mk' {}
+  local seq = sequence 'seq' { l=10, mk {at=2}, marker 'mu' {at=4}, mk {at=6}, marker 'mv' {at=8} }
+  for ie=2,#seq-1 do
+    local e = seq[ie]
+    for r=1,#seq do
+      for _,d in ipairs{1,-1} do
+        local ref
+        local i = r
+        while i >= 1 and i <= #seq do
+          if seq[i] == e then ref = i break end
+          i = i+d
+        end
+        assertEquals(seq:index_of(e, r, d), ref, e.name..' ref='..r..' dir='..d)
+      end
+    end
+  end
+end
+
+-- sub-elements removed from a selection while iterating forward: the next one was skipped and the
+-- count too small (the last selected element was not misaligned)
+function TestSequenceErrorsAlign:testSubelemSelection ()
+  local q1 = quadrupole 'q1' { l=1, at=1 }
+  q1:insert_sat(marker 'mq' { sat=0.5 })
+  local seq = sequence 's' { l=10, refer='entry', q1, quadrupole 'q2' { l=1, at=3 },
+                             quadrupole 'q3' { l=1, at=5 }, quadrupole 'q4' { l=1, at=7 } }
+  seq:misalign({dx=1e-3}, {pattern='^[qm]', subelem=true})
+  for _,nm in ipairs{'q1','q2','q3','q4'} do
+    local a = seq:ealign(seq:index_of(nm))
+    assertEquals(a and a.dx, 1e-3, nm)
+  end
+end
+
+-- misalignments (sparse) stay with their element after install and remove
+function TestSequenceErrorsAlign:testInstallRemove ()
+  local function mk ()
+    local e = {}
+    for i=1,12 do e[i] = quadrupole ('q'..i) { at=i, l=0.5 } end
+    local seq = sequence 'seq' { l=14, refer='entry', e }
+    for _,i in ipairs{2,9,11} do
+      seq:misalign({dx=i*1e-3}, 'q'..i)
+      seq:misalign('place', {dy=i*1e-3}, 'q'..i)
+    end
+    return seq
+  end
+  local function check (seq)
+    local n = 0
+    for i=1,#seq do
+      local e, p, k = seq:ealign(i), seq:align(i), tonumber(seq[i].name:match('^q(%d+)$'))
+      if e or p then
+        n = n+1
+        assertEquals( e.dx, k*1e-3, seq[i].name )
+        assertEquals( p.dy, k*1e-3, seq[i].name )
+      end
+    end
+    return n
+  end
+  local seq = mk()
+  seq:install { marker 'm0' {at=0.25}, marker 'm5' {at=5.75} }
+  assertEquals( check(seq), 3 )
+  seq = mk()
+  seq:remove { list={'q1', 'q4', 'q10'} }
+  assertEquals( check(seq), 3 )
+end
+
+function TestSequenceErrorsAlign:testTableOccurrences ()
+  local errors, taper in MAD
+  local q=quadrupole 'MQ' {l=1,k1=.1}
+  for _,ref in ipairs{false,true} do
+    local seq=sequence {refer='entry',q {},q {},q {}}
+    local t=mtable {ref and {'NAME'} or 'NAME','DX'}
+              + {'MQ',1e-3} + {'MQ',2e-3} + {'MQ',3e-3}
+    errors {sequence=seq,table=t}
+    for i=1,3 do assertEquals(seq:ealign(i+1).dx,i*1e-3) end
+    assertEquals(t.refcol,ref and 'NAME' or nil)
+    errors {sequence=seq,clear=true}
+    errors {sequence=seq,table=t,range={2,2}}
+    assertNil(seq:ealign(2))
+    assertEquals(seq:ealign(3).dx,2e-3)
+    assertNil(seq:ealign(4))
+    local saved=errors {sequence=seq,save=true,compact=true}
+    assertEquals(#saved,1)
+    assertEquals(saved[1].name,'MQ[2]')
+    assertEquals(saved:index_of(saved:name_of(1)),1)
+    errors {sequence=seq,clear=true,table=saved}
+    assertNil(seq:ealign(2))
+    assertEquals(seq:ealign(3).dx,2e-3)
+    assertNil(seq:ealign(4))
+    local file=os.tmpname() os.remove(file) file=file..'.tfs'
+    saved:write(file)
+    errors {sequence=seq,clear=true,table=file}
+    os.remove(file)
+    assertNil(seq:ealign(2))
+    assertEquals(seq:ealign(3).dx,2e-3)
+    assertNil(seq:ealign(4))
+    local decorated=mtable {ref and {'name'} or 'name','dx'}
+      + {'MQ[3]',3e-3} + {'MQ[1]',1e-3} + {'MQ[2]',2e-3}
+    errors {sequence=seq,clear=true,table=decorated}
+    for i=1,3 do assertEquals(seq:ealign(i+1).dx,i*1e-3) end
+    local kt=mtable {ref and {'name'} or 'name','ktap'}
+      + {'MQ',.01} + {'MQ',.02} + {'MQ',.03}
+    taper {sequence=seq,table=kt}
+    for i=1,3 do assertEquals(seq[i+1].ktap,i*.01) end
+    seq[2].ktap,seq[3].ktap,seq[4].ktap=0,.02,0
+    local saved=taper {sequence=seq,save=true,compact=true}
+    assertEquals(saved[1].name,'MQ[2]')
+    taper {sequence=seq,clear=0,table=saved}
+    assertEquals(seq[2].ktap,0)
+    assertEquals(seq[3].ktap,.02)
+    assertEquals(seq[4].ktap,0)
+    local file=os.tmpname() os.remove(file) file=file..'.tfs'
+    saved:write(file)
+    taper {sequence=seq,clear=0,table=file}
+    os.remove(file)
+    assertEquals(seq[2].ktap,0)
+    assertEquals(seq[3].ktap,.02)
+    assertEquals(seq[4].ktap,0)
+  end
+end
+
+function TestSequenceErrorsAlign:testDecoratedNames ()
+  local q=quadrupole 'MQ' {l=1}
+  local seq=sequence {refer='entry',q,q}
+  seq:unique '%s[%d]'
+  for i=2,3 do assertEquals(seq:index_of(seq:name_of(i)),i) end
+  local seq=sequence {l=2,marker 'MQ[2]' {at=1},marker 'tail' {at=.1,from='MQ[2]'}}
+  assertAlmostEquals(seq:spos'tail',1.1,1e-15)
+end
+
+function TestSequenceErrorsAlign:testSubelemExport ()
+  local errors, taper in MAD
+  local seq=sequence {l=20,refer='entry',quadrupole 'parent' {at=5,l=2,
+    marker 's1' {sat=0},marker 's2' {sat=.5},marker 's3' {sat=1}}}
+  seq:misalign({dx=1e-3},'parent')
+  local t=errors {sequence=seq,save=true,select={subelem=true}}
+  assertEquals(#t,4)
+  assertEquals(t[1].dx,1e-3)
+  for i=2,4 do assertEquals(t[i].dx,0) end
+  local t=taper {sequence=seq,save=true,select={subelem=true}}
+  assertEquals(#t,4)
+  for i,s in ipairs{5,5,6,7} do assertEquals(t[i].s,s) end
+end
+
+function TestSequenceErrorsAlign:testUniqueInheritedNames ()
+  for _,fmt in ipairs{'%s[%d]',function (name,i) return name..'['..i..']' end} do
+    local q=quadrupole 'MQ' {l=1}
+    local child=q {}
+    local seq=sequence {refer='entry',q,child,child {}}
+    seq:unique(fmt)
+    for i=1,3 do
+      local name='MQ['..i..']'
+      assertEquals(seq[i+1].name,name)
+      assertEquals(seq:index_of(name),i+1)
+      assertEquals(seq:name_of(i+1),name)
+    end
+  end
+end
+
+function TestSequenceErrorsAlign:testAssemblySubelemTraversal ()
+  local seq=sequence {refer='entry',MAD.element.assembly 'g' {l=1,
+    quadrupole 'p' {l=.6,at=.2,marker 's' {sat=.5}}}}
+  local n,ns=0,0
+  seq:foreach(function (e,i,p)
+    assertTrue(is_element(e))
+    n=n+1
+    if p then
+      ns=ns+1
+      assertEquals(e.name,'s')
+      assertEquals(i,1)
+      assertEquals(p,seq:index_of'p')
+    end
+  end,nil,{subelem=true})
+  assertEquals(n,#seq+1)
+  assertEquals(ns,1)
+end
+
+function TestSequence:testRepeatedPositionUpdates ()
+  local marker in MAD.element
+  for _,method in ipairs{'update','move'} do
+    local seq=sequence {l=10,refer='entry',marker 'a' {at=1},
+      marker 'b' {at=1,from='a'},marker 'c' {at=2,from='a'}}
+    for _,at in ipairs{2,3,4} do
+      seq.a.at=at
+      seq[method](seq,{0,seq.l})
+      assertEquals(seq:spos('a'),at)
+      assertEquals(seq:spos('b'),at+1)
+      assertEquals(seq:spos('c'),at+2)
+    end
+  end
+end
+
+function TestSequence:testUpdateSubelementBounds ()
+  for _,method in ipairs{'update','move'} do
+    local seq=sequence {l=3,refer='entry',quadrupole 'p' {l=2,at=0,
+      drift 'child' {l=.25,sat=.75}}}
+    seq.p.l=.5
+    assertErrorMsgContains('invalid subelement',sequence[method],seq,{2,2,'idx'})
+  end
+end
+
+-- MADX loader: an unsupported block (if, elseif, else, while, macro) is ignored up to its closing
+-- brace (the statements after the first one were executed, 'else' gave invalid Lua)
+TestMadxLoad = {}
+
+function TestMadxLoad:testBlockIgnored ()
+  local assertTrue, assertEquals in MAD.utest
+  local src = os.tmpname()
+  local f = assert(io.open(src, 'w'))
+  f:write[[
+tblk_a = 200;
+if (tblk_a > 100) { tblk_z1 = 1; tblk_z2 = 2; };
+if (tblk_a < 100) { tblk_y1 = 1; } elseif (tblk_a < 150) { tblk_y1 = 2; tblk_y2 = 2; } else { tblk_y1 = 3; tblk_y3 = 3; };
+while (tblk_a < 100) { tblk_w1 = 1; tblk_w2 = 2; };
+tblk_m(xx): macro = { tblk_v1 = xx; tblk_v2 = 2; };
+tblk_q: quadrupole, l=1, k1:=tblk_a;
+tblk_mm: multipole, knl:={0, tblk_a, 3};
+tblk_end = 5;
+]]
+  f:close()
+  local ok, err = pcall(MADX.load, MADX, src) -- translated in memory
+  os.remove(src)
+  assertTrue(ok, err)
+  local wrn = MADX.option.warn
+  MADX.option.warn = false -- undefined variables are zero
+  for _,k in ipairs{'z1','z2','y1','y2','y3','w1','w2','v1','v2'} do
+    assertEquals(MADX['tblk_'..k], 0, k)
+  end
+  MADX.option.warn = wrn
+  assertEquals(MADX.tblk_a  , 200)
+  assertEquals(MADX.tblk_end, 5  )
+  assertEquals(MADX.tblk_q.k1, 200)
+  assertEquals(MADX.tblk_mm.knl[2], 200)
 end
 
 -- end ------------------------------------------------------------------------o

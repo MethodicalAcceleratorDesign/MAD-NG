@@ -1,0 +1,62 @@
+local C,R=require 'common',require 'reference'
+return function ()
+  local truth={qerr={},skew={}}
+  for i=1,6 do truth.qerr[i]=.001*math.cos(1.3*i);truth.skew[i]=.0003*math.sin(.7*i) end
+  local model=R.model(truth);local targets={};local scale=0
+  for cell=0,5 do for source,s in ipairs{3,7} do
+    local v=R.response(model,8*cell+2,s,source)
+    for plane,coord in ipairs{'x','y'} do
+      local value=v[2*plane-1];scale=math.max(scale,math.abs(value))
+      targets[#targets+1]={bpm='b'..cell,source=source,coord=coord,value=value}
+    end
+  end end
+  local names={'h','v'}
+  for _,kind in ipairs{'k','j'} do for i=1,6 do names[#names+1]=kind..i end end
+  local predicted
+  for _,noise in ipairs{0,1e-6} do
+    local x=C.knobs(names,2,2);local knobs,variables,eq={},{},{}
+    for j=3,#names do
+      local name=names[j];knobs[name]=x[name]:copy()
+      variables[#variables+1]={var='knobs.'..name,min=-.02,max=.02}
+    end
+    local Jfinal
+    local function command ()
+      local opt={h=x.h,v=x.v,qerr={},skew={}}
+      for i=1,6 do opt.qerr[i]=knobs['k'..i];opt.skew[i]=knobs['j'..i] end
+      local tw=C.twiss(opt,{X0=x});local residuals={}
+      for i,t in ipairs(targets) do
+        residuals[i]=(tw.rows[t.bpm].a[t.coord]:deriv(6+t.source)-t.value)/scale-noise*math.sin(1.7*i)
+      end
+      return residuals
+    end
+    for i=1,#targets do local row=i;eq[i]={expr=function(t)return t[row]:get0() end,weight=1} end
+    local function jacobian (t,g,J)
+      for i=1,#targets do for j=1,12 do J:set(i,j,t[i]:get(C.mono(14,j+2))) end end
+      Jfinal=J:copy()
+    end
+    local calls=C.calls.twiss;local start=os.clock()
+    local status,value,ncall=MAD.match{command=command,jacobian=jacobian,variables=variables,equalities=eq,
+      objective={fmin=1e-14,tol=1e-16,rtol=1e-12,bstra=0},maxcall=20,info=0}
+    assert(C.calls.twiss-calls==ncall,'distributed fit command count')
+    assert(ncall<20,'distributed fit did not converge: '..tostring(status))
+    local s=Jfinal:svd();local condition=s[1]/s[12]
+    assert(s[12]>1e-6*s[1],'distributed fit is not identifiable')
+    local err=0
+    for i=1,6 do
+      err=math.max(err,math.abs(knobs['k'..i]:get0()-truth.qerr[i]),math.abs(knobs['j'..i]:get0()-truth.skew[i]))
+    end
+    if noise==0 then
+      local rhs=MAD.matrix(#targets,1)
+      for i=1,#targets do rhs[i]=math.sin(1.7*i) end
+      predicted=Jfinal:ssolve(rhs)
+    end
+    for i=1,6 do
+      C.near(knobs['k'..i]:get0()-truth.qerr[i],noise*predicted[i],1e-10,'normal error noise linearization')
+      C.near(knobs['j'..i]:get0()-truth.skew[i],noise*predicted[i+6],1e-10,'skew error noise linearization')
+    end
+    assert(value<math.max(1e-11,noise),'distributed fit residual')
+    if C.distributed_observer then C.distributed_observer(noise,knobs,truth,ncall,value,condition,predicted,s) end
+    print(string.format('DISTRIBUTED noise=%g cmap=%s calls=%d CPU=%.6fs residual=%.6g condition=%.6g max_error=%.6g',
+                         noise,tostring(C.cmap),ncall,os.clock()-start,value,condition,err))
+  end
+end

@@ -29,23 +29,22 @@ local MR, MC, MI = {}, {}, {}
 local table, string, ffi in _G
 local type, assert, error, ipairs, tonumber, rawequal in _G
 
-local istype, cast     in ffi
+local istype           in ffi
 local min, max, random in math
 
 local tostring_ = tostring
 local _C, warn, tostring, complex, tocomplex, range              in MAD
 
 local is_nil, is_boolean, is_logical, is_number, is_integer,
-      is_string, is_range, is_table, is_complex, is_scalar,
+      is_string, is_table, is_complex, is_scalar,
       is_callable, is_iterable, get_metamethod                   in MAD.typeid
-local ident, swap, compose, bind1st, opstr,
-      unm, add, sub, mul, div, mod, pow, lbool, lnot, land, lor,
-      rshift                                                     in MAD.gfunc
-local cabs, carg, real, imag, conj, proj, rect, polar, ceil, floor, trunc,
+local ident, swap, compose, opstr,
+      unm, add, sub, mul, div, mod, pow, lbool, lnot, land, lor  in MAD.gfunc
+local cabs, carg, conj, proj, rect, polar, ceil, floor, trunc,
       frac, round, abs, sqr, exp, log, log10, sqrt, sin, cos, tan, cot,
       sinh, cosh, tanh, coth, asin, acos, atan, acot, asinh, acosh, atanh,
       acoth, sinc, sinhc, asinc, asinhc, atan2, hypot, hypot3,
-      wf, erf, erfc, erfi, erfcx, dawson, rand, randn,
+      wf, erf, erfc, erfi, erfcx, dawson, rand, randn, invsqrt,
       sign, sign1, sumsqrl, sumabsl, minabsl, maxabsl            in MAD.gmath
 local rep, errorf, assertf, openfile, strsplitall,
       int2str, num2str, monotonic                                in MAD.utility
@@ -201,13 +200,13 @@ local idx     = \i,j,c   -> (( i-1)*c + j)
 local idx_j   = \ij ,c   -> ((ij-1)%c + 1)
 
 local geti0   = \x,i     -> x._dat[i]
-local seti0   = \x,i,e   => x._dat[i]=e return x end
+local seti0   = \x,i,e   -> do x._dat[i]=e return x end
 local geti    = \x,i     -> x._dat[i-1]
-local seti    = \x,i,e   => x._dat[i-1]=e return x end
+local seti    = \x,i,e   -> do x._dat[i-1]=e return x end
 local get0    = \x,i,j   -> x._dat[ i   *x.ncol +  j   ]
-local set0    = \x,i,j,e => x._dat[ i   *x.ncol +  j   ]=e return x end
+local set0    = \x,i,j,e -> do x._dat[ i   *x.ncol +  j   ]=e return x end
 local get     = \x,i,j   -> x._dat[(i-1)*x.ncol + (j-1)]
-local set     = \x,i,j,e => x._dat[(i-1)*x.ncol + (j-1)]=e return x end
+local set     = \x,i,j,e -> do x._dat[(i-1)*x.ncol + (j-1)]=e return x end
 
 local geti_s  = \x,i   -> 1 <= i and i <= x.nrow*x.ncol                     and geti (x, i) or nil
 local get_s   = \x,i,j -> 1 <= i and i <= x.nrow and 1 <= j and j <= x.ncol and get (x,i,j) or nil
@@ -282,13 +281,20 @@ function MC.__same (x, nr_, nc_, e_)
   return is_number(e) and matrix(nr, nc) or cmatrix(nr, nc)
 end
 
+-- copy x to the top-left corner of y (same sizes or larger), row by row if ncol differ
+local function cpydat (x, y, esz)
+  local nc, yc = x.ncol, y.ncol
+  if yc == nc then ffi.copy(y._dat, x._dat, esz*size(x)) return y end
+  for i=0,x.nrow-1 do ffi.copy(y._dat+i*yc, x._dat+i*nc, esz*nc) end
+  return y
+end
+
 function MR.__copy (x, y_)
   if rawequal(x,y_) then return y_ end
   local y = y_ or x:same()
   assert(is_matrix(y), "incompatible matrix type (matrix expected)")
   assert(y.nrow >= x.nrow and y.ncol >= x.ncol, "incompatible matrix sizes")
-  ffi.copy(y._dat, x._dat, x:bytesize())
-  return y
+  return cpydat(x, y, ctsz_num)
 end
 
 function MC.__copy (x, y_)
@@ -296,8 +302,7 @@ function MC.__copy (x, y_)
   local y = y_ or x:same()
   assert(is_cmatrix(y), "incompatible matrix type (cmatrix expected)")
   assert(y.nrow >= x.nrow and y.ncol >= x.ncol, "incompatible matrix sizes")
-  ffi.copy(y._dat, x._dat, x:bytesize())
-  return y
+  return cpydat(x, y, ctsz_cpx)
 end
 
 function MI.__copy (x, y_)
@@ -305,8 +310,7 @@ function MI.__copy (x, y_)
   local y = y_ or x:same()
   assert(is_imatrix(y), "incompatible matrix type (imatrix expected)")
   assert(y.nrow >= x.nrow and y.ncol >= x.ncol, "incompatible matrix sizes")
-  ffi.copy(y._dat, x._dat, x:bytesize())
-  return y
+  return cpydat(x, y, ctsz_idx)
 end
 
 function MR.reshape (x, nr_, nc_)
@@ -358,16 +362,16 @@ function MR.isnul (x)
 end
 
 function MR.isval (x, v_)
-  return mad_vec_isval(x._dat, v_ or 0, size(x))
+  return _C.mad_vec_isval(x._dat, v_ or 0, size(x))
 end
 
 function MC.isval (x, v_)
   v_ = complex(v_ or 0)
-  return mad_cvec_isval(x._dat, v_.re, v_.im, size(x))
+  return _C.mad_cvec_isval_r(x._dat, v_.re, v_.im, size(x))
 end
 
 function MI.isval (x, v_)
-  return mad_ivec_isval(x._dat, v_ or 0, size(x))
+  return _C.mad_ivec_isval(x._dat, v_ or 0, size(x))
 end
 
 function MR.is_const (x, tol_)
@@ -378,7 +382,7 @@ function MR.is_const (x, tol_)
   return true
 end
 
-function MR.is_const (x, tol_)
+function MC.is_const (x, tol_)
   local tol, e = tol_ or 0, geti0(x,0)
   for i=1,size(x)-1 do
     if cabs(geti0(x,i)-e) > tol then return false end
@@ -389,7 +393,7 @@ end
 function MR.is_diag (x, tol_)
   local tol, ii, nc = tol_ or 0, 0, x.ncol
   for i=0,size(x)-1 do
-        if i == ii               then ii = ii+nc+1
+        if i == ii and i < nc*nc then ii = ii+nc+1
     elseif abs(geti0(x,i)) > tol then return false end
   end
   return true
@@ -398,7 +402,7 @@ end
 function MC.is_diag (x, tol_)
   local tol, ii, nc = tol_ or 0, 0, x.ncol
   for i=0,size(x)-1 do
-        if i == ii                then ii = ii+nc+1
+        if i == ii and i < nc*nc then ii = ii+nc+1
     elseif cabs(geti0(x,i)) > tol then return false end
   end
   return true
@@ -771,11 +775,7 @@ function MR.diag (x, k_)
     for i=1,nr*nc do seti(r, i+k, geti(x,i)) ; k = k+nn end
     return r
   else
-    local nn = min(nr,nc)-abs(k)
-    local r = x:same(nn,1)
-    k = k < 0 and -k*nn or k
-    for i=1,nn do seti(r, i, geti(x,i+k)) ; k = k+nc end
-    return r
+    return x:getdiag(k)
   end
 end
 
@@ -799,9 +799,19 @@ function MR.getij (x, ij_, ri_, rj_)
   return ri, rj, ij_
 end
 
+-- diagnostic of an invalid index, only called on error (NaN fails all the comparisons)
+local function idxerr (i)
+  error(is_integer(i) and "index out of bounds" or "invalid index (integer expected)", 3)
+end
+
 function MR.getidx (x, ir_, jc_, rij_)
   -- single index
-  if is_number(ir_) and is_number(jc_) then return idx(ir_, jc_, x.ncol) end
+  if is_number(ir_) and is_number(jc_) then
+    local nr, nc = x.nrow, x.ncol
+    if not (ir_ >= 1 and ir_ <= nr and ir_%1 == 0) then idxerr(ir_) end
+    if not (jc_ >= 1 and jc_ <= nc and jc_%1 == 0) then idxerr(jc_) end
+    return idx(ir_, jc_, nc)
+  end
 
   -- list of indexes
   if is_nil(ir_) then ir_ = range(1,x.nrow) elseif is_number(ir_) then ir_ = {ir_} end
@@ -810,7 +820,13 @@ function MR.getidx (x, ir_, jc_, rij_)
   assert(is_iterable(jc_), "invalid argument #3 (index or iterable expected)")
   local rij = rij_ or ivector(#ir_ * #jc_)
   assert(is_iterable(rij), "invalid argument #4 (iterable expected)")
-  local k, nc = 1, x.ncol
+  local k, nr, nc = 1, x.nrow, x.ncol
+  for _,i in ipairs(ir_) do
+    if not (i >= 1 and i <= nr and i%1 == 0) then idxerr(i) end
+  end
+  for _,j in ipairs(jc_) do
+    if not (j >= 1 and j <= nc and j%1 == 0) then idxerr(j) end
+  end
   for _,i in ipairs(ir_) do
   for _,j in ipairs(jc_) do rij[k], k = idx(i,j,nc), k+1 end end
   return rij, ir_, jc_
@@ -819,13 +835,10 @@ end
 function MR.getdidx (x, k_)
   local k, nr, nc = k_ or 0, x:sizes()
   assert(is_integer(k), "invalid argument #2 (integer expected)")
-  assert(k >= 0 and k <= nc or -k <= nr, "diagonal index out of range")
-  local ii, nn
-  if k < 0
-  then ii, nn = -k*nc, min(nc, nr - k)*nc
-  else ii, nn =  k   , min(nr, nc - k)*nc
-  end
-  return range(1+ii,nn,nc+1)
+  assert(k >= -nr and k <= nc, "diagonal index out of range")
+  local ii = k < 0 and -k*nc or k
+  local nn = min(nr-max(0,-k), nc-max(0,k))
+  return range(1+ii,1+ii+(nn-1)*(nc+1),nc+1)
 end
 
 MI.getij   = MR.getij
@@ -899,9 +912,9 @@ function MR.insvec (x, ij, y) -- inplace
 
   -- decreasing indexes, linear insertion
   elseif ord == -1 then
-    local i, j, k = nx, 1, 1
+    local i, j = nx, 1
     while i >= 1 and j <= nij do
-      for k=i,ij[j]+1,-1 do x[k] = x[k-j] end
+      for k=i,ij[j]+1,-1 do x[k] = x[k-(nij-j+1)] end -- shift by #indexes <= k
       i, j, x[ij[j]] = ij[j]-1, j+1, y[(j-1)%ny+1]
     end
 
@@ -927,6 +940,7 @@ end
 
 function MR.setsub (x, ir_, jc_, y, p_, s_)
   local ij, ir, jc = x:getidx(ir_,jc_)
+  assert(not is_nil(y), "invalid argument #4 (scalar or iterable expected)")
   if is_nil(ir_) and not (is_nil(jc_) or (isy_matrix(y) and y.ncol > 1)) then
     _C.mad_imat_trans(ij._dat, ij._dat, #ir, #jc)
   end
@@ -965,18 +979,25 @@ function MR.getdiag (x, k_, r_)
 end
 
 function MR.setdiag (x, y, k_, p_, s_) -- inplace
+  assert(not is_nil(y), "invalid argument #2 (scalar or iterable expected)")
   if k_ and not is_number(k_) and is_nil(s_) then p_, s_, k_ = k_, p_, nil end
   return x:setvec(x:getdidx(k_), y, p_, s_)
 end
 
 MR.getrow = \x,ir,r_      -> x:getsub(ir,nil,r_)
-MR.setrow = \x,ir,y,p_,s_ -> x:setsub(ir,nil,y,p_,s_)
+function MR.setrow (x, ir, y, p_, s_)
+  assert(not is_nil(y), "invalid argument #3 (scalar or iterable expected)")
+  return x:setsub(ir,nil,y,p_,s_)
+end
 MR.swprow = \x,ir,ir2     -> x:swpsub(ir,nil,ir2,nil)
 MR.remrow = \x,ir         -> x:remsub(ir,nil)
 MR.insrow = \x,ir,y       -> x:inssub(ir,nil,y)
 
 MR.getcol = \x,jc,r_      -> x:getsub(nil,jc,r_)
-MR.setcol = \x,jc,y,p_,s_ -> x:setsub(nil,jc,y,p_,s_)
+function MR.setcol (x, jc, y, p_, s_)
+  assert(not is_nil(y), "invalid argument #3 (scalar or iterable expected)")
+  return x:setsub(nil,jc,y,p_,s_)
+end
 MR.swpcol = \x,jc,jc2     -> x:swpsub(nil,jc,nil,jc2)
 MR.remcol = \x,jc         -> x:remsub(nil,jc)
 MR.inscol = \x,jc,y       -> isy_matrix(y) and y.ncol > 1 and
@@ -1089,6 +1110,8 @@ function MR.map2 (x, y, ij_, f, r_)
   assert(is_iterable(y ), "invalid argument #2 (scalar or iterable expected)")
   assert(is_iterable(ij), "invalid argument #3 (iterable expected)")
   assert(is_callable(f ), "invalid argument #4 (callable expected)")
+  assert(is_nil(r_) or is_iterable(r_), "invalid argument #5 (iterable expected)")
+  assert(ij_ or not isy_matrix(y) or size(y) == size(x), "incompatible matrix sizes")
   if is_nil(r_) then r_ = x:same(f(x[ij[1]], y[ij[1]], ij[1])) end
   assert(is_iterable(r_), "invalid argument #5 (iterable expected)")
   for _,ii in ipairs(ij) do r_[ii] = f(geti_s(x,ii), y[ii], ii) end
@@ -1107,6 +1130,9 @@ function MR.map3 (x, y, z, ij_, f, r_)
   assert(is_iterable(z ), "invalid argument #3 (scalar or iterable expected)")
   assert(is_iterable(ij), "invalid argument #4 (iterable expected)")
   assert(is_callable(f ), "invalid argument #5 (callable expected)")
+  assert(is_nil(r_) or is_iterable(r_), "invalid argument #6 (iterable expected)")
+  assert(ij_ or not isy_matrix(y) or size(y) == size(x), "incompatible matrix sizes")
+  assert(ij_ or not isy_matrix(z) or size(z) == size(x), "incompatible matrix sizes")
   if is_nil(r_) then r_ = x:same(f(x[ij[1]], y[ij[1]], z[ij[1]], ij[1])) end
   assert(is_iterable(r_), "invalid argument #6 (iterable expected)")
   for _,ii in ipairs(ij) do r_[ii] = f(geti_s(x,ii), y[ii], z[ii], ii) end
@@ -1343,32 +1369,106 @@ MI.sqr     = \x,r_ -> x:map(sqr  , r_)
 MI.sign    = \x,r_ -> x:map(sign , r_)
 MI.sign1   = \x,r_ -> x:map(sign1, r_)
 
--- matrix function as special mfun --------------------------------------------o
+-- matrix functions ------------------------------------------------------------o
 
-MR.msqrt    = \x,r_ -> x:mfun(sqrt  , r_)
-MR.mexp     = \x,r_ -> x:mfun(exp   , r_)
-MR.mlog     = \x,r_ -> x:mfun(log   , r_)
-MR.mlog10   = \x,r_ -> x:mfun(log10 , r_)
-MR.msin     = \x,r_ -> x:mfun(sin   , r_)
-MR.mcos     = \x,r_ -> x:mfun(cos   , r_)
-MR.mtan     = \x,r_ -> x:mfun(tan   , r_)
-MR.mcot     = \x,r_ -> x:mfun(cot   , r_)
-MR.msinh    = \x,r_ -> x:mfun(sinh  , r_)
-MR.mcosh    = \x,r_ -> x:mfun(cosh  , r_)
-MR.mtanh    = \x,r_ -> x:mfun(tanh  , r_)
-MR.mcoth    = \x,r_ -> x:mfun(coth  , r_)
-MR.masin    = \x,r_ -> x:mfun(asin  , r_)
-MR.macos    = \x,r_ -> x:mfun(acos  , r_)
-MR.matan    = \x,r_ -> x:mfun(atan  , r_)
-MR.macot    = \x,r_ -> x:mfun(acot  , r_)
-MR.masinh   = \x,r_ -> x:mfun(asinh , r_)
-MR.macosh   = \x,r_ -> x:mfun(acosh , r_)
-MR.matanh   = \x,r_ -> x:mfun(atanh , r_)
-MR.macoth   = \x,r_ -> x:mfun(acoth , r_)
-MR.msinc    = \x,r_ -> x:mfun(sinc  , r_)
-MR.msinhc   = \x,r_ -> x:mfun(sinhc , r_)
-MR.masinc   = \x,r_ -> x:mfun(asinc , r_)
-MR.masinhc  = \x,r_ -> x:mfun(asinhc, r_)
+-- exp by scaling and squaring, sqrt by Denman-Beavers, log by inverse scaling and
+-- squaring (C, principal branches, Jordan blocks included), sqrt and log fall back
+-- to the eigenvectors (mfun) if they do not converge (e.g. eigenvalue on R-), the
+-- other functions are expressed with them; result real if the input is real and
+-- the imaginary part is negligible
+
+do -- locals scope
+local pi in MAD.constant
+
+local function mret (x, y, r_)
+  if not y then return nil end
+  if is_matrix(x) and is_cmatrix(y) then
+    local yr, yi = y:reim()
+    if yi:norm() <= 10*eps*y:norm() then y = yr end
+  end
+  return r_ and y:copy(r_) or y
+end
+
+local function mexp (x)
+  local n, nc = x:sizes()
+  assert(n == nc, "matrix must be square")
+  local r = x:same()
+  local fun = is_matrix(x) and _C.mad_mat_expm or _C.mad_cmat_expm
+  if fun(x._dat, r._dat, n) ~= 0 then return nil end
+  return r
+end
+
+local function mcfun (cfun, fun) -- sqrt, log in complex
+  return \x -> do
+    local n, nc = x:sizes()
+    assert(n == nc, "matrix must be square")
+    local cx = is_cmatrix(x) and x or x:cplx()
+    local r = cx:same()
+    if _C[cfun](cx._dat, r._dat, n) ~= 0 then return x:mfun(fun) end
+    return r
+  end
+end
+
+local msqrt = mcfun('mad_cmat_sqrtm', sqrt)
+local mlog  = mcfun('mad_cmat_logm' , log )
+local meye  = \x -> x:same():eye()
+
+local function msincos (x)
+  if is_matrix(x) then
+    local e = mexp(x*1i) ; if not e then return nil end
+    local c, s = e:reim()
+    return s, c
+  end
+  local ep, em = mexp(x*1i), mexp(x*-1i) ; if not (ep and em) then return nil end
+  return (ep-em)*-0.5i, (ep+em)*0.5
+end
+
+local function msinhcosh (x)
+  local ep, em = mexp(x), mexp(-x) ; if not (ep and em) then return nil end
+  return (ep-em)*0.5, (ep+em)*0.5
+end
+
+MR.mexp     = \x,r_ -> mret(x, mexp (x), r_)
+MR.msqrt    = \x,r_ -> mret(x, msqrt(x), r_)
+MR.mlog     = \x,r_ -> mret(x, mlog (x), r_)
+MR.mlog10   = \x,r_ -> do local l = mlog(x) ; return mret(x, l and l/log(10), r_) end
+MR.msin     = \x,r_ -> mret(x, (msincos(x)), r_)
+MR.mcos     = \x,r_ -> do local _,c = msincos(x) ; return mret(x, c, r_) end
+MR.mtan     = \x,r_ -> do local s,c = msincos(x) ; return mret(x, s and s/c, r_) end
+MR.mcot     = \x,r_ -> do local s,c = msincos(x) ; return mret(x, s and c/s, r_) end
+MR.msinh    = \x,r_ -> mret(x, (msinhcosh(x)), r_)
+MR.mcosh    = \x,r_ -> do local _,c = msinhcosh(x) ; return mret(x, c, r_) end
+MR.mtanh    = \x,r_ -> do local s,c = msinhcosh(x) ; return mret(x, s and s/c, r_) end
+MR.mcoth    = \x,r_ -> do local s,c = msinhcosh(x) ; return mret(x, s and c/s, r_) end
+MR.masin    = \x,r_ -> do -- -i log(i x + sqrt(1 - x^2))
+  local s = msqrt(meye(x) - x*x)
+  local l = s and mlog(x*1i + s)
+  return mret(x, l and l*-1i, r_)
+end
+MR.macos    = \x,r_ -> do local a = x:masin() ; return mret(x, a and meye(x)*(pi/2) - a, r_) end
+MR.matan    = \x,r_ -> do -- i/2 (log(1 - i x) - log(1 + i x))
+  local a, b = mlog(meye(x) - x*1i), mlog(meye(x) + x*1i)
+  return mret(x, a and b and (a-b)*0.5i, r_)
+end
+MR.macot    = \x,r_ -> x:inv():matan(r_)
+MR.masinh   = \x,r_ -> do -- log(x + sqrt(x^2 + 1))
+  local s = msqrt(x*x + meye(x))
+  return mret(x, s and mlog(x + s), r_)
+end
+MR.macosh   = \x,r_ -> do -- log(x + sqrt(x + 1) sqrt(x - 1))
+  local a, b = msqrt(x + meye(x)), msqrt(x - meye(x))
+  return mret(x, a and b and mlog(x + a*b), r_)
+end
+MR.matanh   = \x,r_ -> do -- 1/2 (log(1 + x) - log(1 - x))
+  local a, b = mlog(meye(x) + x), mlog(meye(x) - x)
+  return mret(x, a and b and (a-b)*0.5, r_)
+end
+MR.macoth   = \x,r_ -> x:inv():matanh(r_)
+MR.msinc    = \x,r_ -> mret(x, (x:mfun(sinc  )), r_)
+MR.msinhc   = \x,r_ -> mret(x, (x:mfun(sinhc )), r_)
+MR.masinc   = \x,r_ -> mret(x, (x:mfun(asinc )), r_)
+MR.masinhc  = \x,r_ -> mret(x, (x:mfun(asinhc)), r_)
+end
 
 -- special folds --------------------------------------------------------------o
 
@@ -1387,10 +1487,10 @@ MR.maxabs  = \x,d_,r_ -> x:foldl(maxabsl, 0  , d_, r_)
 MC.min     = \ error("min not defined for cmatrix")
 MC.max     = \ error("max not defined for cmatrix")
 
-MR.all   = \x,p,d_,r_ =>
+MR.all   = \x,p,d_,r_ -> do
               assert(is_callable(p), "invalid argument #2 (callable expected)")
               return x:foldl(all(p), true , d_, r_) end
-MR.any   = \x,p,d_,r_ =>
+MR.any   = \x,p,d_,r_ -> do
               assert(is_callable(p), "invalid argument #2 (callable expected)")
               return x:foldl(any(p), false, d_, r_) end
 
@@ -1509,7 +1609,7 @@ end
 function MR.kdot (x, y) -- Neumaier variant
   assert(size(x) == size(y), "incompatible matrix sizes")
   if is_cmatrix(y) then
-    _C.mad_cvec_kdotv_r(y._dat, x._dat, cres, size(x)) return cres[0]
+    _C.mad_cvec_kdotv_r(y._dat, x._dat, cres, size(x)) return cres[0]:conj() -- x real
   else
     return _C.mad_vec_kdot(x._dat, y._dat, size(x))
   end
@@ -1649,8 +1749,8 @@ function MR.inner (x, y)
   local nx, ny = size(x), size(y)
   assert(nx == ny, "incompatible vector sizes")
   if is_matrix(y)
-  then return _C.mad_vec_dot   (x._dat, y._dat,       nx)
-  else        _C.mad_vec_dotv_r(x._dat, y._dat, cres, nx) return cres[0]
+  then return _C.mad_vec_dot    (x._dat, y._dat,       nx)
+  else        _C.mad_cvec_dotv_r(y._dat, x._dat, cres, nx) return cres[0]:conj() -- x real
   end
 end
 
@@ -1684,6 +1784,7 @@ function MR.cross (x, y, r_)
   assert(isa_matrix(y), "invalid argument #2 (matrix expected)")
   local nx, ny = size(x), size(y)
   assert(nx == ny and nx % 3 == 0, "incompatible or invalid matrix sizes")
+  assert(nx == 3 or x.nrow == 3 and y.nrow == 3, "invalid matrix sizes")
   local r = r_ or x:same(x[1]+y[1])
   assert(isa_matrix(r), "invalid argument #3 (matrix expected)")
   assert(size(r) == nx, "incompatible result matrix sizes")
@@ -1742,6 +1843,7 @@ end
 
 function MR.dist (x, y)
   assert(isa_matrix(y), "invalid argument #2 (matrix expected)")
+  assert(size(x) == size(y), "incompatible matrix sizes")
   if is_matrix(y)
   then return _C.mad_vec_dst (x._dat, y._dat, size(x))
   else return _C.mad_vec_dstv(x._dat, y._dat, size(x))
@@ -1750,6 +1852,7 @@ end
 
 function MC.dist (x, y)
   assert(isa_matrix(y), "invalid argument #2 (cmatrix expected)")
+  assert(size(x) == size(y), "incompatible matrix sizes")
   if is_cmatrix(y)
   then return _C.mad_cvec_dst (x._dat, y._dat, size(x))
   else return _C.mad_cvec_dstv(x._dat, y._dat, size(x))
@@ -1972,7 +2075,7 @@ function MI.__add (x, y, r)
   elseif is_number(y) then                       -- imat + idx => ivec + idx
     r = chksiz(r,x) or imatrix_alloc(x:sizes())
     _C.mad_ivec_addn(x._dat, y, r._dat, size(r)) return r
-  elseif is_matrix(y) and is_matrix(x) then      -- imat + imat => ivec + ivec
+  elseif is_imatrix(y) and is_imatrix(x) then    -- imat + imat => ivec + ivec
     r = chksiz(r,x,y) or imatrix_alloc(x:sizes())
     _C.mad_ivec_add(x._dat, y._dat, r._dat, size(r)) return r
   else
@@ -1994,7 +2097,7 @@ function MR.__sub (x, y, r)
     _C.mad_vec_addc_r(x._dat, -y.re, -y.im, r._dat, size(r)) return r
   elseif is_cmatrix(y) then                      -- mat - cmat => vec - cvec
     r = chksiz(r,x,y) or cmatrix_alloc(x:sizes())
-    _C.mad_cvec_subv(y._dat, x._dat, r._dat, size(r)) return r
+    _C.mad_vec_subv(x._dat, y._dat, r._dat, size(r)) return r
   elseif is_matrix(y) and is_matrix(x) then      -- mat - mat => vec - vec
     r = chksiz(r,x,y) or matrix_alloc(x:sizes())
     _C.mad_vec_sub(x._dat, y._dat, r._dat, size(r)) return r
@@ -2585,7 +2688,7 @@ end
 function MR.svdcnd (a, n_, rcond_, tol_)
   local nr, nc = a:sizes()
   local rs, rc = matrix_alloc(min(nr,nc),1), imatrix_alloc(1,nc)
-  local nc = _C.mad_mat_svdcnd(a._dat, rc, nr, nc, n_ or 5, rcond_ or eps, rs._dat, tol_ or 0.02)
+  local nc = _C.mad_mat_svdcnd(a._dat, rc._dat, nr, nc, n_ or 5, rcond_ or eps, rs._dat, tol_ or 0.02)
   if nc == 0 then return nil, rs end
   _C.mad_imat_reshape(rc, 1, nc)
   return rc, rs
@@ -2594,7 +2697,7 @@ end
 function MC.svdcnd (a, n_, rcond_, tol_)
   local nr, nc = a:sizes()
   local rs, rc = matrix_alloc(min(nr,nc),1), imatrix_alloc(1,nc)
-  local nc = _C.mad_cmat_svdcnd(a._dat, rc, nr, nc, n_ or 5, rcond_ or eps, rs._dat, tol_ or 0.02)
+  local nc = _C.mad_cmat_svdcnd(a._dat, rc._dat, nr, nc, n_ or 5, rcond_ or eps, rs._dat, tol_ or 0.02)
   if nc == 0 then return nil, rs end
   _C.mad_imat_reshape(rc, 1, nc)
   return rc, rs
@@ -2675,10 +2778,21 @@ function MR.mfun (x, fun)
     warn("ill-formed input matrix (unable to compute eigenvectors)")
     return nil, info
   end
-  -- check rank of eigenvectors
-  if vr:maxabs'row':min() <= 10 * eps or
-     vr:maxabs'col':min() <= 10 * eps then
-    warn("ill-formed input matrix (rank deficient eigenvectors)")
+  if is_matrix(x) and not w:is_real() then
+    local v = vr:cplx()
+    for j=1,nc-1 do
+      if w[j].im > 0 then -- LAPACK stores real/imaginary columns for each pair
+        local c = vr:getcol(j):cplx(vr:getcol(j+1))
+        v:setcol(j,c):setcol(j+1,c:conj())
+      end
+    end
+    vr = v
+  end
+  -- check the conditioning of the eigenvectors (defective matrix, e.g. Jordan block)
+  local sv = vr:svd()
+  if sv[nc] <= sqrt(eps)*sv[1] then
+    warn("ill-formed input matrix (ill-conditioned eigenvectors, cond=%.2e)", sv[1]/sv[nc])
+    return nil, -1
   end
   local y = (vr * w:map(fun, w):diag()) / vr
   -- convert result to real matrix if input was real
@@ -2936,14 +3050,23 @@ end
 
 -- NFFT -----------------------------------------------------------------------o
 
+-- 1D: x[nx] at nodes p[nx] -> r[nr] ; 2D: x[nx] at nodes p[nx x 2] -> r[m x n] (shape of r)
+
+local function chknod (p, x, r)
+  local vec = r.nrow == 1 or r.ncol == 1
+  assert(is_nil(p) or (vec and size(p) == size(x) or
+                      not vec and p.nrow == size(x) and p.ncol == 2),
+         "incompatible matrix sizes")
+  return vec
+end
+
 function MR.nfft (x, p_, r_)
   if is_cmatrix(p_) and is_nil(r_) then p_, r_ = nil, p_ end -- right shift
   local r = r_ or x:same(0i)
   assert(is_cmatrix(r), "invalid argument #3 (cmatrix expected)")
-  local nr, nc = (p_ and chksiz(x,p_) or x):sizes()
-  if nr == 1 or nc == 1
-  then _C.mad_vec_nfft(x._dat, p_ and p_._dat, r._dat, nr*nc , size(r)) -- 1D NFFT
-  else _C.mad_mat_nfft(x._dat, p_ and p_._dat, r._dat, nr, nc, size(r)) -- 2D NFFT
+  if chknod(p_, x, r)
+  then _C.mad_vec_nfft(x._dat, p_ and p_._dat, r._dat, size(x), size(r))     -- 1D NFFT
+  else _C.mad_mat_nfft(x._dat, p_ and p_._dat, r._dat, r.nrow, r.ncol, size(x)) -- 2D NFFT
   end
   return r
 end
@@ -2952,24 +3075,26 @@ function MC.nfft (x, p_, r_)
   if is_cmatrix(p_) and is_nil(r_) then p_, r_ = nil, p_ end -- right shift
   local r = r_ or x:same(0i)
   assert(is_cmatrix(r), "invalid argument #3 (cmatrix expected)")
-  local nr, nc = (p_ and chksiz(x,p_) or x):sizes()
-  if nr == 1 or nc == 1
-  then _C.mad_cvec_nfft(x._dat, p_ and p_._dat, r._dat, nr*nc , size(r)) -- 1D NFFT
-  else _C.mad_cmat_nfft(x._dat, p_ and p_._dat, r._dat, nr, nc, size(r)) -- 2D NFFT
+  if chknod(p_, x, r)
+  then _C.mad_cvec_nfft(x._dat, p_ and p_._dat, r._dat, size(x), size(r))     -- 1D NFFT
+  else _C.mad_cmat_nfft(x._dat, p_ and p_._dat, r._dat, r.nrow, r.ncol, size(x)) -- 2D NFFT
   end
   return r
 end
 
 MR.infft = \ error("invalid argument #1 (cmatrix expected)")
 
+-- 1D: x[nx] -> r[nr] at nodes p[nr] ; 2D: x[m x n] -> r[nr] at nodes p[nr x 2] (shape of x)
+
 function MC.infft (x, p_, r_)
   if is_cmatrix(p_) and is_nil(r_) then p_, r_ = nil, p_ end -- right shift
-  local r = p_ and (chksiz(r_, p_) or p_:same(0i)) or x:same(0i)
+  local vec = x.nrow == 1 or x.ncol == 1
+  local r = r_ or p_ and (vec and p_:same(0i) or cvector(p_.nrow)) or vec and x:same(0i)
   assert(is_cmatrix(r), "invalid argument #3 (cmatrix expected)")
-  local nr, nc = r:sizes()
-  if nr == 1 or nc == 1
-  then _C.mad_cvec_infft(x._dat, p_ and p_._dat, r._dat, nr*nc , size(x)) -- 1D NFFT
-  else _C.mad_cmat_infft(x._dat, p_ and p_._dat, r._dat, nr, nc, size(x)) -- 2D NFFT
+  chknod(p_, r, vec and r or x)
+  if vec
+  then _C.mad_cvec_infft(x._dat, p_ and p_._dat, r._dat, size(r), size(x))     -- 1D NFFT
+  else _C.mad_cmat_infft(x._dat, p_ and p_._dat, r._dat, x.nrow, x.ncol, size(r)) -- 2D NFFT
   end
   return r
 end
@@ -3150,7 +3275,7 @@ function MR.read (_, filnam_)
   local def = file:read()
   if not def then return end
 
-  local _, _, nrs, ncs, cpx = string.find(def, "^[^[]*%[(%d+)x(%d+)(i?)%]%s*=")
+  local _, _, nrs, ncs, cpx = string.find(def, "^[^[]*%[(%d+)x(%d+)([iInN]?)%]%s*=")
   local nr, nc = tonumber(nrs), tonumber(ncs)
   local i, x, v, to, row, ncol, toval = 0, nil
 
@@ -3161,7 +3286,6 @@ function MR.read (_, filnam_)
 
   -- TODO: read 'line' mode.
   for line in file:lines() do
-    if i == nr then break end
     i = i+1
     row, ncol = strsplitall(line, " \t", nil, row)
     assertf(ncol == nc,
@@ -3175,6 +3299,7 @@ function MR.read (_, filnam_)
       end
       x:set(i,j, v)
     end
+    if i == nr then break end
   end
   assertf(i == nr, "invalid format (%d rows expected, got %d)", nr, i)
 
@@ -3216,7 +3341,7 @@ MC.__emul, MC.__ediv, MC.__emod, MC.__epow
 MI.  emul, MI.  ediv, MI.  emod, MI.  epow =
 MI.__emul, MI.__ediv, MI.__emod, MI.__epow
 
-!MR.__call  = MR.get -- dangerous to make matrix callable, see fold
+--MR.__call  = MR.get -- dangerous to make matrix callable, see fold
 
 local function iter (x, i)
   if i < size(x) then return i+1, geti0(x, i) end

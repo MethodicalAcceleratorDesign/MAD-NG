@@ -1,0 +1,729 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Gphys tests (rms beam size of a TPSA)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: cc97nitu (parametric beam size, pull request #492)
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Test gphys.beamsize (Eq. 7 of R. Tomas, PRAB 9, 2006) against the moments of
+    the distribution: gaussian in x, px, y, py (sigmas sig[1..4]) and uniform in
+    pt (width sig[5]), for TPSAs without and with parameters.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertEquals, assertAlmostEquals, assertTrue, assertErrorMsgContains in MAD.utest
+
+local tpsa, gtpsad, monomial, beam, twiss, track, sequence, element, option in MAD
+local toolbox = require 'toolbox'
+local beamsize              in MAD.gphys
+local sqrt                   in math
+local tgamma                in MAD.gmath
+local pi                    in MAD.constant
+
+local sig = { 1e-3, 2e-4, 1.5e-3, 3e-4, 2e-3 } -- x, px, y, py, pt (width)
+
+local d0 = gtpsad(6, 3)       -- 6 variables, order 3
+local dp = gtpsad{nv=6, mo=3, np=1, po=2, to=3} -- + 1 parameter up to the order 2
+
+-- helpers --------------------------------------------------------------------o
+
+-- non parametric TPSA from {monomial=coef}
+local function mk (desc, terms)
+  local t = tpsa(desc)
+  for m,c in pairs(terms) do t:set(m, c) end
+  return t
+end
+
+-- series f(p) = sqrt(A + B p + C p^2) = f0 + f1 p + f2 p^2 + ...
+local function series (A, B, C)
+  local f0 = sqrt(A)
+  local f1 = B/(2*f0)
+  return f0, f1, (C - f1^2)/(2*f0)
+end
+
+-- value of x at the parameter p0: non parametric TPSA of the 6 variables
+local function substitute (x, p0)
+  local r  = tpsa(d0)
+  local m  = monomial(7)
+  local mv = monomial(6)
+  for _,c in x:iter(m) do
+    for k=1,6 do mv[k] = m[k] end
+    r:set(mv, r:get(mv) + c*p0^m[7])
+  end
+  return r
+end
+
+-- Eq. 7 of Tomas written as in the paper, independent of the code, for the polynomial
+-- given by its terms { {exponents of x px y py t pt}, coef }: the sum of X^2 times the
+-- moments (Eqs. 5 and 6) and of 2 X X' for the pairs jklmn > j'k'l'm'n' (lexicographic
+-- total order of the multi-indices, each pair once); 4D: pt = 0
+local function exact (terms, with_pt)
+  local function gaus (n, s) return n%2 == 1 and 0 or tgamma((1+n)/2)*(2*s^2)^(n/2)/sqrt(pi) end
+  local function rect (n, w) return n%2 == 1 and 0 or (w/2)^n/(n+1) end
+  local function mom (a, b)
+    local w = 1
+    for k=1,4 do w = w * gaus(a[1][k]+b[1][k], sig[k]) end
+    local n = a[1][6] + b[1][6]
+    return w * (with_pt and rect(n, sig[5]) or (n == 0 and 1 or 0))
+  end
+  local function gt (a, b) -- a > b
+    for k=1,6 do if a[1][k] ~= b[1][k] then return a[1][k] > b[1][k] end end
+    return false
+  end
+  local sum = 0
+  for _,a in ipairs(terms) do
+    sum = sum + a[2]^2*mom(a, a)
+    for _,b in ipairs(terms) do
+      if gt(a, b) then sum = sum + 2*a[2]*b[2]*mom(a, b) end
+    end
+  end
+  return sqrt(sum)
+end
+
+-- terms of a TPSA of the variables (no dependence on t, no orbit): { {exponents}, coef }
+local function terms_of (x)
+  local terms, m = {}, monomial(6)
+  for _,c in x:iter(m) do
+    local e = {} for k=1,6 do e[k] = m[k] end
+    if m:ord() > 0 then terms[#terms+1] = { e, c } end
+  end
+  return terms
+end
+
+-- regression test suite ------------------------------------------------------o
+
+TestGphys = {}
+
+function TestGphys:testSmallMomentumConversions ()
+  local dp2pt, pt2dp in MAD.gphys
+  local damap in MAD
+  local beta = 0.001
+  for _,dp in ipairs {-1e-10, -1e-12, 0, 1e-12, 1e-10} do
+    local pt = dp2pt(dp, beta)
+    local linear_quadratic = beta*dp + 0.5*beta*(1-beta*beta)*dp*dp
+    assertAlmostEquals(pt, linear_quadratic, 5e-29)
+    assertAlmostEquals(pt2dp(pt, beta), dp, 4e-26)
+  end
+  local p = damap{nv=6,mo=2}.pt
+  local pt = dp2pt(p, beta)
+  assertAlmostEquals(pt:get'000001', beta, 1e-18)
+  assertAlmostEquals(pt:get'000002', 0.5*beta*(1-beta*beta), 1e-18)
+  assertAlmostEquals((pt2dp(pt, beta)-p):norm(), 0, 1e-15)
+end
+
+function TestGphys:testBeta0DispersionCanonical ()
+  local damap in MAD
+  local bet2map, map2bet in MAD.gphys
+  for _,angle in ipairs{0, 0.3} do
+    for _,rank in ipairs{4, 6} do
+      for _,beta in ipairs{1, 4} do
+        for _,alfa in ipairs{0, 0.3} do
+          local X = damap {nv=6, mo=1}
+          local A = X:copy()
+          local c, s = math.cos(angle), math.sin(angle)
+          A.x, A.px = c*X.x+s*X.y, c*X.px+s*X.py
+          A.y, A.py = c*X.y-s*X.x, c*X.py-s*X.px
+          local b = map2bet(A, 4, true, 1)
+          b.rank, b.beta33, b.alfa33, b.gama33 = rank, beta, alfa, false
+          b.dx, b.dpx, b.dy, b.dpy = 0.2, 0.03, 0.01, -0.02
+          local B = bet2map(b, X:same())
+          local out = map2bet(B, rank, true, 1)
+          assertAlmostEquals(B:get1():symperr(), 0, 1e-13)
+          for _,k in ipairs{'dx', 'dpx', 'dy', 'dpy', 'beta11', 'beta22', 'beta12', 'beta21'} do
+            assertAlmostEquals(out[k], b[k], 1e-13, k)
+          end
+          if rank == 6 then
+            assertAlmostEquals(out.beta33, beta, 1e-13)
+            assertAlmostEquals(out.alfa33, alfa, 1e-13)
+          end
+        end
+      end
+    end
+  end
+end
+
+function TestGphys:testEigenvaluesFromVectors ()
+  local matrix, cvector in MAD
+  local get_eigval, is_eigsys in MAD.gphys
+  for _,n in ipairs{4, 6} do
+    for _,angle in ipairs{0, 0.3, math.pi/2} do
+      local A, R = matrix(n):eye(), matrix(n):eye()
+      local c, s = math.cos(angle), math.sin(angle)
+      for i=1,2 do
+        A:set(i,i,c) ; A:set(i,i+2,s)
+        A:set(i+2,i,-s) ; A:set(i+2,i+2,c)
+      end
+      for i=1,n,2 do
+        c, s = math.cos(0.1*i), math.sin(0.1*i)
+        R:set(i,i,c) ; R:set(i,i+1,s)
+        R:set(i+1,i,-s) ; R:set(i+1,i+1,c)
+      end
+      local M, W = A*R*A:t(), cvector(n)
+      for j=1,n,2 do
+        local scale = 10^(j-1)
+        for i=1,n do
+          A:set(i,j,A:get(i,j)*scale) ; A:set(i,j+1,A:get(i,j+1)*scale)
+        end
+      end
+      get_eigval(M, A, W)
+      for i=1,n,2 do
+        assertAlmostEquals(MAD.gmath.real(W[i]), math.cos(0.1*i), 1e-14)
+        assertAlmostEquals(MAD.gmath.imag(W[i]), math.sin(0.1*i), 1e-14)
+        assertAlmostEquals(MAD.gmath.cabs(W[i+1]-W[i]:conj()), 0, 1e-14)
+      end
+      assertTrue(is_eigsys(A, W, M, 1e-8))
+    end
+  end
+end
+
+
+-- x = a x0 + b px0: <x^2> = a^2 sx^2 + b^2 spx^2
+function TestGphys:testSynchZeroFocusing ()
+  local beam = MAD.beam {particle='positron', energy=1}
+  local dx, dp = .2*beam.beta, .03*beam.beta
+  local i1 = .1*(dx+dp/2+.1/6)
+  local i5 = .001*(dx^2+dp^2+.2*(-dx/6+dp/2)+.01*(1/20+1/3))
+  for _,z in ipairs{0,-1e-14,1e-14} do
+    local b = MAD.beta0 {beta11=1, beta22=1, dx=.2, dpx=.03}
+    b.A = MAD.matrix(6):eye()
+    MAD.gphys.syn2bet(b, {el=1, eh=.1, nmul=2, knl={.1,-(.1^2)+z},
+                         edir=1, beam=beam}, {})
+    assertAlmostEquals(b.synch_1, i1, 1e-14)
+    assertAlmostEquals(b.synch_5, i5, 1e-16)
+  end
+end
+
+function TestGphys:testSynchIntegralQuadrature ()
+  local beam = MAD.beam {particle='positron', energy=1}
+  local dx, dp = .2*beam.beta, .03*beam.beta
+  for _,z in ipairs{-.500001,-.5,-.01,0,.01,.5,.500001} do
+    local b = MAD.beta0 {beta11=1, beta22=1, dx=.2, dpx=.03}
+    b.A = MAD.matrix(6):eye()
+    MAD.gphys.syn2bet(b, {el=1, eh=.1, nmul=2, knl={.1,z-.1^2},
+                         edir=1, beam=beam}, {})
+    local dsum, hsum, n = 0, 0, 4096
+    for j=0,n do
+      local l = j/n
+      local sn, cs = MAD.gmath.sincosq(z*l^2)
+      local _, cm = MAD.gmath.sincosmq(z*l^2)
+      local u = l*sn
+      local d, p = dx*cs+dp*u-.1*l^2*cm, -dx*z*u+dp*cs+.1*u
+      local beta, alfa, gama = cs^2+u^2, cs*u*(z-1), cs^2+z^2*u^2
+      local w = (j == 0 or j == n) and 1 or j%2 == 1 and 4 or 2
+      dsum = dsum+w*d
+      hsum = hsum+w*(gama*d^2+2*alfa*d*p+beta*p^2)
+    end
+    assertAlmostEquals(b.synch_1, .1*dsum/(3*n), 1e-14)
+    assertAlmostEquals(b.synch_5, .001*hsum/(3*n), 1e-16)
+  end
+end
+
+function TestGphys:testBeamsizeHighOrder ()
+  local d = gtpsad{nv=6, mo=64, no={1,64,1,1,1,1}}
+  local x = tpsa(d)
+  x:set({1,0,0,0,0,0}, 2)
+  x:set({0,64,0,0,0,0}, 1)
+  local sg, st = beamsize(x, {1,.01,.01,.01,.01}, 64)
+  assertAlmostEquals(sg, 2, 1e-14)
+  assertAlmostEquals(st, 2, 1e-14)
+end
+
+function TestGphys:testBeamsizeLinear ()
+  local a, b = 2, -1.5
+  local x = mk(d0, { ['100000']=a, ['010000']=b })
+  local expected = sqrt((a*sig[1])^2 + (b*sig[2])^2)
+  local sg, st = beamsize(x, sig, 1)
+  assertAlmostEquals(sg, expected, 1e-15)
+  assertAlmostEquals(st, expected, 1e-15)
+
+  -- all the orders: the orders above 1 add nothing
+  local sgs, sts = beamsize(x, sig)
+  assertEquals(#sgs, 3)
+  for i=1,3 do
+    assertAlmostEquals(sgs[i], expected, 1e-15)
+    assertAlmostEquals(sts[i], expected, 1e-15)
+  end
+end
+
+-- the orbit (constant term) is not part of the beam size
+function TestGphys:testBeamsizeOffset ()
+  local x = mk(d0, { ['000000']=3e-3, ['100000']=2, ['200000']=5 })
+  local y = mk(d0, { ['100000']=2, ['200000']=5 })
+  for mo=1,2 do
+    local sg, st = beamsize(x, sig, mo)
+    local rg, rt = beamsize(y, sig, mo)
+    assertEquals(sg, rg)
+    assertEquals(st, rt)
+  end
+  assertAlmostEquals(beamsize(x, sig, 1), 2*sig[1], 1e-15)
+end
+
+-- pt is uniform of width sig[5]: <pt^2> = sig5^2/12, only in the 5D size
+function TestGphys:testBeamsizeUniform ()
+  local a, d = 2, 3
+  local x = mk(d0, { ['100000']=a, ['000001']=d })
+  local sg, st = beamsize(x, sig, 1)
+  assertAlmostEquals(sg, a*sig[1]                         , 1e-15)
+  assertAlmostEquals(st, sqrt((a*sig[1])^2 + (d*sig[5])^2/12), 1e-15)
+end
+
+-- x = c1 u + c2 u^2: <x^2> = c1^2 s^2 + 3 c2^2 s^4 (gaussian, <u^3> = 0, <u^4> = 3 s^4)
+function TestGphys:testBeamsizeQuadratic ()
+  local c1, c2, s = 2, 5, sig[1]
+  local x = mk(d0, { ['100000']=c1, ['200000']=c2 })
+  assertAlmostEquals(beamsize(x, sig, 1), c1*s                                , 1e-15)
+  assertAlmostEquals(beamsize(x, sig, 2), sqrt(c1^2*s^2 + 3*c2^2*s^4), 1e-15)
+end
+
+-- x = c u v with u, v independent: <x^2> = c^2 su^2 sv^2
+function TestGphys:testBeamsizeProduct ()
+  local c = 7
+  local x = mk(d0, { ['101000']=c })
+  assertAlmostEquals(beamsize(x, sig, 2), c*sig[1]*sig[3], 1e-18)
+end
+
+-- the cross terms of monomials that are not multiples of each other, e.g. u^2 and v^2:
+-- <(a u^2 + b v^2)^2> = 3 a^2 su^4 + 3 b^2 sv^4 + 2 a b su^2 sv^2
+function TestGphys:testBeamsizeIncomparable ()
+  local a, b = 5e3, 3e3
+  local su, sv = sig[1], sig[3]
+  local x = mk(d0, { ['200000']=a, ['002000']=b })
+  assertAlmostEquals(beamsize(x, sig, 2),
+                     sqrt(3*a^2*su^4 + 3*b^2*sv^4 + 2*a*b*su^2*sv^2), 1e-15)
+
+  local px = mk(d0, { ['200000']=a, ['020000']=7e4 }) -- u^2 and px^2
+  assertAlmostEquals(beamsize(px, sig, 2), exact(terms_of(px), false), 1e-15)
+
+  local pt = mk(d0, { ['200000']=a, ['000002']=1e3 }) -- u^2 and pt^2 (uniform)
+  local _, st = beamsize(pt, sig, 2)
+  assertAlmostEquals(st, exact(terms_of(pt), true), 1e-15)
+end
+
+-- random polynomials of the six variables (no t) against the exact second moments
+function TestGphys:testBeamsizeRandom ()
+  math.randomseed(11)
+  local scale = function (m)
+    local s = 1
+    for k=1,4 do s = s * sig[k]^m[k] end
+    return s * sig[5]^m[6]
+  end
+  for mo=1,6 do
+    local d = gtpsad(6, mo)
+    local x, m = tpsa(d), monomial(6)
+    x:set(m, 2e-4)
+    repeat
+      local i ; i, m = d:nxtbyord(m)
+      if i == 0 then break end
+      if m[5] == 0 then x:set(m, (math.random()-0.5)*2e-3/scale(m)) end
+    until false
+
+    local terms = terms_of(x)
+    local sg, st = beamsize(x, sig, mo)
+    assertAlmostEquals(sg, exact(terms, false), 1e-12*sg)
+    assertAlmostEquals(st, exact(terms, true ), 1e-12*st)
+  end
+end
+
+-- coefficients of the parameter: series of sqrt(A + B p + C p^2) in p
+function TestGphys:testBeamsizeParametricLinear ()
+  local a0, a1, b0, b1 = 2, 0.5, 1, 0.1 -- x = (a0 + a1 p) x0 + (b0 + b1 p) px0
+  local x = mk(dp, { ['1000000']=a0, ['1000001']=a1, ['0100000']=b0, ['0100001']=b1 })
+  local s1, s2 = sig[1]^2, sig[2]^2
+  local f0, f1, f2 = series(a0^2*s1 + b0^2*s2, 2*(a0*a1*s1 + b0*b1*s2), a1^2*s1 + b1^2*s2)
+
+  local sg, st = beamsize(x, sig, 1)
+  for _,r in ipairs{sg, st} do
+    assertAlmostEquals(r:get('0000000'), f0, 1e-15)
+    assertAlmostEquals(r:get('0000001'), f1, 1e-15)
+    assertAlmostEquals(r:get('0000002'), f2, 1e-15)
+  end
+end
+
+-- the orbit is ignored, also when it depends on the parameter: (2 + 0.4 p) sig
+function TestGphys:testBeamsizeParametricOffset ()
+  local x = mk(dp, { ['0000000']=3e-3, ['0000001']=1e-3, ['1000000']=2,
+                     ['1000001']=0.4 })
+  local sg = beamsize(x, sig, 1)
+  assertAlmostEquals(sg:get('0000000'), 2  *sig[1], 1e-15)
+  assertAlmostEquals(sg:get('0000001'), 0.4*sig[1], 1e-15)
+  assertAlmostEquals(sg:get('0000002'), 0, 1e-15)
+end
+
+-- order 2 in the variables with a parameter: x = (c1 + k p) u + c2 u^2
+function TestGphys:testBeamsizeParametricQuadratic ()
+  local c1, k, c2, s = 2, 0.4, 5, sig[1]
+  local x = mk(dp, { ['1000000']=c1, ['1000001']=k, ['2000000']=c2 })
+  local f0, f1, f2 = series(c1^2*s^2 + 3*c2^2*s^4, 2*c1*k*s^2, k^2*s^2)
+  local sg = beamsize(x, sig, 2)
+  assertAlmostEquals(sg:get('0000000'), f0, 1e-15)
+  assertAlmostEquals(sg:get('0000001'), f1, 1e-15)
+  assertAlmostEquals(sg:get('0000002'), f2, 1e-15)
+end
+
+-- the parametric series at p0 is the beam size of the TPSA at the parameter p0, here
+-- with terms in the six variables up to the order 3 (error of the order p0^3)
+function TestGphys:testBeamsizeParametricSubstitution ()
+  local x = mk(dp, {
+    ['0000000']=1e-4, ['1000000']=2    , ['1000001']=0.3 , ['0100000']=-1   , ['0100002']=0.2,
+    ['0010000']=0.5 , ['0010001']=-0.1 , ['0001000']=1.2 , ['0000010']=0.7  , ['0000011']=0.05,
+    ['2000000']=5   , ['2000001']=1    , ['1100000']=-3  , ['0020000']=4    , ['1010001']=0.8 ,
+    ['0002000']=-2  , ['0000100']=0.4  , ['3000000']=10  , ['1200000']=-6   , ['0111000']=2 })
+  local p0 = 1e-2
+  for _,mo in ipairs{1, 2, 3} do
+    local sg, st = beamsize(x, sig, mo)
+    local rg, rt = beamsize(substitute(x, p0), sig, mo)
+    local ev = {0,0,0,0,0,0,p0}
+    assertAlmostEquals(sg:eval(ev), rg, 1e-4*rg)
+    assertAlmostEquals(st:eval(ev), rt, 1e-4*rt)
+  end
+end
+
+-- the TPSA comes from the normalizing map A of twiss (physical coordinates as functions of
+-- the normalized ones): at the order 1 the beam size is sqrt(beta*emittance) in the 4D size
+-- and sqrt(beta*emittance + D^2 sigma_pt^2/12) with the uniform pt (FODO cell with dipoles)
+function TestGphys:testBeamsizeTwissA ()
+  local nocharge = option.nocharge
+  option.nocharge = true -- strengths of MAD-X do not depend on the charge
+  local cell = toolbox.fodoCell()
+  local bm   = beam { particle='electron', energy=20 }
+  local mtbl = twiss { sequence=cell, beam=bm, X0={0,0,0,0,0,0}, method=4, nslice=10,
+                       implicit=true, cofind=true, observe=0, mapdef=3, saveanf=true }
+  option.nocharge = nocharge
+
+  local ex, ey, spt = 1e-8, 2e-8, 1e-3
+  local sg4 = { sqrt(ex), sqrt(ex), sqrt(ey), sqrt(ey), spt }
+  local n = 0
+  for i=1,#mtbl do
+    local row, nf = mtbl[i], mtbl.__nf[i]
+    if not nf then goto continue end   -- no normal form saved for this row
+    n = n + 1
+    local a = nf.ar or nf.a:real()
+    local sx, tx = beamsize(a.x, sg4, 1)
+    local sy, ty = beamsize(a.y, sg4, 1)
+    assertAlmostEquals(sx, sqrt(row.beta11*ex                  ), 1e-12*sx, 'sx at '..row.name)
+    assertAlmostEquals(tx, sqrt(row.beta11*ex + row.dx^2*spt^2/12), 1e-12*tx, 'tx at '..row.name)
+    assertAlmostEquals(sy, sqrt(row.beta22*ey                  ), 1e-12*sy, 'sy at '..row.name)
+    ::continue::
+  end
+  assertTrue(n >= 8, 'normal forms of the rows')
+end
+
+-- series of the beam size in two parameters (x px y py t pt p1 p2), the terms of
+-- p1, p2, p1^2, p1*p2, p2^2 being the derivatives of the beam size of the
+-- substituted (non parametric) map, by finite differences
+local function fdcheck (x, mo)
+  local d = (gtpsad(6, mo))
+  local function f (p1, p2) -- beam sizes of x at (p1, p2), without parameters
+    local r, m, mv = tpsa(d), monomial(8), monomial(6)
+    for _,c in x:iter(m) do
+      if m[1]+m[2]+m[3]+m[4]+m[5]+m[6] <= mo then
+        for k=1,6 do mv[k] = m[k] end
+        r:set(mv, r:get(mv) + c*p1^m[7]*p2^m[8])
+      end
+    end
+    return beamsize(r, sig, mo)
+  end
+
+  local h, v = 1e-3, {}
+  for _,p in ipairs{{0,0}, {h,0}, {-h,0}, {0,h}, {0,-h}, {h,h}, {h,-h}, {-h,h}, {-h,-h}} do
+    v[#v+1] = { f(p[1], p[2]) }
+  end
+  local ser = { beamsize(x, sig, mo) }
+  for k=1,2 do -- monochromatic and full
+    local s = ser[k]
+    local f0, p, m, q, n, a, b, c, d = table.unpack((function() local t = {} for i=1,9 do t[i] = v[i][k] end return t end)())
+    local function chk (mon, fd)
+      assertAlmostEquals(s:get(mon), fd, 1e-4*math.abs(s:get(mon)), mon)
+    end
+    assertAlmostEquals(s:get('00000000'), f0, 1e-14*f0)
+    chk('00000010', (p-m)/(2*h))
+    chk('00000001', (q-n)/(2*h))
+    chk('00000020', (p-2*f0+m)/(2*h^2))
+    chk('00000002', (q-2*f0+n)/(2*h^2))
+    chk('00000011', (a-b-c+d)/(4*h^2))
+  end
+end
+
+function TestGphys:testBeamsizeParametricTwo ()
+  local d2 = gtpsad{nv=6, mo=3, np=2, po=2, ko=2, to=3}
+  local x = mk(d2, {
+    ['00000000']=1e-4, ['10000000']=2    , ['10000010']=0.3 , ['10000001']=-0.2,
+    ['10000011']=0.5 , ['01000000']=-1   , ['01000020']=0.2 , ['01000002']=0.1 ,
+    ['00100000']=0.5 , ['00100001']=-0.1 , ['00010000']=1.2 , ['00000100']=0.7 ,
+    ['00000110']=0.05, ['00000101']=-0.3 , ['20000000']=5   , ['20000001']=1   ,
+    ['11000000']=-3  , ['00200000']=4    , ['10100010']=0.8 , ['00020000']=-2  ,
+    ['00001000']=0.4 , ['30000000']=10   , ['12000000']=-6  , ['01110000']=2   })
+  fdcheck(x, 3)
+end
+
+-- dense random polynomial of order 5 in the variables, parameters p1, p2 of order 2
+function TestGphys:testBeamsizeParametricRandom ()
+  math.randomseed(23)
+  local mo, d = 5, (gtpsad{nv=6, mo=5, np=2, po=2, ko=2})
+  local x, m = tpsa(d), monomial(8)
+  repeat
+    local i ; i, m = d:nxtbyord(m)
+    if i == 0 then break end
+    if m[1]+m[2]+m[3]+m[4]+m[5]+m[6] <= mo then
+      local s = 1e-3 / sig[5]^m[6]
+      for k=1,4 do s = s / sig[k]^m[k] end
+      x:set(m, (math.random()-0.5)*2*s)
+    end
+  until false
+  fdcheck(x, mo)
+end
+
+-- Gauss quadratures of 6 points (exact for the polynomials up to the degree 11),
+-- of mass 1: Hermite (weight exp(-z^2/2)/sqrt(2 pi)) and Legendre (uniform, [-1,1])
+local GH = {
+  z = { -3.3242574335521190, -1.8891758777537107, -0.6167065901925942,
+         0.6167065901925942,  1.8891758777537107,  3.3242574335521190 },
+  w = {  0.0025557844020562,  0.0886157460419145,  0.4088284695560294,
+         0.4088284695560294,  0.0886157460419145,  0.0025557844020562 } }
+local GL = {
+  z = { -0.9324695142031521, -0.6612093864662645, -0.2386191860831969,
+         0.2386191860831969,  0.6612093864662645,  0.9324695142031521 },
+  w = {  0.0856622461895852,  0.1803807865240693,  0.2339569672863455,
+         0.2339569672863455,  0.1803807865240693,  0.0856622461895852 } }
+
+function TestGphys:testQuadratures ()
+  for _,q in ipairs{GH, GL} do -- moments up to the degree 10
+    local m = { 0, 0, 0, 0, 0, 0 }
+    for i=1,6 do for k=0,10,2 do m[k/2+1] = m[k/2+1] + q.w[i]*q.z[i]^k end end
+    local ref = q == GH and { 1, 1, 3, 15, 105, 945 } or { 1, 1/3, 1/5, 1/7, 1/9, 1/11 }
+    for k=1,6 do assertAlmostEquals(m[k], ref[k], 1e-13*ref[k]) end
+  end
+end
+
+-- the beam size of the map of a line (bends, sextupoles, kicker: orbit and
+-- feed-down) against the rms about the orbit of the particles tracked through
+-- the same line, the initial particles being the nodes of the quadratures: the
+-- difference decreases with the order of the map, 1e-2 at order 1, 1e-9 at order 6
+function TestGphys:testBeamsizeTracking ()
+  local nocharge = option.nocharge
+  option.nocharge = true
+  local mq, mb, ms, mk = element.quadrupole, element.sbend, element.sextupole, element.kicker
+  local ang = 0.03
+  local seq = sequence 'line' { l=10, refer='entry',
+    mk 'kk' { at=0  , hkick=3e-4, vkick=-2e-4 },
+    mq 'qf' { at=0  , l=0.5, k1= 0.6 },
+    mb 'b1' { at=1.5, l=1  , angle=ang, k0=\s s.angle/s.l },
+    ms 's1' { at=3.5, l=0.3, k2= 25 },
+    mq 'qd' { at=5  , l=0.5, k1=-0.6 },
+    mb 'b2' { at=6.5, l=1  , angle=ang, k0=\s s.angle/s.l },
+    ms 's2' { at=8.5, l=0.3, k2=-25 } }
+  local bm = beam { particle='electron', energy=20 }
+  local function run (X0, mapdef)
+    local _, mflw = track { sequence=seq, beam=bm, X0=X0, mapdef=mapdef, save=false,
+                            model='TKT', method=6, nslice=10 }
+    return mflw
+  end
+
+  local m = run({0,0,0,0,0,0}, 6)[1] -- map and orbit
+  option.nocharge = nocharge
+  assertTrue(math.abs(m.x:get0()) > 1e-3, 'orbit') -- of the size of the beam
+
+  local function rms (with_pt) -- of the quadrature particles about the orbit
+    local P, W = {}, {}
+    for i=1,6 do for j=1,6 do for k=1,6 do for l=1,6 do
+      local w = GH.w[i]*GH.w[j]*GH.w[k]*GH.w[l]
+      local p = { sig[1]*GH.z[i], sig[2]*GH.z[j], sig[3]*GH.z[k], sig[4]*GH.z[l], 0, 0 }
+      if with_pt then
+        for n=1,6 do
+          P[#P+1], W[#W+1] = { p[1], p[2], p[3], p[4], 0, sig[5]/2*GL.z[n] }, w*GL.w[n]
+        end
+      else
+        P[#P+1], W[#W+1] = p, w
+      end
+    end end end end
+    option.nocharge = true
+    local ref, mflw = run({0,0,0,0,0,0})[1], run(P)
+    option.nocharge = nocharge
+    local r = { x=0, px=0, y=0, py=0 }
+    for i=1,#P do
+      for k in pairs(r) do r[k] = r[k] + W[i]*(mflw[i][k]-ref[k])^2 end
+    end
+    for k in pairs(r) do r[k] = sqrt(r[k]) end
+    return r
+  end
+
+  local r4, r5 = rms(false), rms(true)
+  for _,k in ipairs{'x', 'px', 'y', 'py'} do
+    local err = {}
+    for q=1,6 do
+      local sg, st = beamsize(m[k], sig, q)
+      err[q] = { math.abs(sg-r4[k])/r4[k], math.abs(st-r5[k])/r5[k] }
+    end
+    for i=1,2 do
+      assertTrue(err[1][i] > 1e-3, 'order 1 is not the tracked size ' .. k)
+      assertTrue(err[4][i] < 3e-5, 'order 4 ' .. k .. ' ' .. err[4][i])
+      assertTrue(err[6][i] < 1e-7, 'order 6 ' .. k .. ' ' .. err[6][i])
+    end
+  end
+end
+
+-- t is not a variable of the bunch (t = 0): its terms do not contribute
+function TestGphys:testBeamsizeT ()
+  local x = mk(d0, { ['100000']=2, ['000010']=7, ['100010']=3 })
+  assertAlmostEquals(beamsize(x, sig, 2), 2*sig[1], 1e-15)
+end
+
+function TestGphys:testBeamsizeErrors ()
+  local x = mk(d0, { ['100000']=1 })
+  assertErrorMsgContains("invalid argument #1", beamsize, 1, sig)
+  assertErrorMsgContains("invalid argument #2", beamsize, x, {1, 2})
+  assertErrorMsgContains("invalid argument #3", beamsize, x, sig, 4)
+end
+
+-- Canonical shears: one spatial mode projection is zero, but R and the RDTs are regular.
+function TestGphys:testCouplingZeroProjection ()
+  local damap, optfun = MAD.damap, MAD.gphys.optfun
+  local norm = MAD.gmath.norm
+  for _,base in ipairs{0, 1e-8, 1e-4, 0.1} do
+    for plane=1,2 do
+      local a = damap {nv=6, mo=1, np=1, po=2, pn={'k'}}
+      local k = base + a.k
+      if plane == 1 then a.x = a.x+k*a.y ; a.py = a.py-k*a.px
+      else               a.y = a.y+k*a.x ; a.px = a.px-k*a.py end
+      a.status = 'Aset'
+      local mt = {beta=1}
+      local ref = plane == 1 and {r11=0, r12=0, r21=0, r22=1, f1001=0.25i, f1010=0.25i}
+                             or {r11=-1, r12=0, r21=0, r22=0, f1001=-0.25i, f1010=0.25i}
+      for f,v in pairs(ref) do
+        assertAlmostEquals(norm(optfun(a, f..'_', mt)-base*v), 0, 1e-13, f..' value')
+        assertAlmostEquals(norm(optfun(a, f..'_1', mt)-v), 0, 1e-13, f..' knob')
+      end
+    end
+  end
+end
+
+function TestGphys:testCouplingZeroChromatic ()
+  local a = MAD.damap {nv=6, mo=3}
+  a.x = a.x+a.pt*a.y ; a.py = a.py-a.pt*a.px
+  a.status = 'Aset'
+  for f,v in pairs{r11=0, r12=0, r21=0, r22=1, f1001=0.25i, f1010=0.25i} do
+    assertAlmostEquals(MAD.gmath.norm(MAD.gphys.optfun(a, f..'-000001', {beta=1})-v), 0, 1e-13, f)
+  end
+end
+
+-- A fixed canonical normalizer has fixed RDTs, independently of the momentum offset.
+function TestGphys:testCouplingCanonicalMomentum ()
+  local damap, matrix, optfun = MAD.damap, MAD.matrix, MAD.gphys.optfun
+  local c, sn = math.cos(0.3), math.sin(0.3)
+  local m = matrix(6):eye()
+  m:set(1,1,c):set(1,3,sn):set(3,1,-sn):set(3,3,c)
+  m:set(2,2,c):set(2,4,sn):set(4,2,-sn):set(4,4,c)
+  local ref = {}
+  for _,pt in ipairs{0, 0.01, -0.01} do
+    local a = damap {nv=6, mo=3} ; a:set1(m)
+    a.px = a.px+0.2*a.y ; a.py = a.py+0.2*a.x
+    a.pt = a.pt+pt ; a.status = 'Aset'
+    local mt = {beta=0.8}
+    for _,f in ipairs{'f1001', 'f1010'} do
+      local v = optfun(a, f..'_', mt)
+      ref[f] = ref[f] or v
+      assertAlmostEquals(MAD.gmath.norm(v-ref[f]), 0, 1e-13, f..' offset')
+      assertAlmostEquals(MAD.gmath.norm(optfun(a, f..'-000001', mt)), 0, 1e-13, f..' derivative')
+    end
+  end
+end
+
+function TestGphys:testCouplingMomentumProjection ()
+  for _,k in ipairs{-0.2, -1e-4, 0, 1e-4, 0.2} do
+    local a = MAD.damap {nv=6, mo=3}
+    a.px = a.px+k*a.y ; a.py = a.py+k*a.x ; a.status = 'Aset'
+    local b = MAD.gphys.map2bet(a, 4, true, 1)
+    assertEquals(b.beta12, 0) ; assertEquals(b.beta21, 0)
+    for f,v in pairs{r11=0, r12=0, r21=-k, r22=0, f1001=-k/4, f1010=-k/4} do
+      assertAlmostEquals(MAD.gmath.norm(b[f]-v), 0, 1e-13, f..' scalar')
+      assertAlmostEquals(MAD.gmath.norm(MAD.gphys.optfun(a, f..'_', {beta=1})-v), 0, 1e-13, f..' function')
+    end
+  end
+end
+
+-- Known canonical normalizer A = exp(:h:), M = A R A^-1: no lattice approximation.
+local function generator_nf (power, synch, knobs)
+  local d = MAD.damap {nv=6, mo=knobs and 4 or 6, np=knobs and 1 or 0, po=2}
+  local h = 0.02*d.x*d.y*d.pt^power
+  if knobs then h = h+h*d[7]+h*d[7]*d[7] end
+  local a, r = d:exppb(h), d:copy()
+  for j,q in ipairs{0.273, 0.137, 0.043} do
+    if j < 3 or synch then
+      local i, c, s = 2*j-1, math.cos(2*pi*q), math.sin(2*pi*q)
+      r[i], r[i+1] = c*d[i]+s*d[i+1], -s*d[i]+c*d[i+1]
+    end
+  end
+  if not synch then r.t = d.t+0.01*d.pt end
+  local m = a*r*a^-1 ; m.status = 'Mset'
+  return MAD.gphys.normal(m):analyse('all'), a
+end
+
+function TestGphys:testGeneratingFunctionCoasting ()
+  for power=1,3 do
+    local nf, a = generator_nf(power)
+    assertEquals(nf.rk, 4)
+    for i=1,6 do assertAlmostEquals(MAD.gmath.norm(nf.a[i]-a[i]), 0, 1e-12) end
+    for _,xy in ipairs{'1001', '1010', '0110', '0101'} do
+      local ms = xy..'0'..power
+      local q = (xy:sub(1,1)-xy:sub(2,2))*0.273+(xy:sub(3,3)-xy:sub(4,4))*0.137
+      local h = -0.005*(1-MAD.gmath.exp(2i*pi*q))
+      assertAlmostEquals(MAD.gmath.norm(nf:gnfu(ms)+0.005), 0, 1e-13, ms)
+      assertAlmostEquals(MAD.gmath.norm(nf:haml(ms)-h), 0, 1e-13, ms)
+    end
+  end
+end
+
+function TestGphys:testGeneratingFunctionKnobs ()
+  local nf = generator_nf(1, false, true)
+  for _,ms in ipairs{'100101', '101001', '011001', '010101'} do
+    for order=0,2 do
+      assertAlmostEquals(MAD.gmath.norm(nf:gnfu(ms, 1, order)+0.005), 0, 1e-13, ms..' knob '..order)
+    end
+  end
+end
+
+function TestGphys:testGeneratingFunction6D ()
+  local nf = generator_nf(1, true)
+  assertEquals(nf.rk, 6)
+  for _,xy in ipairs{'1001', '1010', '0110', '0101'} do
+    for _,tp in ipairs{'10', '01'} do
+      local ms = xy..tp
+      local v = tp == '10' and 0.0025i or -0.0025i
+      assertAlmostEquals(MAD.gmath.norm(nf:gnfu(ms)-v), 0, 1e-13, ms)
+    end
+  end
+end
+
+-- mchklost(twiss {...}) in a match command: nil (twiss not completed) raised an error
+-- that stopped the match, now nil (invalid domain) as for lost particles
+function TestGphys:testMchklostNil ()
+  local mchklost in MAD.gphys
+  local t, m = mchklost(nil, 'mflw')
+  assertEquals({t == nil, m}, {true, 'mflw'})
+end
+
+function TestGphys:testBeta0Frommap ()
+  local beta0, damap in MAD
+  local b0 = beta0 { beta11=2, alfa11=0.5, beta22=3, alfa22=-0.2, dx=0.1, dpx=0.01 }
+  local b1 = beta0 {} :frommap(b0:tomap(damap{}))
+  for _,k in ipairs{'beta11', 'alfa11', 'beta22', 'alfa22', 'dx', 'dpx'} do
+    assertAlmostEquals(b1[k], b0[k], 1e-15, k)
+  end
+  assertEquals(b1.mu1, 0)
+end
+
+-- end ------------------------------------------------------------------------o

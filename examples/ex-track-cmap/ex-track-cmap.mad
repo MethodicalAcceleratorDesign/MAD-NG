@@ -1,0 +1,204 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track misalignment: C/C++ maps versus Lua maps, on damaps
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  The misalignment of the C/C++ maps (mad_dynmap.cpp, cmap=true) is the same
+  algorithm as the Lua one (madl_dynmap.mad, cmap=false), generic in number and
+  tpsa. The Lua maps are the reference (checked against survey in ex-track-*
+  and against finite differences in ex-track-tpsa). The same damap is tracked
+  with both and every coefficient is compared, bit for bit (no tolerance; the maps in double
+  are not contracted into FMA, see mad_tmat.hpp):
+  - coords : numbers in the layout, damap in the phase space (cmap 't')
+  - knobs  : parameters on the misalignment, tilt, length and angle (cmap 'p')
+  for drift, quad, sbend, rbend (arc, e1 only, e2 only, e1 and e2), thin,
+  assembly and assembly with sref, edir=+-1 and sdir=+-1.
+  An assembly whose body has parameters falls back on the Lua maps.
+  Every saved row (entry and exit patches included) is compared, not only the
+  last one. Parents with sub-elements (tracksub) are included.
+  The LHC arc cell of ex-track-lhc-cell (2 beams, assemblies with sref, every
+  misalignment case of the cell suite) is also compared, with numbers.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local track, beam, sequence, damap in MAD
+local E = MAD.element
+local BEAM  = beam { particle='proton', energy=7000 }
+local names = { 'x', 'px', 'y', 'py', 't', 'pt' }
+local X0    = { 1e-3, 2e-4, -5e-4, 1e-4, 0, 1e-4 }
+local qn    = { 'dx', 'dy', 'dz', 'dtheta', 'dphi', 'dpsi' }
+local base  = { dx=2e-3, dy=-1e-3, dz=1e-3, dtheta=1e-3, dphi=-5e-4, dpsi=2e-3, tilt=0.2, angle=0.05, l=1 }
+local tol = 0 -- the C/C++ and the Lua maps must give the same bits
+
+local ntest, nfail, worst, wlabel = 0, 0, 0, nil
+local function expect (label, err)
+  ntest = ntest+1
+  if not (err <= tol) then nfail = nfail+1 ; print(("[FAIL] %-60s err=%s"):format(label, tostring(err))) end
+  if err > worst then worst, wlabel = err, label end
+end
+
+local function mis (p) return { dx=p.dx, dy=p.dy, dz=p.dz, dtheta=p.dtheta, dphi=p.dphi, dpsi=p.dpsi } end
+
+local builders = {
+  drift  = \ -> E.drift      'el' { l=1, at=1 },
+  quad   = \ -> E.quadrupole 'el' { l=1, k1=0.3, at=1 },
+  sbend  = \ -> E.sbend      'el' { l=1, angle=0.05, k1=0.1, at=1 },
+  rbend  = \ -> E.rbend      'el' { l=1, angle=0.05, true_rbend=false, at=1 },
+  rbend1 = \ -> E.rbend      'el' { l=1, angle=0.05, true_rbend=true, e1=0.01, e2=false, at=1 },
+  rbend2 = \ -> E.rbend      'el' { l=1, angle=0.05, true_rbend=true, e1=false, e2=0.01, at=1 },
+  rbendC = \ -> E.rbend      'el' { l=1, angle=0.05, true_rbend=true, e1=0.02, e2=0.03, at=1 },
+  thin   = \ -> E.multipole  'el' { angle=0.05, knl={0.05}, at=1 },
+  asm    = \ -> E.assembly   'el' { l=1,
+                                   E.sbend 'b' { l=0.6, angle=0.05, tilt=0.2, at=0.3 },
+                                   E.drift 'd' { l=0.4, at=0.8 } },
+  asmref = \ -> E.assembly   'el' { l=1, misalign={ dx=1e-3, dtheta=5e-4, dpsi=1e-3 },
+                                   S = { E.sbend 'b' { l=0.6, angle=0.05, tilt=0.2, at=0.3 },
+                                         E.drift 'd' { l=0.4, at=0.8 }, misalign=mis(base) } },
+}
+-- parents with sub-elements (tracksub), the sub-elements are installed after the parent
+builders.sub_quad   = \ -> E.quadrupole 'el' { l=1, k1=0.3, at=1 }
+builders.sub_sbend  = \ -> E.sbend      'el' { l=1, angle=0.04, at=1 }
+builders.sub_rbendC = \ -> E.rbend      'el' { l=1, angle=0.04, true_rbend=true, e1=0.02, e2=0.02, at=1 }
+builders.sub_rbend1 = \ -> E.rbend      'el' { l=1, angle=0.04, true_rbend=true, e1=0.02, e2=false, at=1 }
+
+local function qd () return { E.quadrupole 'qsub' { l=0.1, k1=0.1, at=0.8 }, E.drift 'dsub' { l=0.1, at=1.2 } } end
+local subs = {
+  sub_quad   = qd,
+  sub_rbendC = qd,
+  sub_rbend1 = qd,
+  sub_sbend  = \ -> { E.sbend 'ssub1' { l=0.1, angle=0.004, at=0.8 }, E.sbend 'ssub2' { l=0.1, angle=0.004, at=1.2 } },
+}
+
+local kinds = { 'drift', 'quad', 'sbend', 'rbend', 'rbend1', 'rbend2', 'rbendC', 'thin', 'asm', 'asmref',
+                'sub_quad', 'sub_sbend', 'sub_rbendC', 'sub_rbend1' }
+
+local function copy (p) local c = {} for k, v in pairs(p) do c[k] = v end return c end
+local isasm = \k -> k == 'asm' or k == 'asmref'
+
+local function seq (kind, edir, p)
+  local s = sequence 'S' { l=isasm(kind) and 1 or 2, dir=edir, beam=BEAM, builders[kind]() }
+  local e = s[s:index_of('el')]
+  if subs[kind] then for _, sub in ipairs(subs[kind]()) do s:install { sub, subelem=true } end end
+  if kind ~= 'asmref' then e.misalign = mis(p) end
+  if not isasm(kind) then e.tilt = p.tilt end
+  if not isasm(kind) and kind ~= 'thin' then e.l = p.l end
+  if not isasm(kind) and kind ~= 'drift' and not kind:find('quad') and not kind:find('rbend[12C]') then e.angle = p.angle end
+  if kind == 'thin' then e.knl = { p.angle } end
+  if kind == 'asmref' then for k, v in pairs(mis(p)) do e.S.misalign[k] = v end end
+  return s
+end
+
+-- rows: all the saved rows, patches included, otherwise only the final map.
+local function run (kind, edir, sdir, D, P, cmap, rows)
+  local opts = { sequence=seq(kind, edir, P), misalign=true, observe=0,
+                 X0=D:copy(), dir=sdir, cmap=cmap }
+  if not rows then local _, mf = track(opts) return mf[1] end
+  opts.save, opts.savemap = 'atall', true
+  return (track(opts))
+end
+
+local function dist (A, B)
+  local e = 0
+  if not A.slc then -- final map
+    for i=1,6 do e = math.max(e, (A[i] - B[i]):norm()) end
+    return e
+  end
+  if #A ~= #B then return math.huge end
+  for i=1,#A do
+    if A.slc[i] ~= B.slc[i] or A.eidx[i] ~= B.eidx[i] then return math.huge end
+    for j=1,6 do e = math.max(e, (A.__map[i][j] - B.__map[i][j]):norm()) end
+  end
+  return e
+end
+
+for _, kind in ipairs(kinds) do 
+  for _, edir in ipairs{1, -1} do for _, sdir in ipairs{1, -1} do
+    local tag = ("%-6s edir=%+d sdir=%+d"):format(kind, edir, sdir)
+
+    -- numbers in the layout, damap coordinates (cmap 't'), all the rows
+    local D = damap { nv=6, mo=2, vn=names }
+    for i=1,6 do D[names[i]] = X0[i] + D[names[i]] end
+    expect(tag.." coords", dist(run(kind, edir, sdir, D, base, false, true), run(kind, edir, sdir, D, base, true, true)))
+
+    -- parameters on the layout (cmap 'p'), the length included
+    local kq = { table.unpack(qn) }
+    if not isasm(kind) then kq[#kq+1] = 'tilt' end
+    if not isasm(kind) and kind ~= 'thin' then kq[#kq+1] = 'l' end
+    if not isasm(kind) and kind ~= 'drift' and not kind:find('quad') and not kind:find('rbend[12C]') then kq[#kq+1] = 'angle' end
+    local pn = {}
+    for k, q in ipairs(kq) do pn[k] = 'k_'..q end
+    local D = damap { nv=6, np=#kq, mo=1, po=1, vn=names, pn=pn }
+    for i=1,6 do D[names[i]] = X0[i] + D[names[i]] end
+    local P = copy(base)
+    for k, q in ipairs(kq) do P[q] = base[q] + D[pn[k]] end
+    expect(tag.." knobs ", dist(run(kind, edir, sdir, D, P, false, true), run(kind, edir, sdir, D, P, true, true)))
+  end end
+end
+
+-- Sub-elements in a true rbend: the design particle leaves the straight body frame with
+-- px = e1 + e2 - k0*(L - sum of the sub-element lengths), the sub-elements replace the body
+-- (a quadrupole with k1=0 must behave as a drift and must not see the patches of the parent)
+
+local function pxend (cmap, e1, e2, sub)
+  local D = damap { nv=6, mo=1, vn=names }
+  local s = sequence 'S' { l=2, beam=BEAM, E.rbend 'el' { l=1, angle=0.04, true_rbend=true, e1=e1, e2=e2, at=1 } }
+  if sub then s:install { sub(), subelem=true } end
+  local _, mf = track { sequence=s, X0=D, cmap=cmap }
+  return mf[1][2]:get0()
+end
+
+local subs_an = {
+  { "drift",  \ -> E.drift      'sub' { l=0.1, at=0.8 }           },
+  { "quad0",  \ -> E.quadrupole 'sub' { l=0.1, k1=0, at=0.8 }     },
+}
+for _, c in ipairs{ {"e1,e2", 0.02, 0.02, 0.02, 0.02}, {"e1", 0.02, false, 0.02, 0.02}, {"e2", false, 0.02, 0.02, 0.02} } do
+  for _, sub in ipairs(subs_an) do
+    local expected = (c[2] or 0.04-c[3]) + (c[3] or 0.04-c[2]) - 0.04*(1 - 0.1)
+    for _, cmap in ipairs{false, true} do
+      -- the formula is exact up to the third order of the angles (~3e-6)
+      expect(("rbend[%s] sub %s px_end %s"):format(c[1], sub[1], cmap and "C++" or "Lua"),
+             math.max(0, math.abs(pxend(cmap, c[2], c[3], sub[2]) - expected) - 1e-5))
+    end
+  end
+end
+
+
+-- LHC arc cell: both beams, every assembly type (with its sref) misaligned in turn ----o
+
+local cell = dofile('../ex-track-lhc-cell/cell.mad')
+local LHCBEAM = beam { particle='proton', energy=450 }
+
+local function runlhc (seq, sdir, cmap)
+  local D = damap { nv=6, mo=2, vn=names }
+  for i=1,6 do D[names[i]] = X0[i] + D[names[i]] end
+  return (track { sequence=seq, misalign=true, observe=0, save='atall', savemap=true,
+                  beam=LHCBEAM, X0=D, dir=sdir, cmap=cmap, nslice=1 })
+end
+
+local function chk (label, edir, errs)
+  for _, sdir in ipairs{1, -1} do
+    expect(("lhc-cell %s sdir=%+d"):format(label, sdir),
+           dist(runlhc(cell.build_cell(errs, edir), sdir, false),
+                runlhc(cell.build_cell(errs, edir), sdir, true)))
+  end
+end
+
+for _, edir in ipairs{1, -1} do
+  for _, asm in ipairs{'sssa', 'sssb', 'lba', 'lbb'} do
+    for _, c in ipairs(cell.cases) do
+      chk(("edir=%+d %-4s %s"):format(edir, asm, c.label), edir, {[asm]=c.mis})
+    end
+  end
+  local m = cell.cases
+  chk(("edir=%+d all"):format(edir), edir, {sssa=m[7].mis, sssb=m[8].mis, lba=m[7].mis, lbb=m[8].mis})
+end
+
+
+print(("=== EX-TRACK-CMAP: %d/%d passed -- worst error %.3e (%s) ==="):format(ntest-nfail, ntest, worst, tostring(wlabel)))
+os.exit(nfail > 0 and 1 or 0)

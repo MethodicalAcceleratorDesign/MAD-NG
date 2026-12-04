@@ -25,14 +25,353 @@ NAME
   gphys -- generic physics functions
 
 SYNOPSIS
+  local normal, dp2pt, pt2dp, pt2beta, par2vec, vec2par,
+        bet2map, map2bet, msort, has_dpt, has_cpl in MAD.gphys
+  local nf = normal(m [, stop])         -- normal form of a one-turn damap
+  local pt = dp2pt(dp, beta0)           -- relative momentum to pt
+  local dp = pt2dp(pt, beta0)           -- pt to relative momentum
 
 DESCRIPTION
+  The module gphys provides the physics functions used by the commands, mainly
+  for 4D, 5D and 6D systems.
+  - Momentum: dp2pt(dp, beta0) converts deltap = dp/p0 into pt = dE/(p0 c),
+    pt2dp(pt, beta0) does the inverse, pt2beta(pt, beta0) returns the beta of
+    the particle, tw2dp(mtbl) converts in place a twiss mtable from
+    derivatives d/dpt to d/ddelta (see twiss dpder).
+  - Particles: par2vec(X [, V]) and vec2par(V [, X]) convert {x,px,y,py,t,pt}
+    (or a table with these keys) to vector and back.
+  - Map flows: mrnk (rank of the status), mcmp and msort(mflw) sort the
+    particles/damaps by status (stable, unstable, singular, lost) then by id.
+  - Mtables: mchklost(mtbl, ...) returns mtbl and the other arguments if no
+    particle was lost (nil and the other arguments otherwise or if mtbl is
+    nil, i.e. the command did not complete), melmcol(mtbl,
+    cols) adds generated columns of element attributes (e.g. 'angle', or
+    integrated strengths 'k1l', 'k1sl', and 'ksl' of the solenoids).
+  - Eigen systems of the one-turn matrices: get_eigval(M, V, W) (eigenvalues
+    from the eigenvectors), make_stable (coupling noise removed), make_symp
+    (symplectify), degen_eigen, order_eigen (planes of the modes),
+    norml_eigen, phase_eigen (normalization and phases), is_eigsys, has_dpt
+    (the map changes pt, 6D), has_cpl (coupled transverse planes).
+  - Normal forms: normal(m [, stop|rdts]) computes the normal form of a
+    one-turn damap, see help 'normal'.
+  - Optical functions: optfun(a, name [,...]) (optical function of a
+    normalizing map, see twiss trkopt), phasor (phasors basis),
+    bet2map(b0, m) (beta0 block to normalizing map), map2bet(m [,b0])
+    (normalizing map to beta0 block, cumulated phases if b0 is given),
+    chr2bet (chromatic functions by finite difference), syn2bet
+    (synchrotron integrals), unroll(m, roll) (map of a rolled frame in the
+    lab frame), ofname, ofcname, ofhname, ofchname (names of the optical
+    functions saved by twiss without/with coupling and chrom).
+    D_delta = beta0 dx, alfap = I1/C, dq/ddelta = beta0 q', d2q/ddelta2 =
+    beta0^2 q'' + beta0/gamma0^2 q' (q', q'' per pt). Near a half-integer tune
+    beta loses digits as 1/sin(mu). Validation: see the manual, Optics.
+  - Beam sizes: beamsize(x, sig [, mo]) returns two rms values of the TPSA x:
+    first at pt=0, then including a uniform pt distribution of full width
+    sig[5]. The transverse variables x, px, y, py are independent centered
+    Gaussians with rms sig[1..4]; t=0 and the constant orbit is excluded.
+    With mo, terms through that variable order are included; without mo,
+    two lists give the results at every order from 1 to x.mo.
+    beamsize_tbl(m, sig [, p]) returns the same results for the coordinates
+    of the damap m, per order (p=true includes px and py).
+  - The tolerances of the module are in MAD.gphys.tol: symp_tol 1e-12 and
+    damp_tol 1e-8 (make_symp between both, applied by normal to a copy of the
+    linear one-turn map; above damp_tol the map is damped, e.g. radiating
+    one-turn map of twiss with decrements -log|lambda_k| = J_k U0/2E of sum
+    2 U0/E (Robinson), tunes from the phases, unequal moduli give tune 0),
+    stab_tol 1e-16 (make_stable),
+    cplg_tol 1e-14 (uncoupled formulas below), ofun_tol 1e-14 (alfa, beta,
+    gamma set to 0 below), degn_tol 1e-12 (degenerate eigenvalues), pha_tol
+    1e-12 (exact half turns), dpt_tol 1e-12 (has_dpt).
 
 RETURN VALUES
+  The module gphys. The module extends typeid with is_nform.
 
 ERRORS
+  The functions trigger an error for invalid arguments (e.g. damap expected),
+  tw2dp for an empty or already converted mtable.
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local dp2pt, pt2dp, normal in MAD.gphys
+  local quadrupole in MAD.element
+  local printf in MAD.utility
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local _, mflw = track { sequence=seq, mapdef=2, save=false }
+  local nf = normal(mflw[1])                        -- one-turn map at order 2
+  printf("%.6f %.6f\n", nf:q1(), nf:dq1())          -- 0.245889 -0.309930
+  local beta = seq.beam.beta
+  printf("%.10e\n", dp2pt(1e-3, beta))              -- 9.9999782845e-04
+  printf("%.10e\n", pt2dp(dp2pt(1e-3, beta), beta)) -- 1.0000000000e-03
+
+  local damap in MAD
+  local beamsize in MAD.gphys
+  local m = damap {xy=1}
+  m.x = 2*m.x + 3*m.pt
+  local sg, st = beamsize(m.x, {1e-3,2e-4,1e-3,2e-4,2e-3}, 1)
+  print(sg, st) -- 0.002 0.002645751311... (sqrt(0.002^2+3e-6))
 
 SEE ALSO
+  normal, twiss, track, damap, beta0, beam.
+]=]
+
+__help.normal = [=[
+NAME
+  normal -- normal form of a one-turn map
+
+SYNOPSIS
+  local normal in MAD.gphys
+  local nf = normal(m [, 'close'|'linear'|rdts])
+  nf:q1(), nf:dq1([ord]), nf:anhx{i,j[,k]}, ...    -- tunes and detunings
+  nf:analyse(['anh'|'gnf'|'ham'|'all'] [,a])        -- RDTs and hamiltonian
+  nf:gnfu('jklmnp' [,knob [,ord]]), nf:haml(...)    -- terms of the analysis
+  nf:optfun(name [,knob [,ord]])                    -- optical functions
+
+DESCRIPTION
+  The function normal computes the normal form of the one-turn damap m
+  (status Xset or Mset, e.g. the damap of track with mapdef or the one-turn
+  map of cofind), with the method of PTC (E. Forest): m = A R A^-1 with A the
+  normalizing map and R the rotation in the phasors basis, the amplitude
+  dependent rotation giving the tunes, the chromaticities and the detunings.
+  The damap must contain at least the six canonical variables x, px, y, py,
+  t and pt (nv >= 6), optionally with parameters (knobs). The longitudinal
+  motion can be frozen, coasting or oscillating. It must be expanded at its
+  closed orbit (its constant part is the orbit, kept in nf.x0), e.g. tracked
+  from the closed orbit of cofind or twiss; the dependence of the closed orbit
+  on the parameters is found by normal. A damap does not keep its point of
+  expansion: a map tracked from another point is analysed as if this point
+  were its fixed point, without error nor warning (e.g. tune and detuning
+  changed, whatever the order of the map). The condition is M(z0) = z0 on
+  x, px, y, py (and t, pt in 6D), z0 the start point kept by the caller;
+  twiss ensures it (measured search to cotol or predicted stop checked by
+  the one-turn map, see cofind copred).
+  - The second argument stops the computation after the closed form
+    ('close': nf.a = a_0, fix point) or after the linear normal form
+    ('linear': nf.a = a_0*a_1, also for maps of order 1), or gives the list
+    of RDTs to compute.
+  - Calling normal(nf) resumes a computation stopped at 'close' or 'linear'.
+    An already completed normal form is returned unchanged.
+  - The fields of the normal form and its methods are described in the
+    subtopics fields, tunes, chromaticities, detuning, orders, analyse and
+    optfun.
+
+RETURN VALUES
+  The normal form (a table, is_nform returns true).
+
+ERRORS
+  normal triggers an error if m is not a damap or a normal form, if m is a
+  normalizing map (Aset) or has non finite values (e.g. overflow of the
+  tracking), and warns for inconsistent eigentunes. The getters
+  trigger an error for invalid orders or monomials, and return 0 with the
+  warning "normal form: term <monomial> is beyond the orders of the map, 0
+  returned" for a coefficient that needs a higher order of the map (see help
+  'normal orders').
+
+EXAMPLES
+  local sequence, beam, track, damap in MAD
+  local normal in MAD.gphys
+  local quadrupole, sextupole, multipole in MAD.element
+  local printf in MAD.utility
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0  , l=1  , k1= 0.3 },
+    sextupole  'sf' { at=1.5, l=0.5, k2= 0.5 },
+    multipole  'oc' { at=3  , knl={0,0,0,20} },
+    quadrupole 'qd' { at=5  , l=1  , k1=-0.3 },
+    sextupole  'sd' { at=6.5, l=0.5, k2=-0.8 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local _, mflw = track { sequence=seq, X0=damap{xy=3, pt=2}, save=false }
+  local nf = normal(mflw[1])                     -- one-turn map at order 3
+  printf("%.6f %.6f %.6f\n", nf:q1(), nf:dq1(), nf:dq1(2))
+                                                 -- 0.245889 -0.309930 0.913150
+  printf("%.6f %.6f\n", nf:anhx{1,0}, nf:anhy{0,1}) -- 12.255690 12.385333
+  nf:analyse()
+  print(nf:gnfu '3000')          -- 0.18948732362517+0.081823690509226i
+
+SEE ALSO
+  gphys, twiss, damap, cofind, track.
+]=]
+
+__help['normal fields'] = [=[
+NAME
+  normal fields -- data of the normal form
+
+DESCRIPTION
+  nf.a (normalizing map, cdamap, nf.a:real() for the damap), nf.a_0, nf.a_1,
+  nf.a_2 (closed form, linear and nonlinear parts), nf.x0 (orbit), nf.m0
+  (one-turn map), nf.q1_, nf.q2_, nf.q3_ (fractional eigentunes, 0 for an
+  unstable plane), nf.rk (rank 4 or 6), nf.nv, nf.nn (number of variables,
+  with the parameters), nf.anh (table of the amplitude dependent tune terms),
+  nf.gnf and nf.ham (after analyse).
+
+SEE ALSO
+  normal tunes, normal analyse.
+]=]
+
+__help['normal tunes'] = [=[
+NAME
+  normal tunes -- tunes of the normal form
+
+SYNOPSIS
+  nf:q1([ord]), nf:q2([ord]), nf:q3([ord])
+
+DESCRIPTION
+  nf:q1(), nf:q2(), nf:q3() return the fractional tunes (eigentunes) of the
+  modes 1, 2, 3. nf:q1{1, k} returns the first-order tune coefficient for
+  knob k (its index). For higher or mixed knob powers, k is a monomial or a
+  string of knob exponents: nf:q1{1, '20'} selects the quadratic term of
+  knob 1 in a two-knob map. These are Taylor coefficients, without the
+  monomial factorials. The planes of the modes follow their eigenvectors
+  (option.eigen123). After normal(m, 'linear'), nf:q1{2} or nf:q1{1,'1'}
+  return 0 with the warning "term <monomial> is not computed (linear normal
+  form)"; for a damap of order 1, with the warning "beyond the orders".
+
+SEE ALSO
+  normal chromaticities, normal detuning, twiss header.
+]=]
+
+__help['normal chromaticities'] = [=[
+NAME
+  normal chromaticities -- chromaticities of the normal form
+
+SYNOPSIS
+  nf:dq1([ord]), nf:dq2([ord]), nf:dq3([ord])
+
+DESCRIPTION
+  nf:dq1([o]), nf:dq2([o]), nf:dq3([o]) return the chromaticities of order o
+  (default 1) in pt, i.e. the derivatives d^o q/dpt^o, nf:dq1{o, k} with the
+  knob k.
+  The damap must be of order >= o+1 (e.g. damap{xy=2} for o=1) and pt >= o,
+  otherwise 0 and a warning; the normal form of a damap of order 1 is linear
+  and has no chromaticity methods. In 6D (rank 6) the tunes depend on Jt,
+  not on pt, and the chromaticities are 0: use twiss chrom='56D' or '6D'.
+
+SEE ALSO
+  normal tunes, twiss chrom.
+]=]
+
+__help['normal detuning'] = [=[
+NAME
+  normal detuning -- amplitude detuning (anharmonicities) of the normal form
+
+SYNOPSIS
+  nf:anhx{i, j, k [,knob]}, nf:anhy{...}, nf:anht{...}
+
+DESCRIPTION
+  nf:anhx, nf:anhy and nf:anht return the coefficients of the amplitude
+  detuning of the tunes q1, q2, q3 for the orders i, j in the actions of the
+  planes x, y, and k in the action of t (6D) or in pt (4D/5D, chromatic
+  detuning), with the knob monomial as 4th item. They are derivatives
+  (including the factorials of i, j, k). The damap must be of order
+  >= 2*(i+j+k)+1 (6D), respectively >= 2*(i+j)+k+1, otherwise 0 (warning).
+  The actions follow PTC, J = gamma x^2 + 2 alpha x px + beta px^2 (twice
+  the Courant-Snyder action): a thin octupole knl[4]=k3l adds
+  dq1/dJx = k3l betx^2/(32 pi), dq1/dJy = -k3l betx bety/(16 pi); the exact
+  Hamiltonian adds a small kinematic detuning.
+
+SEE ALSO
+  normal tunes, normal chromaticities.
+]=]
+
+__help['normal orders'] = [=[
+NAME
+  normal orders -- orders of the map needed by the normal form
+
+DESCRIPTION
+  The normal form gives exact Taylor coefficients: a coefficient depends on
+  the map up to a given order and keeps all its digits for higher orders
+  (bit-identical for the orders 3 to 7 of a ring with sextupoles), and is
+  returned as 0 with the warning "term <monomial> is beyond the orders of the
+  map" if its monomial is not in the descriptor of the map (total, per
+  variable or knob orders), as for a map of lower order than:
+    tunes q1, q2, q3                         1
+    chromaticity of order o (4D, 5D)         o+1, pt >= o
+    detuning i, j in Jx, Jy, k in Jt (6D)    2(i+j+k)+1
+    detuning i, j in Jx, Jy, k in pt (5D)    2(i+j)+k+1, pt >= k
+    RDT f/h of degree n (j+k+l+m[+n+p])      n (determined by the order n-1,
+                                             stored at the order of the map)
+    knob terms of order p                    po >= p, to >= the order + p
+  e.g. order 3: chromaticities of order 2, first order detuning, RDTs of
+  degree 3; order 4: RDTs of degree 4, dq1/dJx dpt. The default to=mo+po
+  satisfies the knob rule, to=mo drops the knob terms of order p of the
+  quantities of order > mo-p. damap{xy=n, pt=m} needs m <= n (track warns
+  otherwise, wrong chromaticities), and m bounds the orders in pt. Validation:
+  see the manual, Normal Forms. A term within the orders but absent from the
+  normal form (e.g. gnfu'110000' of the kernel, or a knob that changes nothing)
+  is 0 without warning.
+
+SEE ALSO
+  normal chromaticities, normal detuning, normal analyse, damap.
+]=]
+
+__help['normal analyse'] = [=[
+NAME
+  normal analyse -- generating function, hamiltonian and RDTs
+
+SYNOPSIS
+  nf:analyse([kind] [,a [,nq]]), nf:frozen([kind])
+  nf:gnfu(ms [,ki [,ko]]), nf:haml(ms [,ki [,ko]])
+
+DESCRIPTION
+  nf:analyse computes the generating function (gnf) and the hamiltonian (ham)
+  of the normalizing map a (default nf.a), kind 'anh', 'gnf', 'ham' or 'all'
+  (default). An analysis limited to 'gnf' can later be completed by calling
+  analyse('ham') or analyse('all'). nf:gnfu(ms [,ki [,ko]]) returns the
+  complex resonance driving term of the monomial ms (e.g. '3000', '2100',
+  '210000'), with the knob ki of order ko (0 for the non-resonant terms, e.g.
+  '2200': the amplitude dependent phase is removed from a), nf:haml(ms ...)
+  the hamiltonian term (0 if absent), from the generating function for the
+  resonant terms, and from the normal form for the non-resonant terms
+  (detuning, e.g. haml'2200' = -pi/2 anhx{1,0}). twiss uses analyse to
+  propagate the RDTs along the lattice (trkrdt). With parameters (knobs, and
+  pt if constant), the RDTs are taken in the frame at the parameters (closed
+  orbit, linear part and Courant-Snyder phases of a), so the parameter terms
+  are the Taylor coefficients of the RDTs of the machine at fixed parameters,
+  except the linear terms (e.g. f1001 dk), generator of the linear part of a
+  (no phase terms) relative to the parameters at zero. The hamiltonian terms
+  use the phases at the parameters, except the linear terms (phases at zero).
+  Only the terms of total order >= 3 are stored, and the damap must be of
+  order >= the degree of ms (+ ko in total order), otherwise 0 (warning). A
+  thin sextupole knl[3]=k2l gives |h3000| = k2l betx^(3/2)/48 and |h1020| =
+  k2l betx^(1/2) bety/16 (phasors sqrt(J) exp(-+i phi)).
+  nf:frozen([kind]) returns a copy of nf analysed in the frame frozen at zero
+  parameters (closed orbit and linear part of the parameters in the
+  generator). The linear coupling terms are three distinct objects that agree
+  at first order in the coupling and in the knobs: f1001 and f1010 of twiss
+  coupling=true and optfun (CTF formula, first order in the coupling, with R),
+  c1001 and c1010 of optfun (exact, frame at the parameters), and the linear
+  terms of gnf with parameters (above).
+
+SEE ALSO
+  twiss trkrdt.
+]=]
+
+__help['normal optfun'] = [=[
+NAME
+  normal optfun -- optical functions of the normal form
+
+SYNOPSIS
+  nf:optfun(name [,ki [,ko]] [,mt])
+  nf:copy([a])
+
+DESCRIPTION
+  nf:optfun returns an optical function of the normalizing map, with the
+  names of twiss trkopt (e.g. 'beta11_', 'mu1-000001'), with the knob ki of
+  order ko, mt is a table of cached intermediate results. nf:copy([a])
+  copies the normal form for another normalizing map a.
+  optfun returns partial derivatives, including the monomial factorials
+  (see twiss trkopt). 'c1001_' and 'c1010_' are the exact linear coupling
+  RDTs in the frame at the parameters, 'f1001_' and 'f1010_' the terms of
+  Calaga et al. (first order in the coupling, conjugate phase convention):
+  c = -conj(f) sqrt(kpa) asin(sqrt(1-kpa))/sqrt(1-kpa).
+  For kpa > 1 the last ratio is asinh(sqrt(kpa-1))/sqrt(kpa-1);
+  its regular limit at kpa = 1 is 1.
+
+SEE ALSO
+  twiss trkopt, gphys.
 ]=]
 
 -- end ------------------------------------------------------------------------o

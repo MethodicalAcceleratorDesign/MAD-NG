@@ -20,19 +20,231 @@ local __help = {}
 
 -- help -----------------------------------------------------------------------o
 
-__help.mflow = [=[
+__help.damap = [=[
 NAME
-  mflow -- MFlow contructors and operations
+  damap, cdamap -- real and complex differential algebra maps
+
+SYNOPSIS
+  local m = damap { xy=o1, pt=o2, np=n, po=o3, ko=o4, to=o5, vn=names,
+                    pn=names }
+  local m = damap { nv=n, mo=o, np=n, po=o, ko=o, to=o, no={...} }  -- as gtpsad
+  local c = cdamap { ... }                              -- complex variant
+  m.x, m.px, m.y, m.py, m.t, m.pt, m[i], m.knob         -- variables (GTPSA)
+  local r = m1*m2, m^-1, m:eval(X), m:get1()            -- operations
 
 DESCRIPTION
-  The module mflow provides constructors and operations on map flow, i.e. maps
-  of GTPSA or scalars (particles coordinates).
+  The module damap provides the maps of GTPSA used by the commands to track the
+  derivatives of the orbit (e.g. one-turn maps, normalizing maps). A damap is
+  a list of GTPSA (one per variable, accessed by index or by name) sharing the
+  same descriptor, initialized to the identity, i.e. m.x = x0 + dx (except
+  with mo=0, see below). A number assigned to a variable or a parameter, e.g.
+  m.x = 1e-3 or m.k1 = 0.5, is this value plus its own monomial.
+  - The planes orders xy (default 1) and pt (default xy) build a 6D map with
+    the variables x, px, y, py, t, pt (orders xy for x, px, y, py and pt for
+    t, pt); np parameters (knobs) of order po (default 1) can be added, named
+    by pn (default none) and accessible by name, e.g. m.k1, with ko the order
+    of the cross terms of the parameters (default 1: none) and to the total
+    order (default mo+po). The variables are allocated at the order d.mo = to,
+    the parameters at max(no[i],ko), to retain their allowed pure and mixed
+    powers. If the closed orbit depends on the
+    parameters (e.g. orbit knobs, deltap with knobs of the dispersion), the
+    map at the closed orbit (normal form, twiss) is exact up to the total
+    order mo only (warning otherwise): use to=mo with mo the total order
+    needed (generators, e.g. RDTs, have one order more than the map). With
+    mo, vo or no, the arguments are those of gtpsad (nv variables, default
+    names from cvname). vn renames the variables. When pn is supplied, vn must
+    contain one name per variable; defaults cover nv <= 6. For nv > 6, supply
+    the complete vn list before naming the parameters.
+  - The orders no limit the exponent of each variable and parameter in the
+    monomials (e.g. pt=1 keeps the terms linear in pt); the variables being
+    allocated at to, the coefficients of the allowed monomials are those of
+    the map without these limits. track expects x, px, y, py at the
+    variables order mo, and t, pt of order at most mo when pt stays constant
+    (5D) or exactly mo when pt changes (6D: RF cavities, radiation); it warns
+    otherwise (see help track).
+  - With mo=0 (or vo=0), the damap has parameters only: the variables are not
+    set to the identity and their terms stay zero, the total order is
+    to <= po (default po), and no is not allowed. track then gives the orbit
+    (as the tracking of a particle) and its derivatives with respect to the
+    parameters up to the order po, e.g. damap{nv=6, mo=0, np=n, po=1} for the
+    first order response of the orbit to n kickers. cofind, twiss and the
+    normal forms need the variables part.
+  - The commands set m.status: 'Xset' (built from coordinates), 'Mset' (from
+    a damap), 'Aset' (normalizing map from a beta0 block or a normal form).
+    track tracks damaps when mapdef is set or X0 contains damaps.
+
+  The methods are described in the subtopics methods (orders, orbit, linear
+  part, map operations, conversions, I/O, operators) and lie (Lie
+  operators).
+  A map of order n evaluated at the amplitude a differs from the tracked
+  particle as a^(n+1). logpb then fld2vec of a thin sextupole gives
+  -k2l (x^3-3xy^2)/6 (minus the Hamiltonian), and exppb(logpb) is the map.
 
 RETURN VALUES
-  The constructors of the map flow.
+  The constructors damap and cdamap, and cvname (names of the canonical
+  variables). The module extends typeid with is_damap, is_cdamap, isa_damap.
+
+ERRORS
+  The constructors trigger an error for invalid arguments, the operations for
+  incompatible maps (different descriptors or lengths).
+
+EXAMPLES
+  local damap in MAD
+  local m = damap { xy=2 }             -- 6D identity map at order 2
+  m.x  = m.x + 0.5*m.px                -- drift-like linear part
+  m.px = m.px - 0.1*m.x^2              -- thin sextupole-like kick
+  local id = m*m:inv()                 -- composition: identity to order 2
+  print(id.x:get'1', id.x:get'2')      -- coefficients of x (1) and x^2 (0)
+  print(m:get1():get(1,2), m:nv())     -- 0.5 6 (matrix of the linear part)
+  local v = m:eval{1e-3, 0, 0, 0, 0, 0}
+  print(v[1], v[2])                    -- 0.001 -1e-07
+  print((m^2).x:get'01')               -- 1 (0.5 + 0.5)
+  local p = damap { xy=1, np=1, pn={'k1'} } -- 6 variables, 1 knob named k1
+  print(#p, p:np(), p.k1:get'0000001') -- 6 1 1
+  local o = damap { mo=0, np=2, pn={'k1','k2'} } -- parameters only
+  print(o:get1():maxabs(), o.k2:get'00000001') -- 0 1 (no identity)
 
 SEE ALSO
-  tpsa, ctpsa, matrix, cmatrix, track.
+  tpsa, ctpsa, gtpsad, monomial, matrix, track, twiss, gphys, cvname.
+]=]
+__help.cdamap = __help.damap
+
+__help['damap methods'] = [=[
+NAME
+  damap methods -- methods of the damaps
+
+DESCRIPTION
+  Methods (r_ is an optional result damap, 'in' for in place):
+  - Sizes and orders: nv(), np(), maxord(), maxlen([o]) (number of
+    coefficients up to the order o), mord(), getord(o [,r_]), cutord(o
+    [,r_]), clrord(o) (in place) (see tpsa). trunc([o]) changes the
+    working orders of the variable components and returns their previous
+    orders as a list. o is one order or a list by component; omitted orders
+    restore each component's allocated limit. Parameters are unchanged.
+  - Constructors: same([e]) (parameters shared unless e is true, or a type
+    promotion: a number from a cdamap, a complex from a damap), copy([r_]
+    [,e]) (with e the parameters are copied, not shared; extra fields are
+    copied), real(), imag(), cplx(re, im [,r_]) (re or im may be nil).
+  - Orbit and linear part: get0([v]) returns the constant terms (the orbit)
+    into v (default a new vector), set0(v [,a]) sets them to a*c+v, c the
+    current constant terms (default a=0), v a number, a list by index or a
+    mappable by name (e.g. set0{x=1e-3}, set0(x0,1) adds x0), clr0() keeps
+    the orbit, sets the linear part to the identity and clears the higher
+    orders, get1([m]) returns the matrix of the linear part (rows: variables,
+    columns: derivatives), set1(m) sets it, getm(tbl [,m]) returns the
+    matrix of the coefficients of the monomials of each row tbl[i] of the
+    component tbl[i].var (default i), setvar(v) sets the
+    identity map around the point v, eye([e]) sets e*identity (default 1),
+    clear().
+  - Map operations: compose(m2 [,r_]) or m1*m2 (composition m1(m2)), inv([r_])
+    or m^-1 (inverse), pinv(sel [,r_]) (partial inverse on the variables
+    selected by sel, a list of booleans), m^n (power), translate(v [,r_]) (map
+    expanded around v, i.e. m composed with v+identity), eval(v [,r_]) (value
+    of the map at the deviations v). If m2 (or m for inv) has terms of the
+    parameters alone in its variables, the terms of m (truncated map) above
+    the orders no of these variables are missing in the result, exact up to
+    the total order min(no) of these variables only (to=mo makes it exact).
+  - Conversions: convert(r [,tbl [,pb]]) (copy to another descriptor with the
+    variables mapped by tbl and pb the sign of the swapped pairs), toptc() and
+    fromptc() (convert the longitudinal pair to/from the order and sign of
+    PTC, maps without parameters as in PTC). fromptc() extends maps with
+    fewer than six coordinates to six coordinates.
+  - I/O: print([name] [,all] [,eps]), write(file [,name] [,all] [,eps])
+    (all: the parameters too, name 'no-header': no header), read([file]
+    [,kind] [,vname]) (returns the damap read and its name, kind the header,
+    vname the variable names), dif(m2 [,r_] [,sum]) (relative differences
+    (m_i-m2_i)/max(|m_i|,1), sum: also returns the summary, a list with a
+    method print).
+  - Operators: -m, m+n, m-n (term by term, also with numbers or complex
+    numbers added to each component), m*n (composition m(n), or product of
+    each component by a number or a complex number), m/n (composition with
+    the inverse, or division by a number; a/m is a*m^-1), m^n (integer power,
+    0: identity, negative: power of the inverse), m==n (same components, or
+    equal with the tolerance of eq(m, n, tol), default 0). A real damap with
+    a complex operand gives a cdamap. GTPSA operands are not supported.
+
+SEE ALSO
+  damap lie, tpsa methods.
+]=]
+
+__help['damap lie'] = [=[
+NAME
+  damap lie -- Lie operators of the damaps
+
+DESCRIPTION
+  - Lie operators: exppb(f [,r_]) (r = exp(:f:) m, f a damap of vector field
+    or a tpsa Hamiltonian), logpb([m0] [,r_]) (vector field of the map),
+    lieexppb(fs [,r_ [,inv]]) (product of the exponentials of the list fs),
+    liebra(g [,r_]) (Lie bracket of the vector fields m and g, as in logpb:
+    vec2fld(f):liebra(vec2fld(h)) = vec2fld(f:poisbra(h))), bchpb(g [,n
+    [,r_]]) (Baker-Campbell-Hausdorff, vector field of the product of the
+    exponentials of m and g with n <= 3 nested brackets, default 3, i.e.
+    (I:exppb(g)*I:exppb(m)):logpb() to degree n+1 in (m, g), I = identity),
+    factor_map([l] [,dir]) (returns f and l of m = l exp(f.grad) if dir=1,
+    default, or exp(f.grad) l, l default the linear part getord(1)),
+    vec2fld(f [,s] [,r_]) and fld2vec([f] [,s]) (vector field -J grad f <->
+    generating function; s=true multiplies by -2i, resp. i/2, complex result;
+    with an odd number of variables the last one, e.g. pt in 5D, is left
+    out). logpb([m0]) starts from the initial guess m0; lieexppb applies
+    fs[1] to fs[fs.n or #fs], reversed if fs.dir=-1, inv=-1 negates them.
+
+  A vector-field argument gives the derivatives of the coordinates with
+  respect to the integration variable. A Hamiltonian argument is converted
+  internally: id:exppb(H) equals id:exppb(-id:vec2fld(H)). Parameters are
+  held fixed. The field, the input map and the result share a descriptor.
+
+  A Hamiltonian needs one more polynomial degree than its vector field.
+  Keep that degree in the descriptor before taking its derivatives.
+  If a nonlinear field has a nonzero constant component, truncating the
+  intermediate Lie brackets can change even low-order coefficients: higher
+  degrees can feed lower ones. Small final series terms alone do not check
+  this truncation error. Recenter the supplied field with translate(a) at
+  the incoming orbit a, retain guard orders, and check convergence as the
+  working order is increased. The number of guard orders is not universal.
+  translate(a) evaluates the old polynomial at a+deviation, so the shift
+  uses +a; its accuracy depends on the supplied polynomial's valid domain.
+
+EXAMPLES
+  local damap in MAD
+  local printf in MAD.utility
+  local id = damap { nv=6, mo=3 }
+  local H = .1*(id.x^3-3*id.x*id.y^2)/6
+  local kick = id:exppb(H)
+  local z = kick:eval{1e-3,0,0,0,0,0}
+  printf("%.6e %.6e\n", z[1], z[2]) -- 1.000000e-03 -5.000000e-08
+  local field = -id:vec2fld(H)
+  print(kick:eq(id:exppb(field))) -- true
+
+  -- native thin bend (multipole with angle) vs the flows exp(:H:) of its
+  -- Hamiltonian, exact H = angle x (1-pz) and paraxial H = -angle x delta:
+  -- differences of order angle^3 (symmetric splitting rotation/kick/rotation)
+  -- and angle (kinematic term angle x (px^2+py^2)/(2(1+delta)) neglected)
+  local damap, beam, sequence, track in MAD
+  local multipole in MAD.element
+  local sqrt in MAD.gmath
+  local printf in MAD.utility
+  local bm = beam { particle='proton', energy=1.2 }
+  local id = damap { nv=6, mo=5 }
+  local dp1 = sqrt(1 + 2*id.pt/bm.beta + id.pt^2)     -- 1+delta
+  local pz  = sqrt(dp1^2 - id.px^2 - id.py^2)
+  for _,ang in ipairs{0.02, 0.01} do
+    local He  = ang*id.x*(1-pz)                       -- exact thin bend
+    local Hp  = ang*id.x*(1-dp1)                      -- paraxial thin bend
+    local seq = sequence { l=1, refer='entry',
+                  multipole 'b' { at=0, knl={ang}, angle=ang } }
+    local _, mf = track { sequence=seq, beam=bm, X0=id, range='b', save=false }
+    local fe, fp = id:exppb(He), id:exppb(Hp)         -- flows exp(:H:) id
+    local de, dp = 0, 0
+    for i=1,6 do                       -- degrees < 5: H needs one more order
+      de = math.max(de, (mf[1][i]-fe[i]):cutord(5):norm())
+      dp = math.max(dp, (mf[1][i]-fp[i]):cutord(5):norm())
+    end
+    printf("%.3e %.3e\n", de, dp)
+  end                                 -- 1.136e-04 1.676e-01
+                                      -- 1.417e-05 8.350e-02
+
+SEE ALSO
+  damap methods, normal, rkint.
 ]=]
 
 -- end ------------------------------------------------------------------------o

@@ -1,0 +1,149 @@
+
+local status, fmin, ncall
+local beam, track, twiss, damap, match, mtable in MAD
+local marker                                   in MAD.element
+local printf,tblcat, fprintf                   in MAD.utility
+local mchklost, normal   					   in MAD.gphys
+local sin, cos, abs, cabs, conj, real                in MAD.gmath
+local multipole 							   in MAD.element
+					 
+MADX:load("PS_full_uncommented_chromamatched.seq","PS_full_uncommented_chromamatched.mad")
+MADX:load("PS_vars0.mad")
+MADX.vc10 = 0 
+local ps_beam = beam {particle="proton", pc = 2.794987}
+local ps in MADX
+ps.beam = ps_beam
+
+MADX:open_env()
+ksext1 =  0.02
+ksext2 = -0.01
+sext1  =  multipole "sext1" { at = 5.9, knl := {0, 0, ksext1} }
+sext2  =  multipole "sext2" { at = 6, knl := {0, 0, ksext2} }
+ps:install { sext1, sext2, subelem=true }
+MADX:close_env()
+
+local sext1 in MADX
+local sext2 in MADX
+
+-- local knobs = {
+--   ksext1 =  0.02,
+--   ksext2 = -0.02,
+-- }
+--
+-- local sext1 =  multipole "sext1"  { at = 0  , knl := {0, 0, knobs.ksext1}}
+-- local sext2 =  multipole "sext2"  { at = 7.5, knl := {0, 0, knobs.ksext2}}
+--
+-- print(sext1.knl[3])
+-- print(sext2.knl[3])
+
+-- MAD.option.debug = 2
+-- ps:install { sext1, sext2 } !, subelem=true }
+
+-- set at = 5.9 and 6 for sext1 and 2
+--local e = ps["PR.BHT01.D"]
+--print(e[1].sat, e[1].sat*e.l, ps:spos(e) + e.l*e[1].sat)
+--print(e[2].sat, e[2].sat*e.l, ps:spos(e) + e.l*e[2].sat)
+
+ps:dumpseq()
+--os.exit()
+
+local doplot = true
+local dopdf  = true
+
+local function plot_rdt (mtbl, rdt)
+  if not doplot then return end
+
+  local seq = mtbl.__seq
+  mtbl:addcol("f40000010-ph", \i -> mtbl.f40000010[i]:carg())
+  mtbl:addcol("f40000001-ph", \i -> mtbl.f40000001[i]:carg())
+
+  io.write("** Plotting RDTs\n")
+  MAD.plot {
+    table=mtbl, sequence=seq,
+    title="PS RDTs ("..seq.name..")",
+    xlabel = "s [m]",
+    ylabel = "|f_{jklm}|",
+    x1y1 = { s="f4000" },
+    x1y2 = { s={"f40000010","f40000001","f40000010-ph","f40000001-ph"}},
+    styles = 'lines',
+    output = dopdf and 'madplot.pdf' or nil,
+  }
+end
+
+local rdts = {"f4000","f40000010","f40000001"}
+local prms = {"ksext1","ksext2"}
+local X0 = damap {nv=6, mo=4, np=#prms, pn=prms}
+
+MADX.ksext1 = MADX.ksext1 + X0.ksext1
+MADX.ksext2 = MADX.ksext2 + X0.ksext2
+
+local tw = twiss {sequence=ps, X0=X0, method=8, trkrdt=rdts}
+
+MADX.ksext1 = MADX.ksext1:get0()
+MADX.ksext2 = MADX.ksext2:get0()
+
+tw:write"tw-rdts.tfs"
+
+plot_rdt(tw,rdts)
+
+--os.exit()
+
+local X0 = damap {nv=6, mo=3, np=#prms, pn=prms}
+MADX.ksext1 = MADX.ksext1 + X0.ksext1
+MADX.ksext2 = MADX.ksext2 + X0.ksext2
+
+match {
+  command := mchklost(twiss {sequence=ps, X0=X0, method=8, observe=1,
+    trkrdt={"f1002","f10020010","f10020001"},
+    trkopt={"dmu1_10","dmu1_01","dmu2_10","dmu2_01"}}),
+
+  jacobian = \t,_,J -> do
+    local f = t.f1002[1]
+    local a = cabs(f)
+    for j,k in ipairs{"10","01"} do
+      J:set(1,j,a > 0 and real(conj(f)*t["f100200"..k][1])/a or 0)
+      J:set(2,j,t["dmu1_"..k][#t])
+      J:set(3,j,t["dmu2_"..k][#t])
+    end
+  end,
+
+  variables = { rtol=1e-10, -- strict numerical convergence
+		--{ var = "MADX.kprxno39" , name="kXNO39", min = -5.3547, max = 5.3547  },
+		{ var = "MADX.ksext1" , name="kSext1", min = -100, max = 100 },
+		{ var = "MADX.ksext2" , name="kSext2", min = -100, max = 100 },
+  },
+
+	-- Contraints
+  equalities = {
+    { expr = \t -> cabs(t:get(1,"f1002")), name='RDT_abs', kind="RDT_abs", tol=2.5e-3},
+	 --{ expr = \t -> 2*t.dq1 - 1*t.dq2, name='dQ_diff', kind="chroma",  tol=2.5e-3},
+    { expr = \t -> t.dq1, name='chroma', kind="chroma", tol=2.5e-3},
+    { expr = \t -> t.dq2, name='chroma', kind="chroma", tol=2.5e-3},
+  },
+
+  weights = { RDT_abs = 10, chroma = 5 },
+--  objective = {method = "LD_LMDIF"},
+  objective = { bstra=0 }, -- all tol not reached together: stop at the least squares minimum (FTOL)
+  maxcall=50, info= 2,
+}
+
+MADX.ksext1 = MADX.ksext1:get0()
+MADX.ksext2 = MADX.ksext2:get0()
+X0 = damap {nv=6, mo=4, np=#prms, pn=prms} -- f4000 needs order 4, knobs as parameters (not connected)
+
+local output_dir = "."
+local cols = tblcat({"name", "kind", "s", "l"}, rdts)
+local hdrs = {"name", "type", "origin", "date", "q1", "q2", "dq1", "dq2"} -- Data to write at the head of the file
+local tw = twiss {sequence=ps, X0=X0, method=8, trkrdt=rdts} -- RDTs at all points
+
+print('Qx' , tw.q1)
+print('Qy' , tw.q2)
+print('dqx', tw.dq1)
+print('dqy', tw.dq2)
+print('kSext1', MADX.ksext1)
+print('kSext2', MADX.ksext2)
+tw:write(output_dir .. "/twiss_final_RDTabs.tfs", cols, hdrs)
+
+-- TPSA Jacobian, endpoint observation: 6 calls, FTOL, fbst=2.3180879427558.
+-- dqx = -0.11023066930736, dqy = -4.4713471185042
+-- kSext1 = 68.454463139210, kSext2 = -68.561616685214

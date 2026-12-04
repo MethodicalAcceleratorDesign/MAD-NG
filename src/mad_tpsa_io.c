@@ -18,6 +18,7 @@
 */
 
 #include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "mad_mem.h"
@@ -83,7 +84,7 @@ skip_wspaces(FILE *stream)
 // }
 
 static inline void
-print_ords(int nv, int np, ord_t po, const ord_t ords[nv+np], FILE *stream)
+print_ords(int nv, int np, ord_t po, const ord_t ords[], FILE *stream)
 {
   assert(ords && stream);
 
@@ -96,7 +97,7 @@ print_ords(int nv, int np, ord_t po, const ord_t ords[nv+np], FILE *stream)
 }
 
 static inline void
-read_ords(int nv, int np, ord_t po, ord_t ords[nv+np], FILE *stream, int ci, str_t name)
+read_ords(int nv, int np, ord_t po, ord_t ords[], FILE *stream, int ci, str_t name)
 {
   assert(ords && stream);
 
@@ -126,7 +127,7 @@ read_ords(int nv, int np, ord_t po, ord_t ords[nv+np], FILE *stream, int ci, str
            ci, i, nv+np, cnt, idx, ord, chr);
 #endif
 
-         if (cnt == 0) break;
+         if (cnt <= 0 && !ferror(stream)) break;
     else if (cnt == 2) ;
     else error("invalid monomial input at index %d of '%s'", ci, name);
 
@@ -188,7 +189,7 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
   ensure(!feof(stream_) && !ferror(stream_), "invalid input (file error?)");
 
   char knd=0;
-  int nv=0, np=0, nc;
+  int nv=0, np=0, nc=0;
   ord_t mo=0, po=0;
   log_t ptc=sep == ',';
 
@@ -204,6 +205,13 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
     printf("header: cnt=%d, knd='%c', nv=%d, mo=%d, np=%d, po=%d\n",
                        cnt, knd?knd:'?', nv,    mo,    np,    po);
 #endif
+
+  // not a TPSA header (e.g. 'name: text'), let the caller try something else
+  if (cnt < (ptc ? 2 : 3)) {
+    warn("could not read (NV,%s) from header", ptc?"NO":"MO");
+    fsetpos(stream_, &fpos);
+    return NULL;
+  }
 
   // sanity checks
   ensure(0 <  nv && nv <= DESC_MAX_VAR, "invalid NV=%d", nv);
@@ -249,17 +257,32 @@ FUN(scan_hdr) (int *kind_, char name_[NAMSZ], FILE *stream_)
     ensure(0 <= np && nn <= DESC_MAX_VAR, "invalid NP=%d", np);
     ensure(           po <= DESC_MAX_ORD, "invalid PO=%d", po);
 
+    // read params cross order and total order if present (absent: no restriction)
+    char key[3] = {0};
+    ord_t ko = po, to = 0;
+    (void)fscanf(stream_, ",%*[ ]%2[KNOT]", key);
+    if (!strcmp(key, "KO")) {
+      ensure(fscanf(stream_, "%*[ ]=%hhu", &ko) == 1, "invalid KO in header");
+      key[0] = 0;
+      (void)fscanf(stream_, ",%*[ ]%2[NOT]", key);
+    }
+    if (!strcmp(key, "TO")) {
+      ensure(fscanf(stream_, "%*[ ]=%hhu", &to) == 1, "invalid TO in header");
+      key[0] = 0;
+      (void)fscanf(stream_, ",%*[ ]%2[NO]", key);
+    }
+
     // read variables orders if present (GTPSA)
     ord_t no[nn];
-    (void)fscanf(stream_, ",%*[ ]NO%*[ ]=%n", &nc);
-    if (nc >= 6) {
-      read_ords(nv,np,po,no,stream_,-1,name); ++cnt;
+    if (!strcmp(key, "NO")) {
+      (void)fscanf(stream_, "%*[ ]=%n", &nc);
+      if (nc >= 2) { read_ords(nv,np,po,no,stream_,-1,name); ++cnt; }
     }
     ensure(skip_line(stream_) != EOF, "invalid input (file error?)"); // finish NO line
     ensure(skip_line(stream_) != EOF, "invalid input (file error?)"); // discard *****
 
-    const D* ret = cnt == 5 ? mad_desc_newvp (nv, mo, np, po)
-                            : mad_desc_newvpo(nv, mo, np, po, no);
+    const D* ret = cnt == 5 ? mad_desc_newvp (nv, mo, np, po, ko, to)
+                            : mad_desc_newvpo(nv, mo, np, po, ko, to, no);
     DBGFUN(<-);
     return ret;
   }
@@ -284,7 +307,7 @@ FUN(scan_coef) (T *t, FILE *stream_)
 
   NUM   v = 0;
   int   nn = t->d->nn, nv = t->d->nv, np = t->d->np;
-  int   cnt = -1, i = -1, nc;
+  int   cnt = -1, i = -1, nc=0;
   ord_t o = 0, ords[nn];
   FUN(reset0)(t);
 
@@ -306,6 +329,7 @@ FUN(scan_coef) (T *t, FILE *stream_)
   }
 
   if (c == 'A') {
+    nc = 0;
     // works for 0_dp, ZERO and EPS
     (void)fscanf(stream_, "ALL%*[ ]COMPONENTS%n", &nc);
     if (nc < 14) warn("unable to parse GTPSA coefficients for '%s'",
@@ -313,7 +337,8 @@ FUN(scan_coef) (T *t, FILE *stream_)
     #if DEBUG > 2
       printf("coef: 'ALL COMP...' parsed\n");
     #endif
-    ensure(skip_line(stream_) != EOF, "invalid input (file error?)");
+    skip_line(stream_);
+    ensure(!ferror(stream_), "invalid input (file error?)");
     DBGTPSA(t); DBGFUN(<-); return;
   }
 
@@ -408,7 +433,13 @@ FUN(print) (const T *t, str_t name_, num_t eps, int nohdr, FILE *stream_)
   fprintf(stream_, d->np || d->uno
                  ? "\n %-8s:  %c, NV = %3d, MO = %2hhu, NP = %3d, PO = %2hhu"
                  : "\n %-8s:  %c, NV = %3d, MO = %2hhu",
-                      name_, typ,    d->nv,      d->mo,    d->np,      d->po);
+                      name_, typ,    d->nv,      d->vo,    d->np,      d->po);
+
+  if (d->ko < d->po)
+    fprintf(stream_, ", KO = %2hhu", d->ko);
+
+  if (d->mo < d->vo+d->po)
+    fprintf(stream_, ", TO = %2hhu", d->mo);
 
   if (d->uno) {
     fprintf(stream_, ", NO = ");

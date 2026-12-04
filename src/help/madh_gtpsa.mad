@@ -22,51 +22,200 @@ local __help = {}
 
 __help.tpsa = [=[
 NAME
-  tpsa, ctpsa -- real and complex GTPSA
+  tpsa, ctpsa, gtpsad -- real and complex GTPSA and their descriptors
 
 SYNOPSIS
-  mr1 = tpsa(nrow [, ncol])          -- default ncol = nrow (square matrix)
-  mr2 = tpsa {{...}, ...}            -- from table (nrow length must be equal)
-
-  mc1 = ctpsa(nrow [, ncol])         -- complex variant
-  mc2 = ctpsa {{...}, ...}           -- complex variant
+  local d = gtpsad(nv, mo [, np, po [, no [, ko [, to]]]]) -- descriptor
+                                                           -- (or gtpsad{})
+  local t = tpsa([d|t] [, mo])               -- real GTPSA (default last d)
+  local c = ctpsa([d|t] [, mo])              -- complex GTPSA
+  t:setvar(v0, iv [, scl])                   -- t = v0 + scl*d(variable iv)
+  t:get(m), t:set(m, v), t:get0(), t:set0(v) -- coefficients
+  r = t1*t2 + sin(t3)                        -- operators and functions
 
 DESCRIPTION
-  The module matrix implements the operators and math functions on matrices:
-  is_matrix, is_cmatrix, isa_matrix, is_vector, is_cvector, isa_vector,
-  nrow, ncol, size (length), sizes, tsizes, reshape, _reshape,
-  zeros, ones, eye, random, perm, symp, circ, fill, roll, shiftv,     (in place)
-  get, get0, geti, geti0, getv, getdiag, getrow, getcol, getsub,
-  set, set0, seti, seti0, setv, setdiag, setrow, setcol, setsub,
-  same, copy, resize, concat, tostring, totable,
-  foreach, map, map2, map3, foldl, foldr, scanl, scanr, filter, mapat, mapij,
+  The module gtpsa implements the Generalised Truncated Power Series Algebra
+  (GTPSA): multivariate Taylor series truncated at the maximum order of their
+  descriptor, with variables and parameters of different orders. The tpsa
+  are the building blocks of the damaps (one tpsa per variable).
 
-  (minus) -, +, -, *, /, %, ^, ==, #, [], ..,
-  unm, add, sub, kadd, mul, tmul, mult, emul, div, ediv, mod, pow, eq,
-  transpose, t, conjugate, conj, trace, tr,
-  dot, inner, cross, mixed, outer, norm, distance, unit, center,
-
-  carg, real, imag, conj, rect, polar, proj,
-  ceil, floor, frac, trunc, round,
-  abs, angle, exp, log, log10, sqrt,
-  sin, cos, tan, sinh, cosh, tanh,
-  asin, acos, atan, asinh, acosh, atanh,
-  erf, tgamma, lgamma,
-  min, max, sum, product, all, any, filter_out.
+  The descriptors, the monomials, the methods and the operators are
+  described in the subtopics descriptor, monomials, methods and operators.
+  Verified at order 12: exp, log, sin vs analytic coefficients, and the
+  identities sin^2+cos^2, sqrt^2, x/x, exp(log), atanh(tanh), asin(sin),
+  atan(tan), to the rounding relative to the coefficients.
 
 RETURN VALUES
-  The constructed GTPSA.
+  The constructors tpsa, ctpsa, gtpsad and the destructor gtpsad_del. The
+  module extends typeid with is_tpsa, is_ctpsa, isa_tpsa, is_gtpsad.
 
 ERRORS
-  TODO
+  The functions trigger an error for invalid orders or descriptors, too large
+  GTPSA, invalid monomials, or incompatible GTPSA (different descriptors).
+  The math functions trigger an error "invalid domain" for a constant term
+  outside their domain or at a singular point of their derivatives, e.g. log
+  or sqrt of a real constant term <= 0, inv of 0, asin and acos at +-1, atan,
+  acot and asinh of a ctpsa at +-i, num ^ tpsa for num <= 0, num ^ ctpsa for
+  num = 0.
 
 EXAMPLES
-  TODO
+  local gtpsad, tpsa, ctpsa in MAD
+  local d = gtpsad(2, 4)                -- 2 variables, max order 4
+  local x, y = tpsa(d):setvar(0.5, 1), tpsa(d):setvar(0, 2) -- x=0.5+dx, y=dy
+  local f = x:sin()*y + x^2             -- function of (x, y) at order 4
+  print(f:get'00', f:get'10', f:get'11') -- f, df/dx, d2f/dxdy at (0.5,0)
+                                        -- 0.25 1 0.87758256189037
+  print(f:get_idx'11', d:maxlen(), f:mord())           -- 5 15 4
+  print(f:eval{0.6, 0.1})               -- 1.2988085506562
+                                        -- (order 4 polynomial, dx=0.6, dy=0.1)
+  print(f:deriv(2):get'00', f:cutord(-2):get'11')      -- 0.4794255386042 0
+  for i,c,m in f:iter '00' do io.write(tostring(m), ' ') end print()
+                                        -- 00 10 01 20 11 21 31
+  local c = ctpsa(d):setvar(1i, 1)
+  print((c*c):get'00')                  -- -1+0i
+  f:print('f')                          -- print the coefficients
 
 SEE ALSO
-  gmath, gfunc, complex, vector, matrix
+  damap, monomial, gmath, gfunc, complex, matrix, gphys.
 ]=]
-__help.ctpsa = __help.tpsa
+__help.ctpsa  = __help.tpsa
+__help.gtpsad = __help.tpsa
+
+__help['tpsa descriptor'] = [=[
+NAME
+  tpsa descriptor -- GTPSA descriptors
+
+DESCRIPTION
+  - gtpsad(nv, mo, np, po, no, ko, to): nv variables (default 6) of maximum
+    order mo (default 1, alias vo), np parameters (knobs) of maximum order po
+    (the parameters are ordered after the variables), ko the maximum order of
+    the cross terms of the parameters (monomials with 2+ parameters, default 1:
+    none), to the maximum total order (mo <= to <= mo+po, default mo+po, e.g.
+    to=mo for parametric orders below mo), no the list of the orders of each
+    variable and parameter (missing orders of variables are mo, of parameters
+    po; mo and po are at least the largest orders in no). A monomial x^a p^b is
+    valid if a <= no[vars], |a| <= mo, b <= no[pars], |b| <= po, |b| <= ko if
+    p^b has 2+ parameters, and |a|+|b| <= to; the GTPSA maximum order is d.mo =
+    to. Descriptors are shared by all the GTPSA built with the same arguments,
+    the last one built or used is the default. gtpsad_del(d) releases a
+    descriptor (all if none).
+  - d:nvnp() returns nv, mo (of the variables), np, po, d.ko, d.vo (mo of the
+    variables), d.mo (maximum order), d:maxord(), d:maxlen([mo]) the number of
+    coefficients up to mo, d:get_idx(m), d:get_mono(i), d:isvalid(m).
+
+SEE ALSO
+  tpsa monomials, damap.
+]=]
+
+__help['tpsa monomials'] = [=[
+NAME
+  tpsa monomials -- monomials and indexes of the coefficients
+
+DESCRIPTION
+  A monomial is a string of exponents ('102' is x1 x3^2), a list {1,0,2} or a
+  monomial object, trailing zeros can be omitted. A sparse monomial is a list
+  {iv1, ord1, iv2, ord2, ...}. The coefficients are numbered from 1 (constant
+  term) by increasing order, see get_idx(m) and get_mono(i). The coefficients
+  are the Taylor coefficients, i.e. the derivatives divided by the factorials
+  of the exponents.
+
+SEE ALSO
+  monomial, tpsa methods.
+]=]
+
+__help['tpsa methods'] = [=[
+NAME
+  tpsa methods -- methods of the GTPSA
+
+DESCRIPTION
+  Methods (r_ is an optional result GTPSA, the methods return the tpsa itself
+  or the result):
+  - Allocation: same([sample [,mo]]) creates a zero series of the same
+    descriptor. sample selects real or complex storage; mo is the maximum
+    order (default the input order). Use same(nil,mo) to change the order,
+    not same(mo). copy([r]) copies the coefficients; an existing r must have
+    the same descriptor and may have any order (truncated if lower, zero
+    higher orders if higher), as the r of getord, cutord and sclord.
+    convert(r) converts to the descriptor of r.
+  - Sizes: nv(), np(), maxord(), maxlen(), mord([hi]) (working order;
+    hi=true selects the current polynomial order), mlen([hi]) (number of
+    coefficient slots through that order), desc(), nam(), setnam(s),
+    isnul(), isval() (constant), isvalid().
+  - Working order: trunc([o]) changes the order of this series and returns
+    its previous order. The order cannot exceed the allocated order; omitting
+    o restores that limit. Reducing the order discards higher terms. Other
+    series and the shared descriptor are unchanged.
+  - Setters: clear(), setval(v0), setvar(v0, iv [,scl]) (variable iv),
+    setprm(v0, ip) (reset to v0 plus parameter ip; allocated order >= 1),
+    set0([a,] b) (constant term a*t0+b), set(m, [a,] b) (coefficient
+    a*t[m]+b), set_sparse(sm, [a,] b),
+    setvec(i, v) (coefficients i.. from a vector or a list), fill(v),
+    fromtable(t).
+  - Getters: get0(), get(m) (m: index, string, list or monomial),
+    get_sparse(sm), getvec(i, n|v), totable([prm]) (map monomial string ->
+    coefficient), cpy(m, r), iter([m] [,i]) iterates over the non-zero
+    coefficients: for i,c,m in t:iter(m) do ... end (i is the index as in
+    get_idx, m is filled when given, i starts the iteration).
+  - Orders: getord(o [,r]) keeps only the order o, cutord(o [,r]) keeps the
+    orders < o (o > 0) or > -o (o < 0), clrord(o) clears the order o in place,
+    sclord([inv [,prm [,r]]]) multiplies (inv: divides) the coefficients of
+    order k by k (constant kept, parameters only monomials cleared unless prm),
+    maxbyord([v]) returns the index of the largest coefficient of each order.
+  - Algebra: deriv(iv|m) (derivative by the variable iv or the monomial m),
+    integ(iv), poisbra(t2 [,nv]) (Poisson bracket), eval(x) (value at the
+    deviations x from the expansion point), convert(t2 [,tbl [,pb]]) (copy
+    to another descriptor with the variables mapped by tbl), norm() (sum of
+    the absolute values of the coefficients), dif(t2) (relative difference
+    of the coefficients), density().
+  - divc(t2 [,r_ [,tol]]) returns r, ok: division by cancellation when the
+    denominator has a zero constant term. Cancellation of a zero of order k
+    reduces the known quotient order by k. ok=false means the polynomial
+    quotient could not be certified within tol (default 1e-40); an existing
+    r_ is then unchanged. An identically zero denominator is an error. With
+    a nonzero constant term above tol, ordinary Taylor division is used.
+  - Complex: tpsa.cplx(re, im) builds a ctpsa, real(), imag(), reim() and
+    conj() (ctpsa) extract the parts, ctpsa have the methods of tpsa.
+  - I/O: print([name] [,eps [,nohdr]]), write(file [,name] [,eps]),
+    tpsa:read(file) (returns the tpsa or ctpsa read), tostring. eps is the
+    smallest coefficient printed (default option.prteps).
+
+  Mathematical functions allocate results at the input order by default.
+  To retain higher nonlinear orders of a parameter, supply a result with
+  that order. This leaves the parameter itself at order 1.
+
+EXAMPLES
+  local gtpsad, tpsa in MAD
+  local sin in MAD.gmath
+  local p = tpsa(gtpsad(6,4,1,3),1):setprm(0,1)
+  print(sin(p):get('0000003'))                 -- 0 (result order 1)
+  print(sin(p,p:same(nil,4)):get('0000003'))    -- -1/6 (result order 4)
+
+SEE ALSO
+  tpsa operators, damap.
+]=]
+
+__help['tpsa operators'] = [=[
+NAME
+  tpsa operators -- operators and functions of the GTPSA
+
+DESCRIPTION
+  - Operators: -t, t+u, t-u, t*u, t/u, t^n (also with numbers and complex),
+    t==u (with a tolerance in eq(t, u, tol)), <, <= (on the constant term).
+    The generic functions of gmath apply: inv, invsqrt, sqrt, exp, log, sin,
+    cos, tan, cot, sinh, cosh, tanh, coth, asin, acos, atan, acot, asinh,
+    acosh, atanh, acoth, sinc, sinhc, asinc, asinhc, erf, erfc, erfcx, erfi,
+    wf, hypot, hypot3, atan2, sincos, sincosh, sincosq, ..., and the fused
+    operations axpb (a*x+b), axpbypc, axypb, axypbzpc, axypbvwpc,
+    ax2pby2pcz2, axpsqrtbpcx2, logaxpsqrtbpcx2, logxdy (log(x/y)), scl, acc.
+    Their coefficients have a relative error near the rounding up to high
+    orders, except asinhc for |a0| between about 0.62 and 1.5 (digits lost at
+    high orders). On a
+    branch cut (asin, acos of a ctpsa x+0i, |x| > 1) the side follows the sign
+    of the zero imaginary part, which -t and (-1)*t do not preserve.
+
+SEE ALSO
+  tpsa methods, gmath.
+]=]
 
 -- end ------------------------------------------------------------------------o
 return __help

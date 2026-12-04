@@ -23,23 +23,23 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, getmetatable, setmetatable, ipairs, pairs, tostring, io in _G
+local type, assert, getmetatable, setmetatable, ipairs, pairs, tostring, io in _G
 
 local object, option, tostring                                   in MAD
 local abs, sqrt, hypot                                           in MAD.gmath
 local setkeys, countkeys, fprintf                                in MAD.utility
-local is_object, is_nil, is_boolean, is_string, is_table,
+local is_nil, is_string, is_table,
       is_function, is_positive, is_zpositive, is_integer,
       is_mappable                                                in MAD.typeid
 local clight, hbar, qelect, emass, pmass, nmass, mumass, deumass,
-      sqrt1_3 in MAD.constant
+      sqrt1_3, pi, epsilon0 in MAD.constant
 
 local GeV_c    = 1e9/clight
-local krad_GeV = 1.0e-16*qelect*clight^2 -- 1e-9/(4pi.epsilon0) qelect
-local kpht_GeV = 2.5e-16*qelect*clight*sqrt1_3/hbar -- photon emission
+local krad_GeV = 1e-9*qelect/(4*pi*epsilon0) -- r m c^2 of a unit charge [GeV.m]
+local kpht_GeV = 2.5*sqrt1_3*krad_GeV/(hbar*clight) -- photon emission: 5/(2 sqrt 3) alpha
 
 local update_skip = setkeys {
-  'particle', 'mass', 'charge', 'spin'
+  'particle', 'mass', 'charge', 'spin', 'nchg', 'echarge'
 }
 
 local update_list = setkeys {
@@ -55,7 +55,7 @@ local _id = {} -- identity
 
 local function is_beam (a)
   local mt = getmetatable(a)
-  return mt ~= nil and mt.__beam == _id
+  return type(mt) == 'table' and mt.__beam == _id
 end
 
 -- particles database ---------------------------------------------------------o
@@ -76,6 +76,7 @@ local function newparticle (particle, mass, charge, spin)
                               "invalid spin (positive half integer expected)")
   particledb[#particledb+1] = particle
   particledb[particle] = { name=particle, mass=mass, charge=charge, spin=spin }
+  return #particledb
 end
 
 local function new_particle (self, part_, mass_, chrg_, spin_)
@@ -129,9 +130,11 @@ local beam = object 'beam' {
   mass      = particledb.positron.mass,                    -- GeV (m.c^2)   [RO]
   charge    = particledb.positron.charge,                  -- +/- n qelect  [RO]
   spin      = particledb.positron.spin,                    -- +/- n/2       [RO]
+  nchg      = 1,                                           -- |charge| (nocharge) [RO]
+  echarge   = particledb.positron.charge,                  -- electric, beambeam [RO]
   -- electromagnetic radius, average photon emission per radian
-  emrad     = \s -> krad_GeV * abs(s.charge)/s.mass,       -- m             [RO]
-  aphot     = \s -> kpht_GeV * abs(s.charge)*s.betgam,     -- rad^-1        [RO]
+  emrad     = \s -> krad_GeV * s.charge^2*s.nchg/s.mass,   -- m             [RO]
+  aphot     = \s -> kpht_GeV * (s.charge*s.nchg)^2*s.betgam, -- rad^-1      [RO]
   -- energy
   energy    = 1,                                           -- GeV           [RW]
   pc        = \s -> sqrt(s.pc2),                           -- GeV           [RU]
@@ -153,58 +156,71 @@ local beam = object 'beam' {
   nbunch    = 0,                                           --               [RW]
   npart     = 0,                                           -- per bunch     [RW]
   sigt      = 1,                                           -- m             [RW]
-  sige      = 1e-3,                                        -- GeV           [RW]
+  sige      = 1e-3,                                        -- sigma_E/E     [RW]
 }
 
 local newidx = getmetatable(beam).__newindex         -- forward to parent
 local eval   = \s,v -> is_function(v) and v(s) or v  -- for proper evaluation
-local chg    = \c   -> option.nocharge and abs(c) or c
+-- option.nocharge: particle of charge q, mass m -> equivalent particle of charge 1 and mass m/|q|
+-- (strengths normalized to P/q as MAD-X), energies per unit charge, nchg = |q| for the radiation,
+-- echarge = sign of q for the electric fields and the beambeam (charge otherwise)
+local nchg   = \c   -> option.nocharge and c ~= 0 and abs(c) or 1
 
 local update = setmetatable({
   -- particle
-  particle = \s,_,v => v = eval(s,v)
+  particle = \s,_,v -> do v = eval(s,v)
                        assert(particledb[v],"unknown particle")
+                       local mass, charge, spin in particledb[v]
+                       local n = nchg(charge)
                        newidx(s,'particle',v)
-                       newidx(s,'mass'    ,    particledb[eval(s,v)].mass  )
-                       newidx(s,'charge'  ,chg(particledb[eval(s,v)].charge))
-                       newidx(s,'spin'    ,    particledb[eval(s,v)].spin  ) end,
+                       newidx(s,'mass'    ,mass/n)
+                       newidx(s,'charge'  ,option.nocharge and abs(charge)/n or charge)
+                       newidx(s,'nchg'    ,n)
+                       newidx(s,'echarge' ,charge/n)
+                       newidx(s,'spin'    ,spin) end,
   mass   := error(  "mass is readonly, define a new particle"),
   charge := error("charge is readonly, define a new particle"),
   spin   := error(  "spin is readonly, define a new particle"),
+  nchg   := error(  "nchg is readonly, define a new particle"),
+  echarge:= error("echarge is readonly, define a new particle"),
   -- electromagnetic radius, average photon emission per radian
   emrad  := error( "emrad is readonly, define a new particle"),
   aphot  := error( "aphot is readonly, define a new particle"),
   -- energy
-  energy = \s,_,v => v = eval(s,v)
+  energy = \s,_,v -> do v = eval(s,v)
                      assert(v > s.mass, "invalid energy (mass < energy expected)")
                      newidx(s, 'energy', v) end,
-  pc     = \s,_,v => v = eval(s,v)
+  pc     = \s,_,v -> do v = eval(s,v)
                      assert(is_positive(v), "invalid pc (pc >0 expected)")
                      newidx(s, 'energy', hypot(v, s.mass)) end,
-  beta   = \s,_,v => v = eval(s,v)
+  beta   = \s,_,v -> do v = eval(s,v)
+                     assert(s.mass > 0, "beta requires a massive particle")
                      assert(is_positive(v) and v<0.9, "inaccurate energy from beta (beta <0.9 accepted)")
                      newidx(s, 'energy', sqrt(s.mass^2 / ((1-v)*(1+v)))) end,
-  gamma  = \s,_,v => v = eval(s,v)
+  gamma  = \s,_,v -> do v = eval(s,v)
+                     assert(s.mass > 0, "gamma requires a massive particle")
                      assert(is_positive(v) and v>1, "inaccurate energy from gamma (gamma >1 accepted)")
                      newidx(s, 'energy', v * s.mass) end,
-  betgam = \s,_,v => v = eval(s,v)
+  betgam = \s,_,v -> do v = eval(s,v)
+                     assert(s.mass > 0, "betgam requires a massive particle")
                      assert(is_positive(v) and v>0.1, "inaccurate energy from  betgam (betgam >0.1 accepted)")
                      newidx(s, 'energy', sqrt((v^2+1) * s.mass^2)) end,
-  brho   = \s,_,v => v = eval(s,v)
+  brho   = \s,_,v -> do v = eval(s,v)
+                     assert(s.charge ~= 0, "brho requires a charged particle")
                      assert(is_positive(v), "invalid Brho (Brho >0 expected)")
                      newidx(s, 'energy', hypot(v*abs(s.charge)/GeV_c, s.mass)) end,
   -- emittance (better to store e or en or both?)
-  ex     = \s,_,v => v=eval(s,v) assert(is_positive(v),"invalid ex <= 0" ) newidx(s,'ex',v) end,
-  ey     = \s,_,v => v=eval(s,v) assert(is_positive(v),"invalid ey <= 0" ) newidx(s,'ey',v) end,
-  et     = \s,_,v => v=eval(s,v) assert(is_positive(v),"invalid et <= 0" ) newidx(s,'et',v) end,
-  exn    = \s,_,v => v=eval(s,v) assert(is_positive(v),"invalid exn <= 0") newidx(s,'ex',v/s.betgam) end,
-  eyn    = \s,_,v => v=eval(s,v) assert(is_positive(v),"invalid eyn <= 0") newidx(s,'ey',v/s.betgam) end,
-  etn    = \s,_,v => v=eval(s,v) assert(is_positive(v),"invalid etn <= 0") newidx(s,'et',v/s.betgam) end,
+  ex     = \s,_,v -> do v=eval(s,v) assert(is_positive(v),"invalid ex <= 0" ) newidx(s,'ex',v) end,
+  ey     = \s,_,v -> do v=eval(s,v) assert(is_positive(v),"invalid ey <= 0" ) newidx(s,'ey',v) end,
+  et     = \s,_,v -> do v=eval(s,v) assert(is_positive(v),"invalid et <= 0" ) newidx(s,'et',v) end,
+  exn    = \s,_,v -> do v=eval(s,v) assert(is_positive(v),"invalid exn <= 0") newidx(s,'ex',v/s.betgam) end,
+  eyn    = \s,_,v -> do v=eval(s,v) assert(is_positive(v),"invalid eyn <= 0") newidx(s,'ey',v/s.betgam) end,
+  etn    = \s,_,v -> do v=eval(s,v) assert(is_positive(v),"invalid etn <= 0") newidx(s,'et',v/s.betgam) end,
   -- bunch
-  nbunch = \s,k,v => v=eval(s,v) assert(is_positive(v),"invalid nbunch <= 0") newidx(s,k,v) end,
-  npart  = \s,k,v => v=eval(s,v) assert(is_positive(v),"invalid npart <= 0" ) newidx(s,k,v) end,
-  sigt   = \s,k,v => v=eval(s,v) assert(is_positive(v),"invalid sigt <= 0"  ) newidx(s,k,v) end,
-  sige   = \s,k,v => v=eval(s,v) assert(is_positive(v),"invalid sige <= 0"  ) newidx(s,k,v) end,
+  nbunch = \s,k,v -> do v=eval(s,v) assert(is_positive(v),"invalid nbunch <= 0") newidx(s,k,v) end,
+  npart  = \s,k,v -> do v=eval(s,v) assert(is_positive(v),"invalid npart <= 0" ) newidx(s,k,v) end,
+  sigt   = \s,k,v -> do v=eval(s,v) assert(is_positive(v),"invalid sigt <= 0"  ) newidx(s,k,v) end,
+  sige   = \s,k,v -> do v=eval(s,v) assert(is_positive(v),"invalid sige <= 0"  ) newidx(s,k,v) end,
 },-- default update (no check)
 { __index := newidx })
 
@@ -212,40 +228,91 @@ local function newindex (self, key, val)
   update[key](self,key,val)
 end
 
+-- energy is checked after all updates (particle is set before energy)
+local function chknrj (self)
+  assert(self.energy > self.mass, "invalid energy (mass < energy expected)")
+  return self
+end
+
+local function setindex (self, key, val)
+  if key == 'particle' then -- check before update
+    val = eval(self,val)
+    local p = particledb[val]
+    assert(not p or self.energy > p.mass/nchg(p.charge), "invalid energy (mass < energy expected)")
+  end
+  newindex(self, key, val)
+end
+
 local function init (self)
   local particle, mass = self:raw_get'particle', self:raw_get'mass'
+  local charge = not mass and self:raw_get'charge' -- charge alone (before the particle sets it)
   if mass then -- include new particle definition
     newparticle(particle, mass, self:raw_get'charge', self:raw_get'spin')
   end
   if particle then newindex(self, 'particle', particle) end
+  if charge then -- charge alone: the particle of the beam with this charge, as update.particle
+    local n = nchg(charge)
+    newidx(self,'mass'   ,particledb[self.particle].mass/n)
+    newidx(self,'charge' ,option.nocharge and abs(charge)/n or charge)
+    newidx(self,'nchg'   ,n)
+    newidx(self,'echarge',charge/n)
+  end
   for _,k in ipairs(update_list) do
     local v = self:raw_get(k)
+    if not is_nil(v) then
+      self:raw_set(k,nil)
+      newindex(self, k, v)
+    end
+  end
+  return chknrj(self)
+end
+
+local function apply_variables (self, set, particle, mass)
+  if not mass then -- readonly without a new particle (were ignored silently)
+    for _,k in ipairs{'charge', 'spin'} do
+      if not is_nil(set[k]) then newindex(self, k, set[k]) end
+    end
+  end
+  for _,k in ipairs{'nchg', 'echarge'} do -- readonly
+    if not is_nil(set[k]) then newindex(self, k, set[k]) end
+  end
+  if particle then newindex(self, 'particle', particle) end
+  for _,k in ipairs(update_list) do -- same order as init
+    local v = set[k]
     if not is_nil(v) then newindex(self, k, v) end
   end
-  return self
+  for k,v in pairs(set) do
+    if is_nil(update_skip[k]) and is_nil(update_list[k]) then newindex(self, k, v) end
+  end
+  return chknrj(self)
 end
 
 local function setvar (self, set)
   assert(is_beam(self)   , "invalid argument #1 (beam expected)")
   assert(is_mappable(set), "invalid argument #2 (mappable expected)")
   local particle, mass in set
-  if mass then -- include new particle definition
-    newparticle(particle, mass, set.charge, set.spin)
-  end
-  if particle then newindex(self, 'particle', particle) end
-  for k,v in pairs(set) do
-    if is_nil(update_skip[k]) then newindex(self, k, v) end
+  local vars, saved = self.__var, {}
+  for k,v in pairs(vars) do saved[k] = v end
+  local added = mass and newparticle(particle, mass, set.charge, set.spin)
+  local ok, err = pcall(apply_variables, self, set, particle, mass)
+  if not ok then
+    -- Restore raw overrides in place, including inherited values and deferred functions.
+    table.clear(vars)
+    for k,v in pairs(saved) do vars[k] = v end
+    if added then
+      particledb[particle] = nil
+      table.remove(particledb, added)
+    end
+    error(err, 0)
   end
   return self
 end
 
 do -- sanity checks (beam:25, update:25-3, field_lst:25-7)
   local bn, un, ln = countkeys(beam), countkeys(update), #update_list
-  -- don't count 'name' and 'parent'
-  if MAD.option.objmodel == 'objalt' then bn = bn - 2 end
 --print(bn, un, ln)
-  assert(bn == 25, "inconsistency detected in beam module")
-  assert(un == 22, "inconsistency detected in beam module")
+  assert(bn == 27, "inconsistency detected in beam module")
+  assert(un == 24, "inconsistency detected in beam module")
   assert(ln == 18, "inconsistency detected in beam module")
 end
 
@@ -262,7 +329,7 @@ beam :set_methods {
 } :set_metamethods {
   __beam     = _id,
   __init     = init,
-  __newindex = newindex,
+  __newindex = setindex,
 
 } :set_readonly()
 

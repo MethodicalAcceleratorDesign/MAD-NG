@@ -1,0 +1,309 @@
+-- Author: Ghislain Roy
+-- survey of FCC-ee (both beams) in geographic coordinates (WGS84 longitude, latitude, altitude), twiss and circuits
+local beam, sequence, damap, survey, track, twiss, plot     in MAD
+local printf, tblcat, timeit, errorf                        in MAD.utility
+local is_nil, is_callable                                   in MAD.typeid
+local deg2rad, rad2deg                                      in MAD.constant
+local sqrt, sin, cos, atan, tan, atan2                      in math  -- only scalars otherwise MAD.gmath (generic math functions)
+local melmcol                                               in MAD.gphys
+	
+local dosrv = true
+local dotrk = false
+local dotws = true
+local doplt = 0  -- 1="single", 2="double" 3="single+double"
+local dopdf = true
+
+local theta_survey  = deg2rad * 10.97
+local half_crossing_angle = 0.030/2
+
+local lat_ref  = 46.246815 
+local lon_ref  = 6.097854
+local alt_ref  = 202.0   
+
+
+------------------------------ Functions
+
+local function convert_coordinates (x,y,z)
+   -- convert x,y,z survey coordinates (vectors) into lon,lat,alt vectors
+   -- method developped by Thys Risselada in MAD-X
+   -- adapted to MAD-NG
+   
+   local a   = 6378137.000   --   6378137.000   earth radius at equator
+   local f   = 1/298.2572236 --   0.003352811   flattening
+   local e2  = 2*f - f*f     --   0.006694380   eccentricity
+   local eps = e2 / (1 - e2) --   0.006739497
+   local b   = a*(1-f)       --   6356752.314   earth radius at pole
+   
+   local lamb_0 = deg2rad * lon_ref
+   local phi_0  = deg2rad * lat_ref
+   local h_0    = alt_ref          
+   
+   -- conversion of origin geographic coordinates into geocentric coordinates
+   local nu_0 = a / sqrt(1 - e2*sin(phi_0)*sin(phi_0)) 
+   
+   local x0 =  (nu_0 + h_0) * cos(phi_0) * cos(lamb_0) 
+   local y0 =  (nu_0 + h_0) * cos(phi_0) * sin(lamb_0) 
+   local z0 = ((nu_0 * (1 - e2 ) + h_0)) * sin(phi_0)  
+   
+   local longitude, latitude, altitude = x:same(), x:same(), x:same()
+   
+   for i=1,#x do 
+      local u, v, w = z[i], x[i], y[i]
+      
+      local x_ = x0 - u*sin(lamb_0) - v*sin(phi_0)*cos(lamb_0) + w*cos(phi_0)*cos(lamb_0) 
+      local y_ = y0 + u*cos(lamb_0) - v*sin(phi_0)*sin(lamb_0) + w*cos(phi_0)*sin(lamb_0) 
+      local z_ = z0                 + v*cos(phi_0 )            + w*sin(phi_0)             
+      
+      --    conversion of geocentric coordinates into geographic coordinates
+      local p    = sqrt(x_*x_ + y_*y_)
+      local q = atan((z_ * a) / (p * b))
+      
+      local tan1 = z_ + eps*b*sin(q)^3
+      local tan2 = p - e2 * a * cos(q)^3
+      local phi_ = atan(tan1 / tan2) 
+      
+      local lamb = atan(y_ / x_)
+      local nu   = a / sqrt(1 - e2*sin(phi_)*sin(phi_))
+      local h    = p / cos(phi_) - nu 
+      
+      -- rename output variables
+      longitude[i] = rad2deg * lamb
+      latitude[i]  = rad2deg * phi_
+      altitude[i]  = h	
+   end
+   
+   return longitude, latitude, altitude
+end
+
+local function mangle_survey(srv)
+   srv:remove \row -> row.kind == "drift" -- remove drifts from table survey
+   srv:addcol ("sname",\ri -> ((srv.slc[ri]==-1 and "S." or "E.")..srv:getcol("name")[ri])) -- adds a column with a generator, not actual values
+   srv:remove \row -> (row.kind == "marker" and string.find(row.sname,"^E%.")) -- remove E.name markers; keeping only S.name markers
+     
+   local longitude, latitude, altitude = convert_coordinates(srv.x,srv.y,srv.z)
+   srv:addcol ("longitude", longitude)
+   srv:addcol ("latitude",  latitude)
+   srv:addcol ("altitude",  altitude)
+
+   return srv
+end
+
+local function mangle_twiss(twtbl, bm, lbl) -- lbl: file prefix (mtables have no title)
+   twtbl:write(lbl..'_twiss',{'name','kind','s','l','beta11','alfa11','dx','dpx','mu1','beta22','alfa22','mu2'}) -- basic output
+   
+   local tab_remove = {drift=true,marker=true,rfcavity=true,multipole=true} 
+   twtbl:remove \row -> tab_remove[row.kind]  -- remove all elements listed above
+
+   -- change some output to the twiss file and outputs a circuits file
+   melmcol(twtbl, {'angle', 'tilt', 'k1' , 'k2' }) --, 'k3' , 'k4', 'k1s', 'k2s', 'k3s', 'k4s'}) -- adds columns to the table
+   twtbl:addcol ("bfield",\ri -> (twtbl.l[ri] == 0 and 0 or bm.brho * twtbl.angle[ri] / twtbl.l[ri]))
+   twtbl:addcol ("qgrad", \ri -> bm.brho * twtbl.k1[ri])
+   twtbl:addcol ("sgrad", \ri -> bm.brho * twtbl.k2[ri])
+   
+   twtbl:foreach \row,ri -> do row.name = row.name:gsub("(%.%d+)$","") end -- remove the .number in element names
+   twtbl:sort("kind, l, name")	-- sort the table by kind, length and name
+   
+   twtbl:addcol("count", MAD.vector(#twtbl):fill(1) ) -- add a column count
+   local tab_count={rbend='bfield', sbend='bfield', quadrupole='qgrad', sextupole='sgrad'} 
+   local inc_count=\ri -> do twtbl.count[ri+1]=twtbl.count[ri]+1 return true end
+
+   twtbl:remove \row,ri -> row.name==twtbl:getcol("name")[ri+1] and row.l==twtbl.l[ri+1] and row.kind == twtbl.kind[ri+1]
+                           and row[tab_count[row.kind]] == twtbl[tab_count[row.kind]][ri+1]
+                           and inc_count(ri)
+   twtbl:write (lbl..'_circuits', {'name','kind','l','count','bfield','qgrad','sgrad'})
+
+   return true
+end
+
+-- sequence --------------------------------------------------------------------
+
+local lst = {
+  pltorder = {"ip","midarc","cell"},
+
+  -- -- LOCC
+  -- { lbl='FCCee-V24.2_LCC-z', typ='LCC', nam='ring_full', nrj=45.6 , md8=true,
+  --   prm = {cs_frac=0.8, cs_comp=0.6, sxt_on=1, rf_on=0, dogleg_on=0},
+  --   rng = {midarc={"QD1A[53]","QD1A[60]"}, ip={"IPIMAG4[2]","IPIMAG4[3]"}, cell={"QD1A[2]","QD1A[3]"}} },
+
+  -- { lbl='FCCee-V24.2_LCC-t', typ='LCC', nam='ring_full', nrj=182.5, md8=true,
+  --   prm = {cs_frac=0.4, cs_comp=0.1, sxt_on=1, rf_on=0, dogleg_on=0},
+  --   rng = {midarc={"QD1A[53]","QD1A[60]"}, ip={"IPIMAG4[2]","IPIMAG4[3]"}, cell={"QD1A[2]","QD1A[3]"}} },
+
+  -- -- GHC
+  -- { lbl='FCCee-V24.2_GHC-z', typ='GHC', nam='fccee_p_ring', nrj=45.6 ,
+  --   prm= { voltca1=0, voltca2=0 },
+  --   rng = {midarc={"QF4.83","QF2.5"}, ip={"FF1.1","FD0A.2"}, cell={"QF2.3","QF2.8"}} },
+
+  { lbl='FCCee-V24.2_GHC-t', typ='GHC', nam='fccee_p_ring', nrj=182.5,
+    prm= { voltca1=0, voltca2=0 },
+    rng = {midarc={"QD3.165","QF2.10"}, ip={"FF1.1","FD0A.2"}, cell={"QF2.6","QF2.16"}} },
+}
+
+for i,s in ipairs(lst) do
+  local nam, lbl, nrj, md8, prm in s
+
+  print('\n',i,'sequence:',s.nam,"optics:",s.lbl,"family:",s.typ,"energy=",s.nrj,'md8=',s.md8,"\n")
+
+  -- load/convert/save lattices
+  --  timeit(\ -> MADX:load(lbl..'.seq', lbl..".mad", true, md8), "load/convert "..nam.." from file")
+  MADX:load(lbl..'.seq', lbl..".mad", true, md8)
+  
+  -- retrieve sequence in MADX env
+  local seq = MADX[nam] ; s.seq = seq
+
+  -- convert line to sequence
+  if seq.kind == 'bline' then
+    MADX[nam] = timeit(\-> sequence(nam, {seq}), "build seq "..nam)
+    seq = MADX[nam] ; s.seq = seq
+    printf("beamline '%s' converted (%d elements, L=%.4f [m])\n",
+                      nam,           #seq,          seq.l)
+  end
+
+  -- create reflected sequence for electrons
+  local seqe = seq:reflect(s.nam..'_e')
+  
+  -- setup parameters
+  for k,v in pairs(prm) do MADX[k] = v end
+
+  -- attach beams
+  if is_nil(seq.beam) then
+       seq.beam = beam { particle="positron", energy=nrj }
+  end
+  if is_nil(seqe.beam) then
+     seqe.beam = beam { particle="positron", energy=nrj }  -- for an electron beam, we also need to reverse all bends in the sequence
+  end
+  
+  if dosrv then -- perform survey
+     local srv_cols = {'name','sname','kind','s','l','x','y','z','theta','phi','psi','longitude','latitude','altitude'}
+
+     local srvp = survey { sequence=seq,  save='atentex', title=s.lbl, A0={theta = theta_survey + half_crossing_angle}, title=s.lbl.."_p" }
+     mangle_survey(srvp)
+     srvp:write(s.lbl.."_p_survey", srv_cols)
+     
+     local srve = survey { sequence=seqe, save='atentex', title=s.lbl, A0={theta = theta_survey - half_crossing_angle}, title=s.lbl.."_e" }
+     mangle_survey(srve)
+     srve:write(s.lbl.."_e_survey", srv_cols)
+
+  end -- dosrv
+
+  if dotrk then
+    local trk, mflw = timeit(\ track { sequence=seq, mapdef=2, observe=0 }, "track "..nam)
+    trk:write(lbl.."_tk")
+    mflw[1]:print("OTM")
+  end -- dotrk
+
+  if dotws then -- perform a twiss on the lattice
+
+     -- positron beam
+     s.tws  = twiss { sequence=seq, coupling=true, dp=0, save='atstd', title=s.lbl.."_p", dir=1 }
+     -- nslice = 3 is the default for MAD. chrom=false to get chromaticities from normal forms, not a differential with different dp.
+     -- dir=1 is following the normal direction. dir=-1 would be going backwards. 
+     if not s.tws then error("invalid lattice setup for "..lbl) end
+
+     mangle_twiss(s.tws,seq.beam,s.lbl.."_p")
+     
+     printf("  seq='%s', length=%.5f\z
+          \n  q1=%.5f, dq1=%-.2f, betxmax=%.3f, dxmax=%.5f\z
+          \n  q2=%.5f, dq2=%-.2f, betymax=%.3f, dymax=%.5f\z
+          \n  alpha=%.5e, gammatr=%.5f\n",
+	    s.tws.name, s.tws.length,
+	    s.tws.q1, s.tws.dq1, s.tws.beta11:max(), s.tws.dx:max(),
+	    s.tws.q2, s.tws.dq2, s.tws.beta22:max(), s.tws.dy:max(),
+	    s.tws.alfap, s.tws.gammatr);
+
+--os.exit()
+     
+     -- electron beam
+     s.tws = twiss { sequence=seqe, coupling=true, dp=0, save='atstd', title=s.lbl.."_e" }
+     if not s.tws then error("invalid lattice setup for "..lbl) end
+
+     mangle_twiss(s.tws,seqe.beam,s.lbl.."_e")
+
+     printf("  seq='%s', length=%.5f\z
+          \n  q1=%.5f, dq1=%-.2f, betxmax=%.3f, dxmax=%.5f\z
+          \n  q2=%.5f, dq2=%-.2f, betymax=%.3f, dymax=%.5f\z
+          \n  alpha=%.5e, gammatr=%.5f\n",
+	    s.tws.name, s.tws.length,
+	    s.tws.q1, s.tws.dq1, s.tws.beta11:max(), s.tws.dx:max(),
+	    s.tws.q2, s.tws.dq2, s.tws.beta22:max(), s.tws.dy:max(),
+	    s.tws.alfap, s.tws.gammatr);
+
+  end -- dotws
+end -- lst
+
+
+-- Plots
+if doplt then
+   for i=1,#lst do
+      if doplt%2 == 1 then
+	 local s1 = lst[i]
+	 for _,k in ipairs(lst.pltorder) do
+	    printf("plotting %s in %s (%.2f m) / %s (%.2f m)\n",
+		   s1.lbl, s1.rng[k][1], s1.seq:spos(s1.rng[k][1]),
+		   s1.rng[k][2], s1.seq:spos(s1.rng[k][2]) )
+
+	    plot {
+	       title=s1.lbl.." ("..k..")",
+	       sequence=s1.seq, range=s1.rng[k],
+	       s0 = s1.seq:spos(s1.rng[k][1]),
+	       table=s1.tws,
+	       xlabel = "s [m]",
+	       ylabel = "\u{03b2}_{x,y} [m]",
+	       y2label = "\u{03bc}_{x,y} [rad/2\u{03c0}]",
+	       legend = { beta11 = "\u{03b2}_x", beta22 = "\u{03b2}_y",
+			  mu1    = "\u{03bc}_x",    mu2 = "\u{03bc}_y", },
+	       x1y1 = { s={'beta11','beta22'} },
+	       x1y2 = { s={'mu1','mu2'} },
+	       styles = 'lines',
+	       output = dopdf and s1.typ..'.pdf' or nil,
+	       scrdump = s1.tws.name.."_tws.gp",
+	    }
+	 end
+      end
+
+      if doplt >= 2 and i%2 == 0 then
+	 local s1, s2 = lst[i-1], lst[i]
+	 local dat = {
+	    s_z      = s1.tws.s     ,
+	    beta11_z = s1.tws.beta11,
+	    beta22_z = s1.tws.beta22,
+	    mu1_z    = s1.tws.mu1   ,
+	    mu2_z    = s1.tws.mu2   ,
+	    s_t      = s2.tws.s     ,
+	    beta11_t = s2.tws.beta11,
+	    beta22_t = s2.tws.beta22,
+	    mu1_t    = s2.tws.mu1   ,
+	    mu2_t    = s2.tws.mu2   ,
+	 }
+	 
+	 for _,k in ipairs(lst.pltorder) do
+	    printf("plotting %s in %s (%.2f m) / %s (%.2f m) and\z
+              \n         %s in %s (%.2f m) / %s (%.2f m)\n",
+		   s1.lbl, s1.rng[k][1], s1.seq:spos(s1.rng[k][1]),
+		   s1.rng[k][2], s1.seq:spos(s1.rng[k][2]),
+		   s2.lbl, s2.rng[k][1], s2.seq:spos(s2.rng[k][1]),
+		   s2.rng[k][2], s2.seq:spos(s2.rng[k][2]) )
+	    
+	    plot {
+	       title=s1.lbl.." [down] and "..s2.lbl.." [up] ("..k..")",
+	       sequence={s1.seq, s2.seq}, range={s1.rng[k], s2.rng[k]},
+	       s0 = { s1.seq:spos(s1.rng[k][1]), s2.seq:spos(s2.rng[k][1]) },
+	       data=dat,
+	       laydisty = 0.2,
+	       xlabel = "s [m]",
+	       ylabel = "\u{03b2}_{x,y} [m]",
+	       y2label = "\u{03bc}_{x,y} [rad/2\u{03c0}]",
+	       legend = { beta11_z = "\u{03b2}_{xz}", beta22_z = "\u{03b2}_{yz}",
+			  beta11_t = "\u{03b2}_{xt}", beta22_t = "\u{03b2}_{yt}",
+			  mu1_z    = "\u{03bc}_{xz}"   , mu2_z = "\u{03bc}_{yz}",
+			  mu1_t    = "\u{03bc}_{xt}"   , mu2_t = "\u{03bc}_{yt}", },
+	       x1y1 = { s_z={'beta11_z','beta22_z'}, s_t={'beta11_t','beta22_t'} },
+	       x1y2 = { s_z={'mu1_z','mu2_z'}, s_t={'mu1_t','mu2_t'} },
+	       styles = 'lines',
+	       output = dopdf and s1.typ..'.pdf' or nil,
+	       scrdump = s1.tws.name.."_tws.gp",
+	    }
+	 end
+      end
+   end
+end -- doplt

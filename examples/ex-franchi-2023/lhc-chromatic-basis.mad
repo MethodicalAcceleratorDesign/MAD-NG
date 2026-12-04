@@ -1,0 +1,61 @@
+-- LHC chromatic basis on the native lattice. The paper (B77, magnetic skew sources) differs from
+-- MAD-NG by the native terms of lhc-native-reference: curvature and hard edges of the bends
+-- (3.42e-6 of 0.108 in f1001) and the kinetic coupling of the nominal closed orbit (4.2e-10; the
+-- orbit, 3.4e-8 m, comes from the rbends of the lattice file, k0 l - angle = 1e-10). The checks
+-- assert the paper plus these derived terms; the remainders left (B77 3e-11, 1e-11 without the
+-- orbit; cubic generators 1.3e-8 relative, 3.6e-9 without the orbit) are measured, not derived.
+local C,collect,predict,native=require 'common',require 'lhc-basis-data',require 'lhc-basis-reference',
+  require 'lhc-native-reference'
+local H=require 'hamiltonian-reference'
+local norm,real,imag in MAD.gmath
+return function ()
+  for _,method in ipairs{2,4} do
+    local calls=C.calls.twiss+C.calls.track;local data=collect(method)
+    local ref=predict(data);local nat=native(data)
+    for k=1,2 do
+      local key=k==1 and '1001' or '1010'
+      C.near(data.intrinsic[k],ref.intrinsic[k],1e-9,'LHC intrinsic generator in a common frame')
+      C.near(data.gnf[k],ref.bridge[k],1e-9,'LHC full generator in a common frame')
+      C.near(data.geometric[k],ref.geometric[key]+nat.geometric[k],1e-12,
+        'LHC geometric coupling: magnetic sources, native bends and closed orbit')
+      C.near(data.linear[k],ref.linear[k]+nat.linear[k],1e-10,
+        'LHC B77: paper plus native bend body, bend edges and kinetic coupling of the orbit')
+      C.near(data.gnf[k],ref.predicted[k]+nat.linear[k],1e-10,
+        'LHC full generator: paper prediction plus the native terms')
+      print(string.format('LHC BASIS method=%d mode=%d API_error=%.6g B77_paper=%.6g bends=%.6g kinetic=%.6g B77_native=%.6g',
+        method,k,norm(data.gnf[k]-ref.bridge[k]),norm(data.linear[k]-ref.linear[k]),
+        norm(nat.body[k]+nat.edge[k]),norm(nat.kinetic[k]),norm(data.linear[k]-ref.linear[k]-nat.linear[k])))
+    end
+    for i=1,4 do
+      C.near(data.rows[1].de[i],ref.dispersion[i]+nat.dispersion[i],1e-14,
+        'LHC mixed dispersion: Green response and the probe on the nominal orbit')
+    end
+    for i=1,2 do
+      C.near(data.origin[i],nat.orbit[i],1e-13,'LHC nominal closed orbit from the rbend residual kicks')
+    end
+    local cubic=H.weight(nat.cubic,data.q,{0,0},'inverse')
+    for key,v in pairs(ref.cubic) do
+      local scale=math.max(1,norm(v))
+      C.near(data.cubic[key]/scale,(v+(cubic[key] or 0))/scale,5e-8,
+        'LHC cubic generators: sextupoles, native bends and kinetic feed-down of the orbit')
+    end
+    if C.lhc_basis_observer then C.lhc_basis_observer(data,ref,nat) end
+    if C.audit then
+      local id=method==2 and 1 or 2
+      local function emit(series,k,expected,native,alternative)
+        for part,component in ipairs{real,imag} do
+          print(string.format('VALUE\tlhc-chromatic-basis\t%s\t%s\t%d\t%d\t%.17g\t%.17g\t%.17g',
+            C.cmap and 'cpp' or 'lua',series,2*k+part-2,id,component(expected),component(native),
+            alternative and component(alternative) or 0/0))
+        end
+      end
+      for k=1,2 do
+        emit('lhc-basis-api',k,ref.bridge[k],data.gnf[k],data.linear[k])
+        emit('lhc-basis-paper',k,ref.linear[k],data.linear[k],ref.linear[k]+nat.linear[k])
+        emit('lhc-basis-generator',k,ref.predicted[k]+nat.linear[k],data.gnf[k],ref.predicted[k])
+      end
+    end
+    print(string.format('LHC BASIS method=%d rows=%d nquad=%d global_Twiss=1 global_track=1 calls=%d',
+      method,#data.rows,data.nquad,C.calls.twiss+C.calls.track-calls))
+  end
+end

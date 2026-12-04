@@ -1,0 +1,169 @@
+local status, fmin, ncall
+local beam, track, twiss, damap, match, mtable in MAD
+local marker                                   in MAD.element
+local printf,tblcat, fprintf                   in MAD.utility
+local mchklost, normal                         in MAD.gphys
+local observed                                 in MAD.element.flags
+
+-- study setup
+local doini = true
+local doplt = true
+local dopdf = true
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+local rdts = {"f0030"}
+local cols = tblcat({"name", "kind", "s", "l"}, rdts)
+local headers = {"name", "type", "origin", "date", "q1", "q2", "dq1", "dq2"}
+local X0
+local rdttol = 1e-10
+
+local qx0 = 62.28 --nominal tunes
+local qy0 = 60.32 --nominal tunes
+local qprime = 3.0 --chromaticity
+
+local qx00 = 62
+local qy00 = 60
+local Qx = qx0 - qx00
+local Qy = qy0 - qy00
+
+local targetre = 100
+local targetim = 0
+
+-- sequences
+
+MADX:load("../ex-lhc/lhcb1.seq", "lhcb1.mad") -- convert and save on need
+MADX:load("../ex-lhc/lhcb2.seq", "lhcb2.mad") -- convert and save on need
+local lhcb1, lhcb2 in MADX
+lhcb2.dir = -1 -- reverse direction
+
+-- beams
+local pbtop=beam{particle="proton", energy=6800}
+lhcb1.beam = pbtop
+lhcb2.beam = pbtop
+
+ --installs marker in order to cycle
+local lhcb1_cyclestart = "BPM.28R4.B1"
+local lhcb2_cyclestart = "BPM.28R4.B2"
+lhcb1:install(marker "MARKER_START_B1" {at=lhcb1[lhcb1_cyclestart].at, from=lhcb1[lhcb1_cyclestart].from})
+lhcb2:install(marker "MARKER_START_B2" {at=lhcb2[lhcb2_cyclestart].at, from=lhcb2[lhcb2_cyclestart].from})
+
+--cycle to same as MAD-X
+lhcb1:cycle"MARKER_START_B1"
+lhcb2:cycle"MARKER_START_B2"
+
+-- compute RDTs
+local function get_nf(seq, X0)
+  local _, mflw = track {sequence=seq, X0=X0, save=false}
+  return normal(mflw[1]):analyse("all")
+end
+
+get_nf(lhcb1, damap{nv=6,mo=3})
+--os.exit()
+
+-- parameters
+local prms = {"kcssx3_l1","kcssx3_r1","kcssx3_r2","kcssx3_l5","kcssx3_r5","kcssx3_l8","kcssx3_r8"} -- MAD-X names with _
+
+-- variables
+local vars = {}
+for _, knb in ipairs(prms) do
+  vars[#vars+1] = { name=knb, var='MADX["'..knb..'"]'}
+end
+
+
+-- plot RDTs
+local function plot_rdts(tw)
+  io.write("** Plotting RDTs\n")
+  MAD.plot {
+    table=tw, sequence=tw.__seq,
+    title="RDTs "..tw.__seq.name,
+    xlabel = "s [m]",
+    ylabel = "|f_{jklm}|",
+    x1y1 = { s=rdts },
+    styles = 'lines',
+    output = dopdf and "lhc_rdts.pdf" or nil,
+  }
+end
+
+for _, bn in ipairs{"b1", "b2"} do
+  local lhc = MADX["lhc"..bn]
+
+  if doini then
+    MADX["dqx_"..bn.."_op" ] = -3.00085e-02
+    MADX["dqy_"..bn.."_op" ] = -6.50342e-06
+    MADX["dqpx_"..bn.."_op"] =  2.86014e+00
+    MADX["dqpy_"..bn.."_op"] =  2.88218e+00
+  end
+
+  -- match tunes & chromas
+  local status, fmin, ncall = match {
+      command := mchklost(twiss {sequence=lhc, observe=1}),
+      variables = { rtol=1e-10,
+        { var = "MADX.dqx_"..bn.."_op" , name="dQx."..bn.."_op"  },
+        { var = "MADX.dqy_"..bn.."_op" , name="dQy."..bn.."_op"  },
+        { var = "MADX.dqpx_"..bn.."_op", name="dQpx."..bn.."_op" },
+        { var = "MADX.dqpy_"..bn.."_op", name="dQpy."..bn.."_op" },
+      },
+      equalities = {
+        { expr = \t -> t.q1-qx0    , name="q1" },
+        { expr = \t -> t.q2-qy0    , name="q2" },
+        { expr = \t -> t.dq1-qprime, name="dq1", tol=2.5e-3 },
+        { expr = \t -> t.dq2-qprime, name="dq2", tol=2.5e-3 },
+      },
+      objective = { fmin=2e-3 },
+      maxcall=100, info=2, -- debug=2,
+  }
+
+  --plot RDTs along LHC
+  if doplt then
+    local tw = twiss {sequence=lhc, X0=damap{nv=6,mo=3}, trkrdt=rdts}
+    plot_rdts(tw)
+  end
+
+  -- parametric phase-space
+  X0 = damap{nv=6, np=#prms, mo=3, po=1, pn=prms}
+    
+  -- create knobs from parameters
+  for _, knb in ipairs(prms) do
+    MADX[knb] = MADX[knb] + X0[knb] -- convert scalar to GTPSA
+  end
+  
+  match {
+    command := get_nf(lhc, X0),
+
+    jacobian = \nf,_,J -> do
+      for k=1,#prms do
+        --J:set(1,k,  nf:q1{1,k} or 0)    --     |
+        --J:set(2,k,  nf:q2{1,k} or 0)    --     v
+        --J:set(3,k,  nf:dq1{1,k} or 0)    --     |
+        --J:set(4,k,  nf:dq2{1,k} or 0)    --     v
+        -- print(nf:gnfu{"0030",k})
+        J:set(1,k, nf:gnfu{"0030",k}.re or 0)
+        J:set(2,k, nf:gnfu{"0030",k}.im or 0)
+      end
+    end,
+  
+    variables  = vars,
+    equalities = {
+      --{ name="q1"    , expr = \nf -> nf:q1{1} - Qx }, --matching for *fractional* tune
+      --{ name="q2"    , expr = \nf -> nf:q2{1} - Qy }, --matching for *fractional* tune
+      --{ name="dq1"   , expr = \nf -> nf:dq1{1} - qprime, tol=2.5e-3 },
+      --{ name="dq2"   , expr = \nf -> nf:dq2{1} - qprime, tol=2.5e-3 },
+      { name='f0030r', expr = \nf -> nf:gnfu"0030".re - targetre},
+      { name='f0030i', expr = \nf -> nf:gnfu"0030".im - targetim},
+    },
+
+    maxcall=10, info=2, -- debug=2,
+  }
+
+  -- knobs back to scalars (other GTPSA descriptors below and for the next beam)
+  for _, knb in ipairs(prms) do
+    MADX[knb] = MADX[knb]:get0()
+  end
+
+  --compute RDTs along LHC
+  local tw = twiss {sequence=lhc, X0=damap{nv=6,mo=3}, trkrdt=rdts}
+
+  -- save Twiss TFS table, includes RDTs
+  tw:write(lhc.name.."_rdtcorrectedtwisstable", cols, headers)
+end
+

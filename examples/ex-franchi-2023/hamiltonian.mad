@@ -1,0 +1,76 @@
+local C,R,H=require 'common',require 'reference',require 'hamiltonian-reference'
+local exp=MAD.gmath.exp
+return function ()
+  local desc=MAD.gtpsad(6,7);local proto=MAD.ctpsa(desc)
+  local v={};for i=1,6 do v[i]=proto:same():setvar(0,i) end
+  local function poly(h)
+    local out=proto:same()
+    for key,c in pairs(h) do
+      local term=c
+      for i=1,4 do term=term*v[i]^tonumber(key:sub(i,i)) end
+      out=out+term
+    end
+    return out
+  end
+  local function compare(t,h,d,label)
+    for n=0,4 do H.indices(n,function(a)
+      local key=table.concat(a)
+      C.near(t:get(key..d..'0'),h[key] or 0i,3e-10,label)
+    end) end
+  end
+  local bx,by,dx,dy,dpx,dpy=11,7,.3,-.02,.04,.06
+  local disp={dx/math.sqrt(bx)+1i*dpx,dx/math.sqrt(bx)-1i*dpx,
+              dy/math.sqrt(by)+1i*dpy,dy/math.sqrt(by)-1i*dpy}
+  local x=math.sqrt(bx)*(v[1]+v[2])/2;local y=math.sqrt(by)*(v[3]+v[4])/2
+  local shiftedx=math.sqrt(bx)*(v[1]+v[2]+(disp[1]+disp[2])*v[5])/2
+  local shiftedy=math.sqrt(by)*(v[3]+v[4]+(disp[3]+disp[4])*v[5])/2
+  for degree=1,4 do
+    local kn,ks=.18/degree,.03/degree
+    local function field(a,b)
+      return -((kn+1i*ks)*(a+1i*b)^degree+(kn-1i*ks)*(a-1i*b)^degree)/(2*H.factorial(degree))
+    end
+    local h=H.field(kn,ks,bx,by,degree)
+    compare(field(x,y),h,0,'A10 multipole Hamiltonian')
+    local off=field(shiftedx,shiftedy)/(1+v[5])
+    for d=0,2 do compare(off,H.shift(h,disp,d),d,'B5/B13/B91 energy expansion') end
+  end
+  local o=R.optics{bend=.02,vbend=.003};local q=o.q;local qp=R.chromatic(o,0)
+  local geo,chr={},{}
+  for index,s in ipairs{.5,1.5} do
+    local be=o.at(s);local bx,by=be[1].beta,be[2].beta
+    local dx,dy=R.dispersion(o,s);local dp={dx/math.sqrt(bx),dx/math.sqrt(bx),dy/math.sqrt(by),dy/math.sqrt(by)}
+    local nominal=H.field(index==1 and .18 or .8,index==1 and .002 or .04,bx,by,index==1 and 2 or 3)
+    local geometric=H.field(index==1 and 0 or .8,index==1 and .002 or .04,bx,by,index==1 and 2 or 3)
+    local px,py=R.phase(o,2,s,1),R.phase(o,2,s,2)
+    geo[index]=H.rotate(geometric,px,py);chr[index]=H.rotate(H.shift(nominal,dp,1),px,py)
+  end
+  local a,b=poly(geo[1])+v[5]*poly(chr[1]),poly(geo[2])+v[5]*poly(chr[2])
+  local ordered=H.plus(H.halfbracket(geo[1],chr[2]),H.halfbracket(chr[1],geo[2]))
+  compare(-1i*a:poisbra(b),ordered,1,'B80/B82 ordered chromatic bracket')
+  local g=H.plus(geo[1],geo[2]);local d=H.plus(chr[1],chr[2])
+  local gd,dd=H.select(g,false),H.select(d,false)
+  local gp,dp=H.select(g,true),H.select(d,true)
+  local function weighted(t,kind)
+    local out=proto:same()
+    for key,c in pairs(t) do
+      local p,s,r,t=key:byte(1,4)
+      local z=exp(2i*C.pi*((p-s)*(q[1]+qp[1]*v[5])+(r-t)*(q[2]+qp[2]*v[5])))
+      local value=kind=='ratio' and (1+z)/(1-z) or 1/(1-z)
+      out=out+value*poly({[key]=c})
+    end
+    return out
+  end
+  local diagonal=poly(gd)+v[5]*poly(dd);local phased=poly(gp)+v[5]*poly(dp)
+  local ratio=weighted(gp,'ratio')+v[5]*weighted(dp,'ratio')
+  local inverse=weighted(gp,'inverse')+v[5]*weighted(dp,'inverse')
+  local bar=H.plus(H.halfbracket(gd,H.weight(dp,q,qp,'ratio')),
+                   H.halfbracket(dd,H.weight(gp,q,qp,'ratio')))
+  bar=H.plus(bar,H.halfbracket(gd,H.weight(gp,q,qp,'ratio',true)))
+  local hat=H.plus(H.halfbracket(gp,H.weight(dp,q,qp,'inverse')),
+                   H.halfbracket(dp,H.weight(gp,q,qp,'inverse')))
+  hat=H.plus(hat,H.halfbracket(gp,H.weight(gp,q,qp,'inverse',true)))
+  compare(-1i*diagonal:poisbra(ratio),bar,1,'B78/B83 chromatic detuning bracket')
+  compare(-1i*phased:poisbra(inverse),hat,1,'B78/B86 chromatic phase bracket')
+  local combined=H.plus(H.plus(ordered,bar),hat)
+  compare(-1i*(a:poisbra(b)+diagonal:poisbra(ratio)+phased:poisbra(inverse)),combined,1,'B78/B88 Hamiltonian sum')
+end

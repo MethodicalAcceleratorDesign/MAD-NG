@@ -154,8 +154,9 @@ LUALIB_API void (mad_error) (str_t fn, str_t fmt, ...)
   vfprintf(stderr, fmt, va);
   va_end(va);
   fputc('\n', stderr);
-  dojitcmd(globalL, "flush");
-  lua_pushstring(globalL, "");  // NOT SAFE! (but let's try...)
+  // no jit.flush() here: when the error comes from an FFI call made by a compiled trace, flushing
+  // frees the machine code that lua_error has to unwind through ("PANIC: unprotected error")
+  lua_pushstring(globalL, "");
   lua_error(globalL);
   exit(EXIT_FAILURE); /* never reached */
 }
@@ -230,7 +231,6 @@ static void mad_setenv (lua_State *L, int no_env)
   char prog_name[PATH_MAX+1] = "";
   char prog_path[PATH_MAX+1] = "";
   char curr_path[PATH_MAX+1] = "";
-  char full_path[PATH_MAX+1] = "";
   char home_path[PATH_MAX+1] = "";
   char nam[PATH_MAX+4+1], buf[PATH_MAX+4+1];
   char *path, *p, nul = 0, psep = ':', dsep = '/';
@@ -245,14 +245,24 @@ static void mad_setenv (lua_State *L, int no_env)
 
   /* get home_path */
 #if LUAJIT_OS == LUAJIT_OS_WINDOWS
-  if ((path = getenv("HOMEDRIVE"))) strcpy(home_path, path);
-  if ((path = getenv("HOMEPATH" ))) strcat(home_path, path);
+  if ((path = getenv("HOMEDRIVE"))) {
+    ensure(strlen(path) < sizeof home_path-1, "home path is too long");
+    strcpy(home_path, path);
+  }
+  if ((path = getenv("HOMEPATH" ))) {
+    ensure(strlen(home_path)+strlen(path) < sizeof home_path-1, "home path is too long");
+    strcat(home_path, path);
+  }
   winpath(home_path);
 #else
-  if ((path = getenv("HOME"     ))) strcpy(home_path, path);
+  if ((path = getenv("HOME"     ))) {
+    ensure(strlen(path) < sizeof home_path-1, "home path is too long");
+    strcpy(home_path, path);
+  }
 #endif
 
   /* get prog_name */
+  ensure(strlen(progname) < sizeof prog_name, "program name is too long");
   strcpy(nam, progname);
 #if LUAJIT_OS == LUAJIT_OS_WINDOWS
   winexe(winpath(prog_path));  /* canonize */
@@ -264,14 +274,14 @@ static void mad_setenv (lua_State *L, int no_env)
   if (realpath(nam, prog_path)) goto found; /* absolute path */
   if (snprintf(buf, sizeof buf, "%s%c%s", curr_path, dsep, nam) > 0 &&
       realpath(buf, prog_path)) goto found; /* relative path */
-  if ((path = getenv("PATH")) && *path) {   /* $PATH path */
-    path = strcpy(full_path, path);
+  if ((path = getenv("PATH"))) {           /* $PATH path */
     for(;;) {
       p = strchr(path, psep);
-      if (p) *p = nul;
-      if (snprintf(buf, sizeof buf, "%s%c%s", path, dsep, prog_name) > 0 &&
-          realpath(buf, prog_path)) { if (p) *p = psep; goto found; }
-      if (p) *p = psep, path = p+1; else break;
+      size_t plen = p ? (size_t)(p-path) : strlen(path);
+      int n = plen <= PATH_MAX ? snprintf(buf, sizeof buf, "%.*s%c%s",
+              plen ? (int)plen : 1, plen ? path : ".", dsep, prog_name) : 0;
+      if (n > 0 && (size_t)n < sizeof buf && realpath(buf, prog_path)) goto found;
+      if (p) path = p+1; else break;
     }
   }
   *prog_path = nul;
@@ -315,13 +325,12 @@ found:
 
   if (no_env) return;
 
-  str_t mpath = getenv("MAD_PATH"); str_t cpath  = getenv("MAD_CPATH");
+  str_t upath = getenv("MAD_PATH"); str_t ucpath = getenv("MAD_CPATH");
   str_t lpath = getenv("LUA_PATH"); str_t lcpath = getenv("LUA_CPATH");
+  str_t mpath, cpath;
   int len, mlen, clen, marg, carg;
 
-  if (mpath) marg = 0, mlen = strlen(mpath);
-  else
-    mpath = "./?.mad;./?.lua;"                        // CURR_PATH
+  mpath = "./?.mad;./?.lua;"                        // CURR_PATH
             /* MAD modules (user's home) */
             "%s.mad/?.mad;"                           // HOME_PATH  (1)
             "%s.mad/?.lua;"                           // HOME_PATH  (1)
@@ -366,12 +375,10 @@ found:
             "/usr/local/lib/lua/5.1/?/init.lua;",
     marg = 4+8,
 #endif
-    mlen = strlen(mpath)-(2*marg)
-           + 2*strlen(home_path) + (marg-2)*strlen(prog_path);
+  mlen = strlen(mpath)-(2*marg) + (upath ? strlen(upath)+1 : 0) /* literal, add ';' */
+         + 2*strlen(home_path) + (marg-2)*strlen(prog_path);
 
-  if (cpath) carg = 0, clen = strlen(cpath);
-  else
-    cpath =
+  cpath =
 #if LUAJIT_OS == LUAJIT_OS_WINDOWS
             "./?.dll;./?.so;"                         // CURR_PATH
             /* MAD modules (user's home) */
@@ -425,13 +432,15 @@ found:
             "/usr/local/lib/lua/5.1/?.so;",
     carg = 4,
 #endif
-    clen = strlen(cpath)-(2*carg)
-           + (carg/4)*strlen(home_path) + (carg-carg/4)*strlen(prog_path);
+  clen = strlen(cpath)-(2*carg) + (ucpath ? strlen(ucpath)+1 : 0) /* literal, add ';' */
+         + (carg/4)*strlen(home_path) + (carg-carg/4)*strlen(prog_path);
 
-  /* LUA_PATH = $MAD_PATH;$LUA_PATH */
-  char env[(mlen>clen?mlen:clen) + strlen(lpath ? lpath : "") + 1];
+  /* LUA_PATH = $MAD_PATH;defaults;$LUA_PATH */
+  int elen = mlen + (lpath ? strlen(lpath) : 0), eclen = clen + (lcpath ? strlen(lcpath) : 0);
+  char env[(elen>eclen?elen:eclen) + 1];
   ensure(marg == 10 || marg == 12, "invalid number of path argument");
-  len = snprintf(env, sizeof env, mpath, /* next args discarded without %s */
+  len  = upath ? snprintf(env, sizeof env, "%s;", upath) : 0;
+  len += snprintf(env+len, sizeof env-len, mpath, /* next args discarded without %s */
                   home_path, home_path, prog_path, prog_path, prog_path,
                   prog_path, prog_path, prog_path, prog_path, prog_path,
                   prog_path, prog_path);
@@ -441,13 +450,14 @@ found:
 #endif
   setenv("LUA_PATH", env, 1);
 
-  /* LUA_CPATH = $MAD_CPATH;$LUA_CPATH */
+  /* LUA_CPATH = $MAD_CPATH;defaults;$LUA_CPATH */
   ensure(carg == 4 || carg == 8, "invalid number of path argument");
+  len = ucpath ? snprintf(env, sizeof env, "%s;", ucpath) : 0;
   if (carg == 4)
-    len = snprintf(env, sizeof env, cpath, /* next args discarded without %s */
+    len += snprintf(env+len, sizeof env-len, cpath, /* next args discarded without %s */
                    home_path, prog_path, prog_path, prog_path);
   else
-    len = snprintf(env, sizeof env, cpath, /* next args discarded without %s */
+    len += snprintf(env+len, sizeof env-len, cpath, /* next args discarded without %s */
                    home_path, home_path, prog_path, prog_path,
                    prog_path, prog_path, prog_path, prog_path);
   if (lcpath) strcat(env, lcpath); else if (len>0) env[len-1] = nul;
@@ -508,12 +518,12 @@ static void mad_openlibs (lua_State *L)
   }
 }
 
-/* Handle signals */
-static const int   sig_i[] = { SIGSEGV , SIGFPE , SIGPIPE , SIGBUS , SIGILL , SIGABRT };
-static const str_t sig_s[] = {"SIGSEGV","SIGFPE","SIGPIPE","SIGBUS","SIGILL","SIGABRT"};
+/* Handle signals (SIGPIPE left to its default: quiet stop on a closed output, the
+   lua_error of mad_error in the handler spun at 100% CPU when it occurred in stdio) */
+static const int   sig_i[] = { SIGSEGV , SIGFPE , SIGBUS , SIGILL , SIGABRT };
+static const str_t sig_s[] = {"SIGSEGV","SIGFPE","SIGBUS","SIGILL","SIGABRT"};
 static const str_t sig_m[] = {"segmentation fault!", "floating-point exception!",
-                              "broken pipe!", "bus error!", "illegal instruction!",
-                              "abort!"};
+                              "bus error!", "illegal instruction!", "abort!"};
 enum { sig_ni = sizeof sig_i / sizeof *sig_i,
        sig_ns = sizeof sig_s / sizeof *sig_s,
        sig_nm = sizeof sig_m / sizeof *sig_m,
@@ -1090,8 +1100,10 @@ static int pmain(lua_State *L)
     mad_regfunvar();
   }
 
-  if ((flags & FLAGS_MADENV))
-    dolibrary(L, "madl_main");
+  if ((flags & FLAGS_MADENV)) {
+    s->status = dolibrary(L, "madl_main");
+    if (s->status != LUA_OK) return 0;
+  }
   if (!(flags & FLAGS_NOENV)) {
     s->status = handle_madinit(L);
     if (s->status != LUA_OK) return 0;
@@ -1120,7 +1132,7 @@ static int pmain(lua_State *L)
         dostring(L, "MAD.strict(false)", "=(interactive setup)");
       dotty(L);
     } else {
-      dofile(L, NULL);  /* Executes stdin as a file. */
+      s->status = dofile(L, NULL);  /* Executes stdin as a file. */
     }
   }
   return 0;

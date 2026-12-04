@@ -1,0 +1,80 @@
+local C,R=require 'common',require 'reference'
+local here=debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])')
+local function load_lattice(root,name)
+  local f=assert(io.open(root..name),'missing lattice: '..root..name);f:close()
+  MADX:load(root..name)
+end
+return function ()
+  local warn=MADX.option.warn;local nocharge=MAD.option.nocharge
+  MADX.option.warn=false
+  local setups={{name='LHC B1',file='lhcb1.mad',seq='lhcb1',dir=1},
+                {name='LHC B2',file='lhcb2.mad',seq='lhcb2',dir=-1},
+                {name='FCC-ee',file='FCCee_529.mad',seq='fcc_e_ring',dir=1}}
+  for _,case in ipairs(setups) do
+    local fcc=case.name=='FCC-ee'
+    local root=here..(fcc and '../ex-fcc_ee-chroma/' or '../ex-lhc/')
+    load_lattice(root,case.file)
+    if fcc then
+      load_lattice(root,'sextupole_circuit_2.mad');MADX.voltca1=0;MADX.voltca2=0
+      -- Preserve the setup of ex-fcc_ee-chroma/match_2ndchroma.mad.
+      for _,name in ipairs{'QC1L1','QC1R2','QC1R3','QC2R1','QC2R2','QC2L2','QC2L1','QC1L3','QC1L2','SY1R','SY2R','SY2L','SY1L'} do MADX[name].nslice=3 end
+    else load_lattice(root,'lhc_var0.mad') end
+    local seq=MADX[case.seq];seq.dir=case.dir
+    MAD.option.nocharge=fcc
+    local bm=fcc and MAD.beam{particle='electron',pc=182.5} or MAD.beam{particle='proton',energy=6800}
+    local source
+    seq:foreach(function(e)
+      if not source and e.kind=='quadrupole' and e.l>0 and e.k1~=0 and e.k1s==0 and e.angle==0 and e.tilt==0 then source=e end
+    end)
+    assert(source,'no straight normal quadrupole in '..case.name)
+    local function run(X,order)
+      C.calls.twiss=C.calls.twiss+1
+      local t,m,err=MAD.twiss{sequence=seq,beam=bm,X0=X,cmap=C.cmap,mapdef=order or 3,
+        savemap=true,info=0,savesel=function(e,flow,lw,islc)
+          return MAD.symint.slcsel.atstd(e,flow,lw,islc) and
+                 (not e or e.name==source.name or flow.spos==flow.s0)
+        end}
+      assert(not err,tostring(err));assert(t and m and m.npar>0,case.name..' has no stable Twiss');return t,m
+    end
+    local t=run();local names=t:getcol('name');local row
+    for i=1,#t do if names[i]==source.name then row=i end end
+    assert(row,'missing source quadrupole row')
+    local kn=source.k1*source.l*case.dir
+    local mat=R.quad({l=source.l,kn=kn,ks=0},1)
+    local predicted={};local A=t.__map[row]:get1()
+    for mode=1,2 do
+      local sums={}
+      for plane=1,2 do
+        local k=2*plane-1;local a,b,c,d=mat[k][k],mat[k][k+1],mat[k+1][k],mat[k+1][k+1]
+        local be,al,ga=0,0,0
+        for j=2*mode-1,2*mode do
+          local x,p=A:get(k,j),A:get(k+1,j)
+          be=be+x*x;al=al-x*p;ga=ga+p*p
+        end
+        local bi=d*d*be+2*b*d*al+b*b*ga
+        local ai=d*c*be+(a*d+b*c)*al+a*b*ga
+        local gi=c*c*be+2*a*c*al+a*a*ga
+        sums[plane]=R.beta_integral(bi,ai,(plane==1 and kn or -kn)/source.l,source.l,gi)
+      end
+      predicted[mode]=case.dir*(sums[1]-sums[2])/(4*C.pi*source.l)
+    end
+    local X=C.knobs({'k'});local original=source.k1
+    source.k1=original+X.k/source.l
+    local p,m=run(X)
+    source.k1=original
+    local h=2e-6
+    source.k1=original+h/source.l;local plus=run(nil,1)
+    source.k1=original-h/source.l;local minus=run(nil,1)
+    source.k1=original
+    for plane in ipairs{1,2} do
+      local value=MAD.gphys.optfun(m[1],plane==1 and 'mu1_1' or 'mu2_1',p.__map[1])
+      local q=plane==1 and 'q1' or 'q2'
+      local fd=(plus[q]-minus[q])/(2*h)
+      C.near(value,fd,1e-5*math.max(1,math.abs(value)),case.name..' tune derivative FD')
+      print(string.format('COMPARE %-7s mode=%d TPSA=%.12g C59=%.12g relative=%.6g orbit=(%.3g,%.3g)',
+        case.name,plane,value,predicted[plane],math.abs(value-predicted[plane])/math.max(1e-14,math.abs(value)),t.x[row],t.y[row]))
+    end
+    print(string.format('MACHINE %-7s quad=%s rows=%d cmap=%s',case.name,source.name,#p,tostring(C.cmap)))
+  end
+  MAD.option.nocharge=nocharge;MADX.option.warn=warn
+end

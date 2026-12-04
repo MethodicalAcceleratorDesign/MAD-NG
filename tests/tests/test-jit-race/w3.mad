@@ -1,0 +1,30 @@
+local ju, ffi = require 'jit.util', require 'ffi'
+local T, O = {}, {}
+local function fpc (f) -- GCfuncL->pc (GC64: offset 32)
+  local a = tonumber(tostring(f):match('0x(%x+)'), 16)
+  return tonumber(ffi.cast('uint64_t*', a+32)[0])
+end
+local function slot (f, pc) return (math.floor(fpc(f)/4) + pc + 1) % 64 end
+jit.attach(function(what, tr, func, pc, otr)
+  if what == 'start' then
+    T[tr] = {loc=ju.funcinfo(func, pc).loc, par=otr, slot=slot(func,pc)} ; O[#O+1] = tr
+  elseif what == 'stop' then
+    local ti, t = ju.traceinfo(tr), T[tr]
+    if t then t.nins, t.lt, t.link, t.ord = ti.nins, ti.linktype, ti.link, #O end
+  end
+end, 'trace')
+dofile(os.getenv('F'))
+local idx = getmetatable(MADX).__index
+local nidx = getmetatable(MADX).__newindex
+local cvn ; for i=1,10 do local n,v = debug.getupvalue(nidx, i) ; if n == 'convert_name' then cvn = v end end
+local sc, sn, si = slot(cvn,0), slot(nidx,0), slot(idx,0)
+io.write(string.format('SLOT convert_name=%d __newindex=%d __index=%d\n', sc, sn, si))
+local R = {}
+for tr,t in pairs(T) do
+  if not t.par and (t.slot == sc or t.slot == sn or t.slot == si) and t.ord and t.ord < 40 then
+    R[#R+1] = string.format('#%d s%d %s %s', t.ord, t.slot, t.loc, t.lt or '?') end
+end
+table.sort(R, \a,b -> tonumber(a:match('#(%d+)')) < tonumber(b:match('#(%d+)')))
+io.write('SAME ', table.concat(R, ' | '), '\n')
+local F = {} ; for i=1,15 do local t = T[O[i]] ; F[#F+1] = string.format('#%d%s s%d %s', i, t.par and 'S' or 'R', t.slot, t.loc) end
+io.write('FIRST ', table.concat(F, ' | '), '\n') ; io.flush()

@@ -26,7 +26,7 @@
 
 // --- helpers ----------------------------------------------------------------o
 
-static num_t f_[171] = {1, 1, 0};
+static num_t f_[301] = {1, 1, 0};
 static _Atomic int fact_init_done = 0;
 
 static inline void fact_ini (void)
@@ -35,7 +35,7 @@ static inline void fact_ini (void)
     #pragma omp critical(mad_fact_init)
 #endif
   if (!atomic_load_explicit(&fact_init_done, memory_order_relaxed)) {
-    for (int i = 2; i < 171; ++i) f_[i] = i * f_[i-2];
+    for (int i = 2; i < 301; ++i) f_[i] = i * f_[i-2];
     atomic_store_explicit(&fact_init_done, 1, memory_order_release);
   }
 }
@@ -56,7 +56,7 @@ fact2 (u32_t n) // n!!
   if (!atomic_load_explicit(&fact_init_done, memory_order_acquire))
     fact_ini();
 
-  return n < 171 ? f_[n] : INFINITY;
+  return n < 301 ? f_[n] : INFINITY;
 }
 
 // --- implementation ---------------------------------------------------------o
@@ -90,8 +90,12 @@ num_t mad_num_fact2 (int n)
 num_t mad_num_binom (int n, int k)
 {
   if (k < 0 || k > n) return 0;
+  if (k > n-k) k = n-k;
 
-  return (mad_num_fact(n)/mad_num_fact(k)) / mad_num_fact(n-k);
+  num_t r = 1; // exact while r*(n-k+i) < 2^53 (divisible by i), no overflow of n!
+  for (int i=1; i <= k; i++)
+    r = r > DBL_MAX/(n-k+i) ? (r/i)*(n-k+i) : r*(n-k+i)/i;
+  return r;
 }
 
 num_t mad_num_sinc (num_t x)
@@ -154,20 +158,26 @@ num_t mad_num_sincrt (num_t x) // sinc(sqrt(x)), analytic in x
   }
 }
 
-num_t mad_num_cosmrt (num_t x)
+num_t mad_num_cosmrt (num_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x
 {
   if (fabs(x) < 1e-4)
-    return -1./2 + x*(1./24 - x*(1./720 - x*(1./40320
-           - x*(1./3628800  - x*(1./479001600)))));
+    return -1./2 + x*(1./24 - x*(1./720 - x/40320));
 
-  return (mad_num_cosrt(x)-1)/x;
+  if (x > 0) {
+    num_t s = sin(0.5*sqrt(x));
+    return -2*s*s/x;
+  } else {
+    num_t s = sinh(0.5*sqrt(-x));
+    return 2*s*s/x;
+  }
 }
 
-num_t mad_num_sincmrt (num_t x)
+num_t mad_num_sincmrt (num_t x) // (sinc(sqrt(x))-1)/x
 {
-  if (fabs(x) < 1e-4)
+  if (fabs(x) < 0.5) // no cancellation
     return -1./6 + x*(1./120 - x*(1./5040 - x*(1./362880
-           - x*(1./39916800  - x*(1./6227020800)))));
+           - x*(1./39916800  - x*(1./6227020800 - x*(1./1307674368000
+           - x*(1./355687428096000)))))));
 
   return (mad_num_sincrt(x)-1)/x;
 }
@@ -328,20 +338,21 @@ cpx_t mad_cpx_sincrt (cpx_t x) // sinc(sqrt(x)), analytic in x
   return sin(r)/r;
 }
 
-cpx_t mad_cpx_cosmrt (cpx_t x)
+cpx_t mad_cpx_cosmrt (cpx_t x) // (cos(sqrt(x))-1)/x = -2*sin(sqrt(x)/2)^2/x (cancellation-free)
 {
   if (cabs(x) < 1e-4)
-    return -1./2 + x*(1./24 - x*(1./720 - x*(1./40320
-           - x*(1./3628800  - x*(1./479001600)))));
+    return -1./2 + x*(1./24 - x*(1./720 - x/40320));
 
-  return (mad_cpx_cosrt(x)-1)/x;
+  cpx_t s = sin(0.5*sqrt(x));
+  return -2*s*s/x;
 }
 
-cpx_t mad_cpx_sincmrt (cpx_t x)
+cpx_t mad_cpx_sincmrt (cpx_t x) // (sinc(sqrt(x))-1)/x
 {
-  if (cabs(x) < 1e-4)
+  if (cabs(x) < 0.5) // no cancellation
     return -1./6 + x*(1./120 - x*(1./5040 - x*(1./362880
-           - x*(1./39916800  - x*(1./6227020800)))));
+           - x*(1./39916800  - x*(1./6227020800 - x*(1./1307674368000
+           - x*(1./355687428096000)))))));
 
   return (mad_cpx_sincrt(x)-1)/x;
 }

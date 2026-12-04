@@ -33,8 +33,13 @@
 
 // --- macros -----------------------------------------------------------------o
 
+// re+im*I is wrong for special values (inf*I = nan+inf*I, -0+0*I = +0), see C11 7.3.9.3
+#ifndef CMPLX // C11, missing in <complex.h> of macOS with gcc
+#define CMPLX(re,im) __builtin_complex((double)(re), (double)(im)) // gcc 4.7+, clang
+#endif
+
 #define CPX(a)      CPX2(MKNAME(a,_re), MKNAME(a,_im))
-#define CPX2(re,im) ((re)+(im)*_Complex_I)
+#define CPX2(re,im) CMPLX(re,im)
 
 // --- interface --------------------------------------------------------------o
 

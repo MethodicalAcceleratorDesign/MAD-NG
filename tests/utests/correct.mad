@@ -1,0 +1,306 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Orbit correction tests
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Provide regression test suites for the correct module.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertTrue, assertNil                                      in MAD.utest
+
+local beam, sequence, twiss, correct, matrix                     in MAD
+local quadrupole, sbend, hkicker, vkicker, monitor               in MAD.element
+local pi                                                         in MAD.constant
+local randseed                                                   in MAD.gmath
+
+-- helpers --------------------------------------------------------------------o
+
+-- ring of 8 cells with misaligned quadrupoles, 2 monitors and 2 correctors per plane and cell
+local function mkring (duplicate)
+  local els, ang = {}, 2*pi/16
+  local mon = duplicate == 'shared' and monitor 'bm' {at=.2,from='prev'} or nil
+  local dq = { 0.7, -0.3, 0.2, -0.9, 0.5, 0.1, -0.6, 0.8, -0.2, 0.4, -0.8, 0.3, 0.9, -0.5, 0.6, -0.1 }
+  for c=0,7 do
+    local s, a, b = 20*c, dq[2*c+1]*1e-4, dq[2*c+2]*1e-4
+    els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.12, at=s   , misalign={dx=a, dy=-b} }
+    els[#els+1] = mon or monitor   (duplicate and 'bm' or 'bf'..c) { at=s+1.2 }
+    els[#els+1] = hkicker   ('hk'..c) { at=s+1.5 }
+    els[#els+1] = vkicker   ('va'..c) { at=s+1.7 }
+    els[#els+1] = sbend     ('b1'..c) { l=3, angle=ang, at=s+3 }
+    els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.12, at=s+10, misalign={dx=b, dy=a} }
+    els[#els+1] = mon or monitor   (duplicate and 'bm' or 'bd'..c) { at=s+11.2 }
+    els[#els+1] = vkicker   ('vk'..c) { at=s+11.5 }
+    els[#els+1] = hkicker   ('ha'..c) { at=s+11.7 }
+    els[#els+1] = sbend     ('b2'..c) { l=3, angle=ang, at=s+13 }
+  end
+  return sequence 'ring' { l=160, refer='entry', table.unpack(els) }
+end
+
+-- correct one plane, apply the correction and compare the new orbit with the prediction
+local function run (opt)
+  randseed(12345678) -- monon draws monitors: independent of the tests run before
+  local seq = mkring()
+  local bm  = beam { particle='proton', energy=10 }
+  local mod = twiss { sequence=seq, beam=bm, info=0 }
+  local orb = twiss { sequence=seq, beam=bm, info=0, misalign=true }
+  local cfg = { sequence=seq, model=mod, orbit=orb, info=0, corset=true }
+  for k,v in pairs(opt) do cfg[k] = v end
+  local r   = correct(cfg)
+  local new = twiss { sequence=seq, beam=bm, info=0, misalign=true }
+  local q   = opt.plane
+  local err, rms0, rms1, nmon, ncor = 0, 0, 0, 0, 0
+  for i=1,#r do
+    if r.kind[i] == 'monitor' then
+      local j = new:index_of(r.ename[i])
+      err  = math.max(err, math.abs(new[q][j] - r[q][i]))
+      rms0, rms1, nmon = rms0 + r[q..'_old'][i]^2, rms1 + new[q][j]^2, nmon+1
+    else ncor = ncor+1 end
+  end
+  return err, math.sqrt(rms0/nmon), math.sqrt(rms1/nmon), nmon, ncor
+end
+
+-- Tests ----------------------------------------------------------------------o
+
+TestCorrect = {}
+
+-- the corrected orbit is the predicted one (all options, after removal of monitors/correctors)
+function TestCorrect:testPredictedOrbit ()
+  for _,opt in ipairs{
+      { plane='x' }, { plane='y' }, { plane='x', method='svd' }, { plane='y', method='micado', ncor=3 },
+      { plane='x', monon=0.7 }, { plane='y', moncut=1, method='svd' },
+      { plane='x', corcnd=true }, { plane='y', corcnd='pcacnd', corcut=0.5 } } do
+    local err, rms0, rms1, nmon, ncor = run(opt)
+    local tag = string.format('%s %s err=%.2e rms %.2e -> %.2e', opt.method or 'lsq', opt.plane, err, rms0, rms1)
+    assertTrue(err < 5e-3*rms0, 'predicted orbit '..tag) -- linear prediction
+    assertTrue(rms1 < rms0, 'orbit not improved '..tag)
+  end
+end
+
+-- monon, moncut failed (undeclared idx, im); corcnd failed (svdcnd binding, empty sort, idx, jc)
+function TestCorrect:testRemoval ()
+  local _, _, _, nmon = run { plane='x', monon=0.7 }
+  assertTrue(nmon < 16)
+  local _, _, _, nmon = run { plane='y', moncut=1, method='svd' }
+  assertTrue(nmon < 16)
+  local _, _, _, _, ncor = run { plane='y', corcnd='pcacnd', corcut=0.5 }
+  assertTrue(ncor < 16)
+end
+
+-- svdcnd and pcacnd with no column to remove return nil (it failed on an empty sort)
+function TestCorrect:testCondNothing ()
+  local A = matrix(3,3):eye()
+  assertNil( (A:svdcnd()) )
+  assertNil( (A:pcacnd()) )
+end
+
+function TestCorrect:testMeasuredRowsAndTarget ()
+  local mtable in MAD
+  local assertAlmostEquals in MAD.utest
+  local seq = mkring()
+  local mod = twiss {sequence=seq,beam=beam {particle='proton',energy=10}}
+  local function measured (sparse,scale,ref)
+    local t = mtable {ref == false and 'name' or {'name'},'x','y'}
+    local first,last,step = 1,#mod,1
+    if sparse then first,last,step = #mod,1,-1 end
+    for i=first,last,step do
+      local r = mod[i]
+      if not sparse or r.kind == 'monitor' then
+        t = t+{r.name,(r.x+1e-4)*scale,(r.y-2e-4)*scale}
+      end
+    end
+    return t
+  end
+  local full = measured(false,1)
+  local ref = correct {sequence=seq,model=mod,orbit=full,plane='xy',method='svd',corset=false}
+  for _,scale in ipairs{1,1e3} do
+    for _,sparse in ipairs{false,true} do
+      local orb = measured(sparse,scale,sparse)
+      local t = correct {sequence=seq,model=mod,orbit=orb,units=scale,
+        plane='xy',method='svd',corset=false}
+      for i=1,#ref do
+        for _,k in ipairs{'x_old','y_old','x','y','hkick','vkick'} do
+          assertAlmostEquals(t[k][i],ref[k][i],1e-13)
+        end
+      end
+      local t = correct {sequence=seq,model=mod,orbit=orb,target=orb,units=scale,
+        plane='xy',method='svd',corset=false}
+      for i=1,#t do
+        if t.kind[i] == 'monitor' then
+          local j = full:index_of(t.ename[i])
+          for _,q in ipairs{'x','y'} do
+            assertAlmostEquals(t[q][i],full[q][j],1e-15)
+            assertAlmostEquals(t[q..'_old'][i],full[q][j],1e-15)
+          end
+        end
+      end
+    end
+  end
+end
+
+function TestCorrect:testMeasuredMonitorCut ()
+  local mtable in MAD
+  local seq = mkring()
+  local mod = twiss {sequence=seq,beam=beam {particle='proton',energy=10}}
+  mod.x:zeros()
+  local orb = mtable {{'name'},'x','y'}
+  for i=1,#mod do
+    if mod.kind[i] == 'monitor' then orb=orb+{mod[i].name,0,0} end
+  end
+  orb.x[1] = .1
+  local t = correct {sequence=seq,model=mod,orbit=orb,plane='x',method='svd',moncut=1,corset=false}
+  assertNil(t:index_of(orb[1].name))
+end
+
+function TestCorrect:testSharedSequences ()
+  local multipole in MAD.element
+  local assertAlmostEquals in MAD.utest
+  local proton=beam {particle='proton',energy=450}
+  local electron=beam {particle='electron',energy=450}
+  local ion=beam {particle='correct_ion',mass=2,charge=2,spin=0,energy=450}
+  local function ring (dir,h,bm)
+    local k=.3/bm.charge
+    return sequence {l=10,refer='entry',dir=dir,beam=bm,
+      quadrupole 'qf' {at=0,l=1,k1=k}, monitor 'm1' {at=1},
+      multipole 'err' {at=2,knl={1e-4}}, h,
+      monitor 'm2' {at=4}, quadrupole 'qd' {at=5,l=1,k1=-k},
+      monitor 'm3' {at=7}, monitor 'm4' {at=9} }
+  end
+  for _,beams in ipairs{{proton,proton},{electron,electron},{proton,electron},{ion,proton}} do
+    for _,dp in ipairs{0,.1} do
+      for _,shared in ipairs{false,true} do
+        for _,dirs in ipairs{{1,1},{1,-1},{1,1,-1}} do
+          local common=hkicker 'hc' {at=2}
+          local seqs,models,correctors={},{},{}
+          for i,dir in ipairs(dirs) do
+            local name=#dirs == 3 and i == 2 and 'other' or 'hc'
+            local h=shared and name == 'hc' and common or hkicker(name) {at=2}
+            seqs[i],correctors[i]=ring(dir,h,beams[(i-1)%2+1]),h
+            models[i]=twiss {sequence=seqs[i],deltap=dp,dir=i%2 == 0 and -1 or 1}
+          end
+          local tables=correct {sequence=seqs,model=models,plane='x',method='svd'}
+          for i,seq in ipairs(seqs) do
+            assertAlmostEquals(correctors[i].chkck,1e-4,6e-12)
+            local t=twiss {sequence=seq,deltap=dp}
+            assertTrue(t.x:maxabs()<1e-10)
+            local j=tables[i]:index_of(correctors[i].name)
+            assertAlmostEquals(tables[i].hkick[j],correctors[i].hkick+correctors[i].chkck,1e-15)
+          end
+        end
+      end
+    end
+  end
+  local a,b=hkicker 'hc' {at=2},hkicker 'hc' {at=2}
+  a:select(MAD.element.flags.disabled)
+  local sa,sb=ring(1,a,proton),ring(-1,b,proton)
+  correct {sequence={sa,sb},model={twiss {sequence=sa},twiss {sequence=sb}},
+           plane='x',method='svd'}
+  assertAlmostEquals(b.chkck,1e-4,2e-12)
+  assertTrue(twiss {sequence=sb}.x:maxabs()<2e-11)
+end
+
+function TestCorrect:testLineDirections ()
+  local multipole in MAD.element
+  local beta0 in MAD
+  local assertAlmostEquals in MAD.utest
+  for _,particle in ipairs{'proton','electron'} do
+    for _,edir in ipairs{1,-1} do
+      for _,sdir in ipairs{1,-1} do
+        local h=hkicker 'hc' {at=2}
+        local err=multipole 'err' {at=2,knl={1e-4}}
+        local mon=monitor 'm' {at=sdir == 1 and 3 or 1}
+        local line=sdir == 1 and {err,h,mon} or {mon,err,h}
+        local seq=sequence {l=4,refer='entry',dir=edir,beam=beam {particle=particle,energy=450},line}
+        local model=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
+        correct {sequence=seq,model=model,kind='line',plane='x',method='svd'}
+        assertAlmostEquals(h.chkck,1e-4,2e-12)
+        local after=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
+        assertTrue(after.x:maxabs()<4e-12) -- cubic remainder of the linear response
+        correct {sequence=seq,model=after,kind='line',plane='x',method='svd'}
+        assertAlmostEquals(h.chkck,1e-4,1e-15)
+        local final=twiss {sequence=seq,dir=sdir,X0=beta0 {beta11=1,beta22=1}}
+        assertTrue(final.x:maxabs()<1e-14)
+      end
+    end
+  end
+end
+
+function TestCorrect:testRepeatedMonitors ()
+  local mtable in MAD
+  local assertAlmostEquals,assertEquals in MAD.utest
+  local bm=beam {particle='proton',energy=10}
+  for _,dir in ipairs{1,-1} do
+    local ref
+    for _,duplicate in ipairs{false,true,'shared'} do
+      local seq=mkring(duplicate)
+      local mod=twiss {sequence=seq,beam=bm,dir=dir}
+      local orb=twiss {sequence=seq,beam=bm,dir=dir,misalign=true}
+      local full=correct {sequence=seq,model=mod,orbit=orb,plane='xy',method='svd',corset=false}
+      local measured=mtable {{'name'},'x','y'}
+      for i=#orb,1,-1 do
+        if orb.kind[i] == 'monitor' then
+          measured=measured+{seq:name_of(orb.eidx[i]),orb.x[i],orb.y[i]}
+        end
+      end
+      local sparse=correct {sequence=seq,model=mod,orbit=measured,plane='xy',method='svd',corset=false}
+      assertEquals(#sparse,#full)
+      if not duplicate then ref=full end
+      assertEquals(#full,#ref)
+      for i=1,#full do
+        assertEquals(full.eidx[i],ref.eidx[i])
+        for _,k in ipairs{'x_old','y_old','x','y','hkick','vkick'} do
+          assertAlmostEquals(full[k][i],ref[k][i],1e-13)
+          assertAlmostEquals(sparse[k][i],full[k][i],1e-13)
+        end
+      end
+      local zero=correct {sequence=seq,model=mod,orbit=measured,target=measured,
+        plane='xy',method='svd',corset=false}
+      for i=1,#zero do
+        assertAlmostEquals(zero.hkick[i],0,1e-15)
+        assertAlmostEquals(zero.vkick[i],0,1e-15)
+      end
+    end
+  end
+end
+
+function TestCorrect:testRepeatedCorrectors ()
+  local beta0 in MAD
+  local multipole in MAD.element
+  local assertAlmostEquals in MAD.utest
+  for _,shared in ipairs{false,true} do
+    for _,dir in ipairs{1,-1} do
+      local h=hkicker 'hc' {at=1,from='prev'}
+      local k=shared and h or hkicker 'hc' {at=1,from='prev'}
+      local err=multipole 'err' {at=dir == 1 and 0 or 3,knl={1e-4}}
+      local mon=monitor 'm' {at=dir == 1 and 3 or 0}
+      local seq=sequence {l=3,refer='entry',dir=1,beam=beam {particle='proton',energy=450},
+        dir == 1 and {err,h,k,mon} or {mon,h,k,err}}
+      local model=twiss {sequence=seq,dir=dir,X0=beta0 {beta11=1,beta22=1}}
+      local t=correct {sequence=seq,model=model,kind='line',plane='x',method='svd'}
+      assertAlmostEquals(h.chkck,1e-4,2e-12)
+      assertAlmostEquals(k.chkck,1e-4,2e-12)
+      local after=twiss {sequence=seq,dir=dir,X0=beta0 {beta11=1,beta22=1}}
+      local mi=after:index_of(mon)
+      assertAlmostEquals(after.x[mi],t.x[t:index_of(mon)],4e-12)
+      assertTrue(math.abs(after.x[mi])<4e-12)
+    end
+  end
+end
+
+-- end ------------------------------------------------------------------------o

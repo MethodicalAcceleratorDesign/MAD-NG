@@ -22,23 +22,275 @@ local __help = {}
 
 __help.element = [=[
 NAME
-  element -- define MAD elements
+  element -- define the elements of the sequences
 
 SYNOPSIS
+  local quadrupole, sbend, marker in MAD.element
+  local mq = quadrupole 'mq' { l=1 }       -- class (family) of elements
+  local qf = mq 'qf' { k1=0.3 }            -- element inheriting from mq
+  local bl = qf + mb + qd + mb             -- bline (concatenation)
+  local bl = 3*bl                          -- bline (repetition), -bl reflection
 
 DESCRIPTION
-  The module element is a front-end to the factory of all MAD elements.
+  The module element is the factory of all MAD elements. Elements are objects:
+  attributes are inherited from their parent (class) and can be deferred
+  expressions (e.g. k1:=-qf.k1, evaluated at each access, i.e. at each track).
+  The kind of an element is the name of its MAD class (e.g. 'quadrupole' or
+  'hmonitor') and is_<name> is true for all its MAD classes (e.g. is_thick,
+  is_quadrupole, is_monitor); use typeid.is_element to identify elements.
+  The integrated strengths are k*l, the strengths are normalized by the
+  magnetic rigidity of the beam.
+
+  The attributes, the kinds of elements, the flags and the sub-elements are
+  described in the subtopics attributes, kinds, flags and subelements.
+
+  Operators: a+b concatenation, n*a repetition, -a reflection, they build
+  blines usable in sequences.
 
 RETURN VALUES
+  The module element with all the classes of elements and the flags. The module
+  extends typeid with is_element.
+
+ERRORS
+  Tracking or surveying an element kind without map triggers an error, e.g.
+  a thick element of an abstract kind, an rfcavity with volt ~= 0 without
+  freq nor harmon.
 
 EXAMPLES
-  local quadrupole in MAD.element
-  mq = quadrupole 'mq' {}
-  qf = mq { k1  =  0.1   } -- focusing quadrupole
-  qd = mq { k1 := -qf.k1 } -- defocusing quadrupole
+  local quadrupole, sbend, marker in MAD.element
+  local observed in MAD.element.flags
+  local mq = quadrupole 'mq' { l=1 }               -- class of quadrupoles
+  local qf = mq 'qf' { k1= 0.3 }                   -- focusing quadrupole
+  local qd = mq 'qd' { k1:=-qf.k1 }                -- deferred expression
+  qf.k1 = 0.25
+  print(qd.k1, qd.l, qd.kind, qd.is_thick)        -- -0.25 1 quadrupole true
+  local mb = sbend 'mb' { l=2, angle=0.1 }
+  print(mb.k0)                                     -- 0.05
+  local cell = qf + mb + qd + mb                   -- bline
+  print(cell.kind, (3*cell).kind)                  -- bline bline
+  local m = marker 'm' {} ; m:select(observed)
+  print(m:is_observed(), m:is_selected())          -- true false
 
 SEE ALSO
-  sequence, bline, beam, object
+  sequence, bline, beam, object, track, survey, aperture, errors.
+]=]
+
+__help.bline = __help.element
+
+__help['element attributes'] = [=[
+NAME
+  element attributes -- attributes common to the elements
+
+DESCRIPTION
+  Common attributes (all elements):
+    l [m] length (0), lrad [m] length for radiation and thin kicks (l), angle
+    [rad] bending angle (0), tilt [rad] roll angle around s (0), model ('DKD'
+    or 'TKT'), method (1..8), nslice (number, weights or generator), misalign
+    {dx, dy, dz, dtheta, dphi, dpsi}, secnmul, frngmax, aperture {kind=...,
+    ...} (see aperture), apertype (aperture.kind), aper_tol (aperture n1),
+    aper_offset, aper_tilt (MAD-X). model, method and nslice override those
+    of the commands.
+    Misalignments: a misaligned drift is a plain drift, a quadrupole shifted
+    by d is M(X-d)+d and its dpsi is its tilt; on the orbit, a thin quadrupole
+    k1l shifted by dx (dy) is the kick k1l dx (-k1l dy), a thin bend of angle
+    a rolled by dpsi the vertical kick -a dpsi (first order).
+
+  Thick and thin elements:
+    knl, ksl [m^-n] integrated normal and skew multipoles (knl[1] is the
+    dipole k0*l), dknl, dksl their errors (see errors), ktap tapering factor
+    of the strengths (see taper).
+
+  Thick elements, fringe fields and edges:
+    fringe (flags of MAD.element.flags.fringe: bend, mult, qsad, rfcav, solen,
+    comb, combqs, or true), frngmax (maximum multipole order, default: the
+    frngmax of track, 2), e1, e2 [rad] pole face angles (|e| < pi/2, rbend:
+    e+angle/2, checked by track), h1, h2 [1/m] pole face curvatures, f1, f2
+    fringe factors, hgap [m] half gap, fint, fintx
+    field integrals at entry and exit (vertical focusing k0^2 2 hgap
+    fint/(1+delta) at normal incidence), kill_ent_fringe, kill_exi_fringe,
+    kill_body (remove parts: the body is skipped by track and survey, the
+    frame does not move over l nor angle while s advances by l, the global
+    trajectory stays continuous), straight_field.
+
+SEE ALSO
+  element kinds, aperture, errors, taper.
+]=]
+
+__help['element kinds'] = [=[
+NAME
+  element kinds -- kinds of elements and their attributes
+
+DESCRIPTION
+  Element kinds and their main attributes (default 0):
+    sbend        k0 (angle/l), k0s, k1, k1s, k2, k2s, fringe=bend, curved
+                 frame (straight_field=false)
+    rbend        idem, tracked as an sbend with e1+angle/2 and e2+angle/2
+                 (MAD-X rbend), straight_field=true (or true_rbend=true):
+                 straight frame and body
+    quadrupole   k0 (angle/l), k0s, k1, k1s, k2, k2s [m^-n]; l=0: thin kick of
+                 knl, ksl as a multipole (k0..k2s ignored with a warning);
+                 angle with straight_field=true (default): exact map of the
+                 quadrupole (TKT) between the faces of the straight rbend,
+                 as an rbend without gradient, with DKD, or e1 or e2=false;
+                 angle with straight_field=false: body of the sbend or fast
+                 map (particles, damaps of order 1 and 2 of the variables),
+                 fastmap=nil (default): fast map if faster and at least as
+                 accurate, true: fast map, false: sbend
+    sextupole    k2, k2s; octupole k3, k3s; decapole k4, k4s; dodecapole k5,
+                 k5s (no default k0 with an angle)
+    solenoid     ks [1/m], ksi [rad] (integrated), fringe=solen
+    multipole    thin: knl, ksl, ksi (integrated solenoid), a marker without
+                 strength; with angle, track rotates the frame by angle (as
+                 survey) in two halves around the kick, ksl[1] stays a plain
+                 kick; error O(angle^3) vs the exact thin bend
+                 exp(:angle x (1-pz):) (see damap lie)
+    kicker       hkick, vkick [rad], chkck, cvkck (corrector settings added
+                 by correct), hkicker and vkicker (kick), tkicker (no
+                 corrector)
+    rfcavity     volt [MV], freq [MHz] (or harmon: harmonic number), lag [2pi],
+                 n_bessel, no_cavity_totalpath, pnl, psl [2pi] (phases per
+                 order), knorm; rfmultipole = rfcavity, the PTC cavity: knl,
+                 ksl voltages / 1e3, / P0c in the map, kick of the static
+                 multipole times cos(2pi pnl[n] - w t), default pnl = psl =
+                 lag + 1/2 (as MADX-PTC ptc_track); knorm=true: knl
+                 normalized (as the MAD-X rfmultipole); crabcavity =
+                 rfmultipole{knl={volt*1e-3}, pnl={lag+1/4}}, i.e. px -=
+                 qV/P0c sin(w t) at lag=0, pt -= qV/P0c w x cos(w t)
+                 (Panofsky-Wenzel, symplectic)
+    elseparator  ex, ey [MV/m], exl, eyl [MV] (integrated); knobs on ex, ey,
+                 exl, eyl, l in the compiled maps (also zero nominal field)
+    wiggler      hkick, vkick, npole, wpole: hard-edge poles, straight
+                 drifts and dipole kicks (DKD) with the dipole fringe of PTC
+                 at every pole face (fringe=fringe.bend by default): M43 =
+                 -int k0^2 ds, as the chain of the rbends of the poles;
+                 fringe=0 removes it, hgap, fint widen all the edges;
+                 method 6 above 1 mrad per pole and slice (path length
+                 int px^2/2 ds)
+    ackicker, hackicker, vackicker  volt, freq, lag, ramp, nat_q, drv_q
+    wire         current [A], xma, yma [m], l_phy, l_int [m], dpx, dpy; orbit
+                 kick only with kckorbit=true
+    beambeam     thin: sigx, sigy [m], xma, yma, dpx, dpy, npart, charge,
+                 bbdir (-1: opposite bunch, 1: bunch in the same direction),
+                 bb6D, bbeam (beam of the bunch), repulsive for charges of
+                 the same sign; tracked only with enabled=true (default
+                 false), orbit kick only with kckorbit=true; velocity factor
+                 at the reference beta (kick independent of pt, symplectic
+                 in 6D)
+    nllens       thin: knll, cnll (non-linear lens of IOTA); tracked only
+                 with enabled=true (default false)
+    linmap       bet0, bet1 (beta11, beta22, alfa11, alfa22, mu1, mu2), update;
+                 uncoupled transverse transport, without dispersion or
+                 longitudinal transport
+    genmap       damap (map provided by the user), update, see element genmap
+    drift, collimator, instrument, placeholder, monitor, hmonitor, vmonitor
+                 (merr: monitor errors), tracked as drifts
+    xrotation, yrotation, srotation  angle [rad] (patches)
+    translate    dx, dy, dz [m]; changeref dx, dy, dz, dtheta, dphi, dpsi
+    changedir    reverse the direction, changenrj dnrj [GeV]
+    marker       one step, its exit: no atentry, atslice, tilt nor
+                 misalignment, one row whatever save
+    slink        continue the tracking in its sequence, range, nturn, dir
+    sequence, assembly, bline
+
+SEE ALSO
+  element attributes, sequence, track.
+]=]
+
+__help['element flags'] = [=[
+NAME
+  element flags -- flags of the elements
+
+DESCRIPTION
+  Flags (MAD.element.flags): selected, disabled, observed, implicit, rbarclen,
+  layangle, fringe; methods select([flags]), deselect([flags]),
+  is_selected([flags]), is_disabled(), is_observed(), is_implicit(). Disabled
+  elements are ignored by correct, observed elements are saved by the
+  commands with observe=1.
+
+SEE ALSO
+  sequence, mtable select, correct.
+]=]
+
+__help['element subelements'] = [=[
+NAME
+  element subelements -- contained sub-elements of thick elements
+
+DESCRIPTION
+  Thick elements and drifts of positive length can hold thin or thick
+  sub-elements at relative entry positions sat in [0,1]. Each sub-element
+  must fit entirely in its parent. Declaration order must follow the physical
+  traversal: backward positions and overlapping intervals are rejected.
+  Consecutive thin elements may share the same position. Nested sub-elements
+  are not supported.
+
+  Bounds are checked when a sequence is built or updated and before tracking
+  or surveying a parent with sub-elements, including after attribute or knob
+  changes. See index_sat(sat), insert_sat(elm), replace_sat(elm),
+  remove_sat(sat) and sequence edit.
+
+SEE ALSO
+  sequence, track.
+]=]
+
+__help['element genmap'] = [=[
+NAME
+  element genmap -- element tracked with a map provided by the user
+
+DESCRIPTION
+  The genmap element applies its attribute damap to the tracked objects:
+  composed with the damaps, which must have the same GTPSA descriptor, and
+  evaluated at the coordinates of the particles. The callable update(elm, m,
+  lw, istp), invoked before the map, can build elm.damap from the map flow m,
+  e.g. at the orders of the tracked damaps (m[1]:same()).
+  - genmap is a thin lens, generalizing the MAD-X matrix, that behaves as a
+    multipole: the damap is applied once (update called once before),
+    whatever method and nslice, between the two half kicks of the thin
+    multipoles knl, ksl (radiation with lrad), without curvature nor fringe
+    (fringe has no effect). l and angle only set the geometry (positions,
+    survey, length of the misalignment): with angle, the survey rotates the
+    frame and the damap must include this change of frame. Backward
+    (sdir=-1): inverse half kicks and inverse map (exact to the order of the
+    damap). A static damap is an expansion around 0: composed with damaps
+    far from 0, its high orders are those of the truncated expansion.
+  - A genmap with knl, ksl is equal to multipole(knl/2), genmap without knl,
+    multipole(knl/2), and a misaligned genmap with the map of a drift is the
+    misaligned drift.
+  The example builds the first order (paraxial) thin dipole of the MAD-X
+  track (thin multipole with knl[0] = angle = kn and ksl[0] = ks): px += kn
+  delta, py -= ks delta with 1+delta = sqrt(1+2pt/beta+pt^2), and the term in t
+  of the Hamiltonian H = -(kn x - ks y) delta (symplectic map). The reference
+  orbit is kept and the frame is not rotated (straight survey). At first
+  order in the angle, a multipole with knl[1] = angle, which rotates the frame
+  as the survey, adds the kinematic term kn x (px^2+py^2)/(2(1+delta)) to H.
+
+EXAMPLES
+  local sequence, beam, track, damap in MAD
+  local genmap in MAD.element
+  local is_damap in MAD.typeid
+  local function thindip (name, kn, ks)            -- first order thin dipole
+    local function update (elm, m)                 -- map at the orders of m
+      local X = is_damap(m[1]) and m[1]:same() or damap {mo=8}
+      for i=1,6 do X[i]:setvar(0, i) end           -- identity map
+      local x, y, pt = X.x:copy(), X.y:copy(), X.pt:copy()
+      local beta = m.beam.beta
+      local dp1 = (1 + 2/beta*pt + pt^2):sqrt()    -- 1 + delta
+      X.px = X.px + kn*(dp1-1)                     -- kn delta
+      X.py = X.py - ks*(dp1-1)                     -- -ks delta
+      X.t  = X.t  - (kn*x - ks*y)*(1/beta+pt)/dp1  -- symplectic
+      elm.damap = X
+    end
+    return genmap(name) { l=0, update=update }
+  end
+  local seq = sequence 'line' { l=2, refer='entry',
+    thindip('d1', 1e-2, 2e-3) { at=1 } }
+  seq.beam = beam { particle='proton', pc=1 }
+  local _, mp = track { sequence=seq, X0={pt=1e-3}, save=false }
+  local _, mm = track { sequence=seq, X0=damap{}, save=false }
+  print(mp[1].px, mp[1].py)       -- 1.3708206164184e-05 -2.7416412328367e-06
+  print(mm[1].px:get'000001')     -- 0.013712601909996 (kn/beta)
+
+SEE ALSO
+  element kinds, damap, track, multipole.
 ]=]
 
 -- end ------------------------------------------------------------------------o

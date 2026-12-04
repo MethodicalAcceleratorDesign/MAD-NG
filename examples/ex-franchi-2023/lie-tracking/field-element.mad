@@ -1,0 +1,106 @@
+local beam, damap, element, rkint, sequence, symint, track, vector in MAD
+local is_damap in MAD.typeid
+local sqrt in MAD.gmath
+
+local proton = beam {particle='proton',energy=7}
+local magnet = element.quadrupole 'field_body' {l=.8,k1=1.1,k2=3,fringe=0}
+local order, guard = 3, 2
+local id = damap {nv=6,mo=7}
+local function map(mo)
+  local z = id:copy()
+  z:trunc(mo)
+  return z
+end
+
+-- Straight body in canonical coordinates, with only a longitudinal vector potential.
+-- The magnetic field is normalized by the reference rigidity, including charge.
+local function rhs(e, z, beta)
+  local x, px, y, py, _, pt = z[1],z[2],z[3],z[4],z[5],z[6]
+  local bx = e.k1*y + e.k2*x*y
+  local by = e.k1*x + e.k2*(x*x-y*y)/2
+  local pz = sqrt(1+2*pt/beta+pt^2-px^2-py^2)
+  local r = is_damap(z) and z:same() or vector(6)
+  r[1],r[2],r[3],r[4] = px/pz,-by,py/pz,bx
+  r[5],r[6] = 1/beta-(1/beta+pt)/pz,0*pt
+  return r
+end
+
+local scales = {1e-3,1e-4,1e-3,1e-4,1e-3,1e-3}
+local function residual(a, b, mo, units)
+  local err, mono = 0, MAD.monomial(6)
+  for i=1,6 do
+    for _,c in (a[i]-b[i]):cutord(mo+1):iter(mono) do
+      local v = math.abs(c)
+      if units then
+        v = v/units[i]
+        for j=1,6 do v = v*units[j]^mono[j] end
+      end
+      assert(v < math.huge, 'nonfinite coefficient residual')
+      err = math.max(err,v)
+    end
+  end
+  return err
+end
+local function map_error(a, b)
+  return residual(a,b,order,scales)
+end
+
+-- Reconstruct H from the canonical field and verify the round trip.
+local field = rhs(magnet,id,proton.beta)
+local H = -field:fld2vec()
+local recovered = -id:vec2fld(H)
+assert(residual(field,recovered,6)<2e-13, 'field is not Hamiltonian at the tested order')
+
+local entrance = {x=.01, px=.001, y=.002, py=-.0005, pt=.002}
+local z0 = map(order):set0(entrance)
+
+-- Translate the field to the incoming orbit before computing the local Lie map.
+local a = z0:get0()
+local g = recovered:translate(a,map(order+guard))
+local lie = id:exppb(magnet.l*g,map(order+guard))
+lie = lie:compose(z0:copy():set0(0),map(order)):set0(a,1)
+
+-- RK8 directly integrates the supplied equations, with s in metres.
+local function flow(n)
+  return rkint.integrate(function (_, z)
+    return rhs(magnet,z,proton.beta):cutord(order+1,map(order))
+  end,0,magnet.l,z0,{order=8,nstep=n})
+end
+local coarse, mid, fine = flow(4),flow(8),flow(16)
+local rk_error, lie_error = map_error(coarse,fine),map_error(lie,fine)
+local refined = map_error(mid,fine)
+assert(refined<rk_error/100 and refined<2e-11, 'RK8 refinement failed')
+assert(lie_error<1e-10, 'translated Lie map disagrees with RK8')
+
+-- An opt-in body adapter for track, with u=s/l instead of metres.
+local seq = sequence {l=magnet.l,refer='entry',magnet {at=0,nslice=16}}
+local previous = symint.DKD.rk8
+symint.DKD.rk8 = rkint.body(function (e, _, z, b)
+  local f = rhs(e,z,b.beta)
+  if is_damap(z) then f = f:cutord(order+1,map(order)) end
+  return e.l*f
+end,{order=8})
+local function propagate(method, initial)
+  local _,m,err = track {sequence=seq,beam=proton,X0=initial,
+    model='DKD',method=method,cmap=false,save=false}
+  assert(not err and m.npar==1, 'tracking failed')
+  return m[1]
+end
+local ok, tracked, particle = pcall(function ()
+  return propagate('rk8',z0),propagate('rk8',entrance)
+end)
+symint.DKD.rk8 = previous
+assert(ok,tracked)
+local native = propagate(8,z0)
+local body_error, native_error = map_error(tracked,fine),map_error(native,fine)
+assert(body_error<2e-13 and native_error<5e-12, 'tracking comparison failed')
+for i,name in ipairs {'x','px','y','py','t','pt'} do
+  assert(math.abs(particle[name]-tracked[i]:get0())<2e-13, 'particle/map mismatch')
+end
+print(string.format('Max scaled coefficient residuals, map order %d',order))
+print(string.format('  RK8: 4 vs 16 steps       %.3e',rk_error))
+print(string.format('  RK8: 8 vs 16 steps       %.3e',refined))
+print(string.format('  translated Lie vs RK8    %.3e',lie_error))
+print(string.format('  track RK8 vs direct RK8  %.3e',body_error))
+print(string.format('  native track vs RK8      %.3e',native_error))
+print('PASS')

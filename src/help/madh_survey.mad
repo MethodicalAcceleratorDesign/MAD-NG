@@ -22,168 +22,203 @@ local __help = {}
 
 __help.survey = [=[
 NAME
-  survey -- Survey
+  survey -- compute the global geometry of a sequence
 
 SYNOPSIS
-  TODO
+  local mtbl, mflw, eidx, elm = survey {
+    sequence=seq,     -- sequence (required)
+    range=nil,        -- range of tracking (default sequence.range)
+    dir=1,            -- s-direction of tracking (1 or -1)
+    s0=0,             -- initial s-position offset [m]
+    X0=0,             -- initial coordinates {x, y, z} [m]
+    A0=0,             -- initial angles {theta, phi, psi} [rad] or matrix W0
+    W0=nil,           -- initial orientation matrix (alias of A0, precedence)
+    nturn=1,          -- number of turns to track
+    nstep=-1,         -- number of elements to track (-1: all)
+    nslice=1,         -- number of slices (or weights, or generator)
+    implicit=false,   -- slice implicit elements too (e.g. plots)
+    misalign=false,   -- consider misalignments
+    save=true,        -- save in mtable (or slice selector name, see track)
+    observe=0,        -- save only observed elements (every n turns, 0: all)
+    reserve=0,        -- preallocate n rows (0: guess)
+    savemap=false,    -- save the orientation matrix W in column __map
+    ccs=false,        -- add the columns of the CERN Coordinate System
+    atentry=fnil,     -- action called when entering an element
+    atslice=fnil,     -- action called after each element slice
+    atexit=fnil,      -- action called when exiting an element
+    atsave=fnil,      -- action called last when saving in mtable
+    atdebug=fnil,     -- action called when debugging the maps
+    savesel=fnil,     -- save selector (predicate)
+    info=nil,         -- information level (output on terminal)
+    debug=nil,        -- debugging level (output on terminal)
+    usrdef=nil,       -- user defined data attached to the mflow
+    mflow=nil,        -- mflow to resume, exclusive with other attributes
+  }                   --   except nstep and info
 
 DESCRIPTION
-  The module survey provides...
+  The command survey tracks the global position V={x,y,z} and orientation
+  matrix W of the reference frame through the elements of a sequence, i.e. the
+  geometry of the machine in the global frame, as the MAD-X command SURVEY.
+  - The frame, the angles and the directions are described in the subtopic
+    frame, the CERN Coordinate System in ccs, the columns in columns.
+  - The actions, the selectors and save follow the same rules as track, see
+    help 'track save'.
+  - Gisement = bearing of the motion clockwise from +Yccs toward +Xccs, PenteZ
+    = -elevation (positive for a descending beam); the A0 angles are W0 =
+    rotzxy(-phi,theta,psi); resume with X0, W0=__map, s0 of the row before the
+    first element of the range; theta is continuous over turns (-3*2pi for 3
+    turns of 4 bends of pi/2), ambiguous for jumps >= pi between rows (2 bends
+    of pi: use nslice, save='atslice').
 
 RETURN VALUES
-  The survey command
+  The mtable (nil if save=false) of type 'survey' with one row per saved
+  position (see help 'survey columns'), then the mflow, and the index and the
+  element where the tracking stopped (if any).
+
+ERRORS
+  survey triggers an error if the sequence is missing or invalid, or if an
+  attribute has an invalid type or value.
+
+EXAMPLES
+  local sequence, survey in MAD
+  local sbend in MAD.element
+  local printf in MAD.utility
+  local pi in math
+  local seq = sequence 'ring' { l=40, refer='entry',
+    sbend 'b1' { at= 0, l=5, angle=pi/2 }, sbend 'b2' { at=10, l=5, angle=pi/2},
+    sbend 'b3' { at=20, l=5, angle=pi/2 }, sbend 'b4' { at=30, l=5, angle=pi/2},
+  }
+  local mtbl = survey { sequence=seq }
+  printf("%s %.4f %.4f\n", mtbl[2].name, mtbl.x[2], mtbl.z[2])
+                                              -- b1 -3.1831 3.1831
+  printf("%.4f\n", mtbl.theta[#mtbl])        -- -6.2832 (closed)
 
 SEE ALSO
-  element, sequence, track
+  sequence, element, track, mtable
 ]=]
 
 
-__help['survey, track, twiss: save setup'] = [=[
-E, S, X = Entry, Slice, eXit
-0, 1..4 = Entry, eXit, Slice id
-Out shows where results are saved, and the "slice" index
-fnone and ffalse are equivalent for all cases below and can be interchanged
+__help['track save'] = [=[
+NAME
+  track save, survey save, twiss save -- steps saved in the mtable
 
-Note: survey mtable is not compatible with madx, one can add a column generator:
-      s_madx = \i -> srvtbl.s[i] - srvtbl.l[i]
+DESCRIPTION
+  The commands survey, track and twiss (and the commands built on them) save
+  the rows of their mtable by the action atsave, called at the steps of the
+  elements selected by:
+  - save=true (default): at the exit of the elements (slice index -2).
+  - save='atxxx': at the steps selected by the slice selector atxxx, see
+    help 'symint selectors', e.g. 'atentry', 'atslice' (body slices 0..nsl),
+    'atbody', 'atbound', 'atall'.
+  - savesel=sel: the predicate sel(elm, mflw, lw, islc) replaces the selector
+    of save. It is also called once without element (elm=nil) and with each
+    kind of slice index to find the steps to consider, hence it must accept
+    elm=nil.
+  - save=false: no mtable; atsave=ffalse: no saving.
+  - observe=n>0: only the observed elements every n turns are saved.
+  The user actions atentry, atslice, atexit and atsave are called at their
+  steps but do not change where the rows are saved. survey and track have the
+  same steps, hence the same rows, and a marker has one row, its exit (see
+  help 'symint selectors'). The column slc holds
+  the slice index of the row: -1 entry, -3 begin, 0..nsl slices, -4 end,
+  -2 exit.
 
--- nslice=1 (default) ----------------------------------------------------------
+EXAMPLES
+  local sequence, survey in MAD
+  local quadrupole in MAD.element
+  local seq = sequence 's' { l=2, refer='entry', quadrupole 'q' {at=0, l=1} }
+  local tbl = survey { sequence=seq, save='atslice', nslice=4 }
+  local name, slc = tbl:getcol'name', tbl.slc
+  for i=1,#tbl do io.write(name[i], ':', slc[i], ' ') end print()
+    -- $start:0 $start:1 q:0 q:1 q:2 q:3 q:4 drift__2:0 drift__2:1 $end:0 $end:1
+  local mylist = { q=true }
+  tbl = survey { sequence=seq,
+                 savesel=\e,_,_,i -> i == -2 and (not e or mylist[e.name]) }
+  print(#tbl, tbl:getcol'name'[1], tbl.slc[1])        -- 1 q -2
 
-Case 0: X (Default)
-  atentry=nil, atslice=nil, atexit=nil
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out             0
-
-Case 1: S & X
-  atentry=nil, atslice=ftrue, atexit=nil
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out     0   1   0
-
-Case 2: E & S & X
-  atentry=ftrue, atslice=ftrue, atexit=nil
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out 0   0   1   0
-
-Case 3: S
-  atentry=nil, atslice=ftrue, atexit=fnone
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out     0   1
-
-Case 4: E & X
-  atentry=ftrue, atslice=nil, atexit=nil
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out 0           0
-
-Case 5: E & S
-  atentry=ftrue, atslice=ftrue, atexit=fnone
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out 0   0   1
-
-Case 6: E
-  atentry=ftrue, atslice=nil, atexit=fnone
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out 0
-
-Case 7: -
-  atentry=nil, atslice=nil, atexit=fnone
-      +---+---+---+
-      | E | S | X |
-      +---+---+---+
-  out
-
--- nslice > 1 (e.g. nslice=4) --------------------------------------------------
-
-Case 0: X (Default)
-  atentry=nil, atslice=nil, atexit=nil
-     +---+---+---+---+---+---+
-     | E | S : S : S : S | X |
-     +---+---+---+---+---+---+
-  out                        0
-
-Cave 1: S & X
-  atentry=nil, atslice=ftrue, atexit=nil
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out     0   1   2   3   4   0
-
-Cave 2: E & S & X
-  atentry=ftrue, atslice=ftrue, atexit=nil
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out 0   0   1   2   3   4   0
-
-Cave 3: S
-  atentry=nil, atslice=ftrue, atexit=fnone
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out     0   1   2   3   4
-
-Cave 4: E & X
-  atentry=ftrue, atslice=nil, atexit=nil
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out 0                       0
-
-Cave 5: E & S
-  atentry=ftrue, atslice=ftrue, atexit=fnone
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out 0   0   1   2   3   4
-
-Cave 6: E
-  atentry=ftrue, atslice=nil, atexit=fnone
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out 0
-
-Cave 7: -
-  atentry=nil, atslice=nil, atexit=fnone
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out
-
-Cave 8: Middle
-  atentry=nil, atslice=atmid, atexit=fnone
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out             2
-
-Cave 9: Body
-  atentry=nil, atslice=atbody, atexit=fnone
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out         1   2   3
-
-Cave 10: Body+End (common)
-  atentry=nil, atslice=atbody, atexit=nil
-      +---+---+---+---+---+---+
-      | E | S : S : S : S | X |
-      +---+---+---+---+---+---+
-  out         1   2   3       0
+SEE ALSO
+  symint selectors, track, survey, twiss.
 ]=]
+
+__help['survey frame'] = [=[
+NAME
+  survey frame -- global frame, angles and directions
+
+DESCRIPTION
+  survey tracks the position V={x,y,z} and the orientation matrix W of the
+  local reference frame (x, y, s) in the global frame, starting from X0 and
+  A0 (angles {theta, phi, psi} or the matrix W0, as MAD-X SURVEY, also
+  given by W0 with precedence over A0):
+  - theta is the azimuthal angle (rotation around the global y axis), phi the
+    elevation angle and psi the roll angle, W = Ry(theta) Rx(-phi) Rz(psi).
+  - The bends (sbend, rbend) with a positive angle turn the frame towards
+    negative x (e.g. a ring of positive bends has theta = -2pi at the end),
+    xrotation and yrotation rotate the frame around x and y, srotation
+    around s, translate and changeref shift and rotate the frame.
+  - The tilt of the bends rotates their bending plane.
+  - The direction of the sequence (seq.dir) changes the sign of the
+    curvatures, the direction of the command (dir=-1) runs the sequence
+    backward. The misalignments do not depend on seq.dir.
+  - misalign=true adds the alignment errors of the elements, see help
+    'errors misalignments'. savemap=true saves W in the column __map.
+
+SEE ALSO
+  survey ccs, element kinds, errors misalignments.
+]=]
+
+__help['survey ccs'] = [=[
+NAME
+  survey ccs -- CERN Coordinate System
+
+DESCRIPTION
+  The CERN Coordinate System (CCS) is the geodetic reference frame used by
+  the surveyors at CERN to install the machines: Xccs and Yccs are the
+  horizontal coordinates and Zccs the vertical one [m], the Gisement is the
+  horizontal bearing in gons (400 gons per turn, 100 gons = 90 degrees), the
+  PenteZ the slope [rad] and the TiltZ the roll [rad]. ccs=true adds to the
+  mtable of survey the generated columns of the CCS computed from the global
+  frame of MAD:
+    Xccs = -x,  Yccs = z,  Zccs = y,
+    Gisement = -theta*400/(2pi),  PenteZ = -phi,  TiltZ = psi.
+  To obtain the coordinates of a machine in the CCS, give the initial
+  position X0 = {x, y, z} and angles A0 = {theta, phi, psi} of its start in
+  the global frame of MAD (e.g. the values of the MAD-X survey of the
+  machine). The geographic coordinates (WGS84 longitude, latitude and
+  altitude) of a large machine are computed in examples/ex-fcc_ee-geodesy.
+
+EXAMPLES
+  local sequence, survey in MAD
+  local sbend in MAD.element
+  local printf in MAD.utility
+  local seq = sequence 'arc' { l=10, refer='entry',
+    sbend 'b' { at=0, l=10, angle=0.1 } }
+  local tbl = survey { sequence=seq, ccs=true, X0={1000, 2, 500},
+                       A0={0.5, 0, 0} }
+  local n = #tbl
+  printf("%.4f %.4f %.4f %.4f\n", tbl.Xccs[n], tbl.Yccs[n], tbl.Zccs[n],
+         tbl.Gisement[n])            -- -1004.3478 509.0007 2.0000 -25.4648
+
+SEE ALSO
+  survey frame, survey columns.
+]=]
+
+__help['survey columns'] = [=[
+NAME
+  survey columns -- mtable of survey
+
+DESCRIPTION
+  The mtable of type 'survey' has one row per saved position and the columns:
+    name, kind, s, l, angle, tilt, x, y, z, theta, phi, psi, slc, turn, tdir,
+    eidx, sidx, (__map with savemap), the generated column ename, and the
+  generated columns of ccs. The header contains direction, observe, implicit
+  and misalign.
+
+SEE ALSO
+  mtable, survey ccs.
+]=]
+
+__help['survey save'] = __help['track save']
+__help['twiss save'] = __help['track save']
 
 -- end ------------------------------------------------------------------------o
 return __help

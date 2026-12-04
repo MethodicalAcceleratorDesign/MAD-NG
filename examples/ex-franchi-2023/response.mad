@@ -1,0 +1,32 @@
+local C,R=require 'common',require 'reference'
+return function ()
+  local o=R.optics{};local m=.5
+  for _,skew in ipairs{false,true} do
+    local X=C.knobs({'h','v','k'},2)
+    local opt={h=X.h,v=X.v};opt[skew and 'skew' or 'qerr']=X.k
+    local tw=C.twiss(opt,{X0=X})
+    for _,b in ipairs(C.bpm(tw)) do
+      local row=b[2]
+      for source,w in ipairs{3,7} do
+        for plane,coord in ipairs{'x','y'} do
+          local analytic=0
+          if skew and source~=plane then analytic=R.green(o,row.s,m,plane)*R.green(o,m,w,source)
+          elseif not skew and source==plane then analytic=(plane==1 and -1 or 1)*R.green(o,row.s,m,plane)*R.green(o,m,w,source) end
+          if not skew and source==plane then C.near(R.orm14(o,row.s,w,m,plane),analytic,3e-11,'Eq. 14 / resolvent identity') end
+          if skew and source~=plane then C.near(R.orm22(o,row.s,w,m,plane),analytic,3e-11,'Eq22 / resolvent identity') end
+          C.near(row.a[coord]:get(C.mono(3,source,3)),analytic,5e-9,'ORM Jacobian '..coord)
+        end
+      end
+    end
+  end
+  local X=C.knobs({'k'})
+  local tw=C.twiss({qerr=X.k},{X0=X})
+  for _,b in ipairs(C.bpm(tw)) do for plane=1,2 do
+    local sign=plane==1 and -1 or 1
+    local prediction=sign*o.at(m)[plane].beta*math.cos(2*R.phase(o,b[2].s,m,plane)-2*C.pi*o.q[plane])/(2*math.sin(2*C.pi*o.q[plane]))
+    local beta=MAD.gphys.optfun(b[2].a,plane==1 and 'beta11_1' or 'beta22_1')
+    C.near(beta/o.at(b[2].s)[plane].beta,prediction,2e-9,'beta-beating response')
+    local phase=2*C.pi*MAD.gphys.optfun(b[2].a,plane==1 and 'mu1_1' or 'mu2_1',tw.start)
+    C.near(phase,R.phase_response(o,b[2].s,0,m,plane),2e-9,'Eq. 28 phase response')
+  end end
+end

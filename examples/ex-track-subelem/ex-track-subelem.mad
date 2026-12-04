@@ -1,0 +1,144 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track misalignment tutorial and regression suite: sub-elements (tracksub)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  What this suite is about
+  -------------------------
+  A "sub-element" is an element installed INSIDE another element's own body
+  (seq:install{elm, subelem=true}), e.g. a corrector or a BPM inside a
+  magnet. tracksub (madl_etrck.mad) tracks the parent's body in pieces around
+  each sub-element, so the parent's own misalignment still has to be applied
+  once around the whole parent, not around every piece.
+
+  How track relates to survey
+  ----------------------------
+  survey computes the GLOBAL frame (V,W) of every element and applies the
+  misalignment as frame changes: an entry patch (changeref with the element's
+  dx,dy,dz,dtheta,dphi,dpsi) and an exit closing (Rbar,Tbar, from
+  mad_mat_rtbar, the same C core for every element) so that the layout
+  downstream is untouched. track works on LOCAL coordinates, so it applies
+  the INVERSE of these frame changes with translate and rotations: the
+  local orbit is discontinuous at each patch (the frame jumped), the orbit
+  seen in the global frame is continuous. Same entry/exit formulas as
+  survey, same sdir/edir conventions:
+    entry  sdir>0: x' = Rf^t*(x-T)   sdir<0: x' = Rf^t*x+T
+    exit   sdir>0: x' = Rb*x+Tb      sdir<0: x' = Rb^t*(x-Tb)
+  Nothing else than translate and rotations is needed, except for the
+  assembly (its body (Va,Wa) has no closed form: it is propagated through
+  the body by the survey element maps, see track_assembly in madl_etrck.mad)
+  and the true rbend (its patch vector ex,ez, set by track_rbend).
+
+  What is checked (see common.mad): for every case, tracking forward AND
+  backward (sdir=+-1), for the design orbit particle and for an off-axis one,
+  the physical ray (global point and direction, from the survey row and the
+  track row of the same patch) is continuous across every misalignment patch.
+  survey is the reference, no other reference is needed.
+
+  Same constraints as ex-survey-subelem: sub-elements must share the parent's
+  curvature (straight sub-elements in a straight parent, matched curvature in
+  an sbend parent, straight sub-elements in a true rbend parent), otherwise
+  the total bend angle changes.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local quadrupole, sextupole, octupole, drift, sbend, rbend in MAD.element
+
+local common = dofile('common.mad')
+local sequence = common.sequence
+local cases = common.all_cases()
+local rad in math
+local edirs = {1, -1}
+local tilts = {}
+for deg = 0, 90, 15 do tilts[#tilts+1] = rad(deg) end
+
+-- straight parents, every straight kind, with a straight sub-chain ------------o
+
+local straight_kinds = {
+  {label="drift",      build=drift},
+  {label="quadrupole", build=quadrupole, attr="k1", val=0.2},
+  {label="sextupole",  build=sextupole,  attr="k2", val=0.3},
+  {label="octupole",   build=octupole,   attr="k3", val=0.4},
+}
+
+for _, kind in ipairs(straight_kinds) do
+  local function build_straight_sub (misalign, edir, tilt)
+    local attrs = {l=1, tilt=tilt, at=0.5, misalign=misalign}
+    if kind.attr then attrs[kind.attr] = kind.val end
+    local seq = sequence 'SEQ' { l=1, dir=edir, (kind.build 'p1')(attrs) }
+    seq:install { quadrupole 'qsub1' { l=0.1, k1=0.1, at=0.3 }, subelem=true }
+    seq:install { drift      'dsub'  { l=0.1,          at=0.7 }, subelem=true }
+    return seq
+  end
+
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("straight tracksub[%s] %-40s edir=%+d tilt=%s"):format(kind.label, c.label, edir, tilt),
+                     build_straight_sub, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+-- curved parent (sbend), sub-elements at the SAME curvature ------------------o
+-- (proportional l/angle slices, so the total bend angle is not diluted)
+
+local l_parent, ang_parent = 1, 0.04
+local l_sub = 0.1
+local ang_sub = ang_parent * (l_sub/l_parent)
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("curved tracksub[sbend] %-40s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   function(misalign, edir)
+        local seq = sequence 'SEQ' { l=1, dir=edir,
+          sbend 'p1' { l=l_parent, angle=ang_parent, tilt=tilt, at=0.5, misalign=misalign } }
+        seq:install { sbend 'sub1' { l=l_sub, angle=ang_sub, at=0.3 }, subelem=true }
+        seq:install { sbend 'sub2' { l=l_sub, angle=ang_sub, at=0.7 }, subelem=true }
+        return seq
+      end, c.mis, edir)
+    end
+  end
+end
+
+-- curved parent (true_rbend): its own body is straight, ALL the curvature is
+-- concentrated in the entry/exit patches (fng_e) -- unlike sbend, the "gap"
+-- steps between sub-elements never rotate, so they cannot absorb a
+-- sub-element's own curvature. Matched geometry here means STRAIGHT
+-- sub-elements (zero + zero curvature stays zero), same construction as the
+-- straight-parent family above, just with a curved outer envelope.
+
+local rbend_kinds = {
+  {label="rbend[symmetric]", true_rbend=true, e1=ang_parent/2, e2=ang_parent/2},
+  {label="rbend[e1-only]",   true_rbend=true, e1=0.02, e2=false},
+}
+
+for _, kind in ipairs(rbend_kinds) do
+  local function build_curved_sub (misalign, edir, tilt)
+    local attrs = {l=l_parent, angle=ang_parent, tilt=tilt, at=0.5, misalign=misalign,
+                   true_rbend=kind.true_rbend, e1=kind.e1, e2=kind.e2}
+    local seq = sequence 'SEQ' { l=1, dir=edir, (rbend 'p1')(attrs) }
+    seq:install { quadrupole 'qsub1' { l=l_sub, k1=0.1, at=0.3 }, subelem=true }
+    seq:install { drift      'dsub'  { l=l_sub,          at=0.7 }, subelem=true }
+    return seq
+  end
+
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("curved tracksub[%s] %-40s edir=%+d tilt=%s"):format(kind.label, c.label, edir, tilt),
+                     build_curved_sub, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+os.exit(common.summary("EX-TRACK-SUBELEM") > 0 and 1 or 0)

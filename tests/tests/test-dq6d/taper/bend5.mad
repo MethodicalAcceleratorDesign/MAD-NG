@@ -1,0 +1,27 @@
+local beam, sequence, track, damap, option, matrix in MAD
+local rbend, quadrupole in MAD.element
+option.nocharge = true
+local bm = beam { particle="positron", pc=182.5 }
+local L, A = 74.031202374745, -0.00047288457075523
+local rg, v = {1,2,3,4,5,6}, {'x','px','y','py','t','pt'}
+local function trk (elm, T, cmap)
+  local seq = sequence 'S' { l=elm.l, refer='entry', elm { at=0 }, beam=bm }
+  local X0 = damap { nv=6, mo=2 }
+  local I = X0:copy()
+  for i=1,6 do local s = 0 for j=1,6 do s = s + T:get(i,j)*I[v[j]] end X0[v[i]] = s end
+  local _, mf = track { sequence=seq, method=4, nslice=1, mapdef=2, X0=X0, save=false, cmap=cmap }
+  return mf[1]:get1():getsub(rg,rg)
+end
+local Tid = matrix(6):eye()
+local Tdr = matrix(6):eye() ; Tdr:set(1,2,100) ; Tdr:set(3,4,100)
+for _,cm in ipairs{true,false} do
+  for _,elm in ipairs{ rbend 'B' {l=L, angle=A, fringe=1, frngmax=2}, quadrupole 'Q' {l=3, k1=0.01} } do
+    local E0 = trk(elm, Tid, cm)              -- element alone, identity input
+    local Ar = trk(elm, Tdr, cm)              -- tracked with drift input
+    local P  = E0 * Tdr                       -- exact composition (matrix product)
+    local D  = Ar - P
+    io.write(string.format("%s cmap=%-5s symperr: E0=%.2e Tdr=%.2e E0*Tdr=%.2e tracked=%.2e | max|tracked-E0*Tdr|=%.2e max|E0*Tdr|=%.2e\n",
+      elm.kind, tostring(cm), E0:symperr(), Tdr:symperr(), P:symperr(), Ar:symperr(), D:map(math.abs):max(), P:map(math.abs):max()))
+    if elm.kind == "rbend" and cm then io.write(string.format("  (5,2): E0*Tdr=%.15e tracked=%.15e E0(5,1)=%.6e E0(5,2)=%.6e\n", P:get(5,2), Ar:get(5,2), E0:get(5,1), E0:get(5,2))) end
+  end
+end

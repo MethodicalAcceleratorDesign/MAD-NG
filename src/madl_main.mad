@@ -25,9 +25,6 @@ local M = {}
 
 -- modules --------------------------------------------------------------------o
 
--- object model
-local objmod = 'object' ! 'objalt'
-
 -- list of modules to import in MAD (order matters!)
 local modules = {
   -- utilities
@@ -35,22 +32,22 @@ local modules = {
   -- maths
   'range', 'complex', 'matrix', 'mono', 'gtpsa', 'damap',
   -- physics
-  'gphys', 'geomap', 'dynmap', 'symint', 'aper', 'synrad',
+  'gphys', 'geomap', 'dynmap', 'symint', 'rkint', 'aper', 'synrad',
   -- objects
-  objmod, 'beam', 'beta0', 'element', 'sequence', 'mtable',
+  'object', 'beam', 'beta0', 'element', 'sequence', 'mtable',
   -- commands
   'command', 'survey', 'track', 'cofind', 'twiss', 'match',
-  'error', 'taper', 'correct', 'plot',
+  'error', 'taper', 'aper_n1', 'correct', 'plot',
   -- environments
   'madx',
   -- shared libs and processes
-  'libmadx', 'pymad',
+  'pymad',
 }
 
 -- list of eXternal modules to import in MAD
 local xmodules = {
-  -- Debugger (Hook), Strict, Reflect, LPEG, LuaFun, LuaFileSystem, LuaUnit, JSON
-  'dbg', 'strict', 'reflect', 'regex', 'lfun', 'lfs', 'utest', 'json'
+  -- Debugger (Hook), Strict, Reflect, LPEG, LuaFun, LuaFileSystem, LuaUnit, JSON, CSV
+  'dbg', 'strict', 'reflect', 'regex', 'lfun', 'lfs', 'utest', 'json', 'csv'
 }
 
 -- list of global variables to cleanup after import
@@ -60,8 +57,6 @@ local globals = {
 
 -- globals --------------------------------------------------------------------o
 
-_IEC60559 = false -- see https://ieeexplore.ieee.org/document/9091348
-
 ffi = require 'ffi'
 
 -- locals ---------------------------------------------------------------------o
@@ -70,8 +65,7 @@ local _C     = require 'madl_cmad'
 local typeid = require 'madl_typeid' .typeid
 
 local is_nil, is_boolean, is_number, is_string, is_mappable,
-      is_callable, wprotect, wrestrict, set_concept, concept     in typeid
-local not_iterable                                               in concept
+      wprotect                                                   in typeid
 
 -- override os.exit to close the Lua state and force the GC to call finalizers
 
@@ -112,9 +106,10 @@ local option = {
   kckorbit = false,     -- orbit kick disabled (wire, beambeam, ...)
   eigen123 = false,     -- sort eigenmodes searching by 1,2,3 (dflt 2,1,3)
   q3chk    = false,     -- check also q3 fractional vs eigentunes in twiss
+  noradcor = false,     -- no end correction of the damping (synrad R27)
+  nocavglk = false,     -- no Gauss-Legendre kicks in thick RF (Yoshida kicks as PTC, symint)
 
   madxenv  = false,     -- inside MAD-X environment if true (see MADX:load)
-  objmodel = objmod,    -- 'object' or 'objalt'
 
   debug    = nil,       -- proxy for mad_trace_level
   location = nil,       -- proxy for mad_trace_location
@@ -129,7 +124,7 @@ M.option = setmetatable(option, {
   __tostring = \-> "MAD.option",
   __index    = \_,k -> _C[assert(coption[k],
                             "invalid read access to object <MAD.option>")],
-  __newindex = \_,k,v => _C[assert(coption[k],
+  __newindex = \_,k,v -> do _C[assert(coption[k],
                             "invalid write access to object <MAD.option>")] = v
                       end,
 })
@@ -139,8 +134,8 @@ M.option = setmetatable(option, {
 local ctrace = trace ; trace = nil
 local cwarn  = warn  ; warn  = nil
 
-M.warn  = \fmt,...     => cwarn(string.format(fmt, ...)) end
-M.trace = \lvl,fmt,... => if lvl >= _C.mad_trace_level then
+M.warn  = \fmt,...     -> do cwarn(string.format(fmt, ...)) end
+M.trace = \lvl,fmt,... -> do if lvl <= _C.mad_trace_level then -- as mad_trace (C)
                             ctrace(lvl, string.format(fmt, ...))
                           end end
 
@@ -241,6 +236,10 @@ function M.export (from, what_, to_, override_)
   assert(is_mappable(to)     , "invalid argument #3 (mappable expected)")
   assert(is_boolean(override), "invalid argument #4 (boolean expected)")
 
+  -- export to _G declares the globals (no strict warning)
+  local get = to == _G and rawget or \t,k -> t[k]
+  local set = to == _G and rawset or \t,k,v -> do t[k] = v end
+
   -- collect and check first (make a copy in case of error)
   local obj = {}
   for k,v in pairs(what) do
@@ -251,14 +250,15 @@ function M.export (from, what_, to_, override_)
       if M.option.debug >= 3 then
         io.write(string.format('export: %-25s %-25s\n',k,v))
       end
-      assert(is_nil(to[k]) or to[k] == v or override == true,
+      local tk = get(to,k)
+      assert(is_nil(tk) or tk == v or override == true,
              "cannot override definition for " .. tostring(k))
       obj[k] = v
     end
   end
 
   -- finalize the export
-  for k,v in pairs(obj) do to[k] = v end
+  for k,v in pairs(obj) do set(to,k,v) end
   return MAD
 end
 
@@ -283,36 +283,168 @@ local function help_fmt (tt, n)
   return table.concat(tt, ', ')
 end
 
-function M.help (from, pattern_)
-  if from ~= MAD and is_nil(pattern_) then
-    from, pattern_ = MAD, from  -- right shift
-  end
-  local pattern = pattern_ or "^([%w_]+)$"
-  assert(from == MAD       , "invalid argument #1 (MAD expected)")
-  assert(is_string(pattern), "invalid argument #2 (string expected)")
+-- canonical name: separators ':', '.' and spaces after a word become one space
+local help_cnam = \k -> (string.gsub(string.gsub(k, "([%w_%]%)#])%s*[:%.]%s*", "%1 "), "%s+", " "))
 
-  local hlp, sel, key = help_grab(MAD[_hlp]), {}, nil
+-- subtopics of key: keys starting by key+' ' without a closer parent
+local function help_subt (hlp, key)
+  local pre, sub = string.lower(help_cnam(key)).." ", {}
+  for k in pairs(hlp) do
+    local c = help_cnam(k)
+    if #c > #pre and string.lower(string.sub(c, 1, #pre)) == pre then
+      sub[#sub+1] = string.sub(c, #pre+1)
+    end
+  end
+  table.sort(sub)
+  local res = {}
+  for i,s in ipairs(sub) do
+    local top = true
+    for j=1,i-1 do -- sorted: parents come first
+      if string.sub(s, 1, #sub[j]+1) == sub[j].." " then top = false ; break end
+    end
+    if top then res[#res+1] = s end
+  end
+  return res
+end
+
+-- key of the topic name (exact, else canonical)
+local function help_find (hlp, nam)
+  local key, cnam = nil, string.lower(help_cnam(nam))
   for k,v in pairs(hlp) do
     assert(is_string(v), "invalid data for "..k.." (string expected)")
-    local kl = string.lower(k)
-    if k == pattern or kl == pattern then
-      key = k
-    elseif string.match(k, pattern) or string.match(kl, pattern) then
+    if k == nam then return k end
+    if string.lower(help_cnam(k)) == cnam then key = k end
+  end
+  return key
+end
+
+-- key holding the subtopics of key (key itself or the topic it aliases)
+local function help_base (hlp, key)
+  if #help_subt(hlp, key) > 0 then return key end
+  local als = {}
+  for k,v in pairs(hlp) do
+    if v == hlp[key] and k ~= key then als[#als+1] = k end
+  end
+  table.sort(als)
+  for _,k in ipairs(als) do
+    if #help_subt(hlp, k) > 0 then return k end
+  end
+  return key
+end
+
+-- display the page of key and the list of its subtopics, return #subtopics
+-- and the key of the subtopics
+local function help_page (hlp, key, nopage_)
+  if not nopage_ then io.write(hlp[key]) end
+  local key = help_base(hlp, key)
+  local sub = help_subt(hlp, key)
+  if #sub > 0 then
+    io.write("\nSubtopics of ", help_cnam(key), ":\n  ", help_fmt(sub, 80), ".\n")
+  end
+  return #sub, key
+end
+
+-- display the topics matching the pattern (main topics if not given)
+local function help_search (hlp, pattern_)
+  local pattern, sel = pattern_ or "^([%w_]+)$", {}
+  for k in pairs(hlp) do
+    local ok, res = pcall(string.match, k, pattern)
+    if ok and res or pattern_ and string.find(string.lower(k), string.lower(pattern), 1, true) then
       sel[#sel+1] = k
     end
   end
-
-  if #sel == 0 and is_nil(key) then
-    io.write("  No help found for '" .. pattern .. "'.")
-  elseif not is_nil(key) then
-    io.write(hlp[key])
-  end
-
   table.sort(sel)
   local str = help_fmt(sel, 80)
-  if str ~= '' then
-    io.write("\nRelated topics:\n  ", str, ".\n")
+  if str == '' then
+    io.write("  No help found for '", pattern, "'.\n")
+  elseif is_nil(pattern_) then
+    io.write("Topics (help 'topic' or help 'topic subtopic'):\n  ", str, ".\n")
+  else
+    io.write("Topics matching '", pattern, "':\n  ", str, ".\n")
   end
+end
+
+-- interactive navigation (as gnuplot): name -> subtopic, '?' -> list, empty -> up
+local function help_nav (hlp, key_)
+  local path = { key_ }
+  while true do
+    local key = path[#path]
+    io.write("\n", key and "Subtopic of "..help_cnam(key)..": " or "Help topic: ")
+    local line = io.read()
+    if is_nil(line) then io.write("\n") ; return end   -- EOF
+    line = string.match(line, "^%s*(.-)%s*$")
+    if line == '' then                                  -- up
+      if is_nil(key) then return end
+      path[#path] = nil
+    elseif line == '?' then                             -- list
+      if key then help_page(hlp, key, true) else help_search(hlp) end
+    else                                                -- down
+      local k = help_find(hlp, key and help_cnam(key).." "..line or line)
+      if k then
+        local n, b = help_page(hlp, k)
+        if n > 0 then path[#path+1] = b end
+      elseif key then
+        io.write("  No subtopic '", line, "' for ", help_cnam(key), ".\n")
+        help_page(hlp, key, true)
+      else
+        help_search(hlp, line)
+      end
+    end
+  end
+end
+
+-- write the page of key as section num (aliases: name of the page shown in
+-- full), then its own subtopics as subsections
+local function help_sect (hlp, key, num, ref, out)
+  local nam, txt = help_cnam(key), hlp[key]
+  out:write("\n", num, " ", nam, "\n", string.rep(string.find(num, ".", 1, true) and "-" or "=", #num+1+#nam), "\n")
+  if ref[txt] == key then out:write(txt)
+  else out:write("  Same page as help '", help_cnam(ref[txt]), "'.\n")
+  end
+  for i,s in ipairs(help_subt(hlp, key)) do
+    help_sect(hlp, help_find(hlp, nam.." "..s), num.."."..i, ref, out)
+  end
+end
+
+-- write all the pages as numbered sections (main topics, then subtopics)
+local function help_dump (hlp, file_)
+  local top, ref, nsub = {}, {}, {}
+  for k,v in pairs(hlp) do
+    local c, sub = string.lower(help_cnam(k)), false
+    for j in pairs(hlp) do
+      local p = string.lower(help_cnam(j)).." "
+      if #c > #p and string.sub(c, 1, #p) == p then sub = true ; break end
+    end
+    if not sub then top[#top+1] = k end
+    nsub[k] = #help_subt(hlp, k)  -- page shown under the alias with most subtopics
+    local r = ref[v]
+    if is_nil(r) or nsub[k] > nsub[r] or nsub[k] == nsub[r] and k < r then ref[v] = k end
+  end
+  table.sort(top, \a,b -> string.lower(help_cnam(a)) < string.lower(help_cnam(b)))
+  local out = file_ and assert(io.open(file_, "w")) or io.output()
+  out:write("MAD-NG help: ", #top, " main topics, subtopics in subsections\n")
+  for i,k in ipairs(top) do help_sect(hlp, k, tostring(i), ref, out) end
+  if file_ then out:close() end
+end
+
+function M.help (from, pattern_, file_)
+  if from ~= MAD then
+    from, pattern_, file_ = MAD, from, pattern_  -- right shift
+  end
+  assert(is_nil(pattern_) or is_string(pattern_), "invalid argument #2 (string expected)")
+  assert(is_nil(file_) or is_string(file_), "invalid argument #3 (string expected)")
+
+  local hlp = help_grab(MAD[_hlp])
+  if pattern_ == '**' then help_dump(hlp, file_) ; return end
+  local key = pattern_ and help_find(hlp, pattern_)
+  local nav = is_nil(pattern_)
+
+  if key then
+    local n ; n, key = help_page(hlp, key) ; nav = n > 0
+  else
+    help_search(hlp, pattern_)
+  end
+  if nav and M.env.is_interactive() then help_nav(hlp, key) end
   io.write("\n")
 end
 
@@ -397,6 +529,9 @@ MAD = wprotect(setmetatable(M, {__tostring := "MAD"}))
 -- import MAD as a self reference
 MAD:import { MAD = MAD }
 
+-- register the help of MAD itself (not loaded by loadmod)
+do local hlp = assert(loadreq('madh_main') or loadreq('help.madh_main')) ; M[_hlp][hlp] = hlp end
+
 -- load eXternal modules
 for _,m in ipairs(xmodules) do MAD:import(m) end
 
@@ -443,7 +578,7 @@ local _G_env = {
   -- LJ 2.1
   'bit', 'ffi', 'jit', 'newproxy',
   -- MAD
-  'MAD', 'MADX', '_IEC60559', 'help', 'show',
+  'MAD', 'MADX', 'help', 'show',
 }
 for i,v in ipairs(_G_env) do _G_env[v] = i end
 
@@ -461,10 +596,10 @@ end
 
 local _M_env = {
   '_C', 'MAD', 'MADX', 'checkglobal',
-  'aperture',
+  'aper_n1', 'aperture',
   'beam', 'beta0',
   'cdamap', 'cmatrix', 'cofind', 'command', 'complex', 'constant', 'correct',
-  'ctpsa', 'cvector', 'cvname',
+  'csv', 'ctpsa', 'cvector', 'cvname',
   'damap', 'dbg', 'dynmap',
   'element', 'env', 'errors', 'export',
   'filesys', 'lfun',
@@ -472,13 +607,13 @@ local _M_env = {
   'help',
   'imatrix', 'import', 'ivector',
   'json',
-  'libmadx', 'linspace', 'logrange', 'logspace',
+  'linspace', 'logrange', 'logspace',
   'match', 'matrix', 'monomial', 'mtable',
   'nlogrange', 'nrange',
   'object', 'option',
   'plot', 'pymad',
-  'range', 'reflect', 'regex',
-  'sequence', 'show', 'strict', 'survey', 'symint', 'symintc', 'synrad',
+  'range', 'reflect', 'regex', 'rkint',
+  'sequence', 'show', 'strict', 'survey', 'symint', 'synrad',
   'toboolean', 'tocomplex', 'torange', 'tostring', 'totable',
   'taper', 'tpsa', 'trace', 'track', 'twiss', 'typeid',
   'utest', 'utility',
@@ -500,7 +635,7 @@ end
 
 -- pollution checks -----------------------------------------------------------o
 
-M.checkglobal = \extra => check_G(extra) ; check_M() end
+M.checkglobal = \extra -> do check_G(extra) ; check_M() end
 
 -- execute after loading MAD env
 M.checkglobal()

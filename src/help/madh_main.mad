@@ -26,9 +26,10 @@ NAME
 
 SYNOPSIS
   local component_list in MAD
+  mad [options]... [script [args]...]       -- command line
 
 DESCRIPTION
-  The MAD environement provides direct 1-level access to all embedded modules
+  The MAD environment provides direct 1-level access to all embedded modules
   of the MAD application. This module also provides online help for modules and
   other components, and it allows to export/import modules, objects, functions
   etc. from/to the MAD environment. This is the recommended way to
@@ -36,32 +37,50 @@ DESCRIPTION
   application.
 
   The MAD environment is automatically loaded in the global environment (i.e.
-  _G) when the MAD application is started, unless the -M option is used. Hence,
-  all components of MAD can be accessed using table access on the MAD
-  environment or retieved in local variables (recommended) using <local in
-  table> syntax extension as in the example below.
+  _G) when the MAD application is started, unless the -M option is used.
+  Hence, all components of MAD can be accessed using table access on the MAD
+  environment or retrieved in local variables (recommended) using <local in
+  table> syntax extension as in the example below. The scripts run in strict
+  mode (see strict).
+
+  Main components (see their help): the physics commands survey, track,
+  cofind, twiss, match, correct, taper, aper_n1, plot, the objects object,
+  beam, beta0, element, sequence, mtable, command, the types and modules
+  complex, matrix, vector, range, tpsa, damap, monomial, gmath, gfunc,
+  utility, constant, typeid, gphys, and the MAD-X environment MADX. The
+  functions and tables of the environment itself are import, export, help,
+  option, show, warn, trace, env, cvname and checkglobal.
+
+  Command line options (mad -h lists the options of LuaJIT):
+    -e chunk     execute the string chunk
+    -i           enter the interactive mode (after the script)
+    -q           do not display the MAD header
+    -l name      require the library name
+    -j cmd, -O   control the JIT compiler
+    -E           ignore the environment variables
+    -M           do not load the MAD environment
+    -Mt[=n]      set the trace level option.debug to n (default 1)
+    -MT[=n]      idem and also print the location of the traces
+    --           stop handling options; the next argument names the script
+    -            execute standard input as a script
 
 RETURN VALUE
-  None. The MAD environement is global and automatically loaded at startup.
+  None. The MAD environment is global and automatically loaded at startup.
 
 ERRORS
-  None.
+  Writing a new variable in MAD triggers an error, use import.
 
 EXAMPLES
-  local Sequence, Drift, Multipole in MAD    -- local in table syntax
-  local quad = MAD.Quadrupole                -- local assignment
-
-  To clear the global environment from MAD, set it to nil:
-  local mad = MAD  MAD = nil                 -- retain local and release global
-  local Drift in mad                         -- retrieve Drift from local mad
-
-  To clear MAD extensions from the global environment (backup in MAD),
-  set them to nil (arg is a Lua feature, not an extension):
-  arg, path, warn, trace, trace_setlevel, trace_setlocation = nil
-  local argv, path, warn, trace, trace_setlevel, trace_setlocation in MAD
+  local sequence, twiss in MAD                -- local in table syntax
+  local quad = MAD.element.quadrupole         -- local assignment
+  local mad = MAD                             -- keep a local reference
+  local drift in mad.element                  -- retrieve from the local
+  print(sequence == mad.sequence, quad.kind, drift.kind)
+                                        -- true quadrupole drift
+  -- MAD = nil would then release the global MAD (kept in mad)
 
 SEE ALSO
-  None.
+  import, export, help, option, show, strict.
 ]=]
 
 __help.import = [=[
@@ -76,31 +95,31 @@ DESCRIPTION
   The import function imports modules, tables, functions, objects, etc. into the
   MAD environment. If the argument #1 is a string, it will be treated as the
   name of a module and replaced by the value returned by require before further
-  processing. If the argument #1 or the value returned by require is a raw
-  table, each key-value pairs of this table will be added individually to the
-  MAD environment (i.e. flatten).
+  processing. If argument #1 or the value returned by require is mappable,
+  its public string-keyed entries will be added individually to the
+  MAD environment (i.e. flatten). A key already defined with the same value
+  is accepted; a module given by name is imported once (importing it again
+  does nothing), with its help madh_module for madl_module.
 
 RETURN VALUE
-  None.
+  The MAD environment.
 
 ERRORS
-  The import function trigs an error if argument #1 is not a string or a raw
-  table, or if the module to load is not found, or if a key already exists in
-  the MAD environment before insertion and overriding is not allowed by argument
-  #2.
+  The import function triggers an error if argument #1 is not a string or a
+  mappable value, if the module to load is not found, or if a key already
+  exists in the MAD environment with another value and overriding is not
+  allowed by argument #2 (nothing is imported then).
 
 EXAMPLES
   local import in MAD
-  import('module')             -- import module (load and flatten)
-  import('module', true)       -- import module but allow override
-  import({name=func})          -- import named function
-  import({name=func}, true)    -- import function but allow override
-  import({...})                -- import anonymous raw table (flatten)
-  import({...}, true)          -- import raw table but allow override
-  import({constants={}})       -- import raw table (flatten) with a named table
+  import { twice=\x 2*x }                     -- import a named function
+  print(MAD.twice(3))                         -- 6
+  import({ twice=\x x+x }, true)              -- override allowed
+  print(MAD.twice(4))                         -- 8
+  -- import('module') loads module (madl_module or module) and flattens it
 
 SEE ALSO
-  MAD.export.
+  export.
 ]=]
 
 __help.export = [=[
@@ -108,73 +127,426 @@ NAME
   export -- export components from MAD environment
 
 SYNOPSIS
-  export(['pattern' [, context [, override]]])
-  export({key_list} [, context [, override]]])
+  export(['key' [, context [, override]]])
+  export({key_list} [, context [, override]])
 
 DESCRIPTION
   The export function exports tables, functions, objects, etc. from the MAD
   environment to the specified context or global context if none is specified.
-  The argument #1 provides a matching pattern or a list of keys to select the
-  components to export. The argument #2 specifies the destination context or _G
-  if none is specified. The argument #3 override is 'false' by default.
+  The argument #1 provides a key or a list of keys (no pattern) to select the
+  components to export, all the components if none is specified. The argument
+  #2 specifies the destination context or _G if none is specified, a logical
+  in its place being the override for _G. The argument #3 override is 'false'
+  by default. The components exported to _G are declared as global variables,
+  i.e. their reads and writes give no warning in strict mode.
 
 RETURN VALUE
-  The destination context.
+  The MAD environment.
 
 ERRORS
-  The export function trigs an error if the argument #1 is not a string pattern
-  or a raw table of keys, or if the argument #2 is not indexable, or if a key
+  The export function trigs an error if the argument #1 is not a string or a
+  raw table of keys, or if the argument #2 is not mappable, or if a key
   already exists in the destination context and overriding is not allowed by
   argument #3.
 
 EXAMPLES
   local export in MAD
-  export()                       -- export all MAD components to _G
-  export('.*')                   -- export all MAD components to _G
-  export('.*',_G)                -- export all MAD components to _G
-  export('help')                 -- export help function to _G
-  export('^is_.*$')              -- export all is_* functions to _G
-  context = export('^is_.*$',{}) -- export all is_* functions to table
-  export 'sin'                   -- export all *sin* function to _G
-  export '^sin$'                 -- export only sin function to _G (slow)
-  export({'sin'},true)           -- export only sin function to _G (fast)
-  export {'sin','cos','tan'}     -- export all these functions to _G (fast)
+  local ctx = {}
+  export({'vector', 'range'}, ctx)            -- export these names to ctx
+  print(#ctx.vector(3), #ctx.range(1,5))      -- 3 5
+  export('matrix', ctx)                       -- export one name to ctx
+  print(ctx.matrix == MAD.matrix, ctx.mtable) -- true nil
 
 SEE ALSO
-  MAD.import.
+  import.
 ]=]
 
 __help.help = [=[
 NAME
-  help -- display help for modules and functions
+  help -- display the online help, navigate in topics and subtopics
 
 SYNOPSIS
-  help('topic')
+  help()                        -- list the main topics
+  help 'topic'                  -- display a topic and list its subtopics
+  help 'topic subtopic'         -- display a subtopic (also 'topic:subtopic')
+  help 'pattern'                -- search the topics matching the pattern
+  help('**' [, filename])       -- all the pages as numbered sections
+  Subtopic of topic: sub        -- interactive mode: navigate (?, empty: up)
 
 DESCRIPTION
-  The help function looks for embedded helps for modules and components and
-  tries to build a list of 'Related topics' automatically.
+  The help function displays the online help of the modules, objects,
+  commands and functions of MAD. The help is also available in the global
+  environment (help 'twiss') and as MAD.help.
 
-  If the help function is exported from the MAD environment, it can be used
-  directly, as follow:
-    MAD.export 'help'
-    help 'topic'
+  Topics and subtopics:
+  - help() lists the main topics (one word), e.g. twiss, mtable, element.
+  - help 'topic' displays the page of the topic, then the list of its
+    subtopics: "Subtopics of topic: sub1, sub2, ...". Only the first level is
+    listed, the subtopics can have their own subtopics.
+  - help 'topic subtopic' displays the subtopic. The names are not case
+    sensitive and the separators ' ', ':' and '.' are equivalent, e.g.
+    help 'range value', help 'range:value' and help 'Range Value' display the
+    same page. A subtopic can be several words, e.g. help 'object model
+    scheme', and several names can show the same page (aliases).
+
+  Interactive navigation (as gnuplot, only in the interactive mode of MAD,
+  i.e. mad without script or mad -i, never in scripts):
+  - After a topic with subtopics, help prompts "Subtopic of topic: ". Typing
+    a subtopic name displays it and goes down one level if it has its own
+    subtopics, '?' lists the subtopics again, an empty line goes up one
+    level, up to the prompt "Help topic: " (also after help()) where an
+    empty line (or end of file) leaves the help.
+
+  Search:
+  - When no topic has the given name, help lists the topics matching it as a
+    Lua pattern or containing it as a plain string (case insensitive), e.g.
+    help '^range:' or help 'rdt'. "No help found" is displayed otherwise.
+
+  Dump:
+  - help('**', filename) writes the whole help into the file (or on the
+    terminal without filename) as numbered sections: the main topics sorted by
+    name (1, 2, ...), each followed by its subtopics (1.1, 1.2, ...), e.g. to
+    read the whole help or to give it to another program:
+      help('**', "madng-help.txt")
+    A page with several names is written once, its aliases refer to it by
+    "Same page as help 'name'".
+
+  Pages: most pages follow the same layout, inspired by the Unix manual:
+    NAME          the name of the topic and a one line description,
+    SYNOPSIS      the usage, the attributes and their default values,
+    DESCRIPTION   the detailed description, often split in subtopics,
+    RETURN VALUES what the function or the command returns,
+    ERRORS        the errors raised,
+    EXAMPLES      short examples that run as is (copy them into a script, the
+                  expected outputs are given in comments),
+    USAGE         fragments showing the use of attributes in a larger setup,
+    SEE ALSO      the related topics, to display with help 'name'.
 
 RETURN VALUE
   None.
 
 ERROR
-  The help function trigs an error if argument #1 is not a string.
+  The help function triggers an error if the argument is not a string.
 
 EXAMPLES
   local help in MAD
-  help()        -- help on MAD
-  help 'help'   -- help on help
-  help 'object' -- help on root object 'object'
-  help 'gmath'  -- help on gmath module
+  help 'help'                                 -- help on help
+  help 'range'                                -- page and subtopics of range
+  help 'range value'                          -- subtopic value of range
+  help '^range:'                              -- topics matching a pattern
 
 SEE ALSO
-  MAD.export.
+  MAD, the main topics listed by help().
+]=]
+
+__help.guide = [=[
+NAME
+  guide -- workflow of the design of a ring, from the lattice to radiation
+
+DESCRIPTION
+  The example below chains the commands on a small ring of 16 FODO cells:
+  stable lattice, matching of tunes and chromaticities, RDTs up to order 4,
+  RF cavity, radiation (runs as is). The key points:
+  - Families: the strengths are deferred expressions (k1 := v.kqf) of knobs
+    stored in a table, the elements of a family are children of a parent
+    element (qf 'qf' {at=0}), match varies the knobs by name ('v.kqf').
+  - Cells are sequences with refer='entry' (at = entry of the element), a
+    ring repeats them with nc*cell; an element added after the cells (rf)
+    needs at and l of the ring.
+  - Charge: sbend k0 = angle/l is defined for a positive charge. For a ring
+    of electrons use particle='positron' or set option.nocharge=true before
+    creating the beam, otherwise the bends deflect in the wrong direction.
+  - Without RF, twiss is 4D/5D and gives dq1, dq2 from the normal form
+    (mapdef=2, default). With RF (6D), dq1 = dq2 = 0; use chrom="56D" (map
+    without cavities) or chrom="6D" (dQ/df measured by an RF frequency
+    shift). chrom=true (finite differences) is for the chromatic functions.
+  - RDTs: X0 = damap of order >= the degree of the RDTs, trkrdt lists their
+    names, observe=1 analyses only $end instead of all the rows (faster).
+  - match: constraints that cannot vanish (e.g. RDTs) must have a large tol
+    (tol=1, minimized only), otherwise the best point is the one with the
+    most fulfilled constraints; strong weights keep the other constraints.
+  - Radiation: radiate=true gives the equilibrium emittances ex, ey, et,
+    radint=true the damping partition numbers jx, je, beamsize=true the rms
+    beam sizes; taper compensates the energy sawtooth.
+
+EXAMPLES
+  local beam, sequence, twiss, match, damap, taper in MAD
+  local quadrupole, sbend, sextupole, octupole, rfcavity in MAD.element
+  local printf in MAD.utility
+  local pi in MAD.constant
+  -- 1. lattice: knobs v, families (deferred strengths), cells, ring, beam
+  local v = { kqf=0.29, kqd=-0.29, ksf=0, ksd=0, ksh1=0, ksh2=0, koc=0 }
+  local qf  = quadrupole 'qf'  { l=0.5, k1 := v.kqf  }
+  local qd  = quadrupole 'qd'  { l=0.5, k1 := v.kqd  }
+  local sf  = sextupole  'sf'  { l=0.2, k2 := v.ksf  }
+  local sd  = sextupole  'sd'  { l=0.2, k2 := v.ksd  }
+  local sh1 = sextupole  'sh1' { l=0.2, k2 := v.ksh1 }
+  local sh2 = sextupole  'sh2' { l=0.2, k2 := v.ksh2 }
+  local oc  = octupole   'oc'  { l=0.2, k3 := v.koc  }
+  local nc  = 16                                     -- number of cells
+  local bd  = sbend 'bd' { l=2, angle=2*pi/(2*nc) }
+  local cell = sequence 'cell' { l=10, refer='entry', -- FODO cell of 10 m
+    qf  'qf'  { at=0   }, sf 'sf' { at=0.6 }, bd 'b1' { at=1 },
+    sh1 'sh1' { at=3.5 }, oc 'oc' { at=4.2 }, qd 'qd' { at=5 },
+    sd  'sd'  { at=5.6 }, bd 'b2' { at=6   }, sh2 'sh2' { at=8.5 } }
+  local ring = sequence 'ring' { refer='entry', nc*cell } -- 160 m
+  ring.beam = beam { particle='positron', energy=1 } -- k0 > 0 (see DESCR.)
+  local tw = twiss { sequence=ring }
+  printf("%.6f %.6f %.4f %.4f\n", tw.q1, tw.q2, tw.dq1, tw.dq2)
+                                       -- 2.433494 1.822176 -1.3668 -1.6085
+  -- 2. match tunes (quadrupoles) and chromaticities (sextupoles)
+  local status, fmin, ncall = match {
+    command := twiss { sequence=ring },
+    variables = { rtol=1e-10,
+      { var='v.kqf' }, { var='v.kqd' }, { var='v.ksf' }, { var='v.ksd' } },
+    equalities = { tol=1e-8,
+      { expr=\t -> t.q1 -2.40, name='q1'  },
+      { expr=\t -> t.q2 -1.85, name='q2'  },
+      { expr=\t -> t.dq1-1   , name='dq1' },
+      { expr=\t -> t.dq2-1   , name='dq2' } },
+    objective = { fmin=1e-10 }, maxcall=100,
+  }
+  printf("%s %d %.6f %.6f\n", status, ncall, v.kqf, v.kqd)
+                                       -- FMIN 16 0.286897 -0.290635
+  -- 3. RDTs of order 3 and 4 at $end (observe=1), minimized keeping dq
+  local rdt = { 'f3000', 'f2100', 'f1020', 'f1002', 'f4000', 'f3100',
+                'f2020', 'f2002', 'f0040' }
+  local function twrdt ()
+    return twiss { sequence=ring, X0=damap{nv=6, mo=4}, trkrdt=rdt,
+                   observe=1 }
+  end
+  printf("%.4e\n", twrdt().f2002[1]:cabs())  -- 2.4831e-01
+  local equ = {
+    { expr=\t -> t.dq1-1, name='dq1', weight=100, tol=1e-4 },
+    { expr=\t -> t.dq2-1, name='dq2', weight=100, tol=1e-4 } }
+  for _,k in ipairs(rdt) do -- tol=1: RDTs minimized only
+    equ[#equ+1] = { expr=\t -> t[k][1]:cabs(), name=k, tol=1 }
+  end
+  match {
+    command := twrdt(),
+    variables = { rtol=1e-6, { var='v.ksf' }, { var='v.ksd' },
+      { var='v.ksh1' }, { var='v.ksh2' }, { var='v.koc' } },
+    equalities = equ,
+    objective = { method='LD_LMDIF', fmin=1e-10 }, maxcall=50,
+  }
+  printf("%.4e\n", twrdt().f2002[1]:cabs())  -- 1.5342e-01
+  -- 4. RF cavity: 6D optics, q3, dQ/df chromaticities
+  local rf = rfcavity 'rf' { at=160, l=0, volt=1, harmon=300, lag=0.5 }
+  local ring6 = sequence 'ring6' { refer='entry', l=161, nc*cell, rf }
+  ring6.beam = ring.beam
+  local t6 = twiss { sequence=ring6, chrom="6D" }
+  printf("%.6f %.4f %.4f\n", t6.q3, t6.dq1, t6.dq2) -- 0.093371 1.0205 0.9860
+  -- 5. radiation: emittances, damping partitions, beam sizes, tapering
+  local tr = twiss { sequence=ring6, radiate=true, radint=true, beamsize=true }
+  printf("%.4e %.4e %.4f\n", tr.ex, tr.et, tr.jx)
+                                       -- 4.9838e-07 2.8667e-06 0.5547
+  ring6:unique()                          -- one ktap per occurrence
+  taper { sequence=ring6, taper=true }
+  local tt = twiss { sequence=ring6, radiate=true }
+  printf("%.6f %.4e\n", tt.q1, tt.ex)        -- 2.410687 4.9839e-07
+
+SEE ALSO
+  sequence, element, beam, twiss, match, taper, normal analyse, synrad.
+]=]
+
+__help.option = [=[
+NAME
+  option -- global options of MAD
+
+SYNOPSIS
+  local option in MAD
+  option.numfmt = "%.6g"             -- set an option
+  print(option.debug)                -- read an option
+
+DESCRIPTION
+  The table option holds the global options of MAD (writing an unknown option
+  triggers an error). The physics options change the behavior of all the
+  commands that use them:
+    strfmt   = "% -25s"   format of the strings  (num2str, mtable, print)
+    intfmt   = "% -10d"   format of the integers (int2str, imatrix, mtable)
+    numfmt   = "% -.10g"  format of the numbers  (num2str, matrix, complex,
+                          mtable)
+    prteps   = 1e-14      smallest coefficient printed by tpsa and damap
+    hdrwidth = 18         width of the names of the mtable header
+    colwidth = 18         width of the mtable columns
+    nocharge = false      equivalent particle of charge 1, mass m/|q| (as
+                          MAD-X) for the beams created after (e.g. electrons
+                          in a lattice for k0>0, ions in MAD-X lattices)
+    nocavglk = false      thick RF with Yoshida kicks (as PTC) instead of the
+                          Gauss-Legendre kicks (RF phase in the slices)
+    noradcor = false      no Euler-Maclaurin end correction of the radiation
+                          damping (trapezoidal rule, order 2 in the slices)
+    dontstab = false      do not stabilize the linear one-turn map in normal
+                          (twiss): coupling blocks below 1e-16 kept
+    dontsymp = false      do not symplectify the linear one-turn map in
+                          normal (deviation in [1e-12, 1e-8]); damap unchanged
+    kckorbit = false      enable reference-orbit kicks of wire and beambeam
+                          elements when true (default: kicks removed); an
+                          element kicks if its kckorbit or the option is true
+    eigen123 = false      sort the eigenmodes by planes 1,2,3 (default 2,1,3)
+    q3chk    = false      check also the fractional q3 against the
+                          eigentunes in twiss (warning above 1e-6)
+    madxenv  = false      true inside the MAD-X environment (see MADX:load)
+    debug    = 0          trace level (see trace and the option -Mt)
+    location = 0          print the location of the traces (option -MT)
+
+RETURN VALUE
+  The option table.
+
+ERRORS
+  Reading or writing an unknown option triggers an error.
+
+EXAMPLES
+  local option in MAD
+  local num2str in MAD.utility
+  local fmt = option.numfmt
+  option.numfmt = "%.4f"
+  print(num2str(math.pi))                     -- 3.1416
+  option.numfmt = fmt                         -- restore
+  print(pcall(\ -> option.foo))               -- false ... invalid read access
+
+SEE ALSO
+  MAD, trace, utility, mtable.
+]=]
+
+__help.show = [=[
+NAME
+  show -- display the content of objects, tables and other values
+
+SYNOPSIS
+  show(a [, class|levels])
+
+DESCRIPTION
+  The function show prints the type and the address of a, then one line per
+  variable (key, type and value) sorted by key, then the items of its list
+  part. For objects, only their own variables are shown, unless class is given
+  (variables inherited up to the object class) or a number of parent levels
+  (negative for all the levels up to object).
+
+RETURN VALUE
+  None.
+
+EXAMPLES
+  local object, show in MAD
+  local o = object 'o' { a=1 }
+  local p = o 'p' { b=2 }
+  show(p)                                     -- b only
+  show(p, 1)                                  -- a, b
+  show { 1, x=2 }                             -- x, then [1]
+
+SEE ALSO
+  object, tostring, dbg.
+]=]
+
+__help.warn = [=[
+NAME
+  warn, trace -- print warnings and traces
+
+SYNOPSIS
+  warn(fmt, ...)
+  trace(level, fmt, ...)
+
+DESCRIPTION
+  The function warn prints "warning: " followed by string.format(fmt, ...) on
+  the error output. The function trace prints the formatted message only if
+  level <= option.debug (set with the command line option -Mt=n), with its
+  location in the source code if option.location is true (option -MT=n). The
+  commands of MAD use the levels 1 to 3 for increasing details.
+
+RETURN VALUE
+  None.
+
+EXAMPLES
+  local warn, trace, option in MAD
+  warn("k1=%g is large", 2.5)                 -- warning: k1=2.5 is large
+  trace(1, "not printed")                     -- option.debug=0
+  option.debug = 1
+  trace(1, "level %d", 1)                     -- level 1
+  option.debug = 0
+
+SEE ALSO
+  option, utility (printf, errorf).
+]=]
+__help.trace = __help.warn
+
+__help.env = [=[
+NAME
+  env -- information about the MAD application
+
+SYNOPSIS
+  local env in MAD
+
+DESCRIPTION
+  The table env is read-only and contains:
+    version, version_date     the version of MAD and its date
+    os, arch                  the operating system and 32/64 bits
+    progname, progpath        the name and the path of the executable
+    currpath, homepath        the current and the home directories
+    dirsep                    the directory separator ('/' or '\')
+    arg                       the command line arguments (arg[0] is the
+                              script)
+    is_tty(), is_interactive() true if stdin is a terminal and if MAD runs in
+                              interactive mode
+
+RETURN VALUE
+  The env table.
+
+EXAMPLES
+  local env in MAD
+  print(env.version:match('^%d+%.%d+'), env.dirsep) -- 1.2 /
+  print(type(env.is_tty()))                   -- boolean
+
+SEE ALSO
+  MAD, filesys.
+]=]
+
+__help.cvname = [=[
+NAME
+  cvname -- names of the canonical variables
+
+SYNOPSIS
+  local cvname in MAD
+  local vn = cvname[n]               -- n = 1..6
+
+DESCRIPTION
+  The read-only table cvname contains the default names of the canonical
+  variables of the damap and of the tracked particles for n variables, as a
+  list of names and a map of the names to their index:
+    1D 'x', 2D 'x' 'px', 3D 'x' 'px' 'pt', 4D 'x' 'px' 'y' 'py',
+    5D 'x' 'px' 'y' 'py' 'pt', 6D 'x' 'px' 'y' 'py' 't' 'pt'.
+
+RETURN VALUE
+  The cvname table.
+
+EXAMPLES
+  local cvname in MAD
+  print(cvname[6][5], cvname[6].pt, #cvname[4]) -- t 6 4
+
+SEE ALSO
+  damap, track.
+]=]
+
+__help.checkglobal = [=[
+NAME
+  checkglobal -- check the pollution of the global and MAD environments
+
+SYNOPSIS
+  checkglobal([extra])
+
+DESCRIPTION
+  The function checkglobal prints the variables of the global environment _G
+  and of MAD that are not expected (e.g. a missing local), except the names
+  in the table extra. It is called once after loading MAD.
+
+RETURN VALUE
+  None.
+
+EXAMPLES
+  local checkglobal in MAD
+  checkglobal()                               -- nothing printed
+
+SEE ALSO
+  strict, MAD.
 ]=]
 
 -- end ------------------------------------------------------------------------o

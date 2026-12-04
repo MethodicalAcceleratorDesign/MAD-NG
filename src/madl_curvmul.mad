@@ -34,9 +34,10 @@
  o-----------------------------------------------------------------------------o
 ]=]
 
-local abs, min, max in math
+local min, max, ceil, log, sqrt in math
 
-local fabs, fchk in MAD.gmath
+local fabs, fchk, fval in MAD.gmath
+local eps in MAD.constant
 
 -- locals ---------------------------------------------------------------------o
 
@@ -69,16 +70,40 @@ end
 
 local ncmax = get_nc(nmul_max, 0)
 
-local function getanbnr (e, m)
+-- degrees of the curved field: damo and nmul, plus n such that the truncation c*(h*r)^n is below eps
+-- (measured: c ~ 1e-3 relative to the kick), with r the largest radius of the orbits in the element
+-- (entry radius, slope, dispersion and curvature mismatch over its length, DKD: straight drifts)
+local function snm_auto (m, nmul, damo, eh, k0, dkd)
+  local el, beta, chg = fabs(fval(m.el)), m.beam.beta, m.beam.charge
+  local h, rm = fabs(fval(eh)), 0
+  for i=1,m.npar do
+    local x, px, y, py, pt = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py), fval(m[i].pt)
+    local q  = m[i].beam and m[i].beam.charge or chg -- orbit curvature: k0*charge
+    local dh = fabs(k0*q-fval(eh)) + (dkd and h or 0) -- DKD: orbit off by h l^2/2 even if k0 = h
+    local r = sqrt(x*x+y*y) + el*sqrt(px*px+py*py) + 0.5*el^2*(h*fabs(pt)/beta + dh)
+    rm = max(rm, r)
+  end
+  local hr = h*rm
+  if hr >= 1 then return nmul_max end
+  local n = hr > 0 and ceil(log(eps/1e-3)/log(hr)) or 0
+  return max(damo, nmul-1) + n + 1
+end
+
+local function getanbnr (e, m, dkd)
   local nmul, damo, knl, ksl, eh, bfx, bfy, edir in m
 
   if nmul == 1 and not fchk(ksl[1],0) or e.kill_body then m.snm = 0 return end
 
-  local snm = min(nmul_max, m.snm == -1 and max(damo+1, nmul+2) or
+  local snm = min(nmul_max, m.snm == -1 and snm_auto(m, nmul, damo, eh, fval(knl[1])/max(fabs(fval(m.el)),1e-30), dkd) or
                             m.snm == -2 and     damo+1+ nmul    or m.snm)
   local nc = get_nc(snm,0)
 
   m.snm, eh = snm, edir*eh
+
+  -- no skew component: bx is odd and by is even in y (shortcut of bxbyh, tables checked below)
+  local snp = true
+  for i=1,nmul do if fchk(ksl[i], 0) then snp = false break end end
+  m.snp = snp
 
   table.clear(bfx) ; table.clear(bfy)
   for i=1,nc do bfx[i], bfy[i] = 0, 0 end
@@ -6797,6 +6822,14 @@ s_v2b.a_x[22][233]=21.000000000000000E0
 s_v2b.b_y[22][233]=21.000000000000000E0
 s_v2b.b_x[22][255]=1.0000000000000000E0
 s_v2b.a_y[22][255]=-1.0000000000000000E0
+
+-- midplane symmetry of the normal multipoles: no even power of y in bx, no odd power in by
+for i=1,nmul_max do
+  for j=1,ncmax do
+    local c = s_v2b.j[j] % 2 == 0 and s_v2b.b_x[i][j] or s_v2b.j[j] % 2 == 1 and s_v2b.b_y[i][j] or 0
+    assert(c == 0, "curved multipoles: unexpected parity in y of a normal component")
+  end
+end
 
 -- end ------------------------------------------------------------------------o
 return {

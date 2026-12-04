@@ -27,19 +27,18 @@ local MR, MC = {}, {}
 -- locals ---------------------------------------------------------------------o
 
 local string, table, ffi in _G
-local type, assert, rawequal, rawset, tostring, getmetatable, setmetatable in _G
+local type, assert, rawequal, rawset, getmetatable, setmetatable in _G
 
 local abs, min, max, floor in math
 
-local _C, option, warn                                               in MAD
+local _C, warn                                                       in MAD
 local gtpsad, tpsa, ctpsa, vector, cvector, matrix, cmatrix, complex in MAD
 
-local round                                                       in MAD.gmath
 local openfile, strtrim                                           in MAD.utility
 
 local is_nil, is_boolean, is_number, is_integer, is_complex, is_scalar,
-      is_table, is_string, is_indexable, is_iterable, is_mappable,
-      is_vector, is_cvector, isa_vector, is_matrix, is_cmatrix,
+      is_table, is_string, is_iterable, is_mappable,
+      is_vector, is_cvector, is_matrix, is_cmatrix,
       is_tpsa, is_ctpsa, wprotect, get_metamethod                 in MAD.typeid
 
 local gmm = get_metamethod
@@ -81,13 +80,15 @@ local function cvname_dup (vn)
   return cvn
 end
 
-local function cvname_cat (vn1, vn2)
+local function cvname_cat (vn1, vn2, nv)
   local n1, n2 = #vn1, #vn2
+  assert(n2 == 0 or n1 == nv,
+         "invalid variable names (one name per variable required before parameter names)")
   local cvn = table.new(n1+n2, n1+n2)
   for i=1,n1 do cvn[i], cvn[vn1[i]] = vn1[i], i end
   for i=1,n2 do
     assert(is_nil(cvn[vn2[i]]), "invalid duplicated variable/parameter name")
-    cvn[i+n1], cvn[vn2[i]] = vn2[i], i
+    cvn[i+n1], cvn[vn2[i]] = vn2[i], i+n1 -- index in the map (n1 == nv)
   end
   return cvn
 end
@@ -101,17 +102,17 @@ MC.__obj = _idc
 
 local function is_damap (a)
   local mt = getmetatable(a)
-  return mt ~= nil and mt.__obj == _idr
+  return mt == MR or type(mt) == 'table' and mt.__obj == _idr
 end
 
 local function is_cdamap (a)
   local mt = getmetatable(a)
-  return mt ~= nil and mt.__obj == _idc
+  return mt == MC or type(mt) == 'table' and mt.__obj == _idc
 end
 
 local function isa_damap (a)
   local mt = getmetatable(a)
-  return mt ~= nil and (mt.__obj == _idr or mt.__obj == _idc)
+  return mt == MR or mt == MC or type(mt) == 'table' and (mt.__obj == _idr or mt.__obj == _idc)
 end
 
 -- ctors ----------------------------------------------------------------------o
@@ -131,10 +132,10 @@ local function map_alloc (td, vn, mt)
 
   if xx == nil then
     for i=1,td.nv do       -- create variables
-      mv[i] = ct(td, td.no[i-1]) ; ta[i-1] = mv[i]:setnam(vn[i] or "")
+      mv[i] = ct(td, td.mo) ; ta[i-1] = mv[i]:setnam(vn[i] or "")
     end
     for i=td.nv+1,td.nn do -- create parameters
-      mv[i] = ct(td, 1) ; ta[i-1] = mv[i]:setprm(0,i-td.nv):setnam(vn[i] or "")
+      mv[i] = ct(td, max(td.no[i-1],td.ko)) ; ta[i-1] = mv[i]:setprm(0,i-td.nv):setnam(vn[i] or "")
     end
   else
     for i=1,td.nv do       -- create variables
@@ -154,18 +155,30 @@ local function map_alloc (td, vn, mt)
   return setmetatable({__var=mv}, mt)
 end
 
+local is_mo0 = \a -> ((a.mo or a.vo) == 0) -- parameters only (variables part left zero)
+
 local function map_ctor (arg, mt)
+  -- specification of damap by parameters orders only (mo=0): vars of order 1, to <= po.
+  if is_mo0(arg) then
+    assert(not arg.no, "invalid no with mo=0 (parameters only)")
+    local po = max(arg.po or 1, 1)
+    local to = min(arg.to and arg.to > 0 and arg.to or po, po)
+    local td = gtpsad{nv=arg.nv, mo=1, np=arg.np, po=po, ko=arg.ko, to=to}
+    local vn = cvname_cat(arg.vn or cvname[min(td.nv,6)], arg.pn or {}, td.nv)
+    return map_alloc(td, vn, mt)
+  end
+
   -- specification of damap by variables orders.
   if arg.mo or arg.no or arg.vo then
     local td = gtpsad(arg)
-    local vn = cvname_cat(arg.vn or cvname[min(td.nv,6)], arg.pn or {})
+    local vn = cvname_cat(arg.vn or cvname[min(td.nv,6)], arg.pn or {}, td.nv)
     return map_alloc(td, vn, mt)
   end
 
   -- specification of damap by planes orders (6D damap).
   local xy = arg.xy or 1
   local pt = arg.pt or xy
-  local vn = cvname_cat(arg.vn or cvname[6], arg.pn or {})
+  local vn = cvname_cat(arg.vn or cvname[6], arg.pn or {}, 6)
   local np = arg.np or 0
   local po = np > 0 and (arg.po or 1) or 0
   local nv, mo, no
@@ -179,26 +192,29 @@ local function map_ctor (arg, mt)
     for i=1,np do no[6+i] = po end
   end
 
-  local td = gtpsad{nv=nv, mo=mo, np=np, po=po, no=no}
+  local td = gtpsad{nv=nv, mo=mo, np=np, po=po, ko=arg.ko, to=arg.to, no=no}
   return map_alloc(td, vn, mt)
 end
 
 --[=[
   arg content:
-    - planes orders: .nv=n or 6, .xy=o or 2, .pt=o or xy
+    - planes orders: .nv=n or 6, .xy=o or 2, .pt=o or xy, .np, .po, .ko, .to
+    - mo=0: parameters only, no variables part (no identity), to <= po.
     - otherwise same as gtpsad{}.
 --]=]
 
 local function damap (arg)
   arg = arg or {}
   assert(is_mappable(arg), "invalid argument #1 (mappable expected)")
-  return map_ctor(arg, MR):eye()
+  local m = map_ctor(arg, MR)
+  return is_mo0(arg) and m or m:eye()
 end
 
 local function cdamap (arg)
   arg = arg or {}
   assert(is_mappable(arg), "invalid argument #1 (mappable expected)")
-  return map_ctor(arg, MC):eye()
+  local m = map_ctor(arg, MC)
+  return is_mo0(arg) and m or m:eye()
 end
 
 -- maxord, maxlen, mord, trunc ------------------------------------------------o
@@ -206,8 +222,7 @@ end
 MR.nv     = \x    -> x[1]:nv()
 MR.np     = \x    -> x[1]:np()
 MR.maxord = \x    -> x[1]:maxord()
-MR.maxlen = \x    -> x[1]:maxlen()
-MR.ordlen = \x,mo -> x[1]:ordlen(mo)
+MR.maxlen = \x,mo -> x[1]:maxlen(mo)
 
 MR.mord   = \x,hi -> _C.mad_tpsa_mord (x.__td.nv, x.__ta, hi or false)
 MC.mord   = \x,hi -> _C.mad_ctpsa_mord(x.__td.nv, x.__ta, hi or false)
@@ -215,9 +230,9 @@ MC.mord   = \x,hi -> _C.mad_ctpsa_mord(x.__td.nv, x.__ta, hi or false)
 function MR.trunc (x,to)
   local mo = {}
   if is_table(to) then
-    for i=1,#x do mo[i] = _C.mad_tpsa_mo(x[i], to[i] or _C.mad_tpsa_default) end
+    for i=1,#x do mo[i] = _C.mad_tpsa_mo(x[i], to[i] or _C.mad_tpsa_dflt) end
   else
-    for i=1,#x do mo[i] = _C.mad_tpsa_mo(x[i], to    or _C.mad_tpsa_default) end
+    for i=1,#x do mo[i] = _C.mad_tpsa_mo(x[i], to    or _C.mad_tpsa_dflt) end
   end
   return mo
 end
@@ -225,9 +240,9 @@ end
 function MC.trunc (x,to)
   local mo = {}
   if is_table(to) then
-    for i=1,#x do mo[i] = _C.mad_ctpsa_mo(x[i], to[i] or _C.mad_tpsa_default) end
+    for i=1,#x do mo[i] = _C.mad_ctpsa_mo(x[i], to[i] or _C.mad_tpsa_dflt) end
   else
-    for i=1,#x do mo[i] = _C.mad_ctpsa_mo(x[i], to    or _C.mad_tpsa_default) end
+    for i=1,#x do mo[i] = _C.mad_ctpsa_mo(x[i], to    or _C.mad_tpsa_dflt) end
   end
   return mo
 end
@@ -384,7 +399,7 @@ function MR.cutord (x, o, y_)
   if is_nil(y_) then
     y_ = map_alloc(x)
   else
-    assert(isa_damap(y_), "invalid argument #2 (damap expected)")
+    assert(is_damap(y_), "invalid argument #2 (damap expected)")
     assert(x.__td == y_.__td, "incompatible damaps")
   end
   for i=1,min(#x,#y_) do
@@ -397,7 +412,7 @@ function MC.cutord (x, o, y_)
   if is_nil(y_) then
     y_ = map_alloc(x)
   else
-    assert(isa_damap(y_), "invalid argument #2 (cdamap expected)")
+    assert(is_cdamap(y_), "invalid argument #2 (cdamap expected)")
     assert(x.__td == y_.__td, "incompatible damaps")
   end
   for i=1,min(#x,#y_) do
@@ -711,6 +726,60 @@ function MC.logpb (x, y0, r)
   return r -- logpb(x, r)
 end
 
+-- lie bracket of vector fields: r = <x,y> (same as in logpb)
+
+function MR.liebra (x, y, r)
+  if is_string(r) and r == 'in' then r = x end -- in place
+  r = r or map_alloc(x)
+  assert(is_damap(y), "invalid argument #2 (damap expected)")
+  assert(is_damap(r), "invalid argument #3 (damap expected)")
+  assert(y.__td == x.__td and r.__td == x.__td,
+                          "incompatible damap (GTPSA descriptors differ)")
+  assert(#y == #x and #r == #x, "incompatible damap lengths")
+  _C.mad_tpsa_liebra(#x, x.__ta, y.__ta, r.__ta)
+  return r
+end
+
+function MC.liebra (x, y, r)
+  if is_string(r) and r == 'in' then r = x end -- in place
+  r = r or map_alloc(x)
+  assert(is_cdamap(y), "invalid argument #2 (cdamap expected)")
+  assert(is_cdamap(r), "invalid argument #3 (cdamap expected)")
+  assert(y.__td == x.__td and r.__td == x.__td,
+                          "incompatible cdamap (GTPSA descriptors differ)")
+  assert(#y == #x and #r == #x, "incompatible cdamap lengths")
+  _C.mad_ctpsa_liebra(#x, x.__ta, y.__ta, r.__ta)
+  return r
+end
+
+-- BCH of vector fields: r = x + y + 1/2 <x,y> + 1/12 (<x,<x,y>> - <y,<x,y>>)
+-- - 1/24 <y,<x,<x,y>>> with n <= 3 (default) nested brackets, i.e. with I = 1:
+-- r = (I:exppb(y)*I:exppb(x)):logpb() exact up to degree n+1 in (x,y)
+
+function MR.bchpb (x, y, n, r)
+  if is_string(r) and r == 'in' then r = x end -- in place
+  r = r or map_alloc(x)
+  assert(is_damap(y), "invalid argument #2 (damap expected)")
+  assert(is_damap(r), "invalid argument #4 (damap expected)")
+  assert(y.__td == x.__td and r.__td == x.__td,
+                          "incompatible damap (GTPSA descriptors differ)")
+  assert(#y == #x and #r == #x, "incompatible damap lengths")
+  _C.mad_tpsa_bchpb(#x, x.__ta, y.__ta, r.__ta, n or 3)
+  return r
+end
+
+function MC.bchpb (x, y, n, r)
+  if is_string(r) and r == 'in' then r = x end -- in place
+  r = r or map_alloc(x)
+  assert(is_cdamap(y), "invalid argument #2 (cdamap expected)")
+  assert(is_cdamap(r), "invalid argument #4 (cdamap expected)")
+  assert(y.__td == x.__td and r.__td == x.__td,
+                          "incompatible cdamap (GTPSA descriptors differ)")
+  assert(#y == #x and #r == #x, "incompatible cdamap lengths")
+  _C.mad_ctpsa_bchpb(#x, x.__ta, y.__ta, r.__ta, n or 3)
+  return r
+end
+
 -- factorise map x as
 --  x = l exp(f.grad)  if dir =  1, return f and l
 --  x = exp(f.grad) l  if dir = -1, return f and l
@@ -732,6 +801,7 @@ function MC.factor_map (x, y, dir)
 end
 
 -- factored Lie of exponential and poisson bracket: r = exp(:y1:) exp(:y2:)... x
+-- inv=-1 negates the factors in the same order (true inverse needs y.dir=-1 too)
 
 function MR.lieexppb (x, y, r, inv)
   if is_number(r) and is_nil(inv) then inv, r = r end -- right shift
@@ -803,7 +873,7 @@ function MR.fld2vec (x, f_, s_)
   if is_boolean(f_) and is_nil(s_) then f_, s_ = nil, f_ end -- right shift
   local f = f_ or x[1]:same()
   assert(f.d == x.__td, "incompatible tpsa and damap (GTPSA descriptors differ)")
-  _C.mad_tpsa_fld2vec(#x, x.__ta, f) -- f(x;0) = \int_0^x J G(x';0) dx'
+  _C.mad_tpsa_fld2vec(#x-#x%2, x.__ta, f) -- f(x;0) = \int_0^x J G(x';0) dx' (5D: pt left)
   if s_ == true then f = 0.5i*f end
   return f
 end
@@ -812,7 +882,7 @@ function MC.fld2vec (x, f_, s_)
   if is_boolean(f_) and is_nil(s_) then f_, s_ = nil, f_ end -- right shift
   local f = f_ or x[1]:same()
   assert(f.d == x.__td, "incompatible ctpsa and cdamap (GTPSA descriptors differ)")
-  _C.mad_ctpsa_fld2vec(#x, x.__ta, f) -- f(x;0) = \int_0^x J G(x';0) dx'
+  _C.mad_ctpsa_fld2vec(#x-#x%2, x.__ta, f) -- f(x;0) = \int_0^x J G(x';0) dx' (5D: pt left)
   if s_ == true then f:mul(0.5i,f) end
   return f
 end
@@ -887,13 +957,16 @@ function MR.convert (x, r, tbl_, pb_)
   if r == 'in' then r = x end
   r = r or map_alloc(x)
   assert(is_damap(r), "invalid argument #2 (damap expected)")
-  local pb, nv, n, m = pb_ or 0, 0, 0, nil
+  local pb, nv, n, m, nx = pb_ or 0, 0, 0, nil, #x
   if tbl_ then
     assert(is_table(tbl_), "invalid argument #3 (table expected)")
     assert(pb==0 or pb==1 or pb==-1, "invalid argument #4 (-1,0,1 expected)")
     n = #tbl_
     m = int_arr(n)
-    for i=1,n do m[i-1], nv = tbl_[i]-1, max(nv, tbl_[i]) end
+    for i=1,n do
+      m[i-1] = tbl_[i]-1
+      if i <= nx then nv = max(nv,tbl_[i]) end
+    end
   end
   assert(#r >= nv, "invalid argument #2 (nv too small)")
   _C.mad_tpsa_mconv(#x, x.__ta, #r, r.__ta, n, m, pb)
@@ -904,22 +977,25 @@ function MC.convert (x, r, tbl_, pb_)
   if r == 'in' then r = x end
   r = r or map_alloc(x)
   assert(is_cdamap(r), "invalid argument #2 (cdamap expected)")
-  local pb, nv, n, m = pb_ or 0, 0, 0, nil
+  local pb, nv, n, m, nx = pb_ or 0, 0, 0, nil, #x
   if tbl_ then
     assert(is_table(tbl_), "invalid argument #3 (table expected)")
     assert(pb==0 or pb==1 or pb==-1, "invalid argument #4 (-1,0,1 expected)")
     n = #tbl_
     m = int_arr(n)
-    for i=1,n do m[i-1], nv = tbl_[i]-1, max(nv, tbl_[i]) end
+    for i=1,n do
+      m[i-1] = tbl_[i]-1
+      if i <= nx then nv = max(nv,tbl_[i]) end
+    end
   end
   assert(#r >= nv, "invalid argument #2 (nv too small)")
   _C.mad_ctpsa_mconv(#x, x.__ta, #r, r.__ta, n, m, pb)
   return r
 end
 
-local function fromptc (x, r, ctor)
+local function fromptc (x, r, ctor) -- PTC maps have no parameters
   if is_nil(r) and x:nv() < 6 then r = ctor{nv=6, mo=x:maxord()} end
-  if x:nv() <= 4 then r = x:copy(r) else r = x:convert(r, {1,2,3,4,6,5}, 1) end
+  if x:nv() <= 4 then r = x:convert(r) else r = x:convert(r, {1,2,3,4,6,5}, 1) end
   for i=4,r:nv() do if r[i]:isnul() then r[i]:setvar(nil,i) end end
   return r
 end
@@ -1111,7 +1187,9 @@ function MR.__div (x, y, r)
     r = r or map_alloc(x)
     for i=1,#x do r[i] = x[i]/y end        -- dam / num
   elseif is_damap(y) and is_damap(x) then
-    x:compose(y:inv(r),r)                  -- dam / dam
+    r = r or map_alloc(x)
+    local t = rawequal(x,r) and y:inv() or y:inv(r)
+    x:compose(t,r)                         -- dam / dam
   elseif is_complex(y) then
     r = r or map_alloc(x.__td, x.__vn, MC) -- type promotions don't share params
     for i=1,#x do r[i] = x[i]/y end        -- dam / cpx -> cdam / cpx
@@ -1140,7 +1218,8 @@ function MC.__div (x, y, r)
   elseif isa_damap(y) and is_cdamap(x) then
     r = r or map_alloc(x)
     if is_damap(y) then y = y:copy(nil,1i) end -- type promo. don't share params
-    x:compose(y:inv(r),r)                  -- cdam / [c]dam -> cdam * cdam:inv()
+    local t = rawequal(x,r) and y:inv() or y:inv(r)
+    x:compose(t,r)                         -- cdam / [c]dam -> cdam * cdam:inv()
   else
     return assert(gmm(y,'__div_cdamap'), "invalid 'cdamap / ?' operation")(x, y, r)
   end
@@ -1287,7 +1366,12 @@ function MR.__newindex (s, k, x)
     else rawset(s, k, x)  -- uncontrolled variable
     end
   elseif type(x) == "number" then
-    _C.mad_tpsa_setvar(v, x, type(k) == "number" and k or s.__vn[k], 0)
+    local var = s.__var
+    local i, nv = type(k) == "number" and k or var.__vn[k], var.__td.nv
+    if i <= nv
+    then _C.mad_tpsa_setvar(v, x, i, 0)
+    else _C.mad_tpsa_setprm(v, x, i-nv)   -- parameter
+    end
   else
     _C.mad_tpsa_copy(x, v)
   end
@@ -1303,7 +1387,12 @@ function MC.__newindex (s, k, x)
     end
   elseif is_scalar(x) then
     x = complex(x)
-    _C.mad_ctpsa_setvar_r(v,x.re,x.im, type(k)=="number" and k or s.__vn[k],0,0)
+    local var = s.__var
+    local i, nv = type(k) == "number" and k or var.__vn[k], var.__td.nv
+    if i <= nv
+    then _C.mad_ctpsa_setvar_r(v, x.re,x.im, i, 0,0)
+    else _C.mad_ctpsa_setprm_r(v, x.re,x.im, i-nv) -- parameter
+    end
   else
     _C.mad_ctpsa_copy(x, v)
   end
@@ -1333,8 +1422,8 @@ MC.unm = \x,r_ -> MC.__unm(x,nil,r_)
 MR.  add, MR.  sub, MR.  mul, MR.  div, MR.  pow, MR.  eq =
 MR.__add, MR.__sub, MR.__mul, MR.__div, MR.__pow, MR.__eq
 
-MC.  add, MC.  sub, MC.  mul, MR.  div, MC.  pow, MC.  eq =
-MC.__add, MC.__sub, MC.__mul, MR.__div, MC.__pow, MC.__eq
+MC.  add, MC.  sub, MC.  mul, MC.  div, MC.  pow, MC.  eq =
+MC.__add, MC.__sub, MC.__mul, MC.__div, MC.__pow, MC.__eq
 
 -- MR -> MC -------------------------------------------------------------------o
 

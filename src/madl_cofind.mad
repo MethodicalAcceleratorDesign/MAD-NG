@@ -23,16 +23,18 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, getmetatable, setmetatable, table in _G
+local assert, error, ipairs, pairs, pcall, rawget, rawset, getmetatable, setmetatable,
+      table in _G
 
-local abs, min, max in math
+local abs, huge, max in math
 
 local warn, option, vector, matrix, command, track, cvname, range, _C in MAD
-local has_dpt, par2vec, vec2par, msort                           in MAD.gphys
-local tblcat, tblorder, errorf, assertf, printf                  in MAD.utility
+local has_dpt, par2vec, vec2par, msort, pt2dp                    in MAD.gphys
+local tblcat, tblorder, assertf, printf                          in MAD.utility
 local lbool                                                      in MAD.gfunc
-local eps                                                        in MAD.constant
-local is_number, is_positive, is_true                            in MAD.typeid
+local fchk, fval, round                                                in MAD.gmath
+local eps, clight                                                in MAD.constant
+local is_positive, is_integer                                    in MAD.typeid
 
 local vn = assert(cvname[6], "unexpected missing 6D canonical variables names")
 
@@ -51,6 +53,43 @@ local function codump (X0, dx, X, R, id, itr, typ)
   option.numfmt = fmt
 end
 
+-- taper=true: search of the closed orbit and of ktap together, ktap updated at each iteration and the
+-- orbits stable once the largest change of ktap is below cotol (taper=n: n first iterations). Alone,
+-- ktap = delta of the orbit has no unique solution: a common shift of ktap and of the energy of the
+-- orbit changes neither the optics, function of (1+ktap)/(1+delta), nor the path length. The shift is
+-- fixed by delta of the reference at the start, kept to the one of its initial X0 (default 0): the
+-- excess of delta of the current orbit at the start is subtracted from the updated ktap (tapd0)
+
+local function tap_new (mflw, X0)
+  if not mflw.tapcv then return end
+  local id = mflw.rpar > 0 and mflw.rpar or 1
+  local ref = X0[id]
+  if not ref then return end
+  local m = mflw[1]
+  for i=1,mflw.npar do
+    if (rawget(mflw[i], 'coid') or not mflw[i].coid and mflw[i].id) == id then m = mflw[i] break end
+  end
+  local beta = (m.beam or mflw.beam).beta
+  return { id=id, beta=beta, dp=pt2dp(ref[6], beta) }
+end
+
+local function tap_set (mflw, X0, tap) -- before the iteration
+  mflw.tapd0 = pt2dp(X0[tap.id][6], tap.beta) - tap.dp
+end
+
+local function tap_chg (mflw) -- largest change of ktap by the iteration, subelements included
+  local dk = 0
+  for elm,ent in pairs(mflw.tapin) do dk = max(dk, abs(elm.ktap-fval(ent.ktap or 0))) end
+  return dk
+end
+
+local function tap_pred (mflw, dx) -- after the Newton step dx: ktap of the corrected orbit, first order
+  local dt, dpt = dx[5], dx[6]
+  for elm,ent in pairs(mflw.tapin) do
+    if ent.gt then elm.ktap = elm.ktap + ent.gt*dt + (ent.gp-1)*dpt end -- relative to the start
+  end
+end
+
 local function parcpy (X, Y_) -- copy only coordinates in secondary particles
   local Y = Y_ or table.new(0,10)
   Y.x, Y.px = X.x, X.px
@@ -59,7 +98,75 @@ local function parcpy (X, Y_) -- copy only coordinates in secondary particles
   return Y
 end
 
+local rfkind = { rfcavity=true, rfmultipole=true, crabcavity=true }
+
+local function has_rf_field (e, nocav)
+  if (not nocav or e.kind == 'crabcavity') and fchk(e.volt, 0) then return true end
+  local knl, ksl, dknl, dksl in e
+  for i=1,max(#knl, #ksl, #dknl, #dksl) do
+    if fchk((knl[i] or 0)+(dknl[i] or 0), 0) or
+       fchk((ksl[i] or 0)+(dksl[i] or 0), 0) then return true end
+  end
+  return false
+end
+
+local function rf_period (mflw)
+  if mflw.T ~= 1 then return end
+  local sequ, beam, range, nocav, sdir in mflw
+  local freqs, fmin = {}, math.huge
+  local function collect(e)
+    if rfkind[e.kind] and has_rf_field(e, nocav) then
+      local f = abs(fval(e.freq))*1e6
+      if f == 0 then f = abs(fval(e.harmon))*clight*beam.beta/sequ.l end
+      if f > 0 then
+        freqs[f] = true
+        if f < fmin then fmin = f end
+      end
+    end
+    for i=1,#e do collect(e[i]) end
+  end
+  -- Several turns traverse the full sequence even when the endpoints define a range.
+  if (mflw.__sitr.nturn or 1) > 1 then range = nil end
+  for _,e in sequ:iter(range, 1, sdir) do collect(e) end
+  if fmin == math.huge then return end
+  local ratios = {}
+  for f in pairs(freqs) do
+    local ratio = f/fmin
+    if abs(ratio-round(ratio)) > 32*eps*ratio then ratios[#ratios+1] = ratio end
+  end
+  return {period=clight/fmin, ratios=ratios}
+end
+
+local function rf_residual (dt, rf, rfdf)
+  local T = rfdf and rf.period/(1+rfdf) or rf.period
+  local n = round(dt/T)
+  local residual = dt-T*n
+  for _,ratio in ipairs(rf.ratios) do
+    local phase = n*ratio -- cycles at the proposed time translation
+    if abs(phase-round(phase)) > 32*eps*max(1,abs(phase)) then
+      return residual, false
+    end
+  end
+  return residual, true
+end
+
+local function par_O1 (m, O1, mflw, Y) -- particle final translation: O1, rfdf
+  local O, rfdf = m.O1, m.rfdf
+  if not (O or rfdf) then return O1 end
+  if O then par2vec(O, Y) else O1:copy(Y) end
+  if rfdf and mflw.T == 0 then -- f' = f(1+rfdf): t shift per turn in relative time
+    Y[5] = Y[5] + mflw.sdir*mflw.sequ.l/(m.beam or mflw.beam).beta*rfdf/(1+rfdf)
+  end
+  return Y
+end
+
 -- Newton algorithm -----------------------------------------------------------o
+
+local function stable_status (periodic)
+  if periodic then return "stable" end
+  warn("cofind: flight time does not close modulo the periods of all active RF fields")
+  return "unstable"
+end
 
 local I  = matrix(6):eye()
 local I4 = matrix(4):eye()
@@ -68,21 +175,28 @@ local Y4 = vector(4)
 local R4 = matrix(4)
 local r4 = range(1,4)
 
-local function newton (X0, X, R, T, tol)
-  local dx, rnk
+local function newton (X0, X, R, rf, rfdf, tol)
+  -- the tolerance applies to the Newton step dx, not only to the residual X-X0: (R-I)^-1
+  -- amplifies the residual when a tune is close to an integer; the last step is applied too
+  local dx, rnk, res
+  local periodic = true
 
-  if not T and has_dpt(R) then
-    -- 6D case
+  if has_dpt(R) then
+    -- 6D case, totalpath: the time translation must preserve every RF phase.
     dx, rnk = X-X0, 6
-    if dx:maxabs() > tol then
+    if rf then
+      local dt
+      dt, periodic = rf_residual(dx[5], rf, rfdf)
+      dx[5] = dt
+    end
+    res = dx:maxabs()
+    if res > 0 then
       dx, rnk = (R-I):solve(dx)
       dx:unm(dx)
     end
 
     if rnk < 6 then
-      return dx, rnk, "singular"
-    elseif dx:maxabs() <= tol then
-      return dx, rnk, "stable"
+      return dx, rnk, res <= tol and stable_status(periodic) or "singular"
     end
 
     -- adjust X0 orbit
@@ -90,46 +204,76 @@ local function newton (X0, X, R, T, tol)
 
   else
     -- 4D case
-    dx, rnk = X:getvec(r4) - X0:getvec(r4,X4), 4
-    if dx:maxabs() > tol then
+    dx, rnk = X:getvec(r4) - X0:getvec(r4,X4), 4 ; res = dx:maxabs()
+    if res > 0 then
       R:getsub(r4,r4, R4)
       dx, rnk = (R4-I4):solve(dx)
       dx:unm(dx)
     end
 
     if rnk < 4 then
-      return dx, rnk, "singular"
-    elseif dx:maxabs() <= tol then
-      return dx, rnk, "stable"
+      return dx, rnk, res <= tol and "stable" or "singular"
     end
 
     -- adjust X0 orbit
     X0:setvec(r4, X4+dx)
   end
 
+  if dx:maxabs() <= tol then
+    return dx, rnk, stable_status(periodic)
+  end
+
   return dx, rnk
+end
+
+-- Report primary-particle losses after all converged orbits have been restored.
+local function finish_flow (mflw)
+  msort(mflw)
+  local tbl = mflw.mtbl
+  if tbl then
+    local lost = 0
+    for i=1,mflw.tpar do if mflw[i].status == 'lost' then lost = lost+1 end end
+    tbl.lost = lost
+  end
+  return tbl, mflw
+end
+
+-- Newton step of the one-turn map m tracked from the orbit X0 (vector, updated by the step unless
+-- singular), O1 the final translation: dx, rank, "stable" (|dx| <= tol), "singular" or nil
+
+local function costep (m, X0, mflw, O1, tol)
+  local X, R, Y = m:get0(), m:get1(), vector(6)
+  return newton(X0, X-par_O1(m,O1,mflw,Y), R, rf_period(mflw), m.rfdf, tol)
 end
 
 -- cofind using jacobian ------------------------------------------------------o
 
 local function cofind_jac (self, mflw)
-  local coitr, cotol, costp, totalpath in self
+  local coitr, cotol, costp in self
+  local T = rf_period(mflw)
+  local tbl = mflw.mtbl
+  local ids, first = tbl and {}, tbl and #tbl+1
 
   -- save current orbits, extend mflw of n particles to n*(1+6) particles
   local n, X0, dH = mflw.npar, table.new(mflw.npar,0), table.new(mflw.npar,0)
+  local inactive = n < mflw.tpar and {}
+  if inactive then
+    for i=n+1,mflw.tpar do inactive[#inactive+1] = mflw[i] end
+  end
   for i=n,1,-1 do
     local m, ii = mflw[i], 7*(i-1)+1
     local mt = {__index=m, __newindex=
-                  \t,k,v => if k == 'status' then m[k]=v else t[k]=v end end}
+                  \t,k,v -> do if k == 'status' then m[k]=v else rawset(t,k,v) end end}
     for j=6,1,-1 do
       local mc = parcpy(m) -- no beam, no status, no coid (required!)
       mflw[ii+j], mc.id, mc.nosave = mc, ii+j, true
       setmetatable(mc,mt)  -- connect secondary particles to primary particle
     end
+    if ids then ids[ii] = m.id end
     mflw[ii], m.id, m.coid = m, ii, m.id
-    X0[i] = par2vec(m)                 -- save current orbit
-    dH[i] = costp * X0[i]:norm()       -- save current diff step
-    if dH[i] == 0 then dH[i] = max(costp, cotol) end
+    X0[m.coid] = par2vec(m)            -- save current orbit by original id
+    dH[m.coid] = costp * X0[m.coid]:norm() -- save current diff step
+    if dH[m.coid] == 0 then dH[m.coid] = max(costp, cotol) end
   end
   mflw.npar, mflw.tpar, n = 7*n, 7*n, 7*n
 
@@ -137,7 +281,8 @@ local function cofind_jac (self, mflw)
   --       id   = primary and secondary particle id (i.e. in track)
 
   -- save finite differences, final translation, temporaries
-  local O1, X, R = par2vec(self.O1), vector(6), matrix(6)
+  local O1, X, R, Y = par2vec(self.O1), vector(6), matrix(6), vector(6)
+  local tap = tap_new(mflw, X0) -- taper=true
 
   -- search for fix points
   for itr=1,coitr do
@@ -150,7 +295,7 @@ local function cofind_jac (self, mflw)
     -- 1. set orbit and finite diff. for jacobian (from secondary particles)
     for i=1,n,7 do
       local m, id, coid = mflw[i], mflw[i].id, mflw[i].coid
-      assert(7*(coid-1)+1 == id, "unexpected corrupted set of particle blocks")
+      assert((id-1)%7 == 0, "unexpected corrupted set of particle blocks")
       vec2par(X0[coid], m)
       for j=1,6 do
         m = mflw[i+j]
@@ -161,7 +306,9 @@ local function cofind_jac (self, mflw)
     end
 
     -- 2. track blocks of 7 particles
+    if tap then tap_set(mflw, X0, tap) end
     track { mflow=mflw }
+    local dk = tap and tap_chg(mflw) or 0
 
     -- 3. lost particles (if any)
     if n ~= mflw.npar then
@@ -200,17 +347,27 @@ local function cofind_jac (self, mflw)
         R:set(j,k, (mflw[i+k][vn[j]] - X[j])/dh)
       end end
 
+      -- 5D: pt not changed by the tracking (exact), row 6 without the roundoff of the differences
+      local pt5 = X[6] == X0[6]
+      for k=1,6 do
+        pt5 = pt5 and mflw[i+k].pt == (k == 6 and X0[6]+dh or X0[6])
+      end
+      if pt5 then
+        for k=1,6 do R:set(6,k, k == 6 and 1 or 0) end
+      end
+
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-O1, R, totalpath, cotol)
+      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, T, m.rfdf, cotol)
+      if typ == "stable" and dk > cotol then typ = nil end -- ktap not converged
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.coid, itr, typ or m.status)
       end
 
-      if typ then -- "stable/singular"
+      if typ then -- "stable/singular/unstable"
         if typ == "stable"
         then vec2par(X0, m) ; dH[m.coid] = costp * X0:norm()
-        else warn("cofind: singular matrix (rnk=%d) at iteration %d \z
+        elseif typ == "singular" then warn("cofind: singular matrix (rnk=%d) at iteration %d \z
                    for particle %d.", rnk, itr, m.coid)
         end
         -- save information in stable/singular primary particle
@@ -251,32 +408,42 @@ local function cofind_jac (self, mflw)
     end
   end
   assert(7*j == mflw.tpar, "unexpected corrupted set of particle blocks")
+  if inactive then
+    for i=1,#inactive do mflw[j+i] = inactive[i] end
+    j = j+#inactive
+  end
   mflw.tpar = j
 
-  -- 7. update mtbl particle status
-  -- TODO
+  -- 7. expose original ids, only in the rows appended by this call
+  if tbl then
+    local col = tbl:getcol'id'
+    for i=first,#tbl do col[i] = ids[col[i]] or col[i] end
+  end
 
   -- 8. particles are ordered by stable/unstable/singular/lost then by id
-  return mflw.mtbl, msort(mflw)
+  return finish_flow(mflw)
 end
 
 -- cofind using map -----------------------------------------------------------o
 
-local function cofind_map (self, mflw)
-  local coitr, cotol, totalpath in self
+-- copred: Newton converges quadratically, |dx'| = c |dx|^2. The search stops when the next step
+-- is predicted below copred, without the pass that would measure and apply it: the orbit is at
+-- the predicted step of the fixed point and the damap is marked (copred). c is the largest of
+-- the two estimates |dx|/|dxp|^2 of the last three steps: one estimate alone is wrong by orders
+-- of magnitude when the first step is not yet in the quadratic regime (e.g. deltap ~= 0, the
+-- orbit follows the dispersion). The caller must check the marked orbits (see costep and twiss)
 
-  -- save current orbits and truncate computation at order 1
-  local X0, n  = table.new(mflw.npar,0), mflw.npar
-  local M0, O0 = table.new(mflw.npar,0), table.new(mflw.npar,0)
-  for i=1,n do
-    X0[i], M0[i], O0[i] = mflw[i]:get0(), mflw[i], mflw[i]:trunc(1)
-  end
-
-  -- debug max order of all calculations
-  local dbgo = _C.mad_tpsa_dbgo ; _C.mad_tpsa_dbgo = 1
+local function cofind_map_iter (self, mflw, X0)
+  local coitr, cotol, copred in self
+  local T = rf_period(mflw)
+  local n = mflw.npar
+  -- When some frequencies are not harmonics of the lowest one, measure the final closure.
+  local tap = tap_new(mflw, X0) -- taper=true (linear convergence: no prediction)
+  local predict = copred and not tap and not (T and #T.ratios > 0)
+  local dxp, cxp = predict and table.new(0,n), predict and table.new(0,n)
 
   -- save final translation, temporaries
-  local O1, X, R = par2vec(self.O1), vector(6), matrix(6)
+  local O1, X, R, Y = par2vec(self.O1), vector(6), matrix(6), vector(6)
 
   -- search for fix points
   for itr=1,coitr do
@@ -286,7 +453,9 @@ local function cofind_map (self, mflw)
     for i=1,n do mflw[i]:setvar(X0[mflw[i].id]) end
 
     -- 2. track damaps
+    if tap then tap_set(mflw, X0, tap) end
     track { mflow=mflw }
+    local dk = tap and tap_chg(mflw) or 0
 
     -- 3. lost damaps (if any)
     if n ~= mflw.npar then
@@ -306,16 +475,25 @@ local function cofind_map (self, mflw)
       m:get0(X) ; m:get1(R)
 
       -- update X0 = X0-dx if |dx| > cotol, where dx solves (R-I)dx = (X-O1)-X0
-      local dx, rnk, typ = newton(X0, X-O1, R, totalpath, cotol)
+      local dx, rnk, typ = newton(X0, X-par_O1(m,O1,mflw,Y), R, T, m.rfdf, cotol)
+      if typ == "stable" and dk > cotol then typ = nil end -- ktap not converged
+      if tap and m.id == tap.id and not typ and #dx == 6 then tap_pred(mflw, dx) end
+
+      if dxp and not typ then -- predicted stop
+        local d, dp, cp = dx:maxabs(), dxp[m.id], cxp[m.id]
+        local c = dp and d < dp and d/dp^2
+        if c and cp and max(c,cp)*d^2 <= copred then typ, m.copred = "stable", true end
+        dxp[m.id], cxp[m.id] = d, c
+      end
 
       if mflw.debug >= 2 then
         codump(X0, dx, X, R, m.id, itr, typ or m.status)
       end
 
-      if typ then -- "stable/singular"
+      if typ then -- "stable/singular/unstable"
         if typ == "stable"
         then m:set0(X0) -- update X0 only
-        else warn("cofind: singular matrix (rnk=%d) at iteration %d \z
+        elseif typ == "singular" then warn("cofind: singular matrix (rnk=%d) at iteration %d \z
                    for damap %d.", rnk, itr, m.id)
         end
         -- save information in stable/singular damap
@@ -346,16 +524,32 @@ local function cofind_map (self, mflw)
       mflw[i].coitr, mflw[i].status = coitr, "unstable"
     end
   end
+end
+
+local function cofind_map (self, mflw)
+  -- save current orbits and truncate computation at order 1
+  local X0, n  = table.new(mflw.npar,0), mflw.npar
+  local M0, O0 = table.new(mflw.npar,0), table.new(mflw.npar,0)
+  for i=1,n do
+    local m = mflw[i]
+    X0[m.id], M0[i], O0[i] = m:get0(), m, m:trunc(1)
+  end
+
+  -- debug max order of all calculations
+  local dbgo = _C.mad_tpsa_dbgo ; _C.mad_tpsa_dbgo = 1
+
+  local ok, err = pcall(cofind_map_iter, self, mflw, X0)
 
   -- 6. restore damap orders
   _C.mad_tpsa_dbgo = dbgo
   for i=1,#M0 do M0[i]:trunc(O0[i]) end
+  if not ok then error(err, 0) end
 
   -- 7. update mtbl particle status
   -- TODO
 
   -- 8. damaps are ordered by stable/unstable/singular/lost then by id
-  return mflw.mtbl, msort(mflw)
+  return finish_flow(mflw)
 end
 
 -- cofind mflow ---------------------------------------------------------------o
@@ -396,6 +590,10 @@ local function exec (self)
     mflw.__cofnd = _id
   end
 
+  -- tapering up to the fixed point (see tap_new)
+  mflw.tapcv = self.taper == true and mflw.radiate
+  if mflw.tapcv then mflw.taper = huge end
+
   -- search closed orbit
   if mflw.mapdef
   then return cofind_map(self, mflw) -- use damap
@@ -421,7 +619,7 @@ local cofind = command 'cofind' {
   method=nil,        -- method or order for integration (1 to 8)          (trck)
   model=nil,         -- model for integration ('DKD' or 'TKT')            (trck)
   mapdef=true,       -- setup for damap (or list of, true => {})          (trck)
-  secnmul=nil,       -- maximun number of curved multipoles for bends     (trck)
+  secnmul=nil,       -- maximum number of curved multipoles for bends     (trck)
   implicit=nil,      -- slice implicit elements too (e.g. plots)          (trck)
   misalign=nil,      -- consider misalignment                             (trck)
   aperture=nil,      -- default aperture                                  (trck)
@@ -431,10 +629,9 @@ local cofind = command 'cofind' {
   nocavity=nil,      -- disable rfcavities                                (trck)
   totalpath=nil,     -- variable 't' is the totalpath                     (trck)
   cmap=nil,          -- use C/C++ maps when available                     (trck)
-  ptcmodel=nil,      -- use PTC model (nil=MADNG, true=PTC, false=MADX)   (trck)
 
   save=false,        -- create mtable and save results                    (trck)
-  aper=nil,          -- check for aperture (default atsave)               (trck)
+  aper=nil,          -- check for aperture (default atend)                (trck)
   observe=nil,       -- save only in observed elements (every n turns)    (trck)
   savemap=nil,       -- save damap in the column __map                    (trck)
 
@@ -446,12 +643,14 @@ local cofind = command 'cofind' {
   atdebug=nil,       -- action called when debugging the element maps     (trck)
 
   savesel=nil,       -- save selector (predicate)                         (trck)
-  apersel=nil,       -- aper selector (predicate, default atentry)        (trck)
+  apersel=nil,       -- aper selector (predicate, default atend)          (trck)
 
   coitr=25,          -- maximum number of iterations                      (cofn)
   cotol=1e-8,        -- closed orbit tolerance (i.e. min |dx|)            (cofn)
+  copred=false,      -- stop if the predicted step is below it (damaps)   (cofn)
   costp=1e-8,        -- relative finite differences step for jacobian     (cofn)
   O1=0,              -- optional final coordinates translation            (cofn)
+                     -- particles: O1 and rfdf (RF frequency f(1+rfdf)) override
 
   info=nil,          -- information level (output on terminal)            (trck)
   debug=nil,         -- debugging information level (output on terminal)  (trck)
@@ -466,4 +665,4 @@ local cofind = command 'cofind' {
 } :set_readonly()    -- reference cofind command is readonly
 
 -- end ------------------------------------------------------------------------o
-return { cofind = cofind }
+return { cofind = cofind, __costep = costep }

@@ -1,0 +1,33 @@
+local C,R=require 'common',require 'reference'
+return function ()
+  for case,opt in ipairs{{sext=.8,sskew=.4},{sext=-.6,sskew=.2,qerr=.001,skew=-.0003}} do
+    local model=R.model(opt);local x=C.knobs({'h','v'},1,2)
+    local spec=C.copy(opt);spec.h,spec.v=x.h,x.v
+    local exact=C.twiss(spec,{X0=x})
+    for source,w in ipairs{3,7} do
+      local previous_one,previous_two
+      for _,step in ipairs{2e-4,1e-4,5e-5} do
+        local plus,minus=C.copy(opt),C.copy(opt);local field=source==1 and 'h' or 'v'
+        plus[field],minus[field]=step,-step
+        local tp,tm=C.twiss(plus),C.twiss(minus);local one,two=0,0
+        for _,b in ipairs(C.bpm(exact)) do
+          local name,row=b[1],b[2];local expected=R.response(model,row.s,w,source)
+          for plane,coord in ipairs{'x','y'} do
+            C.near(row.a[coord]:get(C.mono(2,source)),expected[2*plane-1],3e-10,'A48 on-axis ORM with sextupoles')
+            local forward=tp.rows[name][coord]/step
+            local central=(tp.rows[name][coord]-tm.rows[name][coord])/(2*step)
+            one=math.max(one,math.abs(forward-expected[2*plane-1]))
+            two=math.max(two,math.abs(central-expected[2*plane-1]))
+          end
+        end
+        if previous_one then
+          C.near(math.log(previous_one/one)/math.log(2),1,.1,'A49 one-sided sextupole probe bias')
+          C.near(math.log(previous_two/two)/math.log(2),2,.1,'A50-A52 symmetric probe cancellation')
+        end
+        previous_one,previous_two=one,two
+        if C.orm_probe_observer then C.orm_probe_observer(case,source,step,one,two) end
+        print(string.format('ORM PROBE case=%d source=%d step=%g one_sided=%.6g symmetric=%.6g',case,source,step,one,two))
+      end
+    end
+  end
+end

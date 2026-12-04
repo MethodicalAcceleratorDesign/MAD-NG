@@ -25,7 +25,8 @@
 
 local toolbox  = require "toolbox"
 local assertNil, assertNotNil, assertTrue, assertFalse, assertEquals,
-      assertAlmostEquals, assertErrorMsgContains, assertError      in MAD.utest
+      assertAlmostEquals, assertErrorMsgContains, assertError,
+      assertStrContains                                           in MAD.utest
 
 local is_nil, is_boolean, is_number, is_string, is_function, is_monomial,
       is_table, is_cdata, is_complex, is_range, is_infinite, is_nan,
@@ -88,7 +89,7 @@ local function assertTypes (tkey, tfunc, tskip, ...)
       for i,v in ipairs(t) do
         local r = tfunc(v, ...)
         if r ~= (tkey[k] and true or false) then
-          print('broken case:', k,i,v,r) ! print the faulty case before assertion
+          print('broken case:', k,i,v,r) -- print the faulty case before assertion
         end
         (tkey[k] or assertFalse) ( r )
       end
@@ -228,6 +229,46 @@ function TestGutil:testFset()
     else for b=0,31 do assertEquals( ftst(r,fbit(b)), b == (i+32)%32 ) end
     end
   end end
+end
+
+function TestGutil:testIsProtected()
+  local wprotect, wrestrict, is_protected, is_restricted in MAD.typeid
+  local p, r = wprotect{1}, wrestrict{1}
+  assertTrue (is_protected(p)) ; assertFalse(is_restricted(p))
+  assertFalse(is_protected(r)) ; assertTrue (is_restricted(r))
+  assertNil  (is_protected{}) ; assertNil  (is_restricted{})
+end
+
+function TestGutil:testIsEmptyFile()
+  local is_emptyfile in MAD.typeid
+  local name = os.tmpname()
+  local f = io.open(name, 'w') ; f:write("abc") ; f:close()
+  f = io.open(name, 'r')
+  assertFalse(is_emptyfile(f))
+  assertEquals(f:seek(), 0)          -- position unchanged
+  assertEquals(f:read(1), 'a')
+  assertFalse(is_emptyfile(f))
+  assertEquals(f:seek(), 1)
+  f:close() ; assertFalse(is_emptyfile(f))
+  f = io.open(name, 'w') ; assertTrue(is_emptyfile(f)) ; f:close()
+  os.remove(name)
+end
+
+function TestGutil:testIsEmpty()
+  local is_empty in MAD.typeid
+  assertTrue (is_empty{}) ; assertFalse(is_empty{1})
+  local visible = {value=1}
+  local proxy = setmetatable({}, {__pairs=\ -> do return next,visible,nil end})
+  assertFalse(is_empty(proxy))
+  visible.value = nil
+  assertTrue(is_empty(proxy))
+  assertTrue(is_empty(setmetatable({}, {__metatable='locked'})))
+  assertFalse(is_empty(setmetatable({1}, {__metatable='locked'})))
+  visible.value = 1
+  getmetatable(proxy).__metatable = 'locked'
+  assertFalse(is_empty(proxy))
+  assertTrue (is_empty(MAD.object 'o' {})) ; assertFalse(is_empty(MAD.object 'o' {1}))
+  assertTrue (is_empty(MAD.object 'o' {}'p' {})) ; assertFalse(is_empty(MAD.object 'o' {x=1}))
 end
 
 function TestGutil:testIsNil()
@@ -374,7 +415,7 @@ end
 
 function TestGutil:testIsIterable()
   assertTypes( {'table', 'range', 'monomial'}, is_iterable )
-  assertTrue ( is_iterable(sm({},{})) ) ! fake: tables are always iterable
+  assertTrue ( is_iterable(sm({},{})) ) -- fake: tables are always iterable
   assertTrue ( is_iterable(sm({},{__ipair:=nil})) )
   assertTrue ( is_iterable(sm({},{__kpair:=nil})) )
   assertTrue ( is_iterable(sm({},{__pairs:=nil})) )
@@ -383,7 +424,7 @@ end
 
 function TestGutil:testIsMappable()
   assertTypes( {'table'}, is_mappable )
-  assertTrue ( is_mappable(sm({},{})) ) ! fake: tables are always mappable
+  assertTrue ( is_mappable(sm({},{})) ) -- fake: tables are always mappable
   assertTrue ( is_mappable(sm({},{__ipair:=nil})) )
   assertTrue ( is_mappable(sm({},{__kpair:=nil})) )
   assertTrue ( is_mappable(sm({},{__pairs:=nil})) )
@@ -394,7 +435,7 @@ end
 function TestGutil:testIndexable()
   local tr = {boolean=true, ['function']=true}
   assertTypes(alltypes, is_indexable, tr)
-  assertTrue ( is_indexable(sm({},{})) ) ! fake: tables are always indexable
+  assertTrue ( is_indexable(sm({},{})) ) -- fake: tables are always indexable
   assertTrue ( is_indexable(sm({},{__index:=nil})) )
   assertTrue ( is_indexable(sm({},{__newindex:=nil})) )
   assertTrue ( is_indexable("hello") )
@@ -512,7 +553,7 @@ end
 function TestGutil:testIsSame()
   local t = {} ; for k in pairs(types) do t[#t+1] = k end
   local i, j = 1, 0
-  local chk = \s =>
+  local chk = \s -> do
     if j >= #types[t[i]] then i, j = i+1, 1 else j = j+1 end
     return is_same(s, types[t[i]][1])
   end
@@ -523,7 +564,7 @@ end
 function TestGutil:testSame()
   local t = {} ; for k in pairs(types) do t[#t+1] = k end
   local i, j = 1, 0
-  local chk = \s =>
+  local chk = \s -> do
     if j >= #types[t[i]] then i, j = i+1, 1 else j = j+1 end
     return is_same(same(s), types[t[i]][1])
   end
@@ -532,6 +573,7 @@ function TestGutil:testSame()
 end
 
 function TestGutil:testNumToStr()
+  local numfmt = option.numfmt -- restored at the end of the test
   option.numfmt = '%.10f'
   assertEquals ( num2str (1/3 ), '0.3333333333')
   assertEquals ( tostring(1/3i), '0.0000000000-0.3333333333i')
@@ -541,6 +583,7 @@ function TestGutil:testNumToStr()
   option.numfmt = '%-2.4e'
   assertEquals ( tostring(1/(0.5+3i)), '5.4054e-02-3.2432e-01i')
   assertEquals ( tostring(0.5+ 1/3i ), '5.0000e-01-3.3333e-01i')
+  option.numfmt = numfmt
 end
 
 function TestGutil:testToTable()
@@ -591,19 +634,31 @@ function TestGutil:testStrInterp()
   assertError(\""         % nil                   )
   assertError(\""         % 0                     )
 
-  -- TODO: test all policy combination: +,-,=, local and/or global.
-  -- no '$' without key:
---  local tricky = {['']='A', ['{']='B', ['}']='C', ['{foo']='D', ['foo}']='E'}
---  assertError(\"${}"      % tricky                )
---  assertError(\"$"        % tricky                )
---  assertError(\"$}"       % tricky                )
---  assertErrorMsgContains("Unclosed brace", \"${"    % tricky)
---  assertErrorMsgContains("Unclosed brace", \"${foo" % tricky)
-
-  -- undefined keys:
---  assertErrorMsgContains("Undefined key", \"$1"    % {})
---  assertErrorMsgContains("Undefined key", \"$foo"  % {})
---  assertErrorMsgContains("Undefined key", \"$foo}" % {})
+  -- policies of undefined keys: local (suffix of the key) overrides global (default '+')
+  local res = { -- [global][local]: nil=error, string=result
+    ['+'] = { ['']=nil     , ['-']='ab', ['+']=nil, ['=']='a${x=}b' },
+    ['-'] = { ['']='ab'    , ['-']='ab', ['+']=nil, ['=']='a${x=}b' },
+    ['='] = { ['']='a${x}b', ['-']='ab', ['+']=nil, ['=']='a${x=}b' },
+  }
+  for _,g in ipairs{'+','-','='} do
+    for _,l in ipairs{'','-','+','='} do
+      local str = 'a${x'..l..'}b'
+      local ok, r = pcall(strinter, str, {}, g)
+      if res[g][l] then assertEquals(r, res[g][l], str..' '..g)
+      else assertFalse(ok, str..' '..g) ; assertTrue(r:find("Undefined key", 1, true) ~= nil) end
+      assertEquals(strinter(str, {x=1}, g), 'a1b')
+    end
+  end
+  -- only ${key} is interpolated, ${} gives $, unclosed braces and $key are kept:
+  local tricky = {['']='A', ['{']='B', ['}']='C', ['{foo']='D', ['foo}']='E'}
+  assertEquals("${}"    % tricky, "$"    )
+  assertEquals("$"      % tricky, "$"    )
+  assertEquals("$}"     % tricky, "$}"   )
+  assertEquals("${"     % tricky, "${"   )
+  assertEquals("${foo"  % tricky, "${foo")
+  assertEquals("$1"     % {}    , "$1"   )
+  assertEquals("$foo"   % {}    , "$foo" )
+  assertEquals("$foo}"  % {}    , "$foo}")
 end
 
 function TestGutil:testBSearch() --From my understanding, Bsearch finds the first element where op(val, arr[i]) == true
@@ -619,6 +674,31 @@ function TestGutil:testBSearch() --From my understanding, Bsearch finds the firs
   assertEquals(bsearch(arr,  9), 2)
   assertEquals(bsearch(arr, 11), 5)
   assertEquals(bsearch(arr, 40), 9)
+end
+
+function TestGutil:testStrNum() -- an integer before '..' lost its last digit (12..5 -> 1)
+  local strnum in MAD.utility
+  for _,c in ipairs{ {"12..5","12",3}, {"3..","3",2}, {"123..4","123",4}, {"7.5..9","7.5",4},
+                     {"1e3..2","1e3",4}, {".5",".5",3}, {"1.","1.",3}, {"-2e-3x","-2e-3",6},
+                     {"1e","1",2}, {"inf..3","inf",4}, {"..5","",1}, {"+","",0}, {"-","",0},
+                     {"+ ","",0}, {"-;","",0}, {"+.","",0}, {"+.2","+.2",4} } do
+    local s, _, i = strnum(c[1])
+    assertEquals(s, c[2], c[1])
+    if c[2] ~= '' then assertEquals(i, c[3], c[1]) end
+  end
+end
+
+function TestGutil:testSearchCmpString() -- symbol (doc) or gfunc name, as before 2022
+  local lsearch in MAD.utility
+  local arr = { 5,10,10,10,20,20,20,30 }
+  for _,c in ipairs{ {'==','eq',2}, {'<=','le',2}, {'<','lt',5} } do
+    assertEquals(lsearch(arr, 10, c[1]), c[3])
+    assertEquals(lsearch(arr, 10, c[2]), c[3])
+    if c[1] ~= '==' then -- bsearch needs a monotonic predicate
+      assertEquals(bsearch(arr, 10, c[1]), c[3])
+      assertEquals(bsearch(arr, 10, c[2]), c[3])
+    end
+  end
 end
 
 function TestGutil:testBSearchLE() --Changed operator to match comment
@@ -804,6 +884,249 @@ function TestGutil:testKpairsHashOnly()
   check_kpairs(tbl)
 end
 
+function TestGutil:testDamapClassPredicates()
+  local damap, cdamap in MAD
+  local is_damap, is_cdamap, isa_damap in MAD.typeid
+  for _,c in ipairs {{damap,true},{cdamap,false}} do
+    for _,clone in ipairs {false,true} do
+      local m = c[1] {nv=6,mo=1}
+      if clone then
+        local mt = {} ; for k,v in pairs(getmetatable(m)) do mt[k] = v end
+        setmetatable(m,mt)
+      end
+      assertEquals(is_damap (m), c[2])
+      assertEquals(is_cdamap(m), not c[2])
+      assertTrue(isa_damap(m))
+    end
+  end
+end
+
+function TestGutil:testOpaqueClassPredicates()
+  local predicates = {'is_beam','is_beta0','is_element','is_sequence','is_mtable',
+                      'is_damap','is_cdamap','isa_damap','is_restricted','is_protected'}
+  for _,mt in ipairs {false,true,17,'opaque',function() end,{}} do
+    local x = setmetatable({}, {__metatable=mt})
+    for _,name in ipairs(predicates) do assertFalse(MAD.typeid[name](x)) end
+    assertFalse(MAD.typeid.has_metamethod(x,'__call'))
+    assertFalse(MAD.typeid.is_callable(x))
+    assertFalse(MAD.typeid.is_copiable(x))
+    assertFalse(not not MAD.typeid.get_metamethod(x,'__call'))
+  end
+end
+
+function TestGutil:testParserStartBounds()
+  local u = MAD.utility
+  for _,name in ipairs {'strtrim','strnum','strident','strquote','strbracket',
+                       'strsplit','strqsplit','strsplitall'} do
+    local split = name:find('split')
+    for _,i in ipairs {-1,0,.5,2.5,5,math.huge,0/0} do
+      if split then assertErrorMsgContains('invalid starting index',u[name],'abc',',',i)
+      else          assertErrorMsgContains('invalid starting index',u[name],'abc',i) end
+    end
+    if split then assertEquals(u[name]('abc',',',4), name == 'strsplitall' and {} or '')
+    else          assertEquals(u[name]('abc',4), '') end
+  end
+end
+
+function TestGutil:testFileSplitName()
+  local split = MAD.utility.filesplitname
+  for _,v in ipairs {{'plain','plain',''}, {'a.txt','a.txt','txt'},
+                    {'a.tar.gz','a.tar.gz','gz'}, {'a.','a.',''}} do
+    local path,name,ext = split('some/path/'..v[1])
+    assertEquals(path,'some/path/')
+    assertEquals(name,v[2]) ; assertEquals(ext,v[3])
+  end
+  local path,name,ext = split('.')
+  assertEquals(path,'.'..MAD.env.dirsep)
+  assertEquals(name,'') ; assertEquals(ext,'')
+end
+
+function TestGutil:testJsonNumberPrecision()
+  local json in MAD
+  for _,v in ipairs {1+eps, 1-eps/2, pi, 7000.000000000001,
+                    2^-1022, 2^-1074, 1.7976931348623157e308} do
+    assertEquals(json.decode(json.encode(v)), v)
+    assertEquals(json.decode(json.encode(-v)), -v)
+  end
+end
+
+function TestGutil:testJsonWriteRead()
+  local json in MAD
+  local val = { a=1, b={1,2,3}, c="s" }
+  json.write("json_test.json", val)
+  local res = json.read("json_test.json")
+  os.remove("json_test.json")
+  assertEquals(res, val)
+end
+
+function TestGutil:testJsonWriteInvalid()
+  local json in MAD
+  local name, val = "json_invalid_test.json", { keep=42 }
+  json.write(name, val)
+  assertError(json.write, name, { bad=function() end })
+  local res = json.read(name)
+  os.remove(name)
+  assertEquals(res, val)
+end
+
+-- JSON as Python json (Xsuite exchange format): sorted keys, indent, NaN/Infinity, null, {}
+-- (expected strings from Python 3 json.dumps(sort_keys=True, ...))
+
+function TestGutil:testJsonSortedShortest()
+  local json in MAD
+  assertEquals(json.encode {b=1, a=2, c={3, 'x'}}, '{"a":2,"b":1,"c":[3,"x"]}')
+  assertEquals(json.encode({0.1, 1/3, 1e300, -2.5e-8, 7000.000000000001, 3}, {short=true}),
+               '[0.1,0.3333333333333333,1e+300,-2.5e-08,7000.000000000001,3]')
+  assertEquals(json.encode {0.1, 3}, '[0.10000000000000001,3]')     -- default %.17g
+  -- no digit lost in both forms
+  for _,v in ipairs {0.1, 1/3, pi, 2^-1074, 1.7976931348623157e308, 7000.000000000001} do
+    assertEquals(json.decode(json.encode({v}, {short=true}))[1], v)
+  end
+end
+
+function TestGutil:testJsonIndent()
+  local json in MAD
+  local val = { b={1, 2, {x=1}}, a='x', c={} }
+  assertEquals(json.encode(val, {indent=2}),
+    '{\n  "a": "x",\n  "b": [\n    1,\n    2,\n    {\n      "x": 1\n    }\n  ],\n  "c": []\n}')
+  assertEquals(json.encode(val, {indent='\t'}), json.encode(val, {indent=2}):gsub('  ', '\t'))
+end
+
+function TestGutil:testJsonNaN()
+  local json in MAD
+  local t = json.decode '[NaN, Infinity, -Infinity, 1]'
+  assertTrue(t[1] ~= t[1]) ; assertEquals(t[2], 1/0) ; assertEquals(t[3], -1/0) ; assertEquals(t[4], 1)
+  assertEquals(json.encode(t, {allow_nan=true}), '[NaN,Infinity,-Infinity,1]')
+  assertErrorMsgContains("unexpected number value", json.encode, t)
+  assertErrorMsgContains("invalid literal 'Nan'", json.decode, '[Nan]')
+end
+
+function TestGutil:testJsonStrict()
+  local json in MAD
+  -- valid JSON numbers, surrogate pairs
+  local t = json.decode '[0, -0.5, 1E+2, 1e-7, 0e1, -0.0e-0, 10, 1.25]'
+  assertEquals(t, {0, -0.5, 100, 1e-7, 0, -0, 10, 1.25})
+  assertEquals(json.decode '"\\ud83d\\ude00"', '\240\159\152\128') -- U+1F600 in UTF-8
+  -- refused as Python json: leading zero, 1., hexadecimal, trailing comma; lone surrogate
+  for _,s in ipairs{'01', '1.', '1.e5', '0x10', '.5', '+1', '[1,]', '{"a":1,}', '[1 2]',
+                    '"\\ud83d"', '"\\ude00"', '"\\ud83d\\u0041"'} do
+    assertError(json.decode, s)
+  end
+end
+
+function TestGutil:testJsonNullEmptyObject()
+  local json in MAD
+  local s = '{"a":null,"b":[null,2],"c":{},"d":[]}'
+  local t = json.decode(s)                    -- null is nil (holes)
+  assertNil(t.a) ; assertNil(t.b[1]) ; assertEquals(t.b[2], 2)
+  t = json.decode(s, {null=json.null})        -- null kept
+  assertEquals(t.a, json.null) ; assertEquals(t.b[1], json.null)
+  assertTrue(json.is_object(t.c)) ; assertFalse(json.is_object(t.d))
+  assertEquals(json.encode(t), s)
+  assertEquals(json.encode {e=json.object(), f={}}, '{"e":{},"f":[]}')
+  assertEquals(tostring(json.null), 'null')
+end
+
+function TestGutil:testJsonXsuite()
+  local json in MAD
+  -- a line in the format of Xsuite (Python json.dumps(line, indent=1, sort_keys=True))
+  local s = '{\n "__class__": "Line",\n "element_names": [\n  "mult.1"\n ],\n "elements": {\n  "mult.1": {\n   "__class__": "Multipole",\n   "_name": "mult.1",\n   "extra": {},\n   "hxl": 0.0021,\n   "inv_factorial_order": 0.5,\n   "knl": [\n    0.0021,\n    0.013,\n    0.3\n   ],\n   "ksl": [\n    0,\n    0,\n    0\n   ],\n   "length": 0.5,\n   "order": 2,\n   "radiation_flag": false,\n   "rot_s_rad": null,\n   "shift_x": NaN\n  }\n },\n "metadata": {}\n}'
+  local line = json.decode(s, {null=json.null})
+  local m = line.elements[line.element_names[1]]
+  assertEquals(m.__class__, 'Multipole') ; assertEquals(m.knl[3], 0.3) ; assertTrue(m.shift_x ~= m.shift_x)
+  assertEquals(json.encode(line, {indent=1, allow_nan=true, short=true}), s)
+  assertEquals(json.encode(line, {allow_nan=true, short=true}),
+    '{"__class__":"Line","element_names":["mult.1"],"elements":{"mult.1":{"__class__":"Multipole","_name":"mult.1","extra":{},"hxl":0.0021,"inv_factorial_order":0.5,"knl":[0.0021,0.013,0.3],"ksl":[0,0,0],"length":0.5,"order":2,"radiation_flag":false,"rot_s_rad":null,"shift_x":NaN}},"metadata":{}}')
+end
+
+-- CSV (RFC 4180, strict): expected values from Python 3 csv (reader strict=True, writer
+-- lineterminator='\n'), except the errors marked (accepted by Python)
+
+function TestGutil:testCsvDecode()
+  local csv in MAD
+  local r = csv.decode('a,"b, c",d\r\n"he said ""hi""",,"x\ny"\r ,"",z', {header=false})
+  assertEquals(r, { {'a', 'b, c', 'd'}, {'he said "hi"', '', 'x\ny'}, {' ', '', 'z'} })
+  assertEquals(csv.decode('\239\187\191a\n\nb\n\n', {header=false}), { {'a'}, {'b'} }) -- BOM, empty lines
+  assertEquals(csv.decode('""\n', {header=false}), { {''} })
+  assertEquals(csv.decode('a,b,\n', {header=false}), { {'a', 'b', ''} })
+  assertEquals(csv.decode('', {header=false}), {})
+  local rows, hdr = csv.decode('x,y\n1,2\n3,4\n')
+  assertEquals(hdr, {'x', 'y'})
+  assertEquals(rows, { {x='1', y='2'}, {x='3', y='4'} })
+end
+
+function TestGutil:testCsvStrict()
+  local csv in MAD
+  for _,s in ipairs{ '"a"b,c\n', '"abc\n', '"a" ,b\n',
+                     'a"b,c\n', ' "a",b\n', 'a,b\n1\n', 'a,b\n1,2,3\n' } do -- last 4: Python accepts
+    assertError(csv.decode, s, {header=false})
+  end
+  assertErrorMsgContains("(line 4)", csv.decode, 'a,b\n1,2\n3,"4\n5"x\n') -- physical line
+  assertErrorMsgContains("record 2 has 1 fields, 2 expected", csv.decode, 'a,b\r1\r')
+  assertErrorMsgContains("invalid header name #2", csv.decode, 'a,,c\n1,2,3\n')
+  assertErrorMsgContains("duplicated header name 'a'", csv.decode, 'a,b,a\n1,2,3\n')
+  assertError(csv.decode, 'a;b', {sep=';;'})
+  assertError(csv.decode, 'a"b', {sep='"'})
+end
+
+function TestGutil:testCsvNumber()
+  local csv in MAD
+  local r = csv.decode('+1,1.,.5,-1E-5,inf,-Infinity,"2",0x10, 1,1e,.,\n', {header=false, number=true})[1]
+  assertEquals({r[1], r[2], r[3], r[4], r[5], r[6]}, {1, 1, 0.5, -1e-5, 1/0, -1/0})
+  assertEquals({r[7], r[8], r[9], r[10], r[11], r[12]}, {'2', '0x10', ' 1', '1e', '.', ''})
+  assertTrue(is_nan(csv.decode('NaN', {header=false, number=true})[1][1]))
+  local x = csv.decode('a,b\n,""\n', {number=true, empty=0/0})[1]
+  assertTrue(is_nan(x.a)) ; assertEquals(x.b, '')
+  local h = csv.decode('2024,b\n1,2\n', {number=true}) -- header names are not converted
+  assertEquals(h[1]['2024'], 1)
+end
+
+function TestGutil:testCsvEncode()
+  local csv in MAD
+  local rows = { {'a', 'b, c', 'he said "hi"', 'x\ny', ' s ', ''}, {1, 0.1, -2.5e-300, 1/0, -1/0, 'z'} }
+  assertEquals(csv.encode(rows, {short=true}),
+    'a,"b, c","he said ""hi""","x\ny", s ,\n1,0.1,-2.5e-300,inf,-inf,z\n')
+  assertEquals(csv.encode(rows, {short=true, quote='strings'}),
+    '"a","b, c","he said ""hi""","x\ny"," s ",""\n1,0.1,-2.5e-300,inf,-inf,"z"\n')
+  assertEquals(csv.encode(rows, {short=true, quote='all'}),
+    '"a","b, c","he said ""hi""","x\ny"," s ",""\n"1","0.1","-2.5e-300","inf","-inf","z"\n')
+  assertEquals(csv.encode{ {''}, {'a'} }, '""\na\n')
+  assertEquals(csv.encode({ {0.1, true, nil, 'x'} }, {header={'a', 'b', 'c', 'd'}}),
+    'a,b,c,d\n0.10000000000000001,true,,x\n')
+  assertEquals(csv.encode{ {name='qf', k1=0.3, at=1}, {name='qd', k1=-0.3} },
+    'at,k1,name\n1,0.29999999999999999,qf\n,-0.29999999999999999,qd\n')
+  assertEquals(csv.encode({ {name='qf', k1=0.3} }, {header={'name', 'k1'}, sep='\t', short=true, eol='\r\n'}),
+    'name\tk1\r\nqf\t0.3\r\n')
+  assertErrorMsgContains("row 2 has key 'b' not in the header", csv.encode, { {a=1}, {a=2, b=3} })
+  assertErrorMsgContains("row 2 has 3 fields, 2 expected", csv.encode, { {1, 2}, {1, 2, 3} })
+  assertError(csv.encode, { {{}} })
+  assertError(csv.encode, { {1} }, {quote='none'})
+end
+
+function TestGutil:testCsvExact()
+  local csv in MAD
+  local v = { 0.1, 1/3, -2/3, 1e300, -2.5e-8, 7000.000000000001, 5e-324, 2.2250738585072014e-308,
+              1.7976931348623157e308, -0.0, 123456789012345678 }
+  for _,short in ipairs{false, true} do
+    local r = csv.decode(csv.encode({v}, {short=short}), {header=false, number=true})[1]
+    for i=1,#v do assertEquals(r[i], v[i]) ; assertEquals(1/r[i] > 0, 1/v[i] > 0) end
+  end
+  local s = csv.encode({ {'1.5', 1.5, 'nan', 0/0, ''} }, {quote='strings'}) -- types kept
+  local r = csv.decode(s, {header=false, number=true})[1]
+  assertEquals({r[1], r[2], r[3], r[5]}, {'1.5', 1.5, 'nan', ''}) ; assertTrue(is_nan(r[4]))
+end
+
+function TestGutil:testCsvWriteRead()
+  local csv in MAD
+  local name, rows = "csv_test.csv", { {name='qf', k1=0.3}, {name='qd, "x"', k1=-0.3} }
+  csv.write(name, rows)
+  assertError(csv.write, name, { {bad=function() end} }) -- file kept
+  local res, hdr = csv.read(name, {number=true})
+  os.remove(name)
+  assertEquals(hdr, {'k1', 'name'})
+  assertEquals(res, rows)
+end
+
 -- performance test suite -----------------------------------------------------o
 
 Test_Gutil = {}
@@ -830,6 +1153,70 @@ function Test_Gutil:testKpairsKeyOnlyWith0()
   local dt = os.clock() - t0
   assertEquals(sum, 2.2e6+1)
   assertAlmostEquals(dt , 0.5, 1)
+end
+
+-- startup environment (mad_main.c) ------------------------------------------o
+
+function TestGutil:testLongLuaCPath()
+  if package.config:sub(1,1) == '\\' then return end -- POSIX shell only
+  local long = string.rep('/x', 20000)                 -- longer than MAD+LUA paths
+  local cmd = "env -u LUA_PATH LUA_CPATH='%s' %s -q -e 'os.exit(#os.getenv\"LUA_CPATH\" > 40000 and 0 or 1)'"
+  local st = os.execute(string.format(cmd, long, toolbox.madexe))
+  assertTrue(st == 0 or st == true, 'status '..tostring(st))
+end
+
+function TestGutil:testMadPath()
+  if package.config:sub(1,1) == '\\' then return end -- POSIX shell only
+  local mp, cp = "/nowhere/?.mad;/nowhere/?.lua", "/nowhere/?.so" -- prepended to the defaults
+  local cmd = "env -u LUA_PATH -u LUA_CPATH %s %s -q -e 'io.write(package.path,\"\\n\",package.cpath)'"
+  local get = \env -> do local f = io.popen(string.format(cmd, env, toolbox.madexe)) ; local s = f:read'*a' ; f:close() ; return s end
+  local def = get("")
+  local dp, dc = def:match("^(.*)\n(.*)$")
+  assertNotNil(dp)
+  assertEquals(get("MAD_PATH='"..mp.."' MAD_CPATH='"..cp.."'"), mp..";"..dp.."\n"..cp..";"..dc)
+end
+
+-- writing to a closed stdout stops mad (SIGPIPE handler spun at 100% CPU: lua_error in it)
+function TestGutil:testClosedStdout()
+  if package.config:sub(1,1) == '\\' then return end -- POSIX shell only
+  local tag = 'mad_closed_stdout_'..os.time()          -- unique pattern to kill a spin
+  local cmd = [[
+( %s -q -e 'for i=1,20 do print(i) end io.write("a\n") io.stdout:flush() print("end") -- %s' 2>/dev/null | head -2 >/dev/null ) &
+p=$! ; i=0
+while kill -0 $p 2>/dev/null && [ $i -lt 100 ] ; do sleep 0.1 ; i=$((i+1)) ; done
+if kill -0 $p 2>/dev/null ; then pkill -f '%s' ; exit 1 ; fi
+exit 0]]
+  local st = os.execute(string.format(cmd, toolbox.madexe, tag, tag))
+  assertTrue(st == 0 or st == true, 'mad does not stop on a closed stdout')
+end
+
+-- trace prints the levels <= option.debug (-Mt=n), as mad_trace (C)
+function TestGutil:testTraceLevel()
+  if package.config:sub(1,1) == '\\' then return end -- POSIX shell only
+  local cmd = "%s -q -Mt=2 -e 'MAD.trace(1,\"t1\") MAD.trace(2,\"t2\") MAD.trace(3,\"t3\")' 2>&1"
+  local f = io.popen(string.format(cmd, toolbox.madexe)) ; local s = f:read'*a' ; f:close()
+  assertStrContains(s, "t1")
+  assertStrContains(s, "t2")
+  assertNil(s:find("t3", 1, true))
+end
+
+-- export to _G declares the globals: no strict warning, override still checked
+function TestGutil:testExportStrict()
+  if package.config:sub(1,1) == '\\' then return end -- POSIX shell only
+  local cmd = "%s -q -e 'MAD.export({xexpfoo=1}, false) io.write(xexpfoo, \" \", tostring(pcall(MAD.export, {xexpfoo=2})))' 2>&1"
+  local f = io.popen(string.format(cmd, toolbox.madexe)) ; local s = f:read'*a' ; f:close()
+  assertNil(s:find("undeclared", 1, true), s)
+  assertStrContains(s, "1 false")
+end
+
+-- the parts split around quoted strings are trimmed as the others
+function TestGutil:testQSplitTrim()
+  local strqsplit, strsplitall in MAD.utility
+  local s, i, j = strqsplit('"a/b" / c', '/')
+  assertEquals(s, '"a/b"') ; assertEquals(i, 7) ; assertEquals(j, 3)
+  assertEquals(strqsplit(' x  / c', '/'), 'x')
+  local r, n = strsplitall(' a , "b,c" , d ', ',')
+  assertEquals(n, 3) ; assertEquals(r[1], 'a') ; assertEquals(r[2], '"b,c"') ; assertEquals(r[3], 'd')
 end
 
 -- end ------------------------------------------------------------------------o

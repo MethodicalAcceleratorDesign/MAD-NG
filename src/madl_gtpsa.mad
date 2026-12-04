@@ -33,8 +33,8 @@ local min, max in math
 
 local _C, option, tostring, complex, vector, cvector, ivector,
       monomial                                                 in MAD
-local abs, exp, log, erf, erfc, erfcx                          in MAD.gmath
-local openfile, strtrim, num2str                               in MAD.utility
+local abs, log                                                 in MAD.gmath
+local openfile, num2str                                        in MAD.utility
 
 local is_nil, is_boolean, is_number, is_integer, is_natural, is_complex,
       is_matrix, is_cmatrix, is_vector, is_ivector, is_cvector,
@@ -62,6 +62,7 @@ struct desc_ { // warning: must be kept identical to C definition
   const int   id;          // index in list of registered descriptors
   const int   nn, nv, np;  // #variables, #parameters, nn=nv+np <= 100000
   const ord_t mo, po, sh_; // max order of vars & params, shared with id or -1
+  const ord_t vo, ko;      // max order of vars, max order of params cross terms
   const ord_t *const no;   // orders of each vars & params, no[nn]
 };             // end of compatibility with Lua FFI (rest is not visible)
 
@@ -113,10 +114,15 @@ local cval = ffi.new 'cpx_t[1]'
   mo: max vars order         (number)
   np: number of parameters   (number of parameters)
   po: parameters order       (number)
-  no: vars+params orders     (string or array, override nv, mo, np and po)
+  ko: params cross order     (number, monomials with 2+ params, default 1)
+  to: total order            (number, mo <= to <= mo+po, default mo+po)
+  no: vars+params orders     (array, missing vars orders = mo, params = po)
   vo: max vars order         (number) alias for mo
 
-  default: nv=6, mo=1, np=0, po=0, no=nil
+  default: nv=6, mo=1, np=0, po=0, ko=1, to=mo+po, no=nil
+
+  validity of x^a p^b: a <= no[vars], |a| <= mo, b <= no[pars], |b| <= po,
+  |b| <= ko if p^b has 2+ params, and |a|+|b| <= to = d.mo (max order).
 
   gtpsad(nil)                            : 6 vars of order 1.
   gtpsad(3)         -> nv=3              : 3 vars of order 1.
@@ -127,32 +133,36 @@ local cval = ffi.new 'cpx_t[1]'
   gtpsad{nv=4,mo=2,np=2,po=1}            : ..2 parameters of order 1.
   gtpsad{nv=6,mo=2,np=94,po=1}           : 6 vars of order 2 and..
                                          : ..94 parameters of order 1.
-  gtpsad{nv=2,np=2,po=1,no={3,3,1,1}}    : 2 vars + 2 params of orders 3,3,1,1..
-         -> mo=3                         : with x-order limited to 1.
+  gtpsad{nv=6,mo=1,np=4,ko=1,no={1,1,1,1,1,1,3,3,3,3}}
+         -> mo=1,po=3,d.mo=4             : linear in vars, 4 params of order 3..
+                                         : ..without params cross terms.
 --]=]
 
-local function gtpsad (nv_, mo_, np_, po_, no_)
+local function gtpsad (nv_, mo_, np_, po_, no_, ko_, to_)
   local is = is_mappable(nv_)
-  local nv = is and  nv_.nv or nv_ or 6             -- number of variables
+  local nv = is and (nv_.nv or 6) or nv_ or 6      -- number of variables
   local mo = is and (nv_.mo or nv_.vo) or mo_ or 1  -- variables max order
   local np = is and  nv_.np or np_ or 0             -- number of parameters
   local po = is and  nv_.po or po_ or 0             -- parameters max order
+  local ko = is and  nv_.ko or ko_ or 0             -- parameters cross terms max order
+  local to = is and  nv_.to or to_ or 0             -- total max order
   local no = is and  nv_.no or no_ or nil           -- var. and parm. orders
   local d
   if is_nil(no) then
-    d = _C.mad_desc_newvp(nv,mo,np,po)
+    d = _C.mad_desc_newvp(nv,mo,np,po,ko,to)
   else
     assert(is_natural(nv), "invalid nv (positive integer expected)")
     assert(is_natural(np), "invalid np (positive integer expected)")
     if not is_monomial(no) then
+      no = table.move(no, 1, #no, 1, {}) -- user's table unchanged
       if #no < nv    then for i=#no+1,nv    do no[i]=mo end end
-      if #no < nv+np then for i=#no+1,nv+np do no[i]=po end end
+      if #no < nv+np then for i=#no+1,nv+np do no[i]=max(po,1) end end
       no = monomial(no)
     end
     assert(#no == nv+np, "invalid number of orders (#no ~= nv+np)")
-    d = _C.mad_desc_newvpo(nv,mo,np,po,no._dat)
+    d = _C.mad_desc_newvpo(nv,mo,np,po,ko,to,no._dat)
   end
-  return assert(d, "unexpected null descriptor")
+  return (assert(d, "unexpected null descriptor")) -- one value
 end
 
 local function gtpsad_del (td_)
@@ -216,11 +226,16 @@ local function chksiz (r, x, y) -- add, sub, mul
   return r
 end
 
+local function chkdsc (x, y) -- copy, getord, cutord, sclord: any order of y (C truncates or fills)
+  assert(x.d == y.d, "incompatible GTPSA descriptor")
+  return x
+end
+
 -- desc methods ---------------------------------------------------------------o
 
 local mdat = \m -> (m and #m or 0, m and m._dat or nil)
 
-MD.nvnp   = \d     => local nv = _C.mad_desc_getnv(d,ord,int,ord+1)
+MD.nvnp   = \d     -> do local nv = _C.mad_desc_getnv(d,ord,int,ord+1)
                       return nv,ord[0],int[0],ord[1] end
 MD.maxord = \d,m_  -> _C.mad_desc_maxord(d,mdat(m_))
 MD.maxlen = \d,mo_ -> _C.mad_desc_maxlen(d,mo_ or _C.mad_tpsa_dflt)
@@ -248,20 +263,20 @@ function MD.get_mono (d, i, r) -- idx -> mono
   return m, _C.mad_desc_mono(d, i-1, m.n, m._dat, nil) -- return order and mono
 end
 
-function MD.nxtbyvar (d, m) -- mono -> idx (-1 means invalid or no more)
+function MD.nxtbyvar (d, m) -- mono -> idx from 1 by var (0 means invalid or no more)
   if not is_monomial(m) then m = monomial(m) end
-  return _C.mad_desc_nxtbyvar(d, m.n, m._dat), m
+  return _C.mad_desc_nxtbyvar(d, m.n, m._dat)+1, m
 end
 
-function MD.nxtbyord (d, m) -- mono -> idx (-1 means invalid or no more)
+function MD.nxtbyord (d, m) -- mono -> idx from 1 as get_idx (0 means invalid or no more)
   if not is_monomial(m) then m = monomial(m) end
-  return _C.mad_desc_nxtbyord(d, m.n, m._dat), m
+  return _C.mad_desc_nxtbyord(d, m.n, m._dat)+1, m
 end
 
 -- maxord, maxlen, mlen, mord, trunc, debug -----------------------------------o
 
 MR.nv     = \x     -> _C.mad_desc_getnv (x.d,nil,nil,nil)
-MR.np     = \x     => _C.mad_desc_getnv (x.d,nil,int,ord) return int[0],ord[0] end
+MR.np     = \x     -> do _C.mad_desc_getnv (x.d,nil,int,ord) return int[0],ord[0] end
 MR.maxord = \x,m_  -> _C.mad_desc_maxord(x.d,mdat(m_))
 MR.maxlen = \x,mo_ -> _C.mad_desc_maxlen(x.d,mo_ or x.mo)
 
@@ -274,27 +289,29 @@ MC.mlen   = \x,hi  -> _C.mad_ctpsa_len (x, hi or false)
 MR.mord   = \x,hi  -> _C.mad_tpsa_ord  (x, hi or false)
 MC.mord   = \x,hi  -> _C.mad_ctpsa_ord (x, hi or false)
 
-MR.trunc  = \x,to  -> _C.mad_tpsa_mo   (x, to or _C.mad_tpsa_default)
-MC.trunc  = \x,to  -> _C.mad_ctpsa_mo  (x, to or _C.mad_tpsa_default)
+MR.trunc  = \x,to  -> _C.mad_tpsa_mo   (x, to or _C.mad_tpsa_dflt)
+MC.trunc  = \x,to  -> _C.mad_ctpsa_mo  (x, to or _C.mad_tpsa_dflt)
 
 MR.nam    = \x     -> ffi.string(_C.mad_tpsa_nam (x,nil))
 MC.nam    = \x     -> ffi.string(_C.mad_ctpsa_nam(x,nil))
 
-MR.setnam = \x,s   => _C.mad_tpsa_nam  (x,s) return x end
-MC.setnam = \x,s   => _C.mad_ctpsa_nam (x,s) return x end
+MR.setnam = \x,s   -> do _C.mad_tpsa_nam  (x,s) return x end
+MC.setnam = \x,s   -> do _C.mad_ctpsa_nam (x,s) return x end
 
 MR.isvalid = \x    -> _C.mad_tpsa_isvalid (x)
 MC.isvalid = \x    -> _C.mad_ctpsa_isvalid(x)
 
-MR.debug = \x,nam_,fnam_,lin_,fil_ => _C.mad_tpsa_debug (x,nam_,fnam_,lin_ or 0,fil_) end
-MC.debug = \x,nam_,fnam_,lin_,fil_ => _C.mad_ctpsa_debug(x,nam_,fnam_,lin_ or 0,fil_) end
+MR.debug = \x,nam_,fnam_,lin_,fil_ -> do _C.mad_tpsa_debug (x,nam_,fnam_,lin_ or 0,fil_) end
+MC.debug = \x,nam_,fnam_,lin_,fil_ -> do _C.mad_ctpsa_debug(x,nam_,fnam_,lin_ or 0,fil_) end
 
-MR.density = \x,typ => -- typ: 0=density, 1=stats (cnt,mu,sig), -1=clear stat
+MR.density = \x,typ_ -> do -- typ: 0=density (default), 1=stats (cnt,mu,sig), -1=clear stat
+  local typ = typ_ or 0
   local cnt = _C.mad_tpsa_density (x, typ>0 and res or nil, typ<0)
   return cnt, res[0], res[1]
 end
 
-MC.density = \x,typ =>
+MC.density = \x,typ_ -> do
+  local typ = typ_ or 0
   local cnt = _C.mad_ctpsa_density (x, typ>0 and res or nil, typ<0)
   return cnt, res[0], res[1]
 end
@@ -333,10 +350,10 @@ function MR.__copy (x, y_)
     y_ = tpsa_alloc(x.d, x.mo)
    _C.mad_tpsa_copy(x, y_)
   elseif is_tpsa(y_) then
-   _C.mad_tpsa_copy(chksiz(x,y_), y_)
+   _C.mad_tpsa_copy(chkdsc(x,y_), y_)
   else
     assert(is_ctpsa(y_), "invalid argument #2 (tpsa or ctpsa expected)")
-    _C.mad_ctpsa_cplx(chksiz(x,y_), nil, y_)
+    _C.mad_ctpsa_cplx(chkdsc(x,y_), nil, y_)
   end
   return y_
 end
@@ -346,10 +363,10 @@ function MC.__copy (x, y_)
     y_ = ctpsa_alloc(x.d, x.mo)
     _C.mad_ctpsa_copy(x, y_)
   elseif is_ctpsa(y_) then
-    _C.mad_ctpsa_copy(chksiz(x,y_), y_)
+    _C.mad_ctpsa_copy(chkdsc(x,y_), y_)
   else
     assert(is_tpsa(y_), "invalid argument #2 (tpsa or ctpsa expected)")
-    _C.mad_ctpsa_real(chksiz(x,y_), y_)
+    _C.mad_ctpsa_real(chkdsc(x,y_), y_)
   end
   return y_
 end
@@ -370,7 +387,7 @@ function MR.sclord (x, inv_, prm_, y_)
     _C.mad_tpsa_sclord(x, y_, inv_ or false, prm_ or false)
   else
     assert(is_tpsa(y_), "invalid argument #4 (tpsa expected)")
-    _C.mad_tpsa_sclord(chksiz(x,y_), y_, inv_ or false, prm_ or false)
+    _C.mad_tpsa_sclord(chkdsc(x,y_), y_, inv_ or false, prm_ or false)
   end
   return y_
 end
@@ -381,7 +398,7 @@ function MC.sclord (x, inv_, prm_, y_)
     _C.mad_ctpsa_sclord(x, y_, inv_ or false, prm_ or false)
   else
     assert(is_ctpsa(y_), "invalid argument #4 (ctpsa expected)")
-    _C.mad_ctpsa_sclord(chksiz(x,y_), y_, inv_ or false, prm_ or false)
+    _C.mad_ctpsa_sclord(chkdsc(x,y_), y_, inv_ or false, prm_ or false)
   end
   return y_
 end
@@ -392,7 +409,7 @@ function MR.getord (x, o, y_)
     _C.mad_tpsa_getord(x, y_, o)
   else
     assert(is_tpsa(y_), "invalid argument #3 (tpsa expected)")
-    _C.mad_tpsa_getord(chksiz(x,y_), y_, o)
+    _C.mad_tpsa_getord(chkdsc(x,y_), y_, o)
   end
   return y_
 end
@@ -403,7 +420,7 @@ function MC.getord (x, o, y_)
     _C.mad_ctpsa_getord(x, y_, o)
   else
     assert(is_ctpsa(y_), "invalid argument #3 (ctpsa expected)")
-    _C.mad_ctpsa_getord(chksiz(x,y_), y_, o)
+    _C.mad_ctpsa_getord(chkdsc(x,y_), y_, o)
   end
   return y_
 end
@@ -414,7 +431,7 @@ function MR.cutord (x, o, y_)
     _C.mad_tpsa_cutord(x, y_, o)
   else
     assert(is_tpsa(y_), "invalid argument #3 (tpsa expected)")
-    _C.mad_tpsa_cutord(chksiz(x,y_), y_, o)
+    _C.mad_tpsa_cutord(chkdsc(x,y_), y_, o)
   end
   return y_
 end
@@ -425,7 +442,7 @@ function MC.cutord (x, o, y_)
     _C.mad_ctpsa_cutord(x, y_, o)
   else
     assert(is_ctpsa(y_), "invalid argument #3 (ctpsa expected)")
-    _C.mad_ctpsa_cutord(chksiz(x,y_), y_, o)
+    _C.mad_ctpsa_cutord(chkdsc(x,y_), y_, o)
   end
   return y_
 end
@@ -969,7 +986,7 @@ function MR.__sub (x, y, r)
     _C.mad_tpsa_sub(x, y, r)
   elseif is_complex(y) then                      -- tpsa - cpx
     r = chksiz(r,x) or ctpsa_alloc(x.d, x.mo)    -- promote to ctpsa
-    _C.mad_ctpsa_copy(x, r)
+    _C.mad_ctpsa_cplx(x, nil, r)
     _C.mad_ctpsa_seti_r(r, 0, 1, 0, -y.re, -y.im)
   elseif is_ctpsa(y) then                        -- tpsa - ctpsa
     r = chksiz(r,x,y) or ctpsa_alloc(x.d, max(x.mo, y.mo))
@@ -1139,41 +1156,41 @@ end
 
 -- divc (/) with singularities cancellation
 
-function MR.divc (x, y, r)
+function MR.divc (x, y, r, tol_)               -- returns r, ok
   if is_tpsa(y) and is_tpsa(x) then             -- tpsa / tpsa
     r = chksiz(r,x,y) or tpsa_alloc(x.d, max(x.mo, y.mo))
-    _C.mad_tpsa_divc(x, y, r)
-    return r
+    local ok = _C.mad_tpsa_divc(x, y, r, tol_ or 0)
+    return r, ok
   end
   error("invalid divc 'tpsa / tpsa' operation")
 end
 
-function MC.divc (x, y, r)
+function MC.divc (x, y, r, tol_)              -- returns r, ok
   if is_ctpsa(y) and is_ctpsa(x) then         -- ctpsa / ctpsa
     r = chksiz(r,x,y) or ctpsa_alloc(x.d, max(x.mo, y.mo))
-    _C.mad_ctpsa_divc(x, y, r)
-    return r
+    local ok = _C.mad_ctpsa_divc(x, y, r, tol_ or 0)
+    return r, ok
   end
   error("invalid divc 'ctpsa / ctpsa' operation")
 end
 
 -- element wise div (./)
 
-function MR.__ediv (x, y, r_)
+function MR.__ediv (x, y, r)
   return assert(gmm(y,'__ediv_tpsa'), "invalid 'tpsa ./ ?' operation")(x, y, r)
 end
 
-function MC.__ediv (x, y, r_)
+function MC.__ediv (x, y, r)
   return assert(gmm(y,'__ediv_tpsa'), "invalid 'ctpsa ./ ?' operation")(x, y, r)
 end
 
 -- element wise mod (.%)
 
-function MR.__emod (x, y, r_)
+function MR.__emod (x, y, r)
   return assert(gmm(y,'__emod_tpsa'), "invalid 'tpsa .% ?' operation")(x, y, r)
 end
 
-function MC.__emod (x, y, r_)
+function MC.__emod (x, y, r)
   return assert(gmm(y,'__emod_tpsa'), "invalid 'ctpsa .% ?' operation")(x, y, r)
 end
 
@@ -1187,6 +1204,7 @@ function MR.__pow (x, y, r)
     else _C.mad_tpsa_pown(x, y, r)
     end
   elseif is_number(x) then                       -- num ^ tpsa
+    assert(x > 0, "invalid domain 'num ^ tpsa' (positive number expected)")
     r = chksiz(r,y) or tpsa_alloc(y.d, y.mo)
     _C.mad_tpsa_scl(y, log(x), r)
     _C.mad_tpsa_exp(r, r)
@@ -1196,7 +1214,7 @@ function MR.__pow (x, y, r)
   elseif is_complex(y) then                      -- tpsa ^ cpx
     r = chksiz(r,x) or ctpsa_alloc(x.d, x.mo)    -- promote to ctpsa
     _C.mad_ctpsa_cplx(x, nil, r)
-    _C.mad_ctpsa_pown_r(x, y.re, y.im, r)
+    _C.mad_ctpsa_pown_r(r, y.re, y.im, r)
   elseif is_ctpsa(y) then                        -- tpsa ^ ctpsa
     r = chksiz(r,x,y) or ctpsa_alloc(x.d, max(x.mo, y.mo))
     _C.mad_ctpsa_tpow(x, y, r)
@@ -1207,6 +1225,7 @@ function MR.__pow (x, y, r)
 end
 
 function MR.__pow_cpx (x, y, r)                  -- cpx ^ tpsa
+  assert(x ~= 0, "invalid domain 'cpx ^ tpsa' (non-zero complex expected)")
   r = chksiz(r,y) or ctpsa_alloc(y.d, y.mo)      -- promote to ctpsa
   local logx = log(x)
   _C.mad_ctpsa_cplx(y, nil, r)
@@ -1223,6 +1242,7 @@ function MC.__pow (x, y, r)
          _C.mad_ctpsa_pown_r(x, y.re, y.im, r)
     end
   elseif is_number(x) then                       -- num ^ ctpsa
+    assert(x ~= 0, "invalid domain 'num ^ ctpsa' (non-zero number expected)")
     r = chksiz(r,y) or ctpsa_alloc(y.d, y.mo)
     local logx = log(complex(x))
     _C.mad_ctpsa_scl_r(y, logx.re, logx.im, r)
@@ -1240,6 +1260,7 @@ function MC.__pow (x, y, r)
 end
 
 function MC.__pow_cpx (x, y, r)                  -- cpx ^ ctpsa
+  assert(x ~= 0, "invalid domain 'cpx ^ ctpsa' (non-zero complex expected)")
   r = chksiz(r,y) or ctpsa_alloc(y.d, y.mo)
   local logx = log(x)
   _C.mad_ctpsa_scl_r(y, logx.re, logx.im, r)
@@ -1248,11 +1269,11 @@ end
 
 -- element wise pow (.^)
 
-function MR.__epow (x, y, r_)
+function MR.__epow (x, y, r)
   return assert(gmm(y,'__epow_tpsa'), "invalid 'tpsa .^ ?' operation")(x, y, r)
 end
 
-function MC.__epow (x, y, r_)
+function MC.__epow (x, y, r)
   return assert(gmm(y,'__epow_tpsa'), "invalid 'ctpsa .^ ?' operation")(x, y, r)
 end
 
@@ -1427,6 +1448,12 @@ function MR.sincosq (x, rs, rc)
   _C.mad_tpsa_sincosq(x, rs, rc) return rs, rc
 end
 
+function MR.sincosmq (x, rs, rc)
+  rs = chksiz(rs,x) or tpsa_alloc(x.d, x.mo)
+  rc = chksiz(rc,x) or tpsa_alloc(x.d, x.mo)
+  _C.mad_tpsa_sincosmq(x, rs, rc) return rs, rc
+end
+
 function MR.sin (x, r)
   r = chksiz(r,x) or tpsa_alloc(x.d, x.mo)
   _C.mad_tpsa_sin(x, r) return r
@@ -1457,6 +1484,12 @@ function MR.sincoshq (x, rs, rc)
   rs = chksiz(rs,x) or tpsa_alloc(x.d, x.mo)
   rc = chksiz(rc,x) or tpsa_alloc(x.d, x.mo)
   _C.mad_tpsa_sincoshq(x, rs, rc) return rs, rc
+end
+
+function MR.sincoshmq (x, rs, rc)
+  rs = chksiz(rs,x) or tpsa_alloc(x.d, x.mo)
+  rc = chksiz(rc,x) or tpsa_alloc(x.d, x.mo)
+  _C.mad_tpsa_sincoshmq(x, rs, rc) return rs, rc
 end
 
 function MR.sinh (x, r)
@@ -1710,6 +1743,12 @@ function MC.sincosq (x, rs, rc)
   _C.mad_ctpsa_sincosq(x, rs, rc) return rs, rc
 end
 
+function MC.sincosmq (x, rs, rc)
+  rs = chksiz(rs,x) or ctpsa_alloc(x.d, x.mo)
+  rc = chksiz(rc,x) or ctpsa_alloc(x.d, x.mo)
+  _C.mad_ctpsa_sincosmq(x, rs, rc) return rs, rc
+end
+
 function MC.sin (x, r)
   r = chksiz(r,x) or ctpsa_alloc(x.d, x.mo)
   _C.mad_ctpsa_sin(x, r) return r
@@ -1740,6 +1779,12 @@ function MC.sincoshq (x, rs, rc)
   rs = chksiz(rs,x) or ctpsa_alloc(x.d, x.mo)
   rc = chksiz(rc,x) or ctpsa_alloc(x.d, x.mo)
   _C.mad_ctpsa_sincoshq(x, rs, rc) return rs, rc
+end
+
+function MC.sincoshmq (x, rs, rc)
+  rs = chksiz(rs,x) or ctpsa_alloc(x.d, x.mo)
+  rc = chksiz(rc,x) or ctpsa_alloc(x.d, x.mo)
+  _C.mad_ctpsa_sincoshmq(x, rs, rc) return rs, rc
 end
 
 function MC.sinh (x, r)
@@ -2059,33 +2104,34 @@ end
 
 -- iterators ------------------------------------------------------------------o
 
+-- Lua indexes from 1 (as get_idx), C cycle indexes from 0 (-1 to start)
 local function riterx (x, i)
-  i = _C.mad_tpsa_cycle(x, i, 0, nil, val)
-  if i >= 0 then return i, val[0] end
+  i = _C.mad_tpsa_cycle(x, i-1, 0, nil, val)
+  if i >= 0 then return i+1, val[0] end
 end
 
 local function citerx (x, i)
-  i = _C.mad_ctpsa_cycle(x, i, 0, nil, cval)
-  if i >= 0 then return i, cval[0] end
+  i = _C.mad_ctpsa_cycle(x, i-1, 0, nil, cval)
+  if i >= 0 then return i+1, cval[0] end
 end
 
 local function riters (s, i)
-  i = _C.mad_tpsa_cycle(s.x, i, s.m.n, s.m._dat, val)
-  if i >= 0 then return i, val[0], s.m end
+  i = _C.mad_tpsa_cycle(s.x, i-1, s.m.n, s.m._dat, val)
+  if i >= 0 then return i+1, val[0], s.m end
 end
 
 local function citers (s, i)
-  i = _C.mad_ctpsa_cycle(s.x, i, s.m.n, s.m._dat, cval)
-  if i >= 0 then return i, cval[0], s.m end
+  i = _C.mad_ctpsa_cycle(s.x, i-1, s.m.n, s.m._dat, cval)
+  if i >= 0 then return i+1, cval[0], s.m end
 end
 
 local function mkiter (x, m_, i_)
   if is_number(m_) and is_nil(i_) then i_, m_ = m_, nil end -- right shift
   if m_ then
     if not is_monomial(m_) then m_ = monomial(m_) end
-    return is_tpsa(x) and riters or citers, {x=x, m=m_}, (i_ or 0)-1
+    return is_tpsa(x) and riters or citers, {x=x, m=m_}, (i_ or 1)-1
   else
-    return is_tpsa(x) and riterx or citerx, x, (i_ or 0)-1
+    return is_tpsa(x) and riterx or citerx, x, (i_ or 1)-1
   end
 end
 

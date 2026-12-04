@@ -25,7 +25,7 @@
 
 local object in MAD
 
-local getmetatable = getmetatable
+local type, getmetatable in _G
 
 -- identity -------------------------------------------------------------------o
 
@@ -33,14 +33,14 @@ local _id = {} -- identity
 
 local function is_beta0 (a)
   local mt = getmetatable(a)
-  return mt ~= nil and mt.__beta0 == _id
+  return type(mt) == 'table' and mt.__beta0 == _id
 end
 
 -- implementation -------------------------------------------------------------o
 
 local beta0 = object 'beta0' {
   -- default values
-  rank = false, cplg = false, beta = 1, sdir = 1,
+  rank = false, cplg = false, beta = 1, sdir = 1, roll = 0, -- roll of the frame of A (tilt)
 
     x = 0,   px = 0,   y = 0,   py = 0, t = 0, pt = 0,
    dx = 0,  dpx = 0,  dy = 0,  dpy = 0,
@@ -84,9 +84,28 @@ end
 
 local bet2map, map2bet in MAD.gphys
 
+-- beta0 block from the row key_ (index or name, default 1) of a twiss mtable: the attributes
+-- of the block saved as columns (orbit, optical functions and phases of the modes, dispersions,
+-- chromatic functions, coupling with kpa, ev1, ev2)
+
+local _, bkey = beta0:get_varkeys(beta0)
+bkey.ev1, bkey.ev2 = 'ev1', 'ev2'
+
+local function fromrow (bb0, tbl, key_, ref_)
+  assert(MAD.typeid.is_mtable(tbl) and tbl.type == 'twiss',
+         "invalid argument #2 (twiss mtable expected)")
+  assert(not tbl.dpder, "invalid argument #2 (twiss mtable converted to d/ddelta)")
+  local row = assert(tbl:getrow(key_ or 1, ref_), "invalid argument #3 (valid row expected)")
+  for _,k in ipairs(tbl:colnames()) do
+    if bkey[k] then bb0[k] = row[k] end
+  end
+  return bb0
+end
+
 beta0 :set_methods {
   tomap   = \bb0,map,sav_           -> bet2map(bb0, map, sav_),
-  frommap = \bb0,map,cpl_,bet_,dir_ -> map2bet(bb0, map, cpl_, bet_, dir_),
+  frommap = \bb0,map,cpl_,bet_,dir_ -> map2bet(map, bb0:setvar{cplg=cpl_, beta=bet_, sdir=dir_}),
+  fromrow = fromrow,
 } :set_metamethods {
   __beta0 = _id,
   __init  = init_mm,

@@ -22,19 +22,114 @@ local __help = {}
 
 __help.synrad = [=[
 NAME
-  synrad -- Synchrotron radiation models
+  synrad -- synchrotron radiation models
 
 SYNOPSIS
-  TODO
+  track { ..., radiate='damping' }     -- or 'quantum', 'photon', with '+'
+  twiss { ..., radiate=true }          -- damping, emittances ex, ey, et
+  local srad_damp, srad_dampp, srad_save in MAD.synrad
 
 DESCRIPTION
-  The module synrad provides...
+  The module synrad provides the synchrotron radiation actions installed by
+  track at the slices of the elements with a field (multipoles, curved
+  multipoles, solenoid), adapted from MAD-X [Latina, Burkhardt]. The neutral
+  particles (e.g. photons) do not radiate.
+  - 'damping' (or 'average') removes the average energy loss of the Lienard
+    formula dE/ds = 2/3 r m c^2 beta^3 gamma^4 h^2 (any beta, h curvature of
+    the particle), the momenta px, py are scaled accordingly.
+  - 'quantum' draws the number of photons per slice from a Poisson
+    distribution and their energies from the synchrotron spectrum (critical
+    energy 3/2 hbar c beta gamma^3 h), the mean loss is the one of 'damping';
+    the critical energy is multiplied and the number of photons divided by
+    F(beta) (1 for beta -> 1, 0.65 for beta = 0.55) to get the variance of the
+    loss of the exact spectrum (Schwinger) for any beta.
+  - 'photon' is 'quantum' with the tracking of the emitted photons (beam of
+    particle 'photon', lost at the apertures). Their initial t is the emitting
+    particle's t at the emission point; info >= 2 prints the emissions.
+  - A '+' (e.g. 'damping+') radiates at both ends of each slice with a second
+    pass of the slice from the radiated entry (more accurate for thick slices).
+  - Damping end correction (Euler-Maclaurin): the trapezoidal rule of the
+    damping kicks (order 2 in the slices) gets dz = w [f,k] (f field of the
+    body, k damping, w = +-l^2/12) at the two ends of the body and on both
+    sides of the interfaces between slices of different lengths (the terms
+    cancel between equal slices): fourth order for both (see the manual,
+    Emittances). It keeps px/pz, py/pz (x, y unchanged), changes px, py, pt,
+    t; damping and damping+, solenoid too (kinetic momenta, Larmor rotation),
+    not thin elements; exact inverse backward (fixed point); applied only when
+    phi^2/12 >= 1e-6, phi^2 = (k0 ls)^2 + |k1| ls^2 + (ks ls/2)^2 the squared
+    phase per slice (k0 is the dipole field magnitude). A 1 m slice of 3.4
+    mrad is unchanged, 3.5 mrad is corrected. Only applied with a dipole or
+    solenoid field on the orbit (not quadrupoles: damping and its first
+    derivatives zero there); option.noradcor = true disables it.
+  - Damaps can only track the damping radiation, twiss computes then the
+    quantum excitation of the modes and the equilibrium emittances.
+  - Backward tracking (dir=-1): the damping is the exact inverse of the
+    forward damping (same closed orbit, opposite tunes, anti-damped modes),
+    the quantum photons are drawn as forward with the opposite energy change.
+  - taper sets the ktap of the elements from the radiation losses of the
+    reference particle, see taper.
+  - info >= 3 prints the energy lost in each slice, with warnings when more
+    than 2 (5) photons are emitted in a slice.
+  - Formulas (gamma >> 1): mean loss of energy over a bend 2/3 re gamma^3 h^2
+    L, variance of 'quantum' 55/(24 sqrt 3) re lambda_bar gamma^5 h^3 L, in
+    units of E and E^2, see the manual, Radiation, for the validation.
+  - Quadrupole and solenoid radiate with the curvature of their field: h = k1
+    x(s) in a quadrupole, h = ks px in a solenoid.
+  - With cmap=true the damping kick of the damaps is compiled (radiate =
+    damping or damping+, info < 3, numeric step weight), else Lua (particles,
+    quantum, photon). The compiled kick reads the attributes from the flow:
+    knobs on l, angle, e1, e2, ks, multipoles stay compiled. A solenoid with a
+    dipole field radiates the same for sequence dir=+-1.
 
 RETURN VALUES
-  The synrad models for track command
+  The module synrad with the actions srad_damp (single pass), srad_dampp
+  (double pass, '+') and srad_save, called as act(elm, mflw, lw, islc).
+
+ERRORS
+  track triggers an error for an invalid radiate value, or for quantum or photon
+  radiation with damaps.
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local sbend in MAD.element
+  local printf in MAD.utility
+  local pi in math
+  local seq = sequence 'ring' { l=40, refer='entry',
+    sbend 'b1' { at= 0, l=5, angle=pi/2 }, sbend 'b2' { at=10, l=5, angle=pi/2},
+    sbend 'b3' { at=20, l=5, angle=pi/2 }, sbend 'b4' { at=30, l=5, angle=pi/2},
+  }
+  seq.beam = beam { particle='positron', energy=1 }
+  local mtbl = track { sequence=seq, radiate='damping' }
+  local u0 = 8.846e-5*1^4/(5/(pi/2))         -- U0 = Cgamma E^4/rho [GeV]
+  printf("%.5e %.5e\n", -mtbl.pt[#mtbl], u0) -- 2.77903e-05 2.77905e-05
 
 SEE ALSO
-  track
+  track, twiss, taper, beam
+]=]
+
+__help['synrad emittances'] = [=[
+NAME
+  synrad emittances -- equilibrium emittances and beam sizes
+
+DESCRIPTION
+  twiss with radiate=true tracks the damaps with the damping radiation and
+  accumulates the quantum excitation of the modes along the ring: the header
+  attributes ex, ey, et are then the equilibrium emittances of the modes
+  (0 for an undamped mode), and beamsize=true gives the rms beam sizes sigx,
+  sigpx, sigy, sigpy, sigt, sigpt along the ring. radint=true adds the
+  synchrotron integrals synch_1..synch_6, synch_8 and the damping partition
+  numbers jx, je (Jx = 1 - I4/I2, Je = 2 + I4/I2) computed from the optics.
+  The rf cavities must be present (6D) for the longitudinal emittance et.
+  The radiated one-turn map is not symplectic: twiss prints its symplectic
+  deviation.
+  sigx = sqrt(ex beta11 + (dx sigpt)^2).
+
+EXAMPLES
+  -- tws = twiss { sequence=ring, radiate=true, radint=true, beamsize=true }
+  -- print(tws.ex, tws.ey, tws.et, tws.jx, tws.je, tws.sigx[1])
+
+SEE ALSO
+  twiss header, twiss beamsize, beam.
 ]=]
 
 -- end ------------------------------------------------------------------------o

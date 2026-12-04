@@ -27,19 +27,26 @@ Notes about directions and quantities:
   track direction (s) sdir: affects lengths    (sdir = cmd.dir).
   time direction  (t) tdir: affects angles     (tdir = edir x sdir).
   beam direction      bdir: affects strengths  (bdir = edir x sdir x chg).
+  misalignments (dx, dy, dz, dtheta, dphi, dpsi) are not sensitive to edir (physical placement
+  in the common frame, also for an assembly and its named lines); sdir inverts them (traversal
+  order); x-y quantities (tilt, srotation, translate dx dy dz, changeref dx dy dz dpsi) are not
+  sensitive to edir either (as MAD-X bv=-1), xrotation, yrotation, changeref dphi dthe are.
 ]=]
 
 -- locals ---------------------------------------------------------------------o
 
-local abs, sin, cos in math
+local abs, max, min, floor, ceil in math
+local sin, cos, fchk in MAD.gmath
 
-local element                in MAD
-local fnil, bind3rd          in MAD.gfunc
+local element, warn, _C      in MAD
+local fnil                   in MAD.gfunc
 local errorf                 in MAD.utility
-local minlen, minang, twopi  in MAD.constant
+local minlen, minang, minstr, twopi in MAD.constant
 local is_implicit            in element.drift
-local arc2cord, arc2len      in MAD.gmath
+local arc2cord               in MAD.gmath
 local is_nil, is_number      in MAD.typeid
+
+local check_subelem in MAD.element
 
 -- integrator schemes ---------------------------------------------------------o
 
@@ -50,35 +57,48 @@ local thinonly, thickonly, driftonly                             in MAD.symint
 local strex_thick, curex_thick, curex_thin                       in MAD.geomap
 
 local xrotation, yrotation, srotation, translate,
-      changeref, changedir, changenrj, misalign                  in MAD.geomap
+      changeref, changedir, changenrj, misalign, mistilt,
+      misassment, misassmexi, misassmset                         in MAD.geomap
 
 -- collect tilt, misalignment -------------------------------------------------o
 
 local function get_tilt (elm, m)
   local tlt = elm.tilt
-  if abs(tlt) < minang then tlt = 0 end
+  if not fchk(tlt, minang) then tlt = 0 end
   m.tlt = tlt
   return m.tlt
 end
 
+-- 'ds' is the MAD-X name of the longitudinal displacement, the attribute is 'dz'
+local ds_warned = false
+local function chk_ds (a, elm)
+  if a.ds ~= nil and not ds_warned then
+    ds_warned = true
+    warn("'ds' is not a misalignment attribute and is ignored (element '%s'), use 'dz'", elm.name)
+  end
+end
+
 local function get_algn (elm, m)
-  local al = elm.misalign or  m.sequ:align (m.eidx)
-  local el = m  .misalign and m.sequ:ealign(m.eidx) or nil
+  if m.nomis then m.algn = nil ; return nil end
+  local al = elm.misalign or m.sidx == 0 and m.sequ:align (m.eidx) or nil -- subelement: own only
+  local el = m  .misalign and m.sidx == 0 and m.sequ:ealign(m.eidx) or nil
 
   if not (al or el) then m.algn = nil ; return nil end
 
   local dx, dy, ds, dthe, dphi, dpsi = 0, 0, 0, 0, 0, 0
 
   if al then -- element abolute/permanent misalignments
+    chk_ds(al, elm)
     dx, dthe = dx+(al.dx or 0), dthe+(al.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(al.dy or 0), dphi+(al.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(al.ds or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(al.dz or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
   end
 
   if el then -- element relative/error misalignments
+    chk_ds(el, elm)
     dx, dthe = dx+(el.dx or 0), dthe+(el.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(el.dy or 0), dphi+(el.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(el.ds or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(el.dz or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
   end
 
   local trn = abs(dx  )+abs(dy  )+abs(ds  ) >= minlen
@@ -86,7 +106,7 @@ local function get_algn (elm, m)
 
   if not (trn or rot) then m.algn = nil ; return nil end
 
-  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,ds=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
+  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,dz=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
   return m.algn
 end
 
@@ -94,6 +114,14 @@ end
 
 local slc_fwd = {-1, -3, -4, -2}
 local slc_bwd = {-2, -4, -3, -1}
+
+-- the tables of survey and track have the same rows: same slices for every element
+
+local function trackmrk (elm, m) -- one output whatever the setup, as in track: its exit
+  m.mrk, m.nsl = true, 1
+  m.atexit(elm, m, -1, -2)
+  m.mrk = nil
+end
 
 local function trackone (elm, m, inter, thick_or_thin)
   local sdir, atentry, atexit in m
@@ -135,8 +163,8 @@ local function trackelm (elm, m, inter, thick, thin, fringe)
   local sdir, atentry, atexit in m
   local tlt = get_tilt(elm, m)
   local alg = get_algn(elm, m)
-  local rot = tlt ~= 0 and srotation or fnil
-  local mis = alg      and misalign  or fnil
+  local rot = tlt ~= 0 and mistilt  or fnil
+  local mis = alg      and misalign or fnil
   local fng =              fringe
   local slc = slc_fwd
 
@@ -162,22 +190,23 @@ end
 end
 
 local function tracksub (elm, m, inter, thick, thin, fringe)
-  if m.eidx == 0 then
+  if m.sidx > 0 then
     errorf("invalid subelement survey %s (contain subelements)", elm.name)
   end
 
-  local eidx, sdir, atentry, atexit, __sdat in m
+  local sdir, atentry, atexit, __sdat in m
   local tlt = get_tilt(elm, m)
   local alg = get_algn(elm, m)
-  local rot = tlt ~= 0 and srotation or fnil
-  local mis = alg      and misalign  or fnil
+  local rot = tlt ~= 0 and mistilt  or fnil
+  local mis = alg      and misalign or fnil
   local fng =              fringe
   local slc = slc_fwd
-  m.eidx = 0
 
   if sdir < 0 then
     atentry, atexit, slc = atexit, atentry, slc_bwd
   end
+
+  check_subelem(elm, nil, m.el)
 
   atentry(elm, m, sdir, slc[1])
   mis    (elm, m, sdir)
@@ -189,15 +218,16 @@ if not elm.kill_body then
     local at, lw = 0
     for i=1,#elm do
       at, lw = elm[i].sat, elm[i].sat - at
-      if abs(lw) >= minlen then -- body step
+      if lw >= minlen then -- body step
         inter(elm, m, lw, thick, thin)
       end
-      __sdat.clw = at
-      elm[i]:track(__sdat)
-      at = at + elm[i].l/m.el
+      local wl = elm[i].l/m.el -- the subelement is located in the parent: s, l and clw of its own
+      __sdat.spos, __sdat.ds, __sdat.clw, __sdat.sidx = m.spos + m.ds*at, m.ds*wl, 0, i
+      elm[i]:survey(__sdat)
+      at, m.clw = at + wl, at + wl
     end
     lw = 1 - at
-    if abs(lw) >= minlen then  -- last body step
+    if lw >= minlen then  -- last body step
       inter(elm, m, lw, thick, thin)
     end
 
@@ -206,15 +236,16 @@ if not elm.kill_body then
     for i=#elm,1,-1 do
       local sat = elm[i].sat + elm[i].l/m.el
       at, lw = sat, at - sat
-      if abs(lw) >= minlen then -- body step
+      if lw >= minlen then -- body step
         inter(elm, m, -lw, thick, thin)
       end
-      __sdat.clw = at
-      elm[i]:track(__sdat)
-      at = at - elm[i].l/m.el
+      local wl = elm[i].l/m.el
+      __sdat.spos, __sdat.ds, __sdat.clw, __sdat.sidx = m.spos + m.ds*(1-at), m.ds*wl, 0, i
+      elm[i]:survey(__sdat)
+      at = at - wl ; m.clw = at - 1
     end
     lw = at
-    if abs(lw) >= minlen then -- first body step
+    if lw >= minlen then -- first body step
       inter(elm, m, -lw, thick, thin)
     end
   end
@@ -225,7 +256,7 @@ end
   mis   (elm, m, -sdir)
   atexit(elm, m, -sdir, slc[4])
 
-  m.tlt, m.algn, m.eidx = 0, nil, eidx
+  m.tlt, m.algn = 0, nil
 end
 
 -- kinds ----------------------------------------------------------------------o
@@ -241,7 +272,7 @@ local function track_slink (elm, m)
 end
 
 local function track_marker (elm, m)
-  trackone(elm, m, thinonly, fnil)
+  trackmrk(elm, m)
 end
 
 local function track_rotation (elm, m, rot)
@@ -251,53 +282,80 @@ local function track_rotation (elm, m, rot)
 end
 
 local function track_translate (elm, m)
-  m.dx, m.dy, m.ds = elm.dx, elm.dy, elm.ds
+  m.dx, m.dy, m.dz = elm.dx, elm.dy, elm.dz
   trackone(elm, m, thinonly, translate)
 end
 
-local function track_changeref (elm, m, skp_)
-  if not skp_ then
-    m.dx  , m.dy  , m.ds   = elm.dx    , elm.dy  , elm.ds
-    m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
-  end
+local function track_changeref (elm, m)
+  m.dx  , m.dy  , m.dz  = elm.dx    , elm.dy  , elm.dz
+  m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
   trackone(elm, m, thinonly, changeref)
 end
 
 local function track_assembly (elm, m)
+  if m.usrdef and m.usrdef.__asmref then return end -- sub-survey
+
   local entexi in elm
   local sdir   in m
-  local sref = elm[m.sequ.name]
+  local aref = elm[m.sequ.name]
+  local sref = aref and aref.misalign
 
   if sref then
-    m.dx  , m.dy  , m.ds   = sref.dx    , sref.dy  , sref.ds
-    m.dthe, m.dphi, m.dpsi = sref.dtheta, sref.dphi, sref.dpsi
-    local trn = abs(m.dx  )+abs(m.dy  )+abs(m.ds  ) >= minlen
-    local rot = abs(m.dthe)+abs(m.dphi)+abs(m.dpsi) >= minang
+    local trn = abs(sref.dx    )+abs(sref.dy  )+abs(sref.dz  ) >= minlen
+    local rot = abs(sref.dtheta)+abs(sref.dphi)+abs(sref.dpsi) >= minang
     if not (trn or rot) then sref = nil end
   end
 
-  if sref then
-    assert(sref.kind == 'changeref')
-    m.sdir = sdir*entexi
-    track_changeref(sref, m, true)
-    m.sdir = sdir
-  end
+  local edir = m.edir
+  m.edir = 1 -- the assembly and its named lines share a frame which has no edir
 
-  if entexi == -sdir then
+  if entexi < 0 then
     local lrad in elm
     if lrad <= 0 then
       errorf("invalid assembly '%s' length=%.4e [m] (>0 expected)", elm.name, lrad)
     end
     m.el = lrad
+    if sdir > 0 and not is_nil(m._W0) then
+      misassmexi(m)
+    else
+      local sequ in m
+      local ent = elm.lnk_
+      local ei, ee = sequ:index_of(ent), sequ:index_of(elm)
+      local _, sm = MAD.survey { sequence=sequ, range={ei, ee, 'idx'}, dir=1,
+                                 usrdef={__asmref=true} }
+      misassmset(m, sm)
+    end
+
+    if sref then
+      local dx, dy, dz, dtheta, dphi, dpsi in sref
+      local _Ve, _We in m
+      _Ve:fill{(dx or 0)*m.edir, (dy or 0)*m.edir, dz or 0}
+      _We:rotzxy(-(dphi or 0), dtheta or 0, dpsi or 0, m.edir<0)
+      _C.mad_mat_rtbar(m._Wa._dat, m._Va._dat, _Ve._dat, _We._dat, 0,
+                       m._Wa._dat, m._Va._dat)
+    end
+  end
+
+  if sref then
+    assert(sref.kind == 'changeref')
+    m.sdir = 1
+    track_changeref(sref, m)
+    m.sdir = sdir
   end
 
   trackmis(elm, m)
 
   if sref then
-    m.sdir = -sdir*entexi
-    track_changeref(sref, m, false)
+    m.sdir = -1
+    track_changeref(sref, m)
     m.sdir = sdir
   end
+
+  if entexi > 0 then
+    misassment(m)
+  end
+
+  m.edir = edir
 end
 
 local function track_drift (elm, m)
@@ -308,52 +366,113 @@ local function track_drift (elm, m)
     local inter = m.implicit and thickonly or driftonly
     trackone(elm, m, inter, strex_thick)
   else
-    local inter = l >= minlen and thickonly or driftonly
-    local track = is_nil(elm[1]) and trackelm or tracksub
+    local inter = fchk(l, minlen) and thickonly or driftonly
+    local track = (is_nil(elm[1]) or m.nosub) and trackelm or tracksub
     track(elm, m, inter, strex_thick, fnil, fnil)
   end
 end
 
-local function track_thin (elm, m)
-  local angle in elm
+local function track_thin (elm, m, str_)
+  local angle = not str_ and elm.angle or 0 -- str_: no curved map in track, angle ignored
   m.el, m.ang = 0, angle
 
-  local kick = abs(angle) >= minang and curex_thin or fnil
+  local kick = fchk(angle, minang) and curex_thin or fnil
   trackelm(elm, m, thinonly, kick, nil, fnil)
   m.ang = 0
 end
 
-local function track_thick (elm, m, fng_)
-  local l, angle in elm
-  local no_ang = abs(angle) < minang or fng_
+local function track_thick (elm, m, fng_, str_, one_, inter_)
+  local l, angle = elm.l, not str_ and elm.angle or 0 -- str_: no curved map in track, angle ignored
+  local no_ang = not fchk(angle, minang) or fng_
 
   if not fng_ and elm.kill_body then l = elm.lrad end
 
   m.el, m.ang = fng_ and m.el or l, angle
 
   local inter, track, thick
-  if l >= minlen then -- trick: driftonly+thick <=> thinonly+thin
-    inter, thick = thickonly, no_ang and strex_thick or curex_thick
+  if fchk(l, minlen) then -- trick: driftonly+thick <=> thinonly+thin
+    inter, thick = one_ and driftonly or inter_ or thickonly, no_ang and strex_thick or curex_thick
   else
     inter, thick = driftonly, no_ang and fnil        or curex_thin
   end
 
-  local track = is_nil(elm[1]) and trackelm or tracksub
+  local track = (is_nil(elm[1]) or m.nosub or one_) and trackelm or tracksub -- one_: one step, no slices
   track(elm, m, inter, thick, fnil, fng_ or fnil)
   m.ang = 0
+end
+
+-- multipole without strength, disabled nllens and beambeam: markers in track
+
+local function track_multipole (elm, m)
+  local knl, ksl, dknl, dksl, ksi in elm
+  if not fchk(ksi, minstr) and not fchk(elm.angle or 0, minang) then
+    local n = max(#knl, #ksl, #dknl, #dksl)
+    for i=1,n+1 do
+      if i > n then return track_marker(elm, m) end
+      if fchk((knl[i] or 0)+(dknl[i] or 0), 0) or fchk((ksl[i] or 0)+(dksl[i] or 0), 0) then break end
+    end
+  end
+  track_thin(elm, m)
+end
+
+local function track_lens (elm, m)
+  if not elm.enabled then return track_marker(elm, m) end
+  track_thin(elm, m, true)
+end
+
+-- wiggler: slices numbered over the poles, pole boundaries once, as in track
+
+local function track_wiggler (elm, m)
+  local np = elm.npole
+  if elm.l < minlen then return track_thick(elm, m, nil, true) end
+
+  local function inter (elm, m, lw, thick)
+    local fsl, j, first, initial = m.atslice, nil, nil, true
+    local pos = m.sdir > 0 and m.clw or 1+m.clw
+    local fin = pos+lw
+    local dir = lw > 0 and 1 or -1
+    m.atslice = \e, mf, wl, i -> do
+      local nsl = mf.nsl
+      if first then
+        first = false
+        if not initial then return end
+        initial = false
+      end
+      mf.nsl = np*nsl ; fsl(e,mf,wl,(j-1)*nsl+i) ; mf.nsl = nsl
+    end
+    while dir*(fin-pos) > 0 do
+      j = dir > 0 and floor(pos*np)+1 or ceil(pos*np)
+      j = max(1,min(np,j))
+      if dir > 0 and j < np and pos >= j/np then j = j+1
+      elseif dir < 0 and j > 1 and pos <= (j-1)/np then j = j-1 end
+      local stop = dir > 0 and (j == np and fin or min(fin,j/np))
+                          or (j == 1 and fin or max(fin,(j-1)/np))
+      first = true
+      thickonly(elm, m, stop-pos, thick)
+      pos = stop
+    end
+    m.nsl, m.atslice = np*m.nsl, fsl
+  end
+
+  track_thick(elm, m, nil, true, nil, inter)
 end
 
 -- rbend special --------------------------------------------------------------o
 
 local function fng_e (elm, m, s)
-  yrotation(elm, m, -0.5*m.edir)
+  yrotation(elm, m, nil, -0.5*m.ang)
 end
 
 local function fng_e1 (elm, m, s)
-  local e1, e2, elc, sdir in m
-  if s == sdir then -- translation independant of direction
-    translate(elm, m, -sdir, elc*sin((e2-e1)/2), 0, 0)
-    yrotation(elm, m, -sdir, e2)
+  local e1, e2, elc, sdir, edir in m
+  if s == -1 then -- physical exit, independent of sdir
+    if sdir > 0 then
+      translate(elm, m, -sdir, elc*sin((e2-e1)*edir/2), 0, 0)
+      yrotation(elm, m, -sdir, e2)
+    else
+      yrotation(elm, m, -sdir, e2)
+      translate(elm, m, -sdir, elc*sin((e2-e1)*edir/2), 0, 0)
+    end
   elseif e1 ~= 0 then
     yrotation(elm, m, -sdir, e1)
   end
@@ -361,16 +480,21 @@ end
 
 local function fng_e2 (elm, m, s)
   local e1, e2, elc, sdir, edir in m
-  if s == sdir then -- translation independant of direction
-    yrotation(elm, m, -sdir, e1)
-    translate(elm, m, -sdir, elc*sin((e2-e1)/2), 0, 0)
+  if s == 1 then -- physical entry, independent of sdir
+    if sdir > 0 then
+      yrotation(elm, m, -sdir, e1)
+      translate(elm, m, -sdir, elc*sin((e2-e1)*edir/2), 0, 0)
+    else
+      translate(elm, m, -sdir, elc*sin((e2-e1)*edir/2), 0, 0)
+      yrotation(elm, m, -sdir, e1)
+    end
   elseif e2 ~= 0 then
     yrotation(elm, m, -sdir, e2)
   end
 end
 
 local function track_rbend (elm, m)
-  if not elm.true_rbend then
+  if not elm.straight_field then
     track_thick(elm, m, nil) ; return
   end
 
@@ -382,10 +506,12 @@ local function track_rbend (elm, m)
   if is_number(e2) and abs(e2) > twopi then e2 = false end
 
   m.elc = arc2cord(l, angle)
+  m.eld = l
 
   local fng
 
   if e1 and e2 then                                                           -- Straight
+    m.e1, m.e2 = e1, e2
     m.el = m.elc
     fng = fng_e
   elseif e1 then                                                              -- True parallel with exit patch
@@ -395,12 +521,15 @@ local function track_rbend (elm, m)
   elseif e2 then                                                              -- True parallel with entry patch
     m.e1, m.e2 = angle - e2, e2
     m.el = m.elc * cos(angle/2 - e2)
+    local d = m.elc * sin((m.e2-m.e1)/2)
+    m.ex = m.edir * (-d*cos(m.e1) - m.el*sin(m.e1))
+    m.ez =           -d*sin(m.e1) + m.el*cos(m.e1)
     fng = fng_e2
   else errorf("True parallel rbend '%s' must set e1 or e2", elm.name)
   end
 
   track_thick(elm, m, fng)
-  m.e1, m.e2 = nil, nil
+  m.e1, m.e2, m.eld, m.ex, m.ez = false, false, false, false, false
 end
 
 -- load maps into elements ----------------------------------------------------o
@@ -417,12 +546,30 @@ E.assembly      :set_methods {survey = track_assembly}
 -- drift elements
 E.drift_element :set_methods {survey = track_drift}
 
--- thick elements
-E.thick_element :set_methods {survey = track_thick}
+-- thick elements (generic geometry, e.g. user kinds): straight field with angle as a straight rbend
+E.thick_element :set_methods {survey = \e,m -> ((e.straight_field and fchk(e.angle, minang) and track_rbend or track_thick)(e,m))}
+E.sbend         :set_methods {survey = track_thick}
 E.rbend         :set_methods {survey = track_rbend}
+E.linmap        :set_methods {survey = \e,m -> track_thick(e,m,nil,nil,true)} -- one step in track
+E.genmap        :set_methods {survey = track_thick}
 
--- thin elements
+-- thick multipoles (straight field with angle: as a straight rbend)
+for _,k in ipairs{'quadrupole', 'sextupole', 'octupole', 'decapole', 'dodecapole'} do
+  E[k]:set_methods {survey = \e,m -> ((e.straight_field and fchk(e.angle, minang) and track_rbend or track_thick)(e,m))}
+end
+
+-- kinds without curved map in track: straight, angle ignored as in track
+for _,k in ipairs{'solenoid', 'tkicker', 'elseparator', 'rfcavity', 'ackicker', 'wire'} do
+  E[k]:set_methods {survey = \e,m -> track_thick(e,m,nil,true)}
+end
+E.wiggler       :set_methods {survey = track_wiggler}
+
+-- thin elements (generic geometry), kinds without curved map in track: angle ignored
 E.thin_element  :set_methods {survey = track_thin}
+E.multipole     :set_methods {survey = track_multipole}
+for _,k in ipairs{'nllens', 'beambeam'} do
+  E[k]:set_methods {survey = track_lens}
+end
 
 -- patches
 E.changeref     :set_methods {survey = track_changeref}

@@ -24,20 +24,20 @@
 -- locals ---------------------------------------------------------------------o
 
 local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
-      assertStrContains, assertErrorMsgContains                  in MAD.utest
+      assertTrue, assertStrContains, assertErrorMsgContains      in MAD.utest
 
-local survey, plot, option, filesys                              in MAD
+local survey, plot, option, filesys, mtable                      in MAD
 local fnil, ftrue, ffalse                                        in MAD.gfunc
 local actionat, atmid1                                           in MAD.symint
-local pi, eps                                                    in MAD.constant
-local sinc, deg2rad                                              in MAD.gmath
+local pi, eps, deg2rad                                           in MAD.constant
+local sinc                                                       in MAD.gmath
 local pause                                                      in MAD.utility
+local abs                                                        in math
 local sequence, sbend, quadrupole, srotation, yrotation          in MAD.element
 
 local toolbox = require 'toolbox'
 
-local refdir = \s -> 'survey_ref/'..(s or '')
-local rundir = \s -> 'survey_run/'..(s or '')
+local refdir, rundir = toolbox.dirs('survey')
 
 -- helpers --------------------------------------------------------------------o
 
@@ -52,7 +52,7 @@ local srvcol = {'name','kind','s','l','angle','x','y','z','theta','phi','psi','s
 
 local srvpid = 0
 local srvplt = plot {
-  sid      = \ => srvpid=srvpid%25+1 return srvpid end,
+  sid      = \ -> do srvpid=srvpid%25+1 return srvpid end,
   output   = 0,
   x1y1     = { z = {'x','y'} },
   xlabel   = "z [m]",
@@ -66,51 +66,142 @@ local srvplt = plot {
 
 TestSurvey = {}
 
-local function loadLHC()
-  return toolbox.loadLHC()
+local loadLHC = toolbox.loadLHC
+
+toolbox.fixture(TestSurvey, {numfmt="% -.10g", rundir=rundir})
+
+-- survey of the LHC against the survey of MAD-X 5.04 (references survey_ref/srvlhcb?.tfs,
+-- same elements, the implicit drifts have different names): s, l, x, y, z in m and the
+-- angles theta, phi, psi in rad, within the precision of the MAD-X output
+local function chkMADX (mtbl, file, nrow, tol_)
+  local ref = mtable:read(refdir(file))
+  assertEquals(#mtbl, nrow)
+  assertEquals(#ref , nrow)
+  local tol = tol_ or { s=1e-5, l=2e-6, x=2e-6, y=2e-6, z=2e-6, theta=2e-9, phi=2e-9, psi=2e-9 }
+  local dev, at = {}, {}
+  for k in pairs(tol) do dev[k] = 0 end
+  for i=1,nrow do
+    local row, rrow = mtbl[i], ref[i]
+    if not (row.name:find('^drift') or row.name:find('^%$')) then
+      assertEquals(row.name:upper(), rrow.NAME:upper())
+    end
+    for k in pairs(tol) do
+      local d = abs(row[k] - rrow[k:upper()])
+      if d > dev[k] then dev[k], at[k] = d, i end
+    end
+  end
+  for k,t in pairs(tol) do
+    assertTrue(dev[k] <= t, string.format("%s differs from MAD-X by %.3g (> %.3g) at row %s (%s)",
+               k, dev[k], t, tostring(at[k]), at[k] and mtbl[at[k]].name or ''))
+  end
 end
 
-function TestSurvey:setUp ()
-  filesys.mkdir(rundir())
-  self.optfmt = option.numfmt
-  option.numfmt = "% -.10g"
+-- two sector bends tilted by +pi/2 and -pi/2 (vertical bends, angles phi and psi) against
+-- the survey of MAD-X (survey_ref/surveySBEND.madx -> surveySBEND.tfs)
+function TestSurvey:testCcsAttr ()
+  local cmd = survey { exec=false } :copy_variables(survey { ccs=true, exec=false })
+  assertEquals(cmd.ccs, true) -- ccs is a setup attribute copied with the others
 end
 
-function TestSurvey:tearDown ()
-  option.numfmt = self.optfmt
+function TestSurvey:testA0Matrix ()
+  local matrix in MAD
+  local seq = sequence 'seq' { l=10, refer='entry',
+    sbend 'b' { at=2, l=2, angle=0.2, tilt=0.1 } }
+  local A0 = {0.3, 0.2, 0.1} -- theta, phi, psi
+  local t1 = survey { sequence=seq, A0=A0, savemap=true }
+  local t2 = survey { sequence=seq, A0=t1.__map[1] }                      -- W of survey
+  local t3 = survey { sequence=seq, A0=matrix(3):rotzxy(-0.2, 0.3, 0.1) } -- W(A0)
+  for _,t in ipairs{t2, t3} do
+    for _,c in ipairs{'x','y','z','theta','phi','psi'} do
+      for i=1,#t1 do assertAlmostEquals(t[c][i], t1[c][i], 1e-15) end
+    end
+  end
+end
+
+function TestSurvey:testW0 ()
+  local matrix in MAD
+  local seq = sequence 'seq' { l=10, refer='entry',
+    sbend 'b' { at=2, l=2, angle=0.2, tilt=0.1 } }
+  local W  = matrix(3):rotzxy(-0.2, 0.3, 0.1)
+  local t1 = survey { sequence=seq, A0={0.3, 0.2, 0.1} }
+  local t2 = survey { sequence=seq, W0=W }                -- alias of A0 as a matrix
+  for _,c in ipairs{'x','y','z','theta','phi','psi'} do
+    for i=1,#t1 do assertAlmostEquals(t2[c][i], t1[c][i], 1e-15) end
+  end
+end
+
+function TestSurvey:testReserve ()
+  local seq = sequence 'seq' { l=10, refer='entry', sbend 'b' { at=2, l=2, angle=0.2 } }
+  assertEquals(survey { sequence=seq, reserve=1234 }.reserve, 1234)
+  assertEquals(survey { sequence=seq }.reserve, 100) -- guess bounded to [1e2,1e5]
+end
+
+function TestSurvey:testSBendTiltMADX ()
+  local k0f, k0d = 2*pi/10, -2*pi/10
+  local seq = sequence 'seq' { l=10, refer='entry',
+    sbend 'm1' { at=2, l=1.5, k0=k0f, angle=k0f*1.5, tilt= pi/2 },
+    sbend 'm2' { at=7, l=1.5, k0=k0d, angle=k0d*1.5, tilt=-pi/2 } }
+  local mtbl = survey { sequence=seq }
+  chkMADX(mtbl, 'surveySBEND.tfs', 7,
+          { s=1e-9, l=1e-9, x=1e-9, y=1e-9, z=1e-9, theta=1e-9, phi=1e-9, psi=1e-9 })
 end
 
 function TestSurvey:testSurveyLHC1 ()
   local lhcb1 = loadLHC()
   local mtbl = survey { sequence=lhcb1 }
   mtbl:write(rundir('survey_lhcb1'))
-  assertEquals(#mtbl, 13267)
+  chkMADX(mtbl, 'srvlhcb1.tfs', 13267)
 end
 
 function TestSurvey:testSurveyLHC2 ()
   local _, lhcb2 = loadLHC()
   local mtbl = survey { sequence=lhcb2 }
   mtbl:write(rundir('survey_lhcb2'))
-  assertEquals(#mtbl, 13265)
+  chkMADX(mtbl, 'srvlhcb2.tfs', 13265)
+end
+
+-- survey of a ring of 25 FODO cells with dipoles against the survey of MAD-X
+-- (twiss_ref/simplering.madx -> survey_ref/simplering_survey.tfs): the ring closes
+function TestSurvey:testSurveyRingMADX ()
+  local cell = toolbox.fodoCell()
+  local ring = sequence 'ring' { 25*cell }
+  assertAlmostEquals(ring.l, 250, 1e-12)
+
+  local mtbl = survey { sequence=ring }
+  local ref  = mtable:read(refdir('simplering_survey.tfs'))
+  assertEquals(#mtbl, #ref)
+
+  local tol = { s=1e-8, l=1e-8, x=1e-8, y=1e-8, z=1e-8, theta=1e-9, phi=1e-9, psi=1e-9 }
+  for i=1,#ref do
+    for k,t in pairs(tol) do
+      assertAlmostEquals(mtbl[i][k], ref[i][k:upper()], t, k..' at row '..i)
+    end
+  end
+
+  -- closed ring: back to the origin after a turn of 2 pi
+  local last = mtbl[#mtbl]
+  assertAlmostEquals(last.x    , 0      , 1e-9)
+  assertAlmostEquals(last.z    , 0      , 1e-9)
+  assertAlmostEquals(last.theta, -2*pi  , 1e-12)
 end
 
 function TestSurvey:testSurveySlicedLHC1 ()
   local lhcb1 = loadLHC()
-  local mtbl = survey { sequence=lhcb1, nslice=3, save='atbody' }
+  local mtbl = survey { sequence=lhcb1, nslice=3, save='atstd' }
   mtbl:write(rundir('survey_lhcb1_slice'))
   assertEquals(#mtbl, 22449)
 end
 
 function TestSurvey:testSurveySlicedLHC2 ()
   local _, lhcb2 = loadLHC()
-  local mtbl = survey { sequence=lhcb2, nslice=3, save='atbody' }
+  local mtbl = survey { sequence=lhcb2, nslice=3, save='atstd' }
   mtbl:write(rundir('survey_lhcb2_slice'))
   assertEquals(#mtbl, 22443)
 end
 
 function TestSurvey:testSurveyMidSliceLHC1 ()
   local lhcb1 = loadLHC() -- ; lhcb1:dumpseq(rundir('dump_lhcb1_slice'))
-  local mtbl = survey { sequence=lhcb1, nslice=2, implicit=true, save='atslice' }
+  local mtbl = survey { sequence=lhcb1, nslice=2, implicit=true, save='atmid' }
   -- mtbl:inscol('s', 's_madx', \i -> mtbl.s[i]-mtbl.l[i])
   mtbl:write(rundir('survey_lhcb1_midslc'))
   assertEquals(#mtbl, 13267)
@@ -118,21 +209,21 @@ end
 
 function TestSurvey:testSurveyMidSliceLHC2 ()
   local _, lhcb2 = loadLHC() -- ; lhcb2:dumpseq(rundir('dump_lhcb2_slice'))
-  local mtbl = survey { sequence=lhcb2, nslice=2, implicit=true, save='atslice' }
+  local mtbl = survey { sequence=lhcb2, nslice=2, implicit=true, save='atmid' }
   mtbl:write(rundir('survey_lhcb2_midslc'))
   assertEquals(#mtbl, 13265)
 end
 
 function TestSurvey:testSurveyMidSliceBwdLHC1 ()
   local lhcb1 = loadLHC()
-  local mtbl = survey { sequence=lhcb1, nslice=2, implicit=true, dir=-1, save='atslice' }
+  local mtbl = survey { sequence=lhcb1, nslice=2, implicit=true, dir=-1, save='atmid' }
   mtbl:write(rundir('survey_lhcb1_midslc_bwd'))
   assertEquals(#mtbl, 13267)
 end
 
 function TestSurvey:testSurveyMidSliceBwdLHC2 ()
   local _, lhcb2 = loadLHC()
-  local mtbl = survey { sequence=lhcb2, nslice=2, implicit=true, dir=-1, save='atslice' }
+  local mtbl = survey { sequence=lhcb2, nslice=2, implicit=true, dir=-1, save='atmid' }
   mtbl:write(rundir('survey_lhcb2_midslc_bwd'))
   assertEquals(#mtbl, 13265)
 end
@@ -145,7 +236,7 @@ function TestSurvey:testSurveyFwdBwdLHC1 ()
   assertEquals(eidx, #lhcb1)
 
   local _, mflw = survey { sequence=lhcb1, dir=-1, save=false, -- bwd
-                           s0=spos, X0=V, A0=A }
+                           s0=spos, X0=V:totable(), A0=A:totable() }
 
   local eidx, spos, V, A in mflw
   assertEquals         ( eidx, 1 )
@@ -162,7 +253,7 @@ function TestSurvey:testSurveyFwdBwdLHC2 ()
   assertEquals(eidx, #lhcb2)
 
   local _, mflw = survey { sequence=lhcb2, dir=-1, save=false, -- bwd
-                           s0=spos, X0=V, A0=A }
+                           s0=spos, X0=V:totable(), A0=A:totable() }
 
   local eidx, spos, V, A in mflw
   assertEquals         ( eidx, 1 )
@@ -441,7 +532,7 @@ function TestSurvey:testSBendMisalign2 ()
   assertEquals         ( eidx, 3 )
   assertAlmostEquals   ( spos, 3, eps )
   local Vres = {-1.47651239597101691,-0.852464829275685787, 1.704929658551372460}
-  local Ares = {-pi/2,0.523598775598298705,-0.523598775598298483}
+  local Ares = {-pi/2,-0.523598775598298705,-0.523598775598298483} -- phi<0 (down) as MAD-X
   assertAllAlmostEquals( V:totable(), Vres, 2*eps )
   assertAllAlmostEquals( A:totable(), Ares, 2*eps )
 end
@@ -476,9 +567,9 @@ function TestSurvey:testSBendMisalign3 ()
 end
 
 function TestSurvey:testSBendMisalign4 () -- example in slides
-  local el, ang, tlt = 1.5, deg2rad(50), pi/2
+  local el, ang, tlt = 1.5, (50)*deg2rad, pi/2
   local seq = sequence 'seq' { l=2*el,
-    sbend 'm1' { at=el, l=el, angle=ang, dphi=deg2rad(15), dy=0.1, tilt=tlt},
+    sbend 'm1' { at=el, l=el, angle=ang, dphi=(15)*deg2rad, dy=0.1, tilt=tlt},
   }
 
   local mtbl, mflw = survey { sequence=seq, nslice=3, save='atall', misalign=true }
@@ -502,15 +593,15 @@ function TestSurvey:testSBendMisalign4 () -- example in slides
   assertAlmostEquals   ( spos, 3, eps )
 --  MAD.utility.printf("{%-.17e,%-.17e,%-.17e}\n", V[1], V[2], V[3])
   local Vres = {0,-1.18853620298146767, 2.54882411256991182}
-  local Ares = {0,0.872664625997164545,0}
+  local Ares = {0,-0.872664625997164545,0} -- phi<0 for tilt=pi/2 (down) as MAD-X
   assertAllAlmostEquals( V:totable(), Vres, 2*eps )
   assertAllAlmostEquals( A:totable(), Ares, 2*eps )
 end
 
 function TestSurvey:testSBendMisalignRev () -- example in slides, reversed
-  local el, ang, tlt = 1.5, deg2rad(50), pi/2
+  local el, ang, tlt = 1.5, (50)*deg2rad, pi/2
   local seq = sequence 'seq' { l=2*el, dir=-1,
-    sbend 'm1' { at=el, l=el, angle=-ang, dphi=deg2rad(15), dy=0.1, tilt=-tlt},
+    sbend 'm1' { at=el, l=el, angle=-ang, dphi=(15)*deg2rad, dy=0.1, tilt=tlt},
   }
 
   local mtbl, mflw = survey { sequence=seq, nslice=3, save='atall', misalign=true }
@@ -534,15 +625,15 @@ function TestSurvey:testSBendMisalignRev () -- example in slides, reversed
   assertAlmostEquals   ( spos, 3, eps )
 --  MAD.utility.printf("{%-.17e,%-.17e,%-.17e}\n", V[1], V[2], V[3])
   local Vres = {0,-1.18853620298146767, 2.54882411256991182}
-  local Ares = {0,0.872664625997164545,0}
+  local Ares = {0,-0.872664625997164545,0} -- phi<0 for tilt=pi/2 (down) as MAD-X
   assertAllAlmostEquals( V:totable(), Vres, 2*eps )
   assertAllAlmostEquals( A:totable(), Ares, 2*eps )
 end
 
 function TestSurvey:testSBendMisalignBwd () -- example in slides, backward
-  local el, ang, tlt = 1.5, deg2rad(50), pi/2
+  local el, ang, tlt = 1.5, (50)*deg2rad, pi/2
   local seq = sequence 'seq' { l=2*el,
-    sbend 'm1' { at=el, l=el, angle=ang, dphi=deg2rad(15), dy=0.1, tilt=tlt},
+    sbend 'm1' { at=el, l=el, angle=ang, dphi=(15)*deg2rad, dy=0.1, tilt=tlt},
   }
 
   local s0 = 3
@@ -574,9 +665,9 @@ function TestSurvey:testSBendMisalignBwd () -- example in slides, backward
 end
 
 function TestSurvey:testSBendMisalignRevBwd () -- example in slides, reversed, backward
-  local el, ang, tlt = 1.5, deg2rad(50), pi/2
+  local el, ang, tlt = 1.5, (50)*deg2rad, pi/2
   local seq = sequence 'seq' { l=2*el, dir=-1,
-    sbend 'm1' { at=el, l=el, angle=-ang, dphi=deg2rad(15), dy=0.1, tilt=-tlt},
+    sbend 'm1' { at=el, l=el, angle=-ang, dphi=(15)*deg2rad, dy=0.1, tilt=tlt},
   }
 
   local s0 = 3
@@ -636,12 +727,12 @@ function TestSurvey:testChicaneSBendMisalign ()
   assertEquals         ( eidx, 6 )
   assertAlmostEquals   ( spos, 13.5, eps )
   local Vres = {-1.0407583140508e-16,-4.85722573273505986e-16, 8.31971863420548985}
-  assertAllAlmostEquals( V:totable(), Vres, 2*eps )
+  assertAllAlmostEquals( V:totable(), Vres, {5e-15, 5e-15, 2*eps} ) -- x,y are zero up to rounding
   assertAllAlmostEquals( A:totable(), 0   , 2*eps )
 end
 
 function TestSurvey:testChicaneQuadMisalign ()
-  local n, el, dphi = 5, 1.5, deg2rad(10)
+  local n, el, dphi = 5, 1.5, (10)*deg2rad
   local cl=el/2
 
   local seq = sequence 'seq' { l=(2*n-1)*el,
@@ -708,6 +799,9 @@ function TestSurvey:testFODO ()
   expected = { 0                , 0                , -1e-4        , 2e-6         , lcell        , 0                , 0              , 3e-7           }
   margin   = { 0                , 0                , 1e-15        , 1e-15        , 0            , 0                , 0              , eps            }
   assertAllAlmostEquals (actual, expected, margin)
+--check all the rows against MAD-X (survey_ref/TestSurvey_TestFODO.madx -> FODOSurvey.tfs)
+  chkMADX(mtbl, 'FODOSurvey.tfs', 7,
+          { s=1e-12, l=1e-12, x=1e-12, y=1e-12, z=1e-12, theta=1e-12, phi=1e-12, psi=1e-12 })
 end
 
 function TestSurvey:testFODODir()
@@ -848,4 +942,222 @@ function TestSurvey:testSPSLine ()
   assertAllAlmostEquals (actual, expected, margin)
 end
 
+-- a subelement replaces the parent on its length: its rows run from sat to sat + l (s in the
+-- sequence, l from the subelement start), the rows of the parent skip it and the parent is
+-- bounded by the parent, for the directions of
+-- the sequence (edir) and of the survey (sdir)
+function TestSurvey:testSubelementRows ()
+  local sequence, survey, element in MAD
+  local quadrupole, drift in element
+  for _,d in ipairs{ {l=0.5, at=1.5}, {l=1, at=2} } do -- inside, ending at the parent exit
+    for _,edir in ipairs{ 1, -1 } do
+      for _,sdir in ipairs{ 1, -1 } do
+        local seq = sequence 'SEQ' { l=5, dir=edir, refer='entry', quadrupole 'P' { l=2, k1=0.1, at=1 } }
+        seq:install { drift 'D' { l=d.l, at=d.at }, subelem=true }
+        local mt = survey { sequence=seq, X0={0,0,0}, A0={0,0,0}, dir=sdir, save='atall' }
+        local lo, hi, alo, ahi = 1e9, -1e9, 1e9, -1e9
+        for i=1,#mt do
+          local row = mt[i]
+          if row.name == 'D' or row.name == 'P' then alo, ahi = math.min(alo, row.s), math.max(ahi, row.s) end
+          if row.name == 'D' then lo, hi = math.min(lo, row.s), math.max(hi, row.s) end
+        end
+        local msg = ' at '..d.at..' l '..d.l..' edir '..edir..' sdir '..sdir
+        assertAlmostEquals(ahi-alo, math.max(3, d.at+d.l) - math.min(1, d.at), 1e-12, 'extent'..msg)
+        assertAlmostEquals(lo-alo , d.at - math.min(1, d.at), 1e-12, 'D start'..msg)
+        assertAlmostEquals(hi-lo  , d.l, 1e-12, 'D length'..msg)
+        local prev, s0 = nil, {}
+        for i=1,#mt do
+          local row = mt[i]
+          if row.name == 'D' or row.name == 'P' then -- l from the start of the element
+            s0[row.name] = s0[row.name] or row.s
+            assertTrue(math.abs(row.s - s0[row.name] - row.l) < 1e-12, 'l '..row.name..msg)
+          end
+          if row.name == 'D' then
+            assertTrue(math.abs(row.l) <= d.l + 1e-12, 'l D'..msg)
+          elseif row.name == 'P' then
+            assertTrue(row.s <= lo + 1e-12 or row.s >= hi - 1e-12, 'P under D'..msg)
+          end
+          if row.name == 'D' or row.name == 'P' then
+            assertTrue(prev == nil or (row.s - prev)*sdir >= -1e-12, 'monotonic s'..msg)
+            prev = row.s
+          end
+        end
+      end
+    end
+  end
+end
+
+-- Invalid intervals are rejected before tracking, including direct mutations later.
+function TestSurvey:testSubelementBounds ()
+  local sequence, survey, track, beam, element in MAD
+  local quadrupole, marker in element
+  for _,spec in ipairs{ {sat=-.1,l=0}, {sat=1.1,l=0}, {sat=.8,l=.3}, {sat=.2,l=-.1} } do
+    assertErrorMsgContains('invalid subelement', function ()
+      return sequence {l=3, refer='entry',
+        quadrupole 'P' {at=0, l=1, quadrupole 'S' {sat=spec.sat,l=spec.l}}}
+    end)
+  end
+  local p = quadrupole 'P' {at=0,l=1, marker 'S' {sat=.5}}
+  local seq = sequence {l=3,refer='entry',p}
+  p[1].sat = 1.1
+  assertErrorMsgContains('invalid subelement', survey, {sequence=seq})
+  assertErrorMsgContains('invalid subelement', track, {sequence=seq,beam=beam{}})
+end
+
+-- nslice given as a list of weights failed (is_iterable not imported)
+function TestSurvey:testNsliceList ()
+  local assertTrue in MAD.utest
+  local sequence in MAD
+  local sbend in MAD.element
+  local seq = sequence { l=2, refer='entry', sbend 'b' { l=2, angle=0.1, at=0 } }
+  local a = survey { sequence=seq }
+  local b = survey { sequence=seq, nslice={0.3,0.7}, save='atall' }
+  assertTrue(math.abs(a.x[#a]-b.x[#b]) < 1e-15 and math.abs(a.z[#a]-b.z[#b]) < 1e-15)
+end
+
+-- the transverse axes are shared by both element directions: translate and srotation are x-y
+-- quantities (not sensitive to edir), a tilted bend is the srotation sandwich of the bend
+function TestSurvey:testPatchEdir ()
+  local translate in MAD.element
+  local function srv (edir, sdir, ...)
+    local seq = sequence 'seq' {l=4, refer='entry', dir=edir, ...}
+    local _, mflw = survey {sequence=seq, dir=sdir}
+    return mflw.V:totable(), mflw.W:totable()
+  end
+  for _,sdir in ipairs{1,-1} do
+    local V1, W1 = srv( 1, sdir, translate {at=1, dx=1e-2, dy=-2e-2}, srotation {at=2, angle=0.3})
+    local V2, W2 = srv(-1, sdir, translate {at=1, dx=1e-2, dy=-2e-2}, srotation {at=2, angle=0.3})
+    assertAllAlmostEquals(V2, V1, eps, "translate sdir="..sdir)
+    assertAllAlmostEquals(W2, W1, eps, "srotation sdir="..sdir)
+    for _,edir in ipairs{1,-1} do
+      local V1, W1 = srv(edir, sdir, sbend {at=1, l=1, angle=0.2, tilt=0.4})
+      local V2, W2 = srv(edir, sdir, srotation {at=1, angle=0.4}, sbend {at=1, l=1, angle=0.2},
+                                     srotation {at=2, angle=-0.4})
+      assertAllAlmostEquals(V2, V1, 2*eps, "tilt V edir="..edir.." sdir="..sdir)
+      assertAllAlmostEquals(W2, W1, 2*eps, "tilt W edir="..edir.." sdir="..sdir)
+    end
+  end
+end
+
+-- angle of elements without curved map: ignored by track, survey curved the frame (theta=-0.1)
+function TestSurvey:testAngleStraightKinds ()
+  local element, track, beam in MAD
+  local bm = beam { particle='proton', energy=2 }
+  for _,k in ipairs{'kicker','tkicker','hkicker','solenoid','elseparator','rfcavity','crabcavity',
+                    'wire','hackicker','wiggler','instrument','nllens','beambeam'} do
+    local thin = k == 'nllens' or k == 'beambeam'
+    local function mk (a)
+      return sequence { l=1, refer='entry', element[k] 'e' { at=0, l=not thin and 1 or nil, angle=a } }
+    end
+    local s0, s1 = survey { sequence=mk(0) }, survey { sequence=mk(0.1) }
+    for _,c in ipairs{'x','z','theta'} do
+      assertEquals(s1[c][#s1], s0[c][#s0])
+    end
+    local _, mf = track { sequence=mk(0.1), beam=bm, X0={0,0,0,0,0,0}, save=false }
+    assertEquals(mf[1].x , 0)
+    assertEquals(mf[1].px, 0)
+  end
+end
+
 -- end ------------------------------------------------------------------------o
+
+function TestSurvey:testSlinkDirections ()
+  local slink,drift in MAD.element
+  for _,edir in ipairs{-1,1} do
+    for _,dir in ipairs{-1,1} do
+      for _,start in ipairs{-1,1} do
+        local target=sequence 'target' {dir=edir,refer='entry',
+          sbend 'b' {l=1,angle=.2},drift 'd' {l=.3}}
+        local entry=sequence 'entry' {dir=start,slink 'link' {sequence=target,dir=dir}}
+        local _,a=survey {sequence=target,dir=dir}
+        local _,b=survey {sequence=entry}
+        assertAlmostEquals((a.V-b.V):norm(),0,1e-13)
+        assertAlmostEquals((a.W-b.W):norm(),0,1e-13)
+        assertEquals(b.sdir,dir)
+        assertEquals(b.edir,edir)
+        assertEquals(b.tdir,dir*edir)
+        b:reset_si()
+        assertEquals(b.sequ,entry)
+        assertEquals(b.sdir,1)
+        assertEquals(b.edir,start)
+        assertEquals(b.tdir,start)
+      end
+    end
+  end
+end
+
+function TestSurvey:testTurnDirections ()
+  local marker in MAD.element
+  local observed in MAD.element.flags
+  local seq = sequence 'turns' { l=1, refer='entry',
+    marker 'a' {at=0}, marker 'b' {at=1} }
+  seq:select(observed)
+  for _,dir in ipairs{1,-1} do
+    local t = survey {sequence=seq, dir=dir, nturn=3}
+    assertEquals(#t, 15)
+    for i=1,#t do assertEquals(t.turn[i], math.floor((i-1)/5)+1) end
+    t = survey {sequence=seq, dir=dir, nturn=3, observe=2}
+    assertEquals(#t, 4)
+    for i=1,#t do assertEquals(t.turn[i], 2) end
+    local _,m = survey {sequence=seq, dir=dir, nturn=3, nstep=0, save=false}
+    for i=1,15 do
+      local _,_,ei = survey {mflow=m, nstep=1}
+      assertNotNil(ei)
+      assertEquals(m.turn, math.floor((i-1)/5)+1)
+    end
+  end
+end
+
+-- the tables of track and survey have the same rows for every element kind and save selector:
+-- a marker ($start, $end included) has no body in both, its exit stands for its body slices
+-- when saving (track had no row, survey slices 0 and 1); multipoles without strength,
+-- disabled nllens and beambeam are markers in both; linmap and wiggler are sliced as in track
+function TestSurvey:testTrackRows ()
+  local track, beam, element in MAD
+  local slcsel in MAD.symint
+  local kinds = { 'marker', 'drift', 'instrument', 'monitor', 'hmonitor', 'vmonitor', 'placeholder',
+    'collimator', 'sbend', 'rbend', 'quadrupole', 'sextupole', 'octupole', 'decapole', 'dodecapole',
+    'solenoid', 'multipole', 'kicker', 'hkicker', 'vkicker', 'tkicker', 'rfcavity', 'rfmultipole',
+    'crabcavity', 'elseparator', 'wiggler', 'wire', 'beambeam', 'nllens', 'srotation', 'xrotation',
+    'yrotation', 'translate', 'changeref', 'changedir', 'changenrj', 'hackicker', 'vackicker',
+    'linmap', 'genmap' }
+  local sels = {} ; for k in pairs(slcsel) do sels[#sels+1] = k end ; table.sort(sels)
+  local bm   = beam { particle='proton', energy=10 }
+  local nrun = 0
+  local function rows (t)
+    local n, c = {}, t:getcol'name' ; for i=1,#t do n[c[i]] = (n[c[i]] or 0)+1 end ; return n
+  end
+  for _,k in ipairs(kinds) do
+    for _,v in ipairs{ {l=0}, {l=1}, {l=0, knl={0,0.1}}, {l=0, enabled=true}, {l=1, nslice=2} } do
+      local ok, seq = pcall(\-> sequence 'seq' { l=3, refer='entry', beam=bm,
+        element[k] 'e' { at=1, l=v.l ~= 0 and v.l or nil, knl=v.knl, enabled=v.enabled, nslice=v.nslice,
+                         angle=(k == 'sbend' or k == 'rbend') and v.l ~= 0 and 0.01 or nil, harmon=1, freq=100 } })
+      if ok then
+        for _,sv in ipairs(sels) do for _,imp in ipairs{false, true} do
+          local o1, tr = pcall(\-> track  { sequence=seq, nslice=3, save=sv, implicit=imp, observe=0 })
+          local o2, su = pcall(\-> survey { sequence=seq, nslice=3, save=sv, implicit=imp, observe=0 })
+          if o1 and o2 then
+            nrun = nrun+1
+            assertEquals(rows(su), rows(tr), k..' l='..v.l..' save='..sv..' implicit='..tostring(imp))
+          end
+        end end
+      end
+    end
+  end
+  assertTrue(nrun > 6000)
+
+  -- a marker has one row whatever the atxxx selector, but a selector on the element decides
+  local slcsel in MAD.symint
+  local seq = sequence 'seq' { l=3, refer='entry', beam=bm,
+    element.marker 'm1' { at=1 }, element.quadrupole 'q' { at=1, l=1, k1=0.1 }, element.marker 'm2' { at=2.5 } }
+  for _,cmd in ipairs{track, survey} do
+    for sv,n in pairs{ atentry=1, atexit=1, atmid=1, atbody=1, atslice=1, atbound=1, atall=1 } do
+      local t = cmd { sequence=seq, nslice=3, save=sv, observe=0 }
+      assertEquals(rows(t).m1, n, sv) ; assertEquals(rows(t)['$end'], n, sv)
+    end
+    local t = cmd { sequence=seq, nslice=3, observe=0, savesel=\e,m,w,i -> slcsel.atmid(e,m,w,i) and (not e or e.name == 'm2') }
+    assertEquals(rows(t), {m2=1})
+    t = cmd { sequence=seq, nslice=3, observe=0, savesel=\e,m,w,i -> slcsel.atslice(e,m,w,i) and (not e or e.name == 'q') }
+    assertEquals(rows(t), {q=4})
+  end
+end

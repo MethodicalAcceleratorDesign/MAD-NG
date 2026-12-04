@@ -913,13 +913,15 @@ num_t mad_cmat_symperr (const cpx_t x[], cpx_t r_[], ssz_t n, num_t *tol_)
   mad_alloc_tmp(cpx_t, r, nn);
   for (idx_t i = 0; i < n-1; i += 2) {
     // i == j
-    s1 = -1, s2 = 1;
+    s0 = s3 = 0, s1 = -1, s2 = 1;
     for (idx_t k = 0; k < n-1; k += 2) {
+      s0 += conj(a_(x,k,i)) * c_(x,k,i) - a_(x,k,i) * conj(c_(x,k,i));
+      s3 += conj(b_(x,k,i)) * d_(x,k,i) - b_(x,k,i) * conj(d_(x,k,i));
       s1 += conj(a_(x,k,i)) * d_(x,k,i) - b_(x,k,i) * conj(c_(x,k,i));
       s2 += conj(b_(x,k,i)) * c_(x,k,i) - a_(x,k,i) * conj(d_(x,k,i));
     }
-    s += creal(s1*conj(s1) + s2*conj(s2));
-    b_(r,i,i) = s1, c_(r,i,i) = s2, a_(r,i,i) = d_(r,i,i) = 0;
+    s += creal(s0*conj(s0) + s1*conj(s1) + s2*conj(s2) + s3*conj(s3));
+    a_(r,i,i) = s0, b_(r,i,i) = s1, c_(r,i,i) = s2, d_(r,i,i) = s3;
     // i < j
     for (idx_t j = i+2; j < n-1; j += 2) {
       s0 = s1 = s2 = s3 = 0;
@@ -931,7 +933,8 @@ num_t mad_cmat_symperr (const cpx_t x[], cpx_t r_[], ssz_t n, num_t *tol_)
       }
       s += 2*creal(s0*conj(s0) + s1*conj(s1) + s2*conj(s2) + s3*conj(s3));
       a_(r,i,j) =  s0, b_(r,i,j) =  s1, c_(r,i,j) =  s2, d_(r,i,j) =  s3;
-      a_(r,j,i) = -s0, b_(r,j,i) = -s2, c_(r,j,i) = -s1, d_(r,j,i) = -s3;
+      a_(r,j,i) = -conj(s0), b_(r,j,i) = -conj(s2),
+      c_(r,j,i) = -conj(s1), d_(r,j,i) = -conj(s3);
     }
   }
   if (tol_) {
@@ -1096,6 +1099,19 @@ void zgeev_ (str_t jobvl, str_t jobvr, const int *n, cpx_t *A, const int *lda,
              cpx_t *W, cpx_t *VL, const int *ldvl, cpx_t *VR, const int *ldvr,
              cpx_t *work, int *lwork, num_t *rwork, int *info);
 
+// -----
+// Error handler, replaces xerbla of lapack (Fortran STOP, e.g. DGEBAL, DGESDD with NaN)
+// -----
+void xerbla_ (str_t srname, const int *info, size_t len);
+
+void xerbla_ (str_t srname, const int *info, size_t len)
+{
+  char nam[7] = ""; // routine names have at most 6 characters
+  int n = (int)len; if (n < 0 || n > 6) n = 6;
+  for (int i=0; i < n && srname[i] > ' '; i++) nam[i] = srname[i];
+  error("lapack: invalid argument #%d in %s (non finite values?)", *info, nam);
+}
+
 // -- determinant -------------------------------------------------------------o
 
 int
@@ -1167,7 +1183,7 @@ mad_mat_invc (const num_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond
   mad_mat_eye(u, 1, n, n, n);
   int rank = mad_mat_div(u, y, t, n, m, n, rcond);
   mad_free_tmp(u);
-  if (x != 1) mad_vec_mulc(t, x, r, m*n);
+  mad_vec_mulc(t, x, r, m*n);
   mad_free_tmp(t);
   return rank;
 }
@@ -1205,8 +1221,8 @@ mad_cmat_invc_r (const cpx_t y[], num_t x_re, num_t x_im, cpx_t r[], ssz_t m, ss
 // SVD decomposition A = U * S * V.t()
 // A:[m x n], U:[m x m], S:[min(m,n)], V:[n x n]
 
-int
-mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+static int
+mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond, num_t s_[])
 {
   CHKYR; ensure(m>0 && n>0, "invalid matrix sizes %dx%d", m, n); // compute x/Y[m x n]
   ssz_t mn = MIN(m,n);
@@ -1219,6 +1235,8 @@ mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcon
   int info = mad_mat_svd(y, U, s, V, m, n);
   if (info != 0) goto finalize;
 
+  if (s_) mad_vec_copy(s, s_, mn);
+
   // Remove ncond (largest) singular values
   idx_t k = 0;
   FOR(i,MIN(mn,-ncond)) s[k++] = 0;
@@ -1228,7 +1246,7 @@ mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcon
 
   // Keep relevant singular values and reject ncond (smallest) singular values
   FOR(i,k,mn)
-    if (mn-i >= ncond && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
+    if (mn-i > ncond && s[i] > 0 && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
     else break;
 
   mad_mat_muld(V, S, r, n, m, n);
@@ -1244,6 +1262,10 @@ finalize:
 
   return rank;
 }
+
+int
+mad_mat_pinvn (const num_t y[], num_t x, num_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+{ return mat_pinvn(y, x, r, m, n, rcond, ncond, NULL); }
 
 int // without complex-by-value version
 mad_mat_pinvc_r (const num_t y[], num_t x_re, num_t x_im, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
@@ -1268,8 +1290,8 @@ int
 mad_cmat_pinvn (const cpx_t y[], num_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
 { return mad_cmat_pinvc(y, CPX2(x,0), r, m, n, rcond, ncond); }
 
-int
-mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+static int
+cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond, num_t s_[])
 {
   CHKYR; ensure(m>0 && n>0, "invalid matrix sizes %dx%d", m, n); // compute x/Y[m x n]
   ssz_t mn = MIN(m,n);
@@ -1282,6 +1304,8 @@ mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rco
   int info = mad_cmat_svd(y, U, s, V, m, n);
   if (info != 0) goto finalize;
 
+  if (s_) mad_vec_copy(s, s_, mn);
+
   // Remove ncond (largest) singular values
   idx_t k = 0;
   FOR(i,MIN(mn,-ncond)) s[k++] = 0;
@@ -1291,7 +1315,7 @@ mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rco
 
   // Keep relevant singular values and reject ncond (smallest) singular values
   FOR(i,k,mn)
-    if (mn-i >= ncond && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
+    if (mn-i > ncond && s[i] > 0 && s[i] >= rcond*s[k]) S[i*m+i] = (++rank, 1/s[i]);
     else break;
 
   mad_cmat_muldm(V, S, r, n, m, n);
@@ -1307,6 +1331,10 @@ finalize:
 
   return rank;
 }
+
+int
+mad_cmat_pinvc (const cpx_t y[], cpx_t x, cpx_t r[], ssz_t m, ssz_t n, num_t rcond, int ncond)
+{ return cmat_pinvc(y, x, r, m, n, rcond, ncond, NULL); }
 
 // -- divide ------------------------------------------------------------------o
 
@@ -1627,7 +1655,7 @@ mad_mat_ssolve (const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n, s
 
   if (ncond) {
     mad_alloc_tmp(num_t, ai, m*n);
-    int rank = mad_mat_pinvn(a, 1, ai, m, n, rcond, ncond);
+    int rank = mat_pinvn(a, 1, ai, m, n, rcond, ncond, s_);
     mad_mat_mul(ai, b, x, n, p, m);
     mad_free_tmp(ai);
     return rank;
@@ -1672,7 +1700,7 @@ mad_cmat_ssolve (const cpx_t a[], const cpx_t b[], cpx_t x[], ssz_t m, ssz_t n, 
 
   if (ncond) {
     mad_alloc_tmp(cpx_t, ai, m*n);
-    int rank = mad_cmat_pinvc(a, 1, ai, m, n, rcond, ncond);
+    int rank = cmat_pinvc(a, 1, ai, m, n, rcond, ncond, s_);
     mad_cmat_mul(ai, b, x, n, p, m);
     mad_free_tmp(ai);
     return rank;
@@ -1740,7 +1768,7 @@ mad_mat_gsolve (const num_t a[], const num_t b[], const num_t c[], const num_t d
   if (info < 0) error("GSolve: invalid input argument");
   if (info > 0) warn ("GSolve: [B A] is singular, no solution found");
 
-  if (nrm_) *nrm_ = mad_vec_nrm(tc+(n-p), m-(n-p)); // residues
+  if (nrm_) *nrm_ = m > n-p ? mad_vec_nrm(tc+(n-p), m-(n-p)) : 0; // residues
 
   mad_free_tmp(wk);
   mad_free_tmp(ta); mad_free_tmp(tb); mad_free_tmp(tc); mad_free_tmp(td);
@@ -1777,7 +1805,7 @@ mad_cmat_gsolve (const cpx_t a[], const cpx_t b[], const cpx_t c[], const cpx_t 
   if (info < 0) error("GSolve: invalid input argument");
   if (info > 0) warn ("GSolve: [B A] is singular, no solution found");
 
-  if (nrm_) *nrm_ = mad_cvec_nrm(tc+(n-p), m-(n-p)); // residues
+  if (nrm_) *nrm_ = m > n-p ? mad_cvec_nrm(tc+(n-p), m-(n-p)) : 0; // residues
 
   mad_free_tmp(wk);
   mad_free_tmp(ta); mad_free_tmp(tb); mad_free_tmp(tc); mad_free_tmp(td);
@@ -1880,9 +1908,10 @@ canon_ceig(ssz_t n, cpx_t v[])
   FOR(i,n) {
     cpx_t *vi = v+i*n;
     mad_cvec_minmax(vi, mm, n);
-    if (creal(vi[mm[1]]) < 0) {
-      ensure(!cimag(vi[mm[1]]), "zgeev: unexpected non-zero imag at slot %d,%d", mm[1], i);
-      mad_cvec_muln(vi, -1, vi, n);
+    cpx_t c = vi[mm[1]]; // largest component made real positive (LAPACK: real, but with
+    if (cimag(c) || creal(c) < 0) { // equal moduli it may have chosen another component)
+      mad_cvec_mulc(vi, conj(c)/cabs(c), vi, n);
+      vi[mm[1]] = creal(vi[mm[1]]); // rounding of the imaginary part
     }
   }
 }
@@ -2406,7 +2435,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, nc, true);
+  return nc > 0 ? mad_ivec_sort(c, nc, true) : 0; // nothing to remove
 }
 
 int // Matrix preconditionning using SVD, return indexes of columns to remove.
@@ -2478,7 +2507,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, nc, true);
+  return nc > 0 ? mad_ivec_sort(c, nc, true) : 0; // nothing to remove
 }
 
 int // Matrix reconditionning using SVD.
@@ -2506,19 +2535,19 @@ mad_mat_pcacnd(const num_t a[], idx_t c[], ssz_t m, ssz_t n,
   // Tolerance on keeping singular values.
   rcond = MAX(fabs(rcond), DBL_EPSILON);
 
-  FOR(i,N) if (S[i] <= rcond*S[0]) { N=i; break; }
+  FOR(i,MIN(N,mn)) if (S[i] <= rcond*S[0]) { N=i; break; } // S has mn values
 
   if (N == 0) {
     FOR(i,n) c[i] = i+1;
     goto finalize;
   }
 
-  // Compute projections on Principal Components, i.e. S V.
-  mad_vec_abs(V, V, N*n);
-  mad_mat_mul(S, V, P, 1, n, N);
+  // Compute projections on Principal Components, i.e. S |V^T| (columns of V).
+  FOR(j,n) { num_t p=0; FOR(i,MIN(N,mn)) p += S[i]*fabs(V[j*n+i]); P[j]=p; }
 
-  // Sort projections by ascending order.
+  // Sort projections by ascending order, column indexes start at 1.
   mad_vec_sort(P, c, n);
+  FOR(i,n) c[i] += 1;
 
 finalize:
 
@@ -2530,7 +2559,7 @@ finalize:
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, n-N, false);
+  return n > N ? mad_ivec_sort(c, n-N, false) : 0; // nothing to remove
 }
 
 int // Matrix reconditionning using SVD.
@@ -2543,7 +2572,6 @@ mad_cmat_pcacnd(const cpx_t a[], idx_t c[], ssz_t m, ssz_t n,
 
   mad_alloc_tmp(cpx_t, U, m*m);
   mad_alloc_tmp(cpx_t, V, n*n);
-  mad_alloc_tmp(num_t, R, n*n);
   mad_alloc_tmp(num_t, S, mn );
   mad_alloc_tmp(num_t, P, n  );
 
@@ -2559,32 +2587,31 @@ mad_cmat_pcacnd(const cpx_t a[], idx_t c[], ssz_t m, ssz_t n,
   // Tolerance on keeping singular values.
   rcond = MAX(fabs(rcond), DBL_EPSILON);
 
-  FOR(i,N) if (S[i] <= rcond*S[0]) { N=i; break; }
+  FOR(i,MIN(N,mn)) if (S[i] <= rcond*S[0]) { N=i; break; } // S has mn values
 
   if (N == 0) {
     FOR(i,n) c[i] = i+1;
     goto finalize;
   }
 
-  // Compute projections on Principal Components, i.e. S V.
-  mad_cvec_abs(V, R, N*n);
-  mad_mat_mul (S, R, P, 1, n, N);
+  // Compute projections on Principal Components, i.e. S |V^T| (columns of V).
+  FOR(j,n) { num_t p=0; FOR(i,MIN(N,mn)) p += S[i]*cabs(V[j*n+i]); P[j]=p; }
 
-  // Sort projections by ascending order.
+  // Sort projections by ascending order, column indexes start at 1.
   mad_vec_sort(P, c, n);
+  FOR(i,n) c[i] += 1;
 
 finalize:
 
   mad_free_tmp(U);
   mad_free_tmp(V);
-  mad_free_tmp(R);
   mad_free_tmp(S);
   mad_free_tmp(P);
 
   if (info != 0) return -1;
 
   // Return sorted indexes of columns to remove.
-  return mad_ivec_sort(c, n-N, false);
+  return n > N ? mad_ivec_sort(c, n-N, false) : 0; // nothing to remove
 }
 
 /*
@@ -2613,7 +2640,7 @@ mad_mat_nsolve(const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n,
 
   // Checks if tolerance is already reached.
   { num_t e = mad_vec_nrm(b, m) / m;
-    if (e <= tol) return 0;
+    if (e <= tol) { if (r_) mad_vec_copy(b, r_, m); return 0; }
   }
 
   // N == 0 means to use all correctors
@@ -2752,55 +2779,86 @@ mad_mat_nsolve(const num_t a[], const num_t b[], num_t x[], ssz_t m, ssz_t n,
 #define N 3
 
 // Fast computation of Rbar and Tbar for misalignments at element exit (forward)
-// Tbar = W^t (RV+T-V)
-// Rbar = W^t R W
+// Tbar = We^t (R*Ve+T-Ve)
+// Rbar = We^t*R*We   (Rbar=I, Tbar=We^t*T if R=0)
+// Ve,We is the element's own reference (straight, curved, patched, or
+// measured) -- the caller builds it, this function only closes the
+// misalignment around it.
 
 #include "mad_cst.h"
 
+// Single iteration of Newton-Schulz
+// S = R^t*R ; R' = 1.5*R - 0.5*R*S
+
 void
-mad_mat_rtbar (num_t Rb[NN],       num_t Tb[N], num_t el, num_t ang, num_t tlt,
-         const num_t R_[NN], const num_t T [N])
+mad_mat_ortho (num_t R[NN])
 {
-  assert(Rb && Tb && T);
+  num_t S[NN], RS[NN];
+  mad_mat_tmul(R, R, S , N, N, N);
+  mad_mat_mul (R, S, RS, N, N, N);
+  mad_vec_muln(R ,  1.5, R , NN);
+  mad_vec_muln(RS, -0.5, RS, NN);
+  mad_vec_add (R ,   RS, R , NN);
+}
 
-  if (fabs(ang) < mad_cst_MINANG) {           // -- straight ------------------o
-    if (R_) {
-      num_t Ve[N] = {0, 0, el};               // We = I
-      mad_mat_mul (R_, Ve, Tb, N, 1, N);
-      mad_vec_sub (Tb, Ve, Tb, N);
-      mad_vec_add (Tb, T , Tb, N);            // Tb = R*Ve + T - Ve
-      mad_vec_copy(R_,     Rb, NN);           // Rb = R
-    } else { // R = I
-      mad_vec_copy(T, Tb, N);                 // Tb = T
-      mad_mat_eye (Rb, 1, N, N, N);           // Rb = I
-    }
+void
+mad_mat_rtbar (num_t Rb[NN], num_t Tb[N],
+               const num_t Ve_[N], const num_t We_[NN], num_t tlt,
+               const num_t R_[NN], const num_t T[N])
+{
+  assert(Rb && Tb && Ve_ && We_ && T);
 
-  } else {                                    // -- curved --------------------o
-    num_t rho = el/ang;
-    num_t Ve[N] = {rho*(cos(ang)-1), 0, rho*sin(ang)};
-    num_t We[NN]; mad_mat_roty(We, -ang);
-    num_t Wt[NN];
+  num_t Ve[N];  mad_vec_copy(Ve_, Ve, N);
+  num_t We[NN]; mad_vec_copy(We_, We, NN);
 
-    // tilt
-    if (fabs(tlt) >= mad_cst_MINANG) {
-      num_t Rz[NN]; mad_mat_rotz(Rz, tlt);
-      mad_mat_mul (Rz, Ve, Ve, N, 1, N);      // Ve = Rz*Ve
-      mad_mat_mul (Rz, We, Wt, N, N, N);
-      mad_mat_mult(Wt, Rz, We, N, N, N);      // We = Rz*We*Rz:t()
-    }
+  if (fabs(tlt) >= mad_cst_MINANG) {
+    num_t Rz[NN], Wt[NN];
+    mad_mat_rotz(Rz, tlt);
+    mad_mat_mul (Rz, Ve, Ve, N, 1, N);      // Ve = Rz*Ve
+    mad_mat_mul (Rz, We, Wt, N, N, N);
+    mad_mat_mult(Wt, Rz, We, N, N, N);      // We = Rz*We*Rz:t()
+  }
 
-    if (R_) {
-      num_t Vt[N];
-      mad_mat_mul (R_, Ve, Vt, N, 1, N);
-      mad_vec_sub (Vt, Ve, Vt, N);
-      mad_vec_add (Vt, T , Vt, N);
-      mad_mat_tmul(We, Vt, Tb, N, 1, N);      // Tb = We:t()*(R*Ve + T - Ve)
-      mad_mat_tmul(We, R_, Wt, N, N, N);
-      mad_mat_mul (Wt, We, Rb, N, N, N);      // Rb = We:t()*R*We
-    } else { // R = I
-      mad_mat_tmul(We, T , Tb, N, 1, N);      // Tb = We:t()*T
-      mad_mat_eye (Rb,      1, N, N, N);      // Rb = I
-    }
+  if (R_) {
+    num_t Vt[N], Wt[NN];
+    mad_mat_mul (R_, Ve, Vt, N, 1, N);
+    mad_vec_sub (Vt, Ve, Vt, N);
+    mad_vec_add (Vt, T , Vt, N);
+    mad_mat_tmul(We, Vt, Tb, N, 1, N);      // Tb = We:t()*(R*Ve + T - Ve)
+    mad_mat_tmul(We, R_, Wt, N, N, N);
+    mad_mat_mul (Wt, We, Rb, N, N, N);      // Rb = We:t()*R*We
+  } else { // R = I
+    mad_mat_tmul(We, T , Tb, N, 1, N);      // Tb = We:t()*T
+    mad_mat_eye (Rb,      1, N, N, N);      // Rb = I
+  }
+}
+
+// Rb,Tb for the straight/curved element case, tlt=0 only: We=roty(-mang)
+// stays sparse, closed in closed-form scalar arithmetic.
+
+void
+mad_mat_rtbar_scal (num_t Rb[NN], num_t Tb[N], num_t ex, num_t ez,
+                     num_t mang, const num_t R_[NN], const num_t T[N])
+{
+  num_t c = cos(mang), s = -sin(mang); // We = roty(-mang) = [[c,0,s],[0,1,0],[-s,0,c]]
+
+  if (R_) {
+    num_t A0=c*R_[0]-s*R_[6], A1=c*R_[1]-s*R_[7], A2=c*R_[2]-s*R_[8];
+    num_t A3=R_[3], A4=R_[4], A5=R_[5];
+    num_t A6=s*R_[0]+c*R_[6], A7=s*R_[1]+c*R_[7], A8=s*R_[2]+c*R_[8];
+
+    Rb[0]=c*A0-s*A2; Rb[1]=A1; Rb[2]=s*A0+c*A2;
+    Rb[3]=c*A3-s*A5; Rb[4]=A4; Rb[5]=s*A3+c*A5;
+    Rb[6]=c*A6-s*A8; Rb[7]=A7; Rb[8]=s*A6+c*A8;
+
+    num_t Vt0=R_[0]*ex+R_[2]*ez-ex+T[0];
+    num_t Vt1=R_[3]*ex+R_[5]*ez   +T[1];
+    num_t Vt2=R_[6]*ex+R_[8]*ez-ez+T[2];
+
+    Tb[0]=c*Vt0-s*Vt2; Tb[1]=Vt1; Tb[2]=s*Vt0+c*Vt2;
+  } else {
+    Tb[0]=c*T[0]-s*T[2]; Tb[1]=T[1]; Tb[2]=s*T[0]+c*T[2];
+    mad_mat_eye(Rb, 1, N, N, N);
   }
 }
 

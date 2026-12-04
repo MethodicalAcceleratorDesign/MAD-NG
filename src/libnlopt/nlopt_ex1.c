@@ -1,7 +1,7 @@
 /* NLOPT direct
 compile & run:
 gcc -std=c99 -Wall -W -pedantic -O3 nlopt_ex1.c \
-    -o nlopt_ex1 -I../../lib/nlopt/src/api/ ../../bin/macosx/libnlopt.a
+    -o nlopt_ex1 -I../../lib/nlopt/src/api/ ../../bin/macos/libnlopt.a
 ./nlopt_ex1 [algorithm]
 */
 

@@ -37,17 +37,14 @@ local min, abs                                                   in MAD.gmath
 local pi, eps                                                    in MAD.constant
 local is_number                                                  in MAD.typeid
 
-local refdir   = \s -> "plot_ref/"..(s or '')
-local rundir   = \s -> "plot_run/"..(s or '')
+local toolbox = require 'toolbox'
+local refdir, rundir = toolbox.dirs('srvplot', 'plot_ref', 'srvplot_run')
 
 -- helpers --------------------------------------------------------------------o
 
-local doplot = true
-
-if doplot then
-  local pause, atexit in MAD.utility
-  atexit(pause, true)
-end
+-- plot window on demand only (all.mad --generate=qt), a gnuplot script otherwise:
+-- the suite never waits for a key at exit (closing the windows asks for one)
+local doplot = toolbox.generate == 'qt'
 
 local tbl_hdr = {'title','type','origin','date','time'}
 
@@ -58,18 +55,7 @@ local sv_col = {'name', 'kind', 's', 'l', 'angle', 'x', 'y', 'z', 'theta', 'phi'
 
 TestSrvPlot = {}
 
-function TestSrvPlot:setUp ()
-  filesys.mkdir(rundir())
-  self.optfmt = option.numfmt
-  self.optdbg = option.debug
-  option.numfmt = "%-.10g"
-  option.debug = 1
-end
-
-function TestSrvPlot:tearDown ()
-  option.numfmt = self.optfmt
-  option.debug  = self.optdbg
-end
+toolbox.fixture(TestSrvPlot, {numfmt="%-.10g", option={debug=1}, rundir=rundir})
 
 function TestSrvPlot:testBendTlt ()
   local mb = sbend      { l=1.5, k0 =\s s.angle/s.l }
@@ -84,15 +70,15 @@ function TestSrvPlot:testBendTlt ()
   local srv = survey { sequence=seq, nslice=5, save='atbody' }
   srv:write(rundir('survey_bendtlt'), sv_col, tbl_hdr)
 
-!  local plt = plot {
-!    sequence = { seq },
-!    laypos   = "in",
-!    layonly  = false,
-!    title    = "Tilted bends",
-!    xlabel   = "x [m]",
-!    ylabel   = "z [m]",
-!    fontsize = 14,
-!  }
+--  local plt = plot {
+--    sequence = { seq },
+--    laypos   = "in",
+--    layonly  = false,
+--    title    = "Tilted bends",
+--    xlabel   = "x [m]",
+--    ylabel   = "z [m]",
+--    fontsize = 14,
+--  }
 end
 
 function TestSrvPlot:test2Rings ()
@@ -110,7 +96,7 @@ function TestSrvPlot:test2Rings ()
   assertEquals(seq1.l, 250)
   assertEquals(seq2.l, 250)
 
-  local sv1 = survey { sequence=seq1, nslice=5, implicit=true, save='atbody', savemap=true} !, A0={0,0,pi} }
+  local sv1 = survey { sequence=seq1, nslice=5, implicit=true, save='atbody', savemap=true} --, A0={0,0,pi} }
   local sv2 = survey { sequence=seq2, nslice=5, implicit=true, save='atbody' }
   sv1:write(rundir('survey_seq1'), sv_col, tbl_hdr)
   sv2:write(rundir('survey_seq2'), sv_col, tbl_hdr)
@@ -123,31 +109,34 @@ function TestSrvPlot:test2Rings ()
   local bet11 = { x=vector(#sv1), z=vector(#sv1) }
   local v, scl = vector(3), round(tw1.beta11:max()/5)
   for i=1,#sv1 do
-    v:fill {3+tw1.beta11[i]/scl, 0, 0}
+    -- the survey table holds the markers $start and $end (rows 1 and #sv1), the twiss table not
+    local j = math.max(1, math.min(#tw1, i-1))
+    v:fill {3+tw1.beta11[j]/scl, 0, 0}
     sv1.__map[i]:mul(v, v)
     bet11.x[i], bet11.z[i] = sv1.x[i]+v[1], sv1.z[i]+v[3]
   end
   -- bet11.x = bet11.x+sv1.x
   -- bet11.z = bet11.z+sv1.z
 
-  if doplot then
-    plot {
-      sequence = {seq1, seq2},
-      laypos   = "in",
-      layonly  = false,
-      A0       = {0,0,pi},
-      title    = "Layout in plot with \u{03b2}_x",
-      data     = { x=bet11.x, z=bet11.z },
-      x1y1     = { x = 'z' },
-      xlabel   = "x [m]", xrange  = {-90,10},
-      ylabel   = "z [m]", yrange  = {-50,50},
-      legend   = { z = '\u{03b2}_x/'..scl },
-      styles   = 'lines',
-      fontsize = 14, !legendsize = 16, titlesize = 18,
-      prolog   = 'set size square',
-!      output   = 'madplot.pdf',
-    }
-  end
+  local plt = {
+    sequence = {seq1, seq2},
+    laypos   = "in",
+    layonly  = false,
+    A0       = {0,0,pi},
+    title    = "Layout in plot with \u{03b2}_x",
+    data     = { x=bet11.x, z=bet11.z },
+    x1y1     = { x = 'z' },
+    xlabel   = "x [m]", xrange  = {-90,10},
+    ylabel   = "z [m]", yrange  = {-50,50},
+    legend   = { z = '\u{03b2}_x/'..scl },
+    styles   = 'lines',
+    fontsize = 14, --legendsize = 16, titlesize = 18,
+    prolog   = 'set size square',
+--  output   = 'madplot.pdf',
+  }
+  if not doplot then plt.output, plt.scrdump = false, rundir('layout.gp') end
+  plot(plt)
+  if not doplot then assertTrue(fileexists(rundir('layout.gp'))) end
 end
 
 -- end ------------------------------------------------------------------------o

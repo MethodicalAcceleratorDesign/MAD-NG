@@ -27,21 +27,12 @@ local ffi in _G
 
 local min, max, sqrt in math
 
-local _C, option, ivector, vector, matrix, range                 in MAD
-local is_callable                                                in MAD.typeid
-local assertf, errorf, printf                                    in MAD.utility
+local _C, option, vector, range                                  in MAD
+local printf                                                     in MAD.utility
 local eps, inf                                                   in MAD.constant
-local abs, rand                                                  in MAD.gmath
-local eq                                                         in MAD.gfunc
+local abs                                                        in MAD.gmath
 
 --[[
-  Notes about strategies:
-  -----------------------
-  0: no variable reduction (constraints reduction still active)
-  1: reduce system variables for bad slope and bbox at every step
-  2: idem 1, but bad slopes reinit at x0 instead of cancelling the move
-  3: idem 2, but strategy switches to 0 if jiter is reached (MAD-X compat.)
-
   Notes about info:
   -----------------
   0: no output
@@ -71,6 +62,7 @@ local function eval_fun (env)
   var.grdf = false
   local ret = var.fun()   -- compute function (only)
   var.grdf = grdf
+  if ret ~= ret then return nil end -- invalid domain (nan)
   return ret
 end
 
@@ -80,7 +72,17 @@ local function eval_jac (env)
   var.funf = false
   local ret = var.fun()   -- compute jacobian (only)
   var.funf = funf
+  if ret ~= ret then return nil end -- invalid domain (nan)
   return ret
+end
+
+local function stop_no_move (env, xprev)
+  local var = env.__var
+  if env.ncall > 1 and var.x == xprev then
+    var.fstp = 0
+    return var.chkstp(env)
+  end
+  return false
 end
 
 local function save_adjrej (rej, ivc)
@@ -122,15 +124,15 @@ local function adjust_move (env, dx, msg)
 end
 
 local function adjust_vars (env)
-  local var, obj, trc = env.__var, env.objective, env.info >= 4
-  local n, x, x0, h, xslp, xmin, xmax in var
-  local iv, x0f = {n=0}, (obj.jstra or 1) >= 2
+  local var, trc = env.__var, env.info >= 4
+  local n, x, h, xslp, xmin, xmax in var
+  local iv = {n=0}
 
   -- adjust slope and bounding box
   for i=1,n do
     if h[i]*xslp[i] < 0 then
       if trc then printf("nlopt: adjusting variable (slope) no %d\n", i) end
-      iv.n=iv.n+1 ; x[i], h[i], iv[iv.n] = x0f and x0[i] or x[i]-h[i], 0, i
+      iv.n=iv.n+1 ; x[i], h[i], iv[iv.n] = x[i]-h[i], 0, i
     elseif x[i] < xmin[i] then
       if trc then printf("nlopt: adjusting variable (< min) no %d\n", i) end
       iv.n=iv.n+1 ; x[i], h[i], iv[iv.n] = xmin[i], xmin[i]-(x[i]-h[i]), i
@@ -143,25 +145,41 @@ local function adjust_vars (env)
   return iv
 end
 
-local function check_vars (env)
+local function check_vars (env, xprev)
   local var, trc = env.__var, env.info >= 3
   local n, x, h, xslp, xmin, xmax in var
-  local scl = 1
+  local scl, hits = 1
 
   -- compute scale factor to adjust h
   for i=1,n do
+    if h[i] ~= 0 then -- step to a bound (active set): exactly on it
+          if h[i] == xmin[i]-xprev[i] then x[i] = xmin[i]
+      elseif h[i] == xmax[i]-xprev[i] then x[i] = xmax[i] end
+    end
     if h[i] ~= 0 and h[i]*xslp[i] >= 0 then
-      local s = 1
-          if x[i] < xmin[i] then s = 1 + (xmin[i]-x[i])/h[i]
-      elseif x[i] > xmax[i] then s = 1 + (xmax[i]-x[i])/h[i] end
-      if s < scl then scl = s end
+      local s, bound = 1
+          if x[i] < xmin[i] then bound = xmin[i]
+      elseif x[i] > xmax[i] then bound = xmax[i] end
+      if bound then s = (bound-xprev[i])/h[i] end
+      if s < scl then
+        scl, hits = s, {{i, bound}}
+      elseif s == scl and s < 1 then
+        hits[#hits+1] = {i, bound}
+      end
     end
   end
 
   -- adjust length if scale is within one order of magnitude
   if scl > 0.1 and scl < 1 then
     if trc then printf("nlopt: variables step h scaled by %-.6e.\n", scl) end
-    x:sub(h,x) ; h:mul(scl,h) ; x:add(h,x)
+    h:mul(scl,h) ; xprev:add(h,x)
+    -- The limiting components define the intersection with the box. Preserve
+    -- it exactly: one ulp inside can change the next active set. No activation
+    -- tolerance is needed. Record these moves from the original point.
+    for _,hit in ipairs(hits) do
+      local i, bound = hit[1], hit[2]
+      x[i], h[i] = bound, bound-xprev[i]
+    end
   end
 
   return adjust_vars(env) -- final validation
@@ -172,7 +190,7 @@ end
 local function reject_cons (env, A, b)
   local var, obj, trc = env.__var, env.objective, env.info >= 3
   local i, ic, tol = 1, {n=0}, (obj.jtol or 1e-10)^2
-  local fn = \t,x => if x <= tol then t.n=t.n+1 t[t.n]=i end i=i+1 return t end
+  local fn = \t,x -> do if x <= tol then t.n=t.n+1 t[t.n]=i end i=i+1 return t end
 
   -- compute row norm, collect index of constraints to remove
   A:sumsqr'row' :foldl(fn, ic)
@@ -193,8 +211,12 @@ local function reject_vars (env, A, rx, rdx, iv)
   local n, xslp, xmin, xmax in var
   local iiv, _iv = {n=0}, {n=0}
 
-  -- keep system over determined
-  if A.ncol <= A.nrow then return _iv end
+  -- square system: exact solution or none
+  if A.ncol == A.nrow then return _iv end
+
+  -- least squares (over determined): active set, only at a bound pushed outward
+  local ls = A.ncol < A.nrow
+  local nmx = ls and A.ncol-1 or A.ncol-A.nrow
 
   -- check slope and bounding box, collect index of variables to remove
   local j = 1
@@ -206,9 +228,9 @@ local function reject_vars (env, A, rx, rdx, iv)
       local xi = rx[ii]+rdx[ii]
       if rdx[ii]*xslp[i] < 0 then    -- bad slope
         if trc then printf("nlopt: rejecting variable (slope) no %d\n", i) end
-      elseif xi < xmin[i] then       -- outside bounding box
+      elseif xi < xmin[i] and (not ls or rx[ii] <= xmin[i]) then -- outside bbox
         if trc then printf("nlopt: rejecting variable (< min) no %d\n", i) end
-      elseif xi > xmax[i] then       -- outside bounding box
+      elseif xi > xmax[i] and (not ls or rx[ii] >= xmax[i]) then -- outside bbox
         if trc then printf("nlopt: rejecting variable (> max) no %d\n", i) end
       else rj = false end
       if rj then
@@ -219,7 +241,7 @@ local function reject_vars (env, A, rx, rdx, iv)
   end
 
   local trc = env.info >= 3
-  if iiv.n > A.ncol-A.nrow then      -- too many variables removed
+  if iiv.n > nmx then                -- too many variables removed
     if trc then printf("nlopt: %d variables can't be rejected\n", _iv.n) end
     _iv.n = -1
   elseif iiv.n > 0 then              -- remove selected variables
@@ -230,49 +252,348 @@ local function reject_vars (env, A, rx, rdx, iv)
   return _iv
 end
 
+-- variables without effect (PCA): projection on the principal components P_j = sum s_k |V_jk|,
+-- rows normalized by the constraints tolerances; their columns are reused by the finite
+-- difference of the next Jacobian, only for redundant variables (n > rank)
+local jpca = 1e-2 -- relative projection of variables without effect
+
+local function analyse_vars (env)
+  local var, obj = env.__var, env.objective
+  local cjac, ctol, n in var
+  local rcond = obj.rcond or 1e-12
+  -- PCA is optional: a zero tolerance (including a disabled, zero-weight row)
+  -- cannot normalize the rows. Keep all FD columns in that case.
+  for i=1,cjac.nrow do
+    if ctol[i] <= 0 then var.jskp, var.jspan, var.jrank = nil, nil, nil ; return end
+  end
+  local A = cjac:copy()
+  for i=1,A.nrow do
+    for j=1,n do A:set(i,j, A:get(i,j)/ctol[i]) end
+  end
+  local s, _, V = A:svd()
+  local P, nk = vector(n), 0
+  for k=1,#s do if s[k] > rcond*s[1] then nk = k end end
+  for j=1,n do
+    local p = 0 ; for k=1,nk do p = p + s[k]*abs(V:get(j,k)) end ; P[j] = p
+  end
+  -- only redundant variables (n > rank), the smallest projections first (as pcacnd)
+  local pmax, jskp, ns, idx = P:max(), var.jskp or {}, 0, {}
+  for j=1,n do jskp[j], idx[j] = false, j end
+  table.sort(idx, \a,b -> P[a] < P[b])
+  for k=1,n-nk do
+    local j = idx[k]
+    if P[j] >= jpca*pmax then break end
+    jskp[j], ns = true, ns+1
+  end
+  var.jskp = jskp
+  var.jspan, var.jrank = ns > 0 and V:getsub(nil,range(1,nk)) or nil, nk
+  if env.info >= 3 and ns > 0 then printf("nlopt: %d variables without effect (PCA)\n", ns) end
+end
+
+-- A weak variable can be fixed only if the other columns keep the row space.
+local function pca_redundant (var, fix, j, rcond)
+  local jf, nk = {}, var.jrank
+  for i=1,var.n do if i ~= j and not fix[i] then jf[#jf+1] = i end end
+  if #jf < nk then return false end
+  local s = var.jspan:getsub(jf):svd()
+  return s[nk] > max(rcond, eps*var.n)
+end
+
+-- Active set: variables at a bound or with bad slope pushed outward are fixed --o
+
+-- Bounded variables least squares (Stark-Parker BVLS) for the box and slopes:
+-- h_i in [lo_i, hi_i], a variable reaching a bound is fixed on it, released if the
+-- gradient points inward.
+local function solve_bounds (env, A, b, h, rcond, ncond)
+  local n, x, xslp, xmin, xmax, jskp in env.__var
+  local lo, hi, free, blocked = {}, {}, {}, {}
+  local z0 = A:ssolve(b,rcond,ncond) -- unconstrained step -z0: at a bound, fixed if pushed outward
+  for i=1,n do
+    lo[i] = xslp[i] > 0 and 0 or min(0, xmin[i]-x[i])
+    hi[i] = xslp[i] < 0 and 0 or max(0, xmax[i]-x[i])
+    free[i] = z0[i] > 0 and lo[i] < 0 or z0[i] < 0 and hi[i] > 0 or lo[i] < 0 and hi[i] > 0
+    if jskp then jskp[i] = false end
+  end
+  local rk, sv, tol = 0, vector(1), eps*max(A.nrow,n)*A:norm()
+  local released
+  h:zeros()
+  while true do
+    local jf, z = {}, h:copy()
+    for i=1,n do if free[i] then jf[#jf+1] = i ; z[i] = 0 end end
+    if #jf > 0 then -- free variables, fixed ones on their bounds
+      local dz ; dz, rk, sv = A:getsub(nil,jf):ssolve(A*z+b,rcond,ncond)
+      for k,i in ipairs(jf) do z[i] = -dz[k] end
+    end
+    local alpha, hits = 1, {}
+    for _,i in ipairs(jf) do
+      local d = z[i]-h[i]
+      local a = d < 0 and (lo[i]-h[i])/d or d > 0 and (hi[i]-h[i])/d or 1
+      if a < alpha then alpha, hits = a, {[i]=true}
+      elseif a == alpha and a < 1 then hits[i] = true end
+    end
+    local trial = alpha < 1 and h+alpha*(z-h) or z
+    for i in pairs(hits) do trial[i] = z[i] < h[i] and lo[i] or hi[i] end -- exactly on the bound
+    if (trial-h):norm() > 0 and (A*trial+b):norm() >= (A*h+b):norm() then
+      if alpha < 1 then return h, rk, sv, n-#jf, jf end
+      h:copy(z) -- keep the point, but still check the active-bound gradients
+    end
+    if alpha < 1 then
+      trial:copy(h)
+      if alpha > 0 then table.clear(blocked) ; released = nil end
+      for i in pairs(hits) do
+        free[i] = false
+        if alpha == 0 and i == released then blocked[i] = true end -- rejected singular direction
+      end
+    else
+      for i=1,n do
+        if z[i] ~= h[i] then table.clear(blocked) ; released = nil ; break end
+      end
+      z:copy(h)
+      local r = A*h+b
+      local g = A:tmul(r)
+      local j, best = nil, tol*r:norm()
+      for i=1,n do
+        if not free[i] and not blocked[i] and lo[i] < hi[i] then
+          local v = h[i] <= lo[i] and -g[i] or h[i] >= hi[i] and g[i] or 0 -- inward descent
+          if v > best then j, best = i, v end
+        end
+      end
+      if not j then return h, rk, sv, n-#jf, jf end
+      free[j], released = true, j
+    end
+  end
+end
+
+local function blocked_move (var, h)
+  local n, x, xslp, xmin, xmax in var
+  for i=1,n do
+    local hi = h[i]
+    if hi*xslp[i] < 0 or hi < 0 and x[i] <= xmin[i] or hi > 0 and x[i] >= xmax[i] then
+      return true
+    end
+  end
+  return false
+end
+
+local function clipped_move (var, h) -- step not feasible after its scaling (see check_vars)
+  local n, x, xslp, xmin, xmax in var
+  local scl = 1
+  for i=1,n do
+    local hi = h[i]
+    if hi*xslp[i] < 0 then return true end
+    if hi < 0 and x[i]+hi < xmin[i] then scl = min(scl, (xmin[i]-x[i])/hi)
+    elseif hi > 0 and x[i]+hi > xmax[i] then scl = min(scl, (xmax[i]-x[i])/hi) end
+  end
+  return scl <= 0.1
+end
+
+local function solve_actset (env, A, b, h, rcond, ncond) -- min_h ||Ah + b|| on free variables
+  local var = env.__var
+  local n, x, jskp in var
+  local fix, nfx, rk, sv = {}, 0
+
+  while true do
+    local jf = {}
+    for i=1,n do if not fix[i] then jf[#jf+1] = i end end
+    h:zeros() ; if #jf == 0 then return h, 0, vector(1), nfx, jf end
+    local Ar = nfx > 0 and A:getsub(nil,jf) or A
+    local rdx ; rdx, rk, sv = Ar:ssolve(b, rcond, ncond)
+    for k=1,#jf do h[jf[k]] = -rdx[k] end
+
+    local changed = false
+    if blocked_move(var,h) or clipped_move(var,h) then
+      return solve_bounds(env,A,b,h,rcond,ncond)
+    elseif jskp then
+      for i=1,n do
+        if jskp[i] and abs(h[i]) > abs(x[i]) and x[i] ~= 0 and
+           pca_redundant(var,fix,i,rcond) then -- moved >100%, redundant column
+          fix[i], nfx, changed = 'pca', nfx+1, true
+        end
+      end
+    end
+    if not changed then return h, rk, sv, nfx, jf end
+  end
+end
+
 -- Bisection ------------------------------------------------------------------o
 
-local function bisection (env, bisec)
+local function bisection (env, bisec, ccnt0) -- dichotomic line search of the step on ]0,1]
   local var, trc = env.__var, env.info >= 3
-  local x, h, fval, bak, backup in var
-  local nbi, ret = 0
+  local x, h, fval, fstp, bak, backup in var
+  local f0, hf, x0 = fval-fstp, h:copy(), x-h        -- start (t=0) and full step (t=1)
+  local ts, fs, ib, nbi = {0, 1}, {f0, fval}, 2, 0  -- sorted points on the line, best index
 
-  backup(var, bak)
+  -- A supplied Jacobian needs no extra command probes at the next point.
+  local accept = env.jacobian and 0.9 or 0.75
+  backup(var, bak)                                    -- best state (t=1)
 
   for i=1,bisec do
-    if trc then printf("nlopt: trying Bisection %d.\n", i) end
-    h:div(2,h) ; x:sub(h,x) ; var.fval = fval         -- for proper var.fstp
-    ret = eval_fun(env)                               -- call user cmd/fun
-    if ret and var.fval < fval then                   -- better minimum found
-      nbi, fval = i, var.fval ; backup(var, bak)      -- update backup
-    elseif nbi > 0 then break end                     -- getting worst, stop
+    local il, ir = ib-1, ib+1                         -- larger side of the best (left on tie)
+    local j = (ir > #ts or ts[ib]-ts[il] >= ts[ir]-ts[ib]) and il or ir
+    local t = 0.5*(ts[ib]+ts[j])
+    if trc then printf("nlopt: trying Bisection %d (t=%.4g).\n", i, t) end
+    hf:mul(t, h) ; x0:add(h, x) ; var.fval = fval     -- for proper var.fstp
+    local f = eval_fun(env) and var.fval or inf       -- invalid domain: worst
+    local k = j < ib and ib or j                      -- insert between ib and j
+    table.insert(ts, k, t) ; table.insert(fs, k, f)
+    if j < ib then ib = ib+1 end                      -- best shifted by the insertion
+    if f < fs[ib] then
+      ib, nbi = k, i ; var.fstp = var.fval-f0
+      backup(var, bak)
+    end
+    -- Stop on a reached target or a hard budget, not on the spacing of trial points.
+    if var.chkstp(env, true) then return true end
+    -- A useful decrease is enough to rebuild the local model; spending the
+    -- remaining trials on this line can cost more than the next iteration.
+    -- Keep the original search for scalar objectives and worse feasibility.
+    if nbi == i and not env.objective.exec and f <= accept*f0 and
+       (env.objective.bstra == 0 or var.ccnt <= ccnt0) then
+      bisec=i ; break
+    end
+    fval = var.fval
   end
 
-  backup(bak, var)                                    -- restore best/init case
+  backup(bak, var) ; var.fstp = var.fval-f0           -- best point, step from the start
+  if nbi ~= bisec then
+    var.update_vars(env) -- restore the knobs too, without rerunning the command
+    if env.jacobian and var.cres_reused then
+      -- A reused command result was overwritten by later trials; refresh only
+      -- that case. Fresh Twiss/TPSA results retained in bak need no extra call.
+      local fstp = var.fstp
+      if eval_fun(env) == nil then return nil end
+      var.fstp = fstp
+    end
+  end
 
-  if nbi > 0 then                                     -- new minimum found
-    if trc then printf("nlopt: Bisection succeeded [%d].\n", nbi) end
+  if nbi > 0 then                                     -- better than the full step
+    if trc then printf("nlopt: Bisection succeeded [%d] (t=%.4g).\n", nbi, ts[ib]) end
     if var.chkstp(env) then return true end           -- check criteria
   elseif trc then printf("nlopt: Bisection failed [%d].\n", bisec) end
 
-  return ret ~= nil and nbi or nil
+  return nbi -- an invalid domain is not a better minimum
+end
+
+-- Limited-memory Powell symmetric Broyden updates of residual Hessians.
+-- Each term is z*u' + u*z' - k*u*u', with k=u'*z for the ordinary update.
+-- Only existing supplied Jacobians are used; no command call is added.
+-- Default with a supplied Jacobian (geodesic=false disables it); keep the original
+-- path for inequalities and overdetermined problems, where it regressed in benchmarks.
+local function secant_curvature (env, hist)
+  local var, obj = env.__var, env.objective
+  local geodesic = obj.geodesic == nil and 'secant' or obj.geodesic
+  if not env.jacobian or obj.exec or geodesic ~= 'secant' or
+     var.q > 0 or var.m > var.n or var.cjac_f then return end
+  if not hist.x then
+    hist.x, hist.J, hist.pairs = var.x:copy(), var.cjac:copy(), {}
+    return
+  end
+  local s, dJ = var.x-hist.x, var.cjac-hist.J
+  local ep = var.endpoint -- optional exact curvature along the last evaluated step
+  local ss = s:sumsqr()
+  var.x:copy(hist.x) ; var.cjac:copy(hist.J)
+  if not (ss > eps^2*max(1,var.x:sumsqr())) then return end
+  local pairs = hist.pairs
+  local p = {u=s/sqrt(ss), Y=dJ/sqrt(ss)}
+  if ep and ep.s == s then
+    local q = ep.dd:copy():emul(var.cwgt):div(ss)
+    if q:norm() < inf then p.q = q end
+  end
+  pairs[#pairs+1] = p
+  if #pairs > 5 then table.remove(pairs,1) end -- bounded storage O(5*m*n)
+  local terms = {}
+  for _,p in ipairs(pairs) do
+    local Z = p.Y:copy()
+    for _,t in ipairs(terms) do
+      local sp = t.u:dot(p.u)
+      Z:sub(t.Z*sp+(t.Z*p.u)*t.u:t()-sp*t.k*t.u:t(), Z)
+    end
+    local t = {u=p.u, Z=Z, k=Z*p.u}
+    terms[#terms+1] = t
+    if p.q then -- minimum symmetric rank-one change imposing the endpoint curvature
+      local q = vector(var.m)
+      for _,v in ipairs(terms) do
+        local sp = v.u:dot(p.u)
+        q:add(2*sp*(v.Z*p.u)-sp^2*v.k,q)
+      end
+      t.k:sub(p.q-q,t.k)
+    end
+  end
+  return function (v)
+    local dd = vector(var.m)
+    for _,t in ipairs(terms) do
+      local sv = t.u:dot(v)
+      dd:add(2*sv*(t.Z*v)-sv^2*t.k, dd)
+    end
+    return dd
+  end
+end
+
+-- Exact residual Hessians take priority; row weights were applied with J.
+local function residual_curvature (env, hist)
+  local var, obj = env.__var, env.objective
+  if obj.geodesic == true and var.chess then
+    local hs = var.chess
+    return function (v)
+      local dd = vector(var.m)
+      for i=1,var.m do dd[i] = v:dot(hs[i]*v) end
+      return dd
+    end
+  end
+  if obj.geodesic == true and var.curvature then return var.curvature, true end
+  return secant_curvature(env, hist)
+end
+
+local function geodesic_step (env, A, ic, free, h, D2, curve, external)
+  if not curve then return false end
+  local var = env.__var
+  if external and h:sumsqr() == 0 then return false end
+  local dd = curve(h)
+  if var.status ~= _C.NLOPT_RUNNING then return end
+  if not dd then return false end
+  local nonzero = false
+  for i=1,#dd do
+    if not (abs(dd[i]) < inf) then return false end
+    if dd[i] ~= 0 then nonzero = true end
+  end
+  if not nonzero then return false end
+  if ic.n > 0 then dd:remvec(ic) end
+  if A.nrow > #dd then dd = dd:concat(vector(A.nrow-#dd), 'col') end -- augmented (LMDIF)
+  local Ar = #free < var.n and A:getsub(nil,free) or A
+  local af = Ar:ssolve(dd, env.objective.rcond, env.objective.ncond)
+  local a = vector(var.n)
+  for k,j in ipairs(free) do a[j] = af[k] end
+  local hn, an = 0, 0
+  for j=1,var.n do hn = hn+D2[j]*h[j]^2 ; an = an+D2[j]*a[j]^2 end
+  -- Relative acceleration bound in scaled coordinates (Transtrum/Sethna 2012).
+  -- An inadmissible correction falls back to the existing LM step.
+  if not (hn > 0 and an <= 0.75^2*hn) then return false end
+  local hg = h-0.5*a
+  for j=1,var.n do
+    local xj = var.x[j]+hg[j]
+    if xj < var.xmin[j] or xj > var.xmax[j] or hg[j]*var.xslp[j] < 0 then return false end
+  end
+  if not external then -- an external probe is evaluated once; eval_fun checks the trial
+    local dg = curve(hg)
+    for i=1,#dg do if not (abs(dg[i]) < inf) then return false end end
+  end
+  hg:copy(h)
+  return true
 end
 
 -- Levenberg-Marquardt --------------------------------------------------------o
 
 local function ld_lmdif (env)
   local var, obj, vars = env.__var, env.objective, env.variables
-  local x, h, c, cjac, xadj, xrej, crej, backup in var
-  local jstra, jiter, jtau, bisec, rcond, ncond in obj
+  local x, h, c, cjac, xadj, crej, backup in var
+  local jtau, bisec, rcond, ncond in obj
 
   -- default setup
-  jstra, jiter, jtau, bisec, rcond, ncond = jstra or 1, max(1, jiter or 10),
-                       max(eps, jtau or 1e-3), bisec or obj.exec and 0 or 3,
-                                            rcond or 1e-12, ncond or 0
+  jtau, bisec, rcond, ncond = max(eps, jtau or 1e-3), bisec or obj.exec and 0 or 3,
+                                                       rcond or 1e-12, ncond or 0
 
   if env.info >= 3 then
-    printf("nlopt: jstra=%d, jiter=%d, jtau=%g, bisec=%d, rcond=%g, ncond=%d\n",
-                   jstra,    jiter,    jtau,    bisec,    rcond,    ncond)
+    printf("nlopt: jtau=%g, bisec=%d, rcond=%g, ncond=%d\n",
+                   jtau,    bisec,    rcond,    ncond)
   end
 
   -- adjust variables (i.e. adjust x to fit bbox if any)
@@ -285,11 +606,15 @@ local function ld_lmdif (env)
   if var.chkstp(env) then return true end
 
   -- persistent variables
-  local bak, nu0, mu = {}, 2, 0
+  local bak, nu0, mu, bn0 = {}, 2, 0
+  local hist = {}
 
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
+    if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
+    analyse_vars(env) -- variables without effect (PCA)
+    local curve, external = residual_curvature(env,hist)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -301,18 +626,19 @@ local function ld_lmdif (env)
       var.status = _C.NLOPT_ROUNDOFF_LIMITED ; return nil
     end
 
-    -- build system (A + mu.diag(A))h - g = 0
-    local nrm  = J:norm() -- conditioning
-    local A, g = J:tmul(J)/nrm, J:tmul(b)/nrm
+    -- build system [J ; sqrt(mu).D] h + [b ; 0] = 0, D^2 = diag(J'J), J'J not formed (cond squared)
+    local nrm    = J:norm()
+    local D2, b0 = J:sumsqr'col', b:concat(vector(J.ncol), 'col')
 
-    -- initialise damping terms
+    -- initialise damping terms, damping mu*|b|/|b0|: quadratic convergence (Fan-Yuan 2005)
     local nu = nu0
-    if mu == 0 then mu = jtau/nrm * A:max('diag') end
+    if mu == 0 then mu, bn0 = jtau/nrm^2 * D2:max(), b:norm() end
+    local br = bn0 > 0 and b:norm()/bn0 or 1
 
     -- debug info
     if env.debug >= 2 then
       printf("|JAC| = % -.16e\n", nrm)
-      A:print"A" ; g:print"g"
+      J:print"J" ; b:print"b"
     end
 
     -- backup current state
@@ -323,76 +649,71 @@ local function ld_lmdif (env)
       printf("nlopt: LMD rolling back, trying with mu=%-.6e, nu=%d\n", mu, nu)
     end
 
-    -- compute A + mu.diag(A)
-    local Amu = A + (mu * A:getdiag()):diag()
---  local Amu = A:copy():setdiag(A:getdiag()*(1+mu))             -- alt method
---  local Amu = A:copy():map(A:getdidx(), \x,ij -> x*(1+mu))     -- alt method
---  local Amu = A:map \x,ij -> eq(A:getij(ij)) and x*(1+mu) or x -- alt method
---  local Amu = A:map \x,i,j -> i == j and x*(1+mu) or x         -- old method
+    -- compute [J ; sqrt(mu).D]
+    local Jmu = J:concat(D2:map(\d -> sqrt(mu*br*d)):diag(), 'col')
 
-    if env.debug >= 2 then Amu:print"Amu" end
+    if env.debug >= 2 then Jmu:print"Jmu" end
 
-    -- solve (and reduce) damped system
-    local itr, iv, rx, rdx, rk, sv = 1, {n=0}, x:copy()
-    while itr <= jiter do
-      -- one Gauss-Newton step using SVD to find min_h ||Âh - g||
-      rdx, rk, sv = Amu:ssolve(g, rcond, ncond)
-      adjust_move(env, rdx:unm(rdx))
+    -- solve damped system on free variables (active set)
+    -- one Gauss-Newton step using SVD to find min_h ||Jmu h + b0||
+    local _, rk, sv, nfx, free = solve_actset(env, Jmu, b0, h, rcond, ncond)
+    local accelerated = #free > 0 and geodesic_step(env,Jmu,ic,free,h,D2,curve,external)
+    if accelerated == nil then return true end
+    adjust_move(env, h)
 
-      -- info
-      if env.info >= 3 then
-        printf("nlopt: Gauss-Newton step using SVD, \z
-               rank=%d, rcond=%-.3e, scond=%-.3e\n",
-               rk, rcond, sv[rk]/sv[1])
-      end
-
-      -- debug
-      if env.debug >= 2 then
-        local fmt = option.numfmt ; option.numfmt = "% -.5e"
-        sv :print("JLV", 'line')
-        option.numfmt = fmt
-      end
-
-      -- no variable reduction
-      if jstra == 0 then break end
-
-      -- reject variables with wrong slope and bbox (see jstra)
-      local _iv = reject_vars(env, Amu, rx, rdx, iv)
-      if _iv.n <= 0 then break end -- none or too many variables rejected
-      iv, itr = _iv, itr + 1
+    -- info
+    if env.info >= 3 then
+      printf("nlopt: Gauss-Newton step using SVD, \z
+             rank=%d, rcond=%-.3e, scond=%-.3e, fixed=%d\n",
+             rk, rcond, rk > 0 and sv[rk]/sv[1] or 0, nfx)
     end
 
-    disp_adjrej(env, save_adjrej(xrej, iv), "rejecting variables")
-
-    -- update variables, rejected variables don't move
-    h:setvec(range(1,#rdx),rdx):insvec(iv,0) ; x:add(h,x)
-
-    -- change strategy if jiter reached (madx-like)
-    if itr > jiter and jstra >= 3 then
-      if env.info >= 3 then
-        printf("nlopt: max %d reduction attempted, strategy=0\n", itr)
-      end
-      jstra = 0
+    -- debug
+    if env.debug >= 2 then
+      local fmt = option.numfmt ; option.numfmt = "% -.5e"
+      sv :print("JLV", 'line')
+      option.numfmt = fmt
     end
+
+    -- update variables
+    x:add(h,x)
 
     -- check variables (and adjust if needed)
-    disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
+    disp_adjrej(env, save_adjrej(xadj, check_vars(env,bak.x)), "adjusting variables")
+    if stop_no_move(env,bak.x) then return true end
+    if var.jrecheck then goto continue end
 
-    -- compute function (only)
-    if eval_fun(env) == nil then return nil end
+    -- compute function (only), invalid domain: cancel step and increase damping
+    if eval_fun(env) == nil then
+      if var.status ~= _C.NLOPT_RUNNING then return true end
+      if nu >= 2^16 then return nil end
+      backup(bak, var)
+      mu, nu = mu*nu, 2*nu
+      goto damping_loop
+    end
 
     -- check stopping criteria
     if var.chkstp(env) then return true end
+    if var.jrecheck then goto continue end
 
     -- try bisection if fval increases
     local nbi = 0
     if var.fstp > 0 and bisec >= 1 then
-      nbi = bisection(env, bisec)
+      nbi = bisection(env, bisec, bak.ccnt)
       if nbi == true or nbi == nil then return nbi end
     end
 
+    if var.jrecheck then goto continue end
+
     -- check LM-step quality (vs linear model)
-    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), h:dot(mu*h-g)
+    local Jh     = J*h
+    local dF, dL = bak.c:sumsqr() - var.c:sumsqr(), -(2*Jh:dot(b)+Jh:sumsqr())
+    if accelerated then
+      local dd = curve(h)
+      if ic.n > 0 then dd:remvec(ic) end
+      local model = Jh+0.5*dd
+      dL = -(2*model:dot(b)+model:sumsqr())
+    end
     local rho = dF/dL
 
     -- debug info
@@ -410,6 +731,7 @@ local function ld_lmdif (env)
       mu, nu = mu*nu, 2*nu
       goto damping_loop
     end
+  ::continue::
   end
 end
 
@@ -418,16 +740,15 @@ end
 local function ld_jacobian (env)
   local var, obj, vars = env.__var, env.objective, env.variables
   local x, h, c, cjac, xadj, xrej, crej in var
-  local jstra, jiter, bisec, rcond, ncond in obj
+  local jiter, bisec, rcond, ncond in obj
 
   -- default setup
-  jstra, jiter, bisec, rcond, ncond = jstra or 1, max(1, jiter or 10),
-                                      bisec or obj.exec and 0 or 3,
-                                      rcond or 1e-12, ncond or 0
+  jiter, bisec, rcond, ncond = max(1, jiter or 10), bisec or obj.exec and 0 or 3,
+                               rcond or 1e-12, ncond or 0
 
   if env.info >= 3 then
-    printf("nlopt: jstra=%d, jiter=%d, bisec=%d, rcond=%g, ncond=%d\n",
-                   jstra,    jiter,    bisec,    rcond,    ncond)
+    printf("nlopt: jiter=%d, bisec=%d, rcond=%g, ncond=%d\n",
+                   jiter,    bisec,    rcond,    ncond)
   end
 
   -- adjust variables (i.e. adjust x to fit bbox if any)
@@ -439,9 +760,13 @@ local function ld_jacobian (env)
   -- check stopping criteria
   if var.chkstp(env) then return true end
 
+  local hist = {}
   while true do
     -- compute jacobian
     if eval_jac(env) == nil then return nil end
+    if var.status ~= _C.NLOPT_RUNNING then return true end -- target/budget during FD
+    if not env.jacobian or var.cjac_f then analyse_vars(env) end -- reuse FD columns
+    local curve, external = residual_curvature(env,hist)
 
     -- prepare copies for reduction
     local J, b = cjac:copy(), c:copy()
@@ -454,17 +779,18 @@ local function ld_jacobian (env)
     end
 
     -- solve (and reduce) system
-    local itr, iv, rx, rdx, rk, sv = 1, {n=0}, x:copy()
+    local itr, iv, rx, rdx, rk, sv, dn = 1, {n=0}, x:copy()
+    local bounded = false
     while itr <= jiter do
       -- one Newton-Raphson step using SVD to find min_h ||Jh - b||
-      rdx, rk, sv = J:ssolve(b, rcond, ncond)
+      rdx, rk, sv = J:ssolve(b, rcond, ncond) ; dn = rdx:norm() -- full correction
       adjust_move(env, rdx:unm(rdx))
 
       -- info
       if env.info >= 3 then
         printf("nlopt: Newton-Raphson step using SVD, \z
                rank=%d, rcond=%-.3e, scond=%-.3e\n",
-               rk, rcond, sv[rk]/sv[1])
+               rk, rcond, rk > 0 and sv[rk]/sv[1] or 0)
       end
 
       -- debug
@@ -485,42 +811,85 @@ local function ld_jacobian (env)
         option.numfmt = fmt
       end
 
-      -- no variable reduction
-      if jstra == 0 then break end
+      -- blocked at a bound or slope: active set (as LMDIF), fixed variables are rejected
+      if itr == 1 and blocked_move(var,rdx) then
+        local _, jf ; rdx, rk, sv, _, jf = solve_bounds(env,J,b,rdx,rcond,ncond)
+        adjust_move(env,rdx)
+        local k ; bounded, k = {n=0}, 1
+        for i=1,#rdx do
+          if i == jf[k] then k = k+1 else bounded.n = bounded.n+1 ; bounded[bounded.n] = i end
+        end
+        break
+      end
 
-      -- reject variables with wrong slope and bbox (see jstra)
+      -- reject variables with wrong slope and bbox
       local _iv = reject_vars(env, J, rx, rdx, iv)
-      if _iv.n <= 0 then break end -- none or too many variables rejected
+      if _iv.n <= iv.n then break end -- none added or too many variables rejected
       iv, itr = _iv, itr + 1
     end
 
-    disp_adjrej(env, save_adjrej(xrej, iv), "rejecting variables")
+    -- step clipped on the box (check_vars, can increase the cost): blocked move, active set
+    h:setvec(range(1,#rdx),rdx):insvec(iv,0)
+    if not bounded and clipped_move(var,h) then
+      J, b = cjac:copy(), c:copy() ; if ic.n > 0 then J:remrow(ic) ; b:remrow(ic) end
+      local _, jf ; rdx, rk, sv, _, jf = solve_bounds(env,J,b,vector(var.n),rcond,ncond)
+      adjust_move(env,rdx)
+      local k ; bounded, iv, rx, k = {n=0}, {n=0}, x:copy(), 1
+      for i=1,#rdx do
+        if i == jf[k] then k = k+1 else bounded.n = bounded.n+1 ; bounded[bounded.n] = i end
+      end
+    end
+
+    disp_adjrej(env, save_adjrej(xrej, bounded or iv), "rejecting variables")
+
+    -- geodesic correction of the full Newton step (supplied Jacobian, as LMDIF)
+    local accelerated = false
+    if curve and not bounded and iv.n == 0 then
+      local free = {} ; for j=1,#rdx do free[j] = j end
+      accelerated = geodesic_step(env, J, ic, free, rdx, J:sumsqr'col', curve, external)
+      if accelerated == nil then return true end
+    end
+
+    -- Keep the original point for the intersection with the bounds.
+    local xprev = #rx == #x and rx or x:copy()
 
     -- update variables, rejected variables don't move
     h:setvec(range(1,#rdx),rdx):insvec(iv,0) ; x:add(h,x)
 
-    -- change strategy if jiter reached (madx-like)
-    if itr > jiter and jstra >= 3 then
-      if env.info >= 3 then
-        printf("nlopt: max %d reduction attempted, strategy=0\n", itr)
-      end
-      jstra = 0
-    end
-
     -- check variables (and adjust if needed)
-    disp_adjrej(env, save_adjrej(xadj, check_vars(env)), "adjusting variables")
+    disp_adjrej(env, save_adjrej(xadj, check_vars(env,xprev)), "adjusting variables")
+    if stop_no_move(env,xprev) then return true end
+    if var.jrecheck then goto continue end
 
-    -- compute function (only)
-    if eval_fun(env) == nil then return nil end
+    -- compute function (only), invalid domain: halve the step
+    local nh, f0, ccnt0 = 0, var.fval, var.ccnt
+    while eval_fun(env) == nil do
+      if var.status ~= _C.NLOPT_RUNNING then return true end
+      if nh >= 16 then return nil end
+      h:div(2,h) ; x:sub(h,x) ; nh, var.fval = nh+1, f0 -- for proper var.fstp
+    end
 
     -- check stopping criteria
     if var.chkstp(env) then return true end
+    if var.jrecheck then goto continue end
+
+    -- natural monotonicity test (Deuflhard) of the full Newton step: simplified correction
+    -- J^-1 c with the same J, invariant by scaling of constraints (weights, units), only for
+    -- square regular systems (Newton), unreliable for least squares and minimum norm steps
+    local nmt = false -- accepts the cost increase if the correction contracts
+    if not bounded and not accelerated and var.fstp > 0 and dn > 0 and
+       rk == J.nrow and rk == J.ncol and h:norm() >= (1-1e-10)*dn then
+      local cb = c:copy() ; if ic.n > 0 then cb:remrow(ic) end -- rows of J
+      nmt = J:ssolve(cb, rcond, ncond):norm() < dn
+      if env.info >= 3 and nmt then printf("nlopt: natural monotonicity test passed.\n") end
+    end
 
     -- try bisection if fval increases
-    if var.fstp > 0 and bisec >= 1 then
-      local nbi = bisection(env, bisec)
+    if var.fstp > 0 and not nmt and bisec >= 1 then
+      local nbi = bisection(env, bisec, ccnt0)
       if nbi == true or nbi == nil then return nbi end
     end
+  ::continue::
   end
 end
 
@@ -532,14 +901,13 @@ local dispatch = {
 }
 
 local function lsoptrun (env)
-  return dispatch[env.__var.method.id](env)
+  local ok, ret = xpcall(dispatch[env.__var.method.id], debug.traceback, env)
+  if not ok then return false, ret end
+  if ret == nil and env.__var.status == _C.NLOPT_RUNNING then -- invalid domain, no way out
+    env.__var.status = _C.NLOPT_FAILURE
+  end
+  return ret
 end
-
---  local var = env.__var
---  local fun = dispatch[var.method.id]()
---
---  -- optimizer (protected call)
---  return xpcall(fun, debug.traceback, env)
 
 -- end ------------------------------------------------------------------------o
 return lsoptrun

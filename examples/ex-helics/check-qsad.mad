@@ -1,0 +1,153 @@
+-- ../../src/mad check-qsad.mad
+-- quadrupole soft fringe (SAD f1, f2, fringe=qsad) vs Runge-Kutta through a gradient profile
+-- K(s) = k1 p(s): entry ramp p from 0 to 1, body, mirrored exit ramp. Hard edge at the position
+-- s0 of equal integral, moments of g(s) = p(s) - theta(s-s0):
+--   I1 = int (s-s0) g ds = -f1|f1|/24,  I2 = int (s-s0)^2 g ds = f2 (first order in k1 L^2)
+-- residual of the linear map vs RK8 (16 steps per mm): hard edge, hard edge + qsad
+-- MAD-NG 1.2.0 (k1=2, lb=0.4, proton 1 GeV), ramp 0.08, 0.04, 0.02 m:
+--   linear map    hard 8.6e-04 2.2e-04 5.6e-05 (O(l^2)), qsad 4.0e-05 5.0e-06 6.2e-07 (O(l^3))
+--   chromatic     hard 2.7e-03 6.7e-04 1.7e-04,          qsad 1.3e-04 1.6e-05 2.1e-06
+--   f2 (cubic)    R12 with f2 1.9e-07 1.1e-08 6.6e-10, f2=0 -3.2e-06 -4.3e-07 -5.5e-08
+--   antiproton    planes exchanged, f2 x charge (PTC FRINGE2QUADR has no charge on f2)
+--   symplectic error 3e-14, Lua = C++ (bit identical, order 3, both charges)
+
+local beam, damap, element, sequence, track, rkint, symint, vector, matrix in MAD
+local printf in MAD.utility
+local is_damap in MAD.typeid
+local sqrt in MAD.gmath
+
+local beams = { beam { particle='proton', energy=1 }, beam { particle='antiproton', energy=1 } }
+local pbeam
+local J = matrix(6):symp()
+
+-- profiles on [0,lr] (entry ramp, p(0)=0, p(lr)=1)
+local profiles = {
+  linear    = { p = \u -> u                , name='linear ramp'   },
+  quadratic = { p = \u -> u^2              , name='quadratic ramp' },
+  cubic     = { p = \u -> u^3              , name='cubic ramp'     },
+}
+
+-- moments by Simpson on the ramp: s0 = lr - int p, I1, I2 relative to s0
+local function moments (pf, lr)
+  local n, a, s1 = 20000, 0, 0
+  local h = lr/n
+  local function simpson (f)
+    local r = f(0) + f(lr)
+    for i=1,n-1 do r = r + (i%2 == 1 and 4 or 2)*f(i*h) end
+    return r*h/3
+  end
+  local ip = simpson(\s -> pf.p(s/lr))
+  local s0 = lr - ip
+  local g  = \s -> pf.p(s/lr) - (s >= s0 and 1 or 0)
+  -- theta jump at s0: split the integral
+  local function sint (f)
+    local function seg (a, b)
+      local m = 2000 ; local hh = (b-a)/m
+      local r = f(a+1e-15) + f(b-1e-15)
+      for i=1,m-1 do r = r + (i%2 == 1 and 4 or 2)*f(a+i*hh) end
+      return r*hh/3
+    end
+    return seg(0, s0) + seg(s0, lr)
+  end
+  return s0, sint(\s -> g(s)*(s-s0)), sint(\s -> g(s)*(s-s0)^2)
+end
+
+-- straight rhs for a gradient k(s) (linear map only needs by = k x, bx = k y)
+local function qrhs (kfun)
+  return \s, z -> do
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local beta = pbeam.beta
+    local k = pbeam.charge*kfun(s)
+    local pz = sqrt(1 + 2*pt/beta + pt^2 - px^2 - py^2)
+    local r = z:same()
+    r[1], r[2], r[3], r[4] = px/pz, -k*x, py/pz, k*y
+    r[5], r[6] = 1/beta - (1/beta+pt)/pz, 0*pt
+    return r
+  end
+end
+
+-- linear part (6x6), chromatic terms d(x,px,y,py)/d(x,px,y,py)/dpt, symplectic error
+local mono = { '100001', '010001', '001001', '000101' }
+local function maps (m)
+  local R, C = matrix(6), {}
+  for i=1,6 do for j=1,6 do R:set(i, j, m[i]:get(j+1)) end end
+  for i=1,4 do C[i] = {} for j=1,4 do C[i][j] = m[i]:get(mono[j]) end end
+  return R, C, (R:t()*J*R - J):norm()
+end
+local function maxdiff (a, b, ca, cb)
+  local d, c = 0, 0
+  for i=1,4 do for j=1,4 do
+    d = math.max(d, math.abs(a:get(i,j)-b:get(i,j)))
+    c = math.max(c, math.abs(ca[i][j]-cb[i][j]))
+  end end
+  return d, c
+end
+
+local k1, lb = 2.0, 0.4 -- quadrupole strength and hard edge length
+printf("k1=%g m^-2, hard edge length %g m, 1 GeV, residuals vs RK8: linear map | chromatic terms\n",
+       k1, lb)
+printf("%-15s %6s %11s %11s | %9s %9s %9s %9s | %9s %9s %9s | %8s\n", 'profile', 'ramp', 'I1', 'I2',
+       'hard', 'qsad', 'f2=0', 'f2=-f2', 'hard', 'qsad', 'f2=0', 'symp')
+local f2res = {}
+for ib,b in ipairs(beams) do
+pbeam = b
+f2res[#f2res+1] = b.particle
+printf("%s\n", b.particle)
+for _,pn in ipairs(ib == 1 and {'linear', 'quadratic', 'cubic'} or {'cubic'}) do
+  local pf = profiles[pn]
+  for _,lr in ipairs{0.08, 0.04, 0.02} do
+    local s0, I1, I2 = moments(pf, lr)
+    local f1 = sqrt(-24*I1) -- I1 < 0 for a ramp below the hard edge
+    local f2 = I2
+    -- soft magnet: entry ramp [0,lr], body, exit ramp; hard edge from s0 to s0+lb
+    local stot = lb + 2*s0             -- same integral as the hard edge
+    local kfun = \s -> do
+      if s < lr then return k1*pf.p(s/lr) end
+      local u = stot - s
+      if u < lr then return k1*pf.p(u/lr) end
+      return k1
+    end
+    local X0 = damap { nv=6, mo=2 }
+    local n = math.ceil(stot*16000)
+    local R, C = maps(rkint.integrate(qrhs(kfun), 0, stot, X0, {order=8, nstep=n}))
+    -- MAD-NG: drift s0, quadrupole lb (hard edge, with or without qsad), drift s0
+    local function ng (frng, ff2)
+      local q = element.quadrupole 'q' { l=lb, k1=k1, fringe=frng, f1=f1, f2=ff2 }
+      local seq = sequence 'qs' { l=stot, refer='entry', q {at=s0} }
+      local _, m = track { sequence=seq, beam=pbeam, X0=damap{nv=6,mo=2}, cmap=false,
+                           method=8, nslice=20, save=false }
+      return maps(m[1])
+    end
+    local qsad = element.flags.fringe.qsad
+    local Rh, Ch     = ng(0, 0)
+    local Rq, Cq, sq = ng(qsad, f2)
+    local R0, C0     = ng(qsad, 0)
+    local Rm, Cm     = ng(qsad, -f2)
+    local dh, ch = maxdiff(R, Rh, C, Ch)
+    local dq, cq = maxdiff(R, Rq, C, Cq)
+    local d0, c0 = maxdiff(R, R0, C, C0)
+    local dm     = maxdiff(R, Rm, C, Cm)
+    printf("%-15s %6.3f % .4e % .4e | %9.2e %9.2e %9.2e %9.2e | %9.2e %9.2e %9.2e | %8.1e\n",
+           pf.name, lr, I1, I2, dh, dq, d0, dm, ch, cq, c0, sq)
+    f2res[#f2res+1] = string.format("%-15s %6.3f  R12: %10.3e %10.3e %10.3e  R34: %10.3e %10.3e %10.3e",
+      pf.name, lr, Rq:get(1,2)-R:get(1,2), R0:get(1,2)-R:get(1,2), Rm:get(1,2)-R:get(1,2),
+                   Rq:get(3,4)-R:get(3,4), R0:get(3,4)-R:get(3,4), Rm:get(3,4)-R:get(3,4))
+  end
+end
+
+end
+printf("\nf2 term (x += f2 k1 px at both edges), errors vs RK8 with f2 | f2=0 | -f2:\n")
+for _,l in ipairs(f2res) do print(l) end
+
+-- Lua vs C++ maps (qsad_fringe and mult_fringe in mad_dynmap.cpp), order 3, both charges
+for _,b in ipairs(beams) do
+  local q = element.quadrupole 'q' { l=0.4, k1=2, k1s=0.3, fringe=element.flags.fringe.qsad,
+                                     f1=0.05, f2=1e-4 }
+  local seq = sequence 'qs' { l=0.6, refer='entry', q {at=0.1} }
+  local X0 = damap{nv=6,mo=3}:set0{x=1e-3,px=-2e-4,y=5e-4,py=1e-4,pt=1e-3}
+  local _, ml = track { sequence=seq, beam=b, X0=X0, cmap=false, method=8, nslice=4, save=false }
+  local _, mc = track { sequence=seq, beam=b, X0=X0, cmap=true , method=8, nslice=4, save=false }
+  local d = 0
+  for i=1,6 do d = math.max(d, (ml[1][i]-mc[1][i]):norm()) end
+  printf("%-10s Lua vs C++ qsad map order 3: max |diff| = %.1e\n", b.particle, d)
+end

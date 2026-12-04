@@ -1,0 +1,77 @@
+-- ../../src/mad bend-edge.mad
+-- The real element: entry of a combined function sbend (angle, k1, e1, fint) of MAD-NG against
+-- Maxwell and the Lorentz force only, Runge-Kutta (rkint) of a damap of order 2 through the soft edge
+--   b0(x,0,s) = (b + k x) F(d/w), F = (1+tanh)/2, d = distance to the pole face through the entry
+-- point rotated by e; Frenet-Serret frame straight before the entry (s<0), curved h=b after (s>0);
+-- field off the midplane from Maxwell to order y^2 in the curved frame,
+--   By = b0 - y^2/2 (dxx b0 + h/hs dx b0 + dss b0/hs^2), Bx = y dx b0, Bs = y ds b0/hs, hs = 1+h x.
+-- MAD-NG: drift ls + sbend ls with fint = int F(1-F) dd/(2 hgap) = w/(4 hgap), exit fringe killed,
+-- maps of the C++ (fringe bend+mult) and Lua (fringe bend) engines. Residuals of the map per order
+-- as w -> 0: order 1 O(w^2); order 2 O(w) with k1 (finite extent of the fringe of the gradient,
+-- also at e=0), O(w^2) without.
+local beam, damap, sequence, element, track, rkint in MAD
+local fringe in element.flags
+local sin, cos, tanh, sqrt in MAD.gmath
+local abs, max, rad, ceil in math
+local bm = beam { particle='proton', energy=1 }
+local b, hgap, ls = 1/2.737, 0.035, 0.4
+local function rkmap (k, e, w)
+  local rho, se, ce, beta = 1/b, sin(e), cos(e), bm.beta
+  local function rhs (h)
+    return function (s, z)
+      local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+      local d, dx, ds, dss -- distance to the pole face and derivatives
+      if h == 0 then d, dx, ds, dss = s*ce - x*se, -se, ce, 0
+      else local a = s/rho - e
+           d, dx, ds, dss = (rho+x)*sin(a) + rho*se, sin(a), (rho+x)*cos(a)/rho, -(rho+x)*sin(a)/rho^2
+      end
+      local F  = 0.5*(1 + tanh(d/w))
+      local F1 = 2*F*(1-F)/w
+      local F2 = 2*F1*(1-2*F)/w
+      local B  = b + k*x
+      local b0, b0x, b0xx = B*F, k*F + B*F1*dx, 2*k*F1*dx + B*F2*dx^2
+      local b0s, b0ss     = B*F1*ds, B*(F2*ds^2 + F1*dss)
+      local hs = 1 + h*x
+      local bx, bs = y*b0x, y*b0s/hs
+      local by = b0 - y^2/2*(b0xx + h/hs*b0x + b0ss/hs^2)
+      local pz = sqrt(1 + 2*pt/beta + pt^2 - px^2 - py^2)
+      local r  = z:same()
+      r[1] = hs*px/pz
+      r[2] = h*pz + hs*(py/pz*bs - by)
+      r[3] = hs*py/pz
+      r[4] = hs*(bx - px/pz*bs)
+      r[5] = 1/beta - hs*(1/beta+pt)/pz
+      r[6] = 0*pt
+      return r
+    end
+  end
+  local opt = {order=8, nstep=ceil(ls/w*40)}
+  local z = rkint.integrate(rhs(0), -ls, 0, damap{nv=6, mo=2}, opt) -- straight before the entry
+  return    rkint.integrate(rhs(b),  0, ls, z, opt)                  -- curved in the body
+end
+local function ngmap (k, e, w, frng, cmap)
+  local seq = sequence 'ng' { l=2*ls, refer='entry',
+    element.sbend 'mb' { at=ls, l=ls, angle=b*ls, k1=k, e1=e, hgap=hgap, fint=w/(4*hgap),
+                         fringe=frng, kill_exi_fringe=true } }
+  local _, m = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=2}, method=8, nslice=40, cmap=cmap, save=false }
+  return m[1]
+end
+local function resid (a, c)
+  local r, mn = {0, 0}, MAD.monomial(6)
+  for i=1,4 do
+    for _,v in (a[i]-c[i]):iter(mn) do
+      local o = mn:ord()
+      if o >= 1 and o <= 2 then r[o] = max(r[o], abs(v)) end
+    end
+  end
+  return r[1], r[2]
+end
+local t0 = os.clock()
+for _,c in ipairs{ {-0.11, 30}, {-0.11, 45}, {-0.11, 0}, {0, 30} } do
+  for _,w in ipairs{0.02, 0.01} do
+    local R = rkmap(c[1], rad(c[2]), w)
+    local a1, a2 = resid(R, ngmap(c[1], rad(c[2]), w, fringe.comb, true))
+    local b1, b2 = resid(R, ngmap(c[1], rad(c[2]), w, fringe.bend, false))
+    io.write(string.format("k1=% .2f e=%2d w=%.3f  comb C++ %.2e / %.3e   bend Lua %.2e / %.3e   [%.1f s]\n", c[1], c[2], w, a1, a2, b1, b2, os.clock()-t0))
+  end
+end

@@ -1,0 +1,78 @@
+-- ../../src/mad wedge-law.mad
+-- Gradient in the wedge of a straight pole face rotated by e, hard edge limit, from Maxwell
+-- and the Lorentz force only: Runge-Kutta (rkint) of a damap through the soft edge
+--   By(x,0,s) = k x F(d/w), F = (1+tanh)/2, d = s cos(e) - x sin(e) the distance to the face
+-- in a straight frame (no dipole), field off the midplane from Maxwell to order y^2.
+-- The map of order 2 from -L to L is compared for w -> 0 with the hard edge model
+--   drift(L), kick px += k tan(e) (x^2-y^2), py -= 2 k tan(e) x y, quadrupole(L) of MAD-NG
+-- (and with the small angle limit e instead of tan(e) of MAD8 and PTC).
+
+local beam, damap, sequence, element, track, rkint in MAD
+local sin, cos, tan, tanh, sqrt in MAD.gmath
+local printf in MAD.utility
+local abs, max, rad, ceil in math
+
+local bm = beam { particle='proton', energy=10 }
+local L  = 0.1
+
+-- derivative dz/ds of the tracking coordinates in the field, straight frame
+local function rhs (k, e, w)
+  local se, ce, beta = sin(e), cos(e), bm.beta
+  return function (s, z)
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local F   = 0.5*(1 + tanh((s*ce - x*se)/w))
+    local F1  = 2*F*(1-F)/w                           -- dF/dd
+    local F2  = 2*F1*(1-2*F)/w                        -- d2F/dd2
+    local b0  = k*x*F                                 -- midplane field and derivatives
+    local b0x, b0s = k*(F - x*se*F1), k*x*ce*F1
+    local lap = k*(x*F2 - 2*se*F1)                    -- dxx b0 + dss b0
+    local by, bx, bs = b0 - y^2/2*lap, y*b0x, y*b0s   -- Maxwell to order y^2
+    local pz  = sqrt(1 + 2*pt/beta + pt^2 - px^2 - py^2)
+    local r   = z:same()
+    r[1] = px/pz
+    r[2] = py/pz*bs - by
+    r[3] = py/pz
+    r[4] = bx - px/pz*bs
+    r[5] = 1/beta - (1/beta+pt)/pz
+    r[6] = 0*pt
+    return r
+  end
+end
+
+-- hard edge model with the elements of MAD-NG: drift, kick of the wedge (coefficient c), quadrupole
+local function model (k, c)
+  local function trk (elm, X0)
+    local seq = sequence 'seq' { l=L, refer='entry', elm }
+    local _, m = track { sequence=seq, beam=bm, X0=X0, save=false }
+    return m[1]
+  end
+  local m = trk(element.drift 'd' { at=0, l=L }, damap{nv=6, mo=2})
+  m.px = m.px + k*c*(m.x^2 - m.y^2) ; m.py = m.py - 2*k*c*m.x*m.y
+  return trk(element.quadrupole 'q' { at=0, l=L, k1=k, fringe=0 }, m)
+end
+
+-- max difference of the coefficients of x, px, y, py per order
+local function resid (a, b)
+  local r, mn = {0, 0}, MAD.monomial(6)
+  for i=1,4 do
+    for _,v in (a[i]-b[i]):iter(mn) do
+      local o = mn:ord()
+      if o >= 1 and o <= 2 then r[o] = max(r[o], abs(v)) end
+    end
+  end
+  return r[1], r[2]
+end
+
+local k = 1
+for _,deg in ipairs{10, 30, 45} do
+  local e = rad(deg)
+  local mt, me = model(k, tan(e)), model(k, e)
+  printf("\ne = %d deg, k = %g: residuals of the map of order 1 / order 2 vs Runge-Kutta\n", deg, k)
+  printf("%8s %27s %27s\n", 'w', 'k tan(e) (exact)', 'k e (small angle)')
+  for _,w in ipairs{0.02, 0.01, 0.005} do
+    local z = rkint.integrate(rhs(k, e, w), -L, L, damap{nv=6, mo=2}, {order=8, nstep=ceil(2*L/w*40)})
+    local t1, t2 = resid(z, mt)
+    local e1, e2 = resid(z, me)
+    printf("%8.3f      %9.2e / %9.2e      %9.2e / %9.2e\n", w, t1, t2, e1, e2)
+  end
+end

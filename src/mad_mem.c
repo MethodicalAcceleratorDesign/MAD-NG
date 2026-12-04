@@ -31,7 +31,7 @@
 #include "mad_omp.h"
 #include "mad_mem.h"
 
-#define MAD_MEM_STD   1 // 1 -> use standard C allocator only.
+#define MAD_MEM_STD   0 // 1 -> use standard C allocator only.
 #define MAD_MEM_CLR   0 // 1 -> replace malloc by calloc & clear pooled chunk.
 #define MAD_MEM_UTEST 0 // 1 -> run standalone unit tests in main().
 #define DBGMEM(P)       // P // uncomment for verbose debugging output
@@ -197,8 +197,9 @@ void
 void*
 (mad_calloc) (size_t ecount, size_t esize)
 {
+  ensure(!esize || ecount <= SIZE_MAX/esize, "invalid calloc size (overflow)");
   size_t size = ecount * esize;
-  void  *ptr  = (mad_malloc)(size);
+  void  *ptr  = mad_malloc(size);
   return ptr ? memset(ptr, 0, size) : NULL;
 }
 

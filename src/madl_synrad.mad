@@ -17,6 +17,9 @@
 
   Purpose:
   - Provide routines for synchrotron radiation, adapted from MAD-X.
+  - The damping kick of the damaps is in C++ (mad_synrad.cpp) when the element
+    is tracked by the C++ maps (cmap, parameters in the 'p' flow), same physics
+    as srad_kick below.
 
   References:
   - A. Latina, Review of Synchrotron Radiation Effects in MAD-X.
@@ -29,29 +32,67 @@ local M = {}
 
 -- locals ---------------------------------------------------------------------o
 
-local _C, warn                            in MAD
-local abs, sqrt, tan, hypot, rand, randp  in MAD.gmath
-local is_damap                            in MAD.typeid
-local printf                              in MAD.utility
-local eps, minang, hbar, clight           in MAD.constant
-local bxby, bxbyh                         in MAD.dynmap
-local atborder                            in MAD.symint.slcsel
+local max                                in math
 
-local kcrit = 4/3 * hbar * clight
+local ffi = require 'ffi'
+
+local _C, warn, vector, matrix, option    in MAD
+local abs, sqrt, tan, rand, randp, fchk   in MAD.gmath
+local fabs, fval                          in MAD.gmath
+local is_damap, is_number                 in MAD.typeid
+local printf                              in MAD.utility
+local hbar, clight                        in MAD.constant
+local bxby, bxbyh                         in MAD.dynmap
+
+-- damping kick in C++ (see mad_synrad.h) -------------------------------------o
+
+ffi.cdef [[
+enum { mad_srad_dp1, mad_srad_ndp1, mad_srad_h2 , mad_srad_npx,
+       mad_srad_npy, mad_srad_npz , mad_srad_hlw, mad_srad_nout };
+
+log_t mad_srad_emit (const num_t a[], num_t h, num_t hs, num_t ez,
+                    num_t px, num_t py, num_t pz, num_t dx, num_t dy,
+                    num_t kq, num_t var, num_t hlw, num_t sl, num_t out[]);
+void mad_trk_srad_damp_t (mflw_t *m, num_t lw, int is, int sd);
+void mad_trk_srad_damp_p (mflw_t *m, num_t lw, int is, int sd);
+enum { mad_srad_x0 = 36, mad_srad_pt0, mad_srad_nsnapshot };
+
+void mad_trk_srad_snapshot_t (mflw_t *m, num_t lw, int is, int sd, num_t a[]);
+void mad_trk_srad_snapshot_p (mflw_t *m, num_t lw, int is, int sd, num_t a[]);
+]]
+
+local cdamp = { t = _C.mad_trk_srad_damp_t, p = _C.mad_trk_srad_damp_p }
+local csnapshot = { t = _C.mad_trk_srad_snapshot_t, p = _C.mad_trk_srad_snapshot_p }
+local nsnapshot = _C.mad_srad_nsnapshot
+local snap_x0, snap_pt0 = _C.mad_srad_x0, _C.mad_srad_pt0
+local cflw  = { t = 'tflw' , p = 'pflw'  }
+local cflw_ = { t = 'tflw_', p = 'pflw_' }
+local nout  = _C.mad_srad_nout
+local o_dp1, o_ndp1, o_h2, o_npx, o_npy, o_npz, o_hlw =
+  _C.mad_srad_dp1, _C.mad_srad_ndp1, _C.mad_srad_h2 , _C.mad_srad_npx,
+  _C.mad_srad_npy, _C.mad_srad_npz , _C.mad_srad_hlw
+
+local kcrit = 3/2 * hbar * clight -- critical energy: 3/2 hbar c beta gamma^3 h (h = h0/dp1)
+
+-- spectrum of Schwinger (any beta): N <u^2> = F N <u^2>_universal at the exact power, F(1) = 1
+-- F = (1 + b2 s(b2)) 48/(55 sqrt3), s fitted to sum_n n P_n/sum_n P_n (|err| < 1e-5 for beta <= 0.9)
+local scha, schk = 0.10360896368254131, 48/(55*sqrt(3))
+local schb = 1/schk - 1.9 - scha -- inlined below (a closure call costs 5% in quantum)
 
 -- tracking photons -----------------------------------------------------------o
 
-local function track_photon (elm, m, i, ph_fac, beam)
-  local clw, spos, ds in m
+-- photon emitted at x, y along the direction ex, ey of the particle with the
+-- energy ph_fac*pc lost by the particle (px, py of the photon are its direction)
+
+local function track_photon (elm, m, x, y, t, ex, ey, ph_fac, beam, clw_)
+  local clw, spos, ds, sdir in m
   -- take care of mflw wrappers (e.g. __sdat in track)
   m = m.mflw
 
-  local x, px, y, py, pt in m[i]
-  local s   = spos+ds*clw
-  local nrj = ph_fac*(beam.energy + pt*beam.pc)
+  local s   = spos+ds*(clw_ or clw)*sdir
+  local nrj = ph_fac*beam.pc*beam.nchg -- energy per unit charge x |charge| (nocharge)
   local phb = MAD.beam { particle="photon", energy=nrj }
-  local a   = beam.pc/phb.pc
-  local ph  = {x=x, px=a*px, y=y, py=a*py, t=0, pt=0, s0=s, beam=phb, id=#m+1,
+  local ph  = {x=x, px=ex, y=y, py=ey, t=t, pt=0, s0=s, beam=phb, id=#m+1,
                status='Xset'}
 
   if m.info >= 2 then
@@ -65,322 +106,714 @@ local function track_photon (elm, m, i, ph_fac, beam)
   table.insert(m, m.npar, ph)
 end
 
--- synchrotron radiation ------------------------------------------------------o
+-- quantum excitation (twiss) ------------------------------------------------o
 
--- damping synchrotron radiation (multiple passes)
+-- invariants of the modes of A excited by the photons energy variance (as quantum)
 
-local function srad_save (elm, m, lw, islc)
---print("srad_save:", elm.name, islc, lw, m.redo, m[1].x, m[1].y, m[1].x0, m[1].y0)
-  if m.redo or elm.lrad == 0 then return end
+-- The excitation of the body is integrated by the trapezoidal rule over each slice (half slice
+-- per kick) with the end correction of Euler-Maclaurin, -+l^2/12 F' at the start and the end
+-- of the slice: F = q |P_k A^-1 d|^2 with q uniform in the body, and the kick d moves along the
+-- body as A^-1 G d, including the transverse recoil from the orbit slopes.
+-- sl = +-l^2/12, + for the kick before its slice (sign of s), h, hs the curvature and 1+h x
+-- A1 is the linear part of A before the kick. In a weakly bent body (drift-like between the kicks)
+-- beta is quadratic, alpha linear, D quadratic (D'' = h), D' linear: H, i.e. F, is a quartic in s,
+-- integrated exactly by Euler-Maclaurin up to the term l^4/720 [F^(3)] (sign(sl) sl^2/5 per kick),
+-- with w^(k) = (-1)^k A^-1 G^k d, G the linear field of the body (no gradient: (h^2+k1) l^2 left;
+-- FCC-ee dipoles of 40 m at 1 slice: ex was 9.65e-4 below the limit of the slices)
 
-  for i=1,m.npar do
-    local beam in m[i]
-    if beam and beam.charge == 0 then goto continue end
-    local x, px, y, py, t, pt in m[i]
-    m[i].x0, m[i].px0 = x, px
-    m[i].y0, m[i].py0 = y, py
-    m[i].t0, m[i].pt0 = t, pt
-    ::continue::
+local A1, v0 = matrix(6), \x -> is_number(x) and x or x:get0()
+local emit_out = ffi.new('num_t[3]')
+local CV, GV = matrix(12), matrix(6)
+
+-- gradient of the body for the excitation: edir chg k1, k1 = knl[2] over the body length
+local function srad_kq (m, chg)
+  if m.nmul < 2 then return 0 end
+  local el = m.ehd and fabs(m.el) or fabs(m.lrad)
+  return m.edir*chg*fval(m.knl[2])/el
+end
+
+local function srad_emit (ems, linear, beam, pt, dp1, npx, npy, npz, h2, hlw, h, hs, sl, kq)
+  pt, dp1, npx, npy, npz, h2, hlw, hs =
+    v0(pt), v0(dp1), v0(npx), v0(npy), v0(npz), v0(h2), v0(hlw), v0(hs)
+  if h2 == 0 or hlw == 0 then return end
+  local  hkck = sqrt(h2)
+  local bet0  = beam.beta
+  local gamma = (1 + bet0*pt)*beam.gamma
+  local ucrit = kcrit * (gamma*gamma)/(beam.mass*beam.nchg) * hkck
+  local  beta = bet0*dp1/(1 + bet0*pt)
+  local    b2 = beta*beta
+  local  fcrt = (1 + b2*(0.9 + b2*(scha + b2*schb)))*schk
+  local   var = 11/27 * beam.aphot * beta*dp1 * hkck*hlw * (ucrit*ucrit) * fcrt -- <u^2> = 11/27 ucrit^2 F
+  local    ez = 1/bet0 + pt
+  local     c = ez/(dp1*dp1) -- d(px,py)/dpt of the momenta update
+  for k=1,3 do emit_out[k-1] = ems[k] end
+  if _C.mad_srad_emit(linear, h, hs, ez, npx, npy, npz, npx*c, npy*c, kq or 0,
+                     var, hlw, sl, emit_out) then
+    for k=1,3 do ems[k] = emit_out[k-1] end
+    return
+  end
+  if linear ~= A1._dat then ffi.copy(A1._dat, linear, 36*ffi.sizeof('num_t')) end
+  local  aelw = sqrt(3*abs(sl)) -- half slice integrated by this kick, after (sl > 0) or before it
+  local    sg = sl < 0 and 1 or -1 -- Gs = -sign(sl) G
+  -- G, the linear field of the body at the orbit (curvature h, hs = 1+h x, gradient kq)
+  local q, a = hs/(npz*npz*npz), h/npz
+  GV:zeros()
+  GV:set(1,1, a*npx) ; GV:set(1,2, q*(npz*npz+npx*npx)) ; GV:set(1,4, q*npx*npy) ; GV:set(1,6, -q*npx*ez)
+  GV:set(2,1, -h*h-(kq or 0)) ; GV:set(2,2, -a*npx) ; GV:set(2,4, -a*npy) ; GV:set(2,6, a*ez)
+  GV:set(3,1, a*npy) ; GV:set(3,2, q*npx*npy) ; GV:set(3,4, q*(npz*npz+npy*npy)) ; GV:set(3,6, -q*npy*ez)
+  GV:set(4,3, kq or 0)
+  GV:set(5,1, -a*ez) ; GV:set(5,2, -q*ez*npx) ; GV:set(5,4, -q*ez*npy) ; GV:set(5,6, -q*(npz*npz-ez*ez))
+  -- W = int_0^aelw y y^T du, y = exp(Gs u) d (Van Loan: exp [[-Gs, d d^T],[0, Gs^T]] aelw)
+  local d = { 0, npx*c, 0, npy*c, 0, 1 }
+  CV:zeros()
+  for i=1,6 do for j=1,6 do
+    local g = sg*GV:get(i,j)
+    CV:set(i, j, -g*aelw) ; CV:set(6+j, 6+i, g*aelw) ; CV:set(i, 6+j, d[i]*d[j]*aelw)
+  end end
+  local E = CV:mexp()
+  local W = matrix(6)
+  for i=1,6 do for j=1,6 do
+    local s = 0
+    for k=1,6 do s = s + E:get(6+k, 6+i)*E:get(k, 6+j) end -- E22^T E12
+    W:set(i, j, s)
+  end end
+  local Y = A1:solve(A1:solve(W):t()) -- A1^-1 W A1^-T
+  local cf = 0.5*var/hlw*(hlw/aelw) -- per unit s
+  for k=1,3 do
+    local i, j = 2*k-1, 2*k
+    ems[k] = ems[k] + cf*(Y:get(i,i) + Y:get(j,j))
   end
 end
 
-M.srad_save = srad_save
+-- end correction of the damping (R27): the damping kicks at the slice ends integrate the damping
+-- along the body by the trapezoidal rule (symmetric splitting D(l/2) M(l) D(l/2), order 2 in the
+-- slices whatever the method). At first order in the radiation, the damping over the body is the
+-- integral of g(s) = (Dphi_s)^-1 k(z(s)), with g' = (Dphi_s)^-1 [f,k], [f,k] = Dk f - Df k, f the
+-- field of the body (curvature h, transverse field B(x,y)), k the damping field per unit s
+-- (pt' = -R, (px,py)' = -(px,py) R (1/beta+pt)/d2, R the energy loss of srad_kick). Euler-Maclaurin:
+-- dz = w [f,k] with w = +-l^2/12 (+ for the kick before its slice), the inner boundaries cancel
+-- for equal slice lengths (opposite weights, net O(R^2)). The correction is applied at the body
+-- ends and at the inner boundaries of unequal slices (order 4 in both cases). Applied after the
+-- forward kick, evaluated at that point (removed before the backward one, by fixed point: exact
+-- inverse); option.noradcor = true disables it. Emit ring of the refman (bends pi/4), ex against
+-- its limit of many slices: 1 slice 5.4e-4 (5.5e-2 without the correction), slices (1,2)/3 7.3e-5,
+-- (1,2,1,2)/6 4.6e-6.
 
--- damping synchrotron radiation (double pass)
+-- field and its gradient (integrated strengths): straight multipoles, F = by + i bx is analytic in
+-- x + i y, F' by Horner (same operations as bxby for bx, by)
+local function bxby_d (nmul, knl, ksl, x, y)
+  local bx, by, gx, gy = ksl[nmul], knl[nmul], 0, 0
+  for i=nmul-1,1,-1 do
+    local ngy = gy*x - gx*y + by
+    gx  = gy*y + gx*x + bx
+    gy  = ngy
+    local byt = by*x - bx*y + knl[i]
+    bx  = by*y + bx*x + ksl[i]
+    by  = byt
+  end
+  return bx, by, gx, gy, gy, -gx -- bx, by, dbx/dx, dby/dx, dbx/dy, dby/dy
+end
 
-function M.srad_dampp (elm, m, lw, islc)
---print("srad_dampp:", elm.name, islc, lw, m.redo, m.redo and "exit" or "entry", m[1].x, m[1].y, m[1].x0, m[1].y0)
-  if elm.lrad == 0 then return end
-  local eh, edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, info in m
-  local bsol = (ks or 0)*edir;
+-- curved multipoles: the nested Horner of bxbyh differentiated by the product rule
+local function bxbyh_d (snm, bfx, bfy, x, y)
+  local bx, by, bxx, byx, bxy, byy, k = 0, 0, 0, 0, 0, 0, 0
+  for i = snm,1,-1 do
+    local btx, bty, btxy, btyy = 0, 0, 0, 0
+    for j = snm-i,1,-1 do
+      k = k+1
+      local cx, cy = btx + bfx[k], bty + bfy[k]
+      btxy, btyy = btxy*y + cx, btyy*y + cy
+      btx , bty  = cx*y, cy*y
+    end
+    k = k+1
+    local qx, qy = bx + btx + bfx[k], by + bty + bfy[k]
+    bxx, byx = bxx*x + qx, byx*x + qy
+    bxy, byy = (bxy + btxy)*x, (byy + btyy)*x
+    bx , by  = qx*x, qy*x
+  end
+  local btx, bty, btxy, btyy = 0, 0, 0, 0
+  for i = snm,1,-1 do
+    k = k+1
+    local cx, cy = btx + bfx[k], bty + bfy[k]
+    btxy, btyy = btxy*y + cx, btyy*y + cy
+    btx , bty  = cx*y, cy*y
+  end
+  bx , by  = bx + (btx + bfx[k+1]), by + (bty + bfy[k+1])
+  bxy, byy = bxy + btxy, byy + btyy
+  return bx, by, bxx, byx, bxy, byy
+end
 
-  if nmul == 0 and snm == 0 and bsol == 0 then return end
+-- dz = w [f,k] in a solenoid (no curvature): kinetic momenta qx = px + sc y, qy = py - sc x
+-- scaled by the damping (dx = dy = 0, Df.k = 0 on the momenta), f turns them (Larmor, 2 sc) and
+-- kicks them (multipoles); R from G = d2 |B|^2 - (B.q)^2 with bz (field without edir as bx, by):
+-- dq = -w c (q Rdot + R q'), dt as without solenoid, dpt = -w Rdot
+local function srad_dcors (m, crad, bet0, eg, chg, x, y, px, py, pt, bx, by, bz, sc,
+                           bxx, byx, bxy, byy, w)
+  local qx, qy = px + sc*y, py - sc*x
+  local d2   = 1 + (2/bet0)*pt + pt*pt
+  local pz   = sqrt(d2 - qx*qx - qy*qy)
+  local _pz  = 1/pz
+  local u    = _pz*(_pz*_pz)
+  local a    = (crad*(bet0*bet0))*(1 + bet0*pt)*(chg*chg)
+  local bn   = bx*qx + by*qy + bz*pz
+  local g    = d2*(bx*bx + by*by + bz*bz) - bn*bn
+  local qe   = m.edir*chg
+  local fx   = (2*sc)*(qy*_pz) - qe*by -- q' along the body
+  local fy   = qe*bx - (2*sc)*(qx*_pz)
+  local bzp  = bz*_pz
+  local R    = a*g*_pz
+  local rf   = a*((g*qx*u - 2*bn*(bx - bzp*qx)*_pz)*fx + (g*qy*u - 2*bn*(by - bzp*qy)*_pz)*fy)
+  if m.nmul > 1 or m.snm > 0 then -- gradient
+    local gx = 2*d2*(bx*bxx + by*byx) - 2*bn*(bxx*qx + byx*qy)
+    local gy = 2*d2*(bx*bxy + by*byy) - 2*bn*(bxy*qx + byy*qy)
+    rf = rf + a*(gx*qx + gy*qy)*(_pz*_pz)
+  end
+  local wc   = w*((1/bet0 + pt)/d2)
+  return -wc*(qx*rf + R*fx), -wc*(qy*rf + R*fy), (w*eg)*(R*_pz)/d2, -w*rf
+end
 
-  m.redo = not m.redo
+-- dz = w [f,k] at (x, px, py, pt) in the field bx, by and its gradient (per unit length). The
+-- damping scales the momenta (px/pz unchanged): dx = dy = 0, dt from the velocity only (factor
+-- 1/(beta gamma)^2, eg = 1/betgam^2); returns dpx, dpy, dt, dpt; solenoid: srad_dcors (same
+-- arguments, chosen by the kick: a tail call breaks the traces)
+local function srad_dcor (m, crad, bet0, eg, chg, x, y, px, py, pt, bx, by, bz, sc,
+                          bxx, byx, bxy, byy, w)
+  local h    = m.eh*m.edir
+  local r    = 1 + h*x
+  local d2   = 1 + (2/bet0)*pt + pt*pt
+  local pz   = sqrt(d2 - px*px - py*py)
+  local _pz  = 1/pz
+  local rp   = r*_pz
+  local u    = rp*(_pz*_pz)
+  local a    = (crad*(bet0*bet0))*(1 + bet0*pt)*(chg*chg)
+  local bn   = bx*px + by*py
+  local g    = d2*(bx*bx + by*by) - bn*bn
+  local qb   = r*(m.edir*chg)
+  local R    = a*g*rp
+  local rf -- uniform field (dipole): no gradient
+  if m.nmul > 1 or m.snm > 0 then
+    local gx = 2*d2*(bx*bxx + by*byx) - 2*bn*(bxx*px + byx*py)
+    local gy = 2*d2*(bx*bxy + by*byy) - 2*bn*(bxy*px + byy*py)
+    rf = a*((gx*rp + g*h*_pz)*(rp*px) + (g*px*u - 2*bn*bx*rp)*(h*pz - qb*by) +
+            (gy*rp)*(rp*py) + (g*py*u - 2*bn*by*rp)*(qb*bx))
+  else
+    rf = a*((g*h*_pz)*(rp*px) + (g*px*u - 2*bn*bx*rp)*(h*pz - qb*by) +
+            (g*py*u - 2*bn*by*rp)*(qb*bx))
+  end
+  local wc   = w*((1/bet0 + pt)/d2)
+  return -wc*(px*rf - R*qb*by), -wc*(py*rf + R*qb*bx), (w*eg)*(R*rp)/d2, -w*rf
+end
 
-  local facr = 0.5 --  atborder(nil,m,nil,islc) and 0.5 or 1 -- (see track)
-  local el   = elm.lrad
-  local aelw = abs(el*lw)*facr
-  local e = 0
+-- backward: one fixed point step on the input y of the forward correction z = y + dz(y) (x, y
+-- and the field unchanged); more if y moved (as srad_back)
+local function srad_dstep (dcor, m, crad, bet0, eg, chg, w, x, y, px0, py0, t0, pt0, px, py, pt,
+                           bx, by, bz, sc, bxx, byx, bxy, byy)
+  local dpx, dpy, dt, dpt =
+    dcor(m, crad, bet0, eg, chg, x, y, px, py, pt, bx, by, bz, sc, bxx, byx, bxy, byy, w)
+  local npx, npy, npt = px0-dpx, py0-dpy, pt0-dpt
+  local more
+  if is_number(npt) then
+    more = abs(npx-px) > 1e-17 or abs(npy-py) > 1e-17 or abs(npt-pt) > 1e-17
+  else
+    more = not (npx:eq(px,1e-17) and npy:eq(py,1e-17) and npt:eq(pt,1e-17))
+  end
+  return npx, npy, t0-dt, npt, more
+end
 
-  if not m.ptcmodel then -- process pole face
-        if islc == 1     and     m.redo then e = m.e1 or elm.e1 or 0
-    elseif islc == m.nsl and not m.redo then e = m.e2 or elm.e2 or 0 end
-    if eh == 0 and e ~= 0 then e = tan(e) end -- straight element
+-- synchrotron radiation ------------------------------------------------------o
+
+-- curvature of the particle of momenta px, py, pt at x, y over the half slice aelw
+-- with pole face e (tan): dp1, npx, npy, npz, h2, hlw, d2 (as srad_rfac in mad_synrad.cpp)
+
+local function srad_curv (m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
+  local   d2 = 1 + (2/bet0)*pt + pt*pt
+  local  dp1 = sqrt(d2)
+
+  -- PTC-like method to calculate curvature
+  local  npx  = px
+  local  npy  = py
+
+  if bsol ~= 0 then
+    npx = npx + y*(0.5*bsol*chg)
+    npy = npy - x*(0.5*bsol*chg)
   end
 
---  printf("srad_damp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
---               elm.name,  elm.lrad,      lw,    islc, e)
+  local  npz  = sqrt(d2 - npx*npx - npy*npy)
+  local  h2
+  if bz == 0 then -- transverse field: |B|^2 - (B.e)^2, B.e is small (no cancellation)
+    local bn = bx*npx + by*npy
+    h2 = bx*bx + by*by - bn*bn/d2
+  else            -- solenoid: B.e ~ |B|, sum of the squared components
+    local _dp1 = 1/dp1
+    local   ex = npx*_dp1
+    local   ey = npy*_dp1
+    local   ez = npz*_dp1
+    local   be = bx*ex + by*ey + bz*ez
+    local  bex = bx - be*ex
+    local  bey = by - be*ey
+    local  bez = bz - be*ez
+    h2 = bex*bex + bey*bey + bez*bez
+  end
+  h2 = h2*(chg*chg) -- strengths per unit charge
 
-  for i=1,m.npar do
-    local beam in m[i]
-    if beam and beam.charge == 0 then goto continue end
-    local x , px , y , py , t , pt  in m[i]
-    local x0, px0, y0, py0, t0, pt0 in m[i]               -- coord @ slice entry
-    local x1, px1, y1, py1, t1, pt1 = x, px, y, py, t, pt -- coord @ slice exit
+  local  hlw  = aelw*(1+m.eh*m.edir*x)/npz -- path along the direction of motion
+  if e ~= 0 then hlw = hlw - (e*m.edir)*x/(npz-(es*m.edir*e)*npx) end -- wedge
 
-    if m.redo then -- go back to entry
-      x, px, y, py, t, pt = x0, px0, y0, py0, t0, pt0
+  return dp1, npx, npy, npz, h2, hlw, d2
+end
+
+-- one step of the fixed point on the input momenta of the forward damping kick
+-- (backward tracking): momenta from rfac, then rfac of the new momenta
+
+local function srad_back (m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  local sc   = 0.5*bsol*chg
+  local pt0  = pt1 + rfac
+  local pfac = ndp1/sqrt(1 + (2/bet0)*pt0 + pt0*pt0)
+  local more
+  if is_number(pt0) then more = abs(pt0-pt) > 1e-17
+  else more = not pt0:eq(pt,1e-17) end
+  local px, py
+  if bsol == 0 then px, py = px1/pfac, py1/pfac
+  else px, py = (px1 - y*sc*(pfac-1))/pfac, (py1 + x*sc*(pfac-1))/pfac
+  end
+  if more then
+    local _, _, _, _, h2, hlw, d2 =
+      srad_curv(m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt0, aelw, e, es)
+    rfac = (crad*(bet0*bet0))*d2*(1+bet0*pt0) * h2*hlw
+  end
+  return pt0, px, py, rfac, more
+end
+
+-- backward damping kick: input momenta of the forward kick by fixed point,
+-- unrolled (a short hot loop is not compiled by the JIT)
+
+local function srad_inv (m, bet0, chg, bx, by, bz, bsol, x, y, pt, px, py, ndp1, crad, rfac, aelw, e, es)
+  local pt1, px1, py1, more, n = pt, px, py, true, 4
+  local nmax = is_number(pt) and 10 or max(10,pt.mo+1)
+  pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  if more then
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  end
+  if more then
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  end
+  if more then
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+  end
+  while more and n < nmax do -- strong radiation or higher map orders
+    pt, px, py, rfac, more = srad_back(m, bet0, chg, bx, by, bz, bsol, x, y, pt1, px1, py1, pt, ndp1, crad, rfac, aelw, e, es)
+    n = n+1
+  end
+  return pt, px, py, rfac
+end
+
+-- Lienard 2/3 r gamma^3, 1/(beta gamma)^2 and beta once per beam and energy (deferred attributes
+-- of the beam break the traces)
+
+local function srad_cst (m, beam)
+  local nrj = beam.energy
+  if m.__sradlb ~= beam or m.__sradle ~= nrj then
+    local bg = beam.betgam
+    m.__sradlb, m.__sradle, m.__sradlb0 = beam, nrj, beam.beta
+    m.__sradlc, m.__sradlg = 2/3 * beam.emrad * beam.gamma^3, 1/(bg*bg)
+  end
+  return m.__sradlc, m.__sradlg, m.__sradlb0
+end
+
+-- significance of the end correction of the damping (USER: applied only for a significant gain):
+-- it changes the damping of the body by phi^2/12 (testTwissEmit ring, bending angle 0.31 per
+-- slice: 8.4e-3 on ex), phi^2 = (k0 ls)^2 + |k1| ls^2 + (ks ls/2)^2 the phase of the body over the
+-- slice ls (bending angle, gradient, solenoid focusing); applied above 1e-6 (FCC-ee dipoles,
+-- angle 2.1e-3 per slice: 3.6e-7, ex changed by 6.4e-7 for +15-20% of time)
+local radcmin = 12e-6 -- 12 x 1e-6
+
+local function srad_csig (m, aelw)
+  local el, chg = m.ehd and fabs(m.el) or fabs(m.lrad), fabs(m.beam.charge)
+  local ls, nmul, knl, ksl = 2*fval(aelw), m.nmul, m.knl, m.ksl
+  local k0 = nmul >= 1 and fabs(knl[1])/el*chg or 0
+  local k0s= nmul >= 1 and fabs(ksl[1])/el*chg or 0
+  local k1 = nmul >= 2 and sqrt(fval(knl[2])^2 + fval(ksl[2])^2)/el*chg or 0
+  local ks = fabs(m.ks or 0)*chg/2
+  if k0 == 0 and k0s == 0 and ks == 0 then return false end -- no field on the orbit: R, R' zero there (quadrupole)
+  return (k0*ls)^2 + (k0s*ls)^2 + k1*ls*ls + (ks*ls)^2 >= radcmin
+end
+
+local function srad_corr_slice (m, aelw, ib, sd, adjacent, lw)
+  if m.thin or option.noradcor then return false end
+  -- At a common boundary the signed squared lengths cancel only for equal slices.
+  local endpoint = ib == 0 and sd > 0 or ib == m.nsl and sd < 0
+  local unequal = ib > 0 and ib < m.nsl and adjacent and fval(adjacent) ~= fval(lw)
+  return (endpoint or unequal) and srad_csig(m, aelw)
+end
+
+-- radiation kick of particle i over the half slice aelw with pole face e (tan)
+-- returns the momenta before and after for the tapering
+
+local function srad_kick (elm, m, i, islc, aelw, e, es, rad, clw_, sd_)
+  local edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, info in m
+  local bsol = (ks or 0)*edir;
+
+  local beam in m[i]
+  local x, px, y, py, t, pt in m[i]
+  local beam = beam or m.beam
+  local crad0, eg0, bet0 = srad_cst(m, beam)
+
+--printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
+--           i,       bsol,       x,       px,       y,       py,       t,       pt)
+
+  -- Retrieve forces (field without edir: bz = ks as bx, by; edir is in bsol for the momenta),
+  -- with their gradient when the Euler-Maclaurin correction is active.
+  local sd = sd_ or 1
+  local cor = rad == "damping" and m.sradcor
+  local bx, by, bz, bxx, byx, bxy, byy = 0, 0, ks or 0, 0, 0, 0, 0
+  if snm > 0 then
+    if cor then bx, by, bxx, byx, bxy, byy = bxbyh_d(snm, bfx, bfy, x, y)
+    else        bx, by = bxbyh(snm, bfx, bfy, x, y) end -- general form: same operations as bxbyh_d
+  elseif nmul > 0 then
+    if cor then bx, by, bxx, byx, bxy, byy = bxby_d(nmul, knl, ksl, x, y)
+    else        bx, by = bxby(nmul, knl, ksl, x, y) end
+  elseif bsol == 0 then cor = false -- no field
+  end
+  local sc   = 0.5*bsol*beam.charge -- kinetic momenta (solenoid; a parameter: tpsa ~= 0)
+  local dcor = cor and (bsol ~= 0 and srad_dcors or srad_dcor)
+
+  if not (fchk(bx,0) or fchk(by,0) or fchk(bz,0)) then
+    local dp1 = sqrt(1 + (2/bet0)*pt + pt*pt) ; return dp1, dp1
+  end
+
+  local el = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
+  bx, by = bx/el, by/el
+
+  local chg = beam.charge
+  local crad, eg, w, dpz
+  local ptz = pt -- input point (tapering, emittances)
+  if cor then -- correction removed before the backward kick, at the input point
+    bxx, byx, bxy, byy = bxx/el, byx/el, bxy/el, byy/el
+    crad, eg = crad0, eg0
+    w = sd*(aelw*aelw)/3
+    if sdir < 0 then -- exact inverse: input of the forward correction by fixed point, unrolled
+      local px0, py0, t0, pt0, more, n = px, py, t, pt, true, 2
+      local p = v0(pt) ; dpz = sqrt(1 + (2/bet0)*p + p*p)
+      local nmax = is_number(pt) and 10 or max(10,pt.mo+1)
+      px, py, t, pt, more = srad_dstep(dcor, m, crad, bet0, eg, chg, w, x, y, px0, py0, t0, pt0,
+                                       px, py, pt, bx, by, bz, sc, bxx, byx, bxy, byy)
+      if more then
+        px, py, t, pt, more = srad_dstep(dcor, m, crad, bet0, eg, chg, w, x, y, px0, py0, t0, pt0,
+                                         px, py, pt, bx, by, bz, sc, bxx, byx, bxy, byy)
+      end
+      while more and n < nmax do -- strong radiation or higher map orders
+        px, py, t, pt, more = srad_dstep(dcor, m, crad, bet0, eg, chg, w, x, y, px0, py0, t0, pt0,
+                                         px, py, pt, bx, by, bz, sc, bxx, byx, bxy, byy)
+        n = n+1
+      end
     end
+  end
+  local dp1, npx, npy, npz, h2, hlw, d2 =
+    srad_curv(m, bet0, chg, bx, by, bz, bsol, x, y, px, py, pt, aelw, e, es)
+  local ndp1 = dp1
 
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,       px,       y,       py,       t,       pt)
+--printf("i=%d, npx=%.16e, npy=%.16e, npz=%.16e, eh=%.4e, h2=%.16e\n",
+--           i,       npx,       npy,       npz,    m.eh,       h2)
 
-    -- Retrieve forces (should use X0 and X1 to compute curvature)
-    local bx, by, bz = 0, 0, bsol
-    if snm > 0
-    then bx, by = bxbyh(snm, bfx, bfy, x, y)
-    else bx, by = bxby(nmul, knl, ksl, x, y)
+  if fchk(h2,0) then
+    local  rfac = 0
+    local nphot = 0
+--  printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
+
+    local ems = m.__emit and m.__emit[m[i].id] -- emittances (twiss)
+    if ems and rad == "damping" and is_damap(m[i]) then
+      local h = m.eh*edir
+      srad_emit(ems, m[i]:get1(A1)._dat, beam, ptz, dpz or dp1, npx, npy, npz, h2, hlw, h, 1+h*x,
+                sd*(aelw*aelw)/3, srad_kq(m, chg))
     end
+    if dpz then m[i].t = t end -- backward correction (emittances at input)
 
-    if abs(bx)+abs(by)+abs(bz) == 0 then goto continue end
+    local crad = 0
+    if rad == "damping" then
+      crad = crad0 -- Lienard: dE/ds = 2/3 r m c^2 beta^3 gamma^4 h^2
+      rfac = (crad*(bet0*bet0))*d2*(1+bet0*pt) * h2*hlw -- hlw = path/dp1, h2 = (h dp1)^2
 
-    bx, by = bx/el, by/el
+    else -- rad == "quantum" or "photon"
+      local  hkck = sqrt(h2)
+      local gamma = (1 + bet0*pt)*beam.gamma
+      local  beta = bet0*dp1/(1 + bet0*pt)
+      local    b2 = beta*beta
+      local  fcrt = (1 + b2*(0.9 + b2*(scha + b2*schb)))*schk
+      local ucrit = kcrit * (gamma*gamma)/(beam.mass*beam.nchg) * hkck * fcrt -- E_crit/(p0 c), Schwinger <u^2>
+      local aphot = beam.aphot * beta*dp1 * hkck*hlw / fcrt -- photons: mean loss = damping
 
-    -- PTC-like method to calculate curvature
-    local  beam = beam or m.beam
-    local  bet0 = beam.beta
-    local  dp1  = sqrt(1 + (2/bet0)*pt + pt^2)
-    local _dp1  = 1/dp1
-    local  npx  = px
-    local  npy  = py
+      nphot = randp(aphot)
 
-    if bsol ~= 0 then
-      npx = npx + y*(0.5*bsol*beam.charge)
-      npy = npy - x*(0.5*bsol*beam.charge)
-    end
+      for _=1,nphot do
+        local ph_val = _C.mad_rad_InvSynFracInt(rand())
+        local ph_fac = ph_val*ucrit
+        rfac = rfac + ph_fac
 
-    local  npz  = sqrt(dp1^2 - npx^2 - npy^2)
-    local  ex   = npx*_dp1
-    local  ey   = npy*_dp1
-    local  ez   = npz*_dp1
-    local  be   = bx*ex + by*ey + bz*ez
-    local  bex  = bx - be*ex
-    local  bey  = by - be*ey
-    local  bez  = bz - be*ez
-    local  h2   = bex^2 + bey^2 + bez^2
-
---  printf("i=%d, npx=%.16e, npy=%.16e, npz=%.16e, hx=%.16e, hy=%.16e, hz=%.16e, eh=%.4e, h2=%.16e, facr=%.1f\n",
---             i,       npx,       npy,       npz,      bex,      bey,      bez,      eh,       h2,      facr)
-
-    if h2 > 0 then
-      local   hlw = (aelw*(1+eh*x)-e*x)/npz
-      local  rfac = 0
-      local nphot = 0
---    printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
-
-      if m.radiate == "damping+" then
-        rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
-
-      else -- radiate == "quantum+" or "photon+"
-        local  hkck = sqrt(h2)
-        local gamma = (1 + bet0*pt)*beam.gamma
-        local ucrit = kcrit * gamma^2/beam.mass * hkck*hlw
-        local aphot = beam.aphot * dp1 * hkck
-
-        nphot = randp(aphot)
-
-        for i=1,nphot do
-          local ph_val = _C.mad_rad_InvSynFracInt(rand())
-          local ph_fac = ph_val*ucrit
-          rfac = rfac + ph_fac
-
-          if m.radiate == "photon+" and abs(ph_fac) >= 1e-12 then
-            track_photon(elm, m, i, ph_fac, beam)
-          end
+        if rad == "photon" and abs(ph_fac) >= 1e-12 then
+          track_photon(elm, m, x, y, t, npx*(1/dp1), npy*(1/dp1), ph_fac, beam, clw_)
         end
       end
+    end
 
-      if sdir < 0 then rfac = -rfac end
+    if sdir < 0 and rad == "damping" then -- backward: exact inverse of the forward kick
+      pt, px, py, rfac = srad_inv(m, bet0, chg, bx, by, bz, bsol, x, y, pt, px, py, ndp1, crad, rfac, aelw, e, es)
+      ndp1 = sqrt(1 + (2/bet0)*pt + pt*pt)
+
+    else
+      if sdir < 0 then rfac = -rfac end -- quantum: no inverse
 
       -- energy loss
       pt = pt - rfac
 
       -- momenta update
-      local pfac = sqrt(1 + (2/bet0)*pt + pt^2)*_dp1
+      ndp1 = sqrt(1 + (2/bet0)*pt + pt*pt)
+      local pfac = ndp1/dp1
+
       px = px*pfac
       py = py*pfac
 
       if bsol ~= 0 then
-        px = px + y*(0.5*bsol*beam.charge)*(pfac-1)
-        py = py - x*(0.5*bsol*beam.charge)*(pfac-1)
-      end
-
-      m[i].x  = x
-      m[i].px = px
-      m[i].y  = y
-      m[i].py = py
-      m[i].t  = t
-      m[i].pt = pt
-
-      if info >= 2 and rfac ~= 0 then
-        if is_damap(m[i]) then
-          rfac, h2, x, y = rfac:get0(), h2:get0(), x:get0(), y:get0()
-        end
-        printf("synrad: particle #%d lost %.7e GeV in slice %d of %s (rfac=%.10e, h=%.10e)\n",
-               m[i].id, rfac*beam.energy, islc, elm.name, rfac, sqrt(h2))
-        if nphot > 5 then
-          warn(">5 photons emitted, synch. radiat. too high at x=%.5e, y=%.5e", x, y)
-        elseif nphot > 2 then
-          warn(">2 photons emitted, thinner slicing strongly recommended")
-        end
+        px = px + y*(0.5*bsol*chg)*(pfac-1)
+        py = py - x*(0.5*bsol*chg)*(pfac-1)
       end
     end
 
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,  m[i].px,       y,  m[i].py,       t,       pt)
+    if cor and sdir > 0 then -- correction after the forward kick, at the output point
+      local dpx, dpy, dt, dpt =
+        dcor(m, crad, bet0, eg, chg, x, y, px, py, pt, bx, by, bz, sc, bxx, byx, bxy, byy, w)
+      m[i].t = t+dt
+      px, py, pt = px+dpx, py+dpy, pt+dpt
+      local p = v0(pt) ; ndp1 = sqrt(1 + (2/bet0)*p + p*p) -- tapering: after the correction
+    end
 
-  ::continue::
+    m[i].px = px
+    m[i].py = py
+    m[i].pt = pt
+    if info >= 3 and rfac ~= 0 then
+      if is_damap(m[i]) then
+        rfac, h2, x, y = rfac:get0(), h2:get0(), x:get0(), y:get0()
+      end
+      printf("synrad: particle #%d lost %.7e GeV in slice %d of %s (rfac=%.10e, h=%.10e, ktap=%.10e)\n",
+             m[i].id, rfac*beam.pc, islc, elm.name, rfac, sqrt(h2), elm.ktap)
+      if nphot > 5 then
+        warn(">5 photons emitted, synch. radiat. too high at x=%.5e, y=%.5e", x, y)
+      elseif nphot > 2 then
+        warn(">2 photons emitted, thinner slicing strongly recommended")
+      end
+    end
+  elseif dpz then m[i].t, ndp1 = t, dpz -- backward correction (as C++)
+  end
+
+--printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
+--           i,       bsol,       x,  m[i].px,       y,  m[i].py,       t,       pt)
+
+  return dpz or dp1, ndp1
+end
+
+-- pole face at slice boundary ib (tan of the wedge to the chord frame if straight)
+
+local function srad_face (elm, m, ib)
+  local e, es = 0, 0
+  if ib == 0         then e, es = m.e1 or elm.e1 or 0,  1
+  elseif ib == m.nsl then e, es = m.e2 or elm.e2 or 0, -1 end
+  if m.eh == 0 and e ~= 0 then e = m.pdir and 0 or e - (m.mang or 0)/2 end -- straight: wedge to the chord frame
+  if e ~= 0 then e = tan(e) end -- field boundary path x tan(e)
+  return e, es
+end
+
+-- tapering follows the reference id, not its position in the active flow: ktap is the mean of delta
+-- at the entry (before the first kick of the element in the turn, subelements apart) and at the exit
+-- (after the last kick), as the taper command, relative to tapd0 (cofind: delta at the start)
+
+local function srad_taper (elm, m, i, dp1, ndp1)
+  local p = m[i]
+  local id = rawget(p,'coid') or not p.coid and p.id -- FD probes only inherit coid
+  if id ~= (m.rpar > 0 and m.rpar or 1) then return end
+  local eidx, turn, tapin in m
+  local ent = tapin[elm]
+  if not ent then ent = {ktap=elm.ktap} ; tapin[elm] = ent end -- ktap before the pass
+  if ent.eidx ~= eidx or ent.turn ~= turn then -- first kick
+    ent.eidx, ent.turn, ent.dp1 = eidx, turn, v0(dp1)
+    local pt = m.tapcv and p.pt -- cofind: derivatives of pt by the initial t and pt
+    if pt and not is_number(pt) then ent.gt, ent.gp = pt:get(6), pt:get(7) end
+  end
+  elm.ktap = (ent.dp1+v0(ndp1))/2 - 1 - m.tapd0
+end
+
+local function srad_field (elm, m)
+  if m.lrad == 0 then return false end
+  local edir, ks, nmul, snm in m
+  return nmul ~= 0 or snm ~= 0 or (ks or 0)*edir ~= 0
+end
+
+-- damping kick of the damaps in C++ (see srad_kick): the C++ flow of the element,
+-- nil if it is not tracked by the C++ maps (multipoles not in the flow, step of
+-- tpsa weight, pole face a tpsa in the 't' flow, debug info >= 3)
+
+local function xcpy (a, b)
+      if is_number(a) then return b
+  elseif is_number(b) then _C.mad_tpsa_setval(a,b) return a
+  else                     _C.mad_tpsa_copy  (b,a) return a
+  end
+end
+
+local function srad_cflw (elm, m, lw)
+  local cmap = m.cmap
+  if not (cmap and m.info < 3 and is_number(lw) and m.beam.charge ~= 0) then return end
+  local c = m[cflw[cmap]]
+  if c.nmul ~= m.nmul or c.snm ~= m.snm then return end
+  local e1, e2 = m.e1 or elm.e1 or 0, m.e2 or elm.e2 or 0
+  if cmap == 't' and not (is_number(e1) and is_number(e2)) then return end
+  c.e1, c.e2 = xcpy(c.e1, e1), xcpy(c.e2, e2)
+  return c
+end
+
+-- damping kick of the damaps in C++ at the slice boundary ib of the step lw:
+-- emittances (twiss) and tapering from the outputs (scalars before the kick)
+
+local function srad_dampc (elm, m, c, lw, ib, aelw, sd_, tap)
+  local beam, bg, npar = m.beam, c.betgam, m.npar -- one beam for the C++ maps (see sync_cbeam)
+  if m.__sradb ~= beam or m.__sradg ~= bg then -- Lienard: 2/3 r gamma^3, once per beam
+    m.__sradb, m.__sradg, m.__sradc = beam, bg, 2/3 * beam.emrad * beam.gamma^3
+  end
+  if (m.__sradn or 0) < npar then -- outputs, npar x nout scalars
+    m.__srado, m.__sradn = ffi.new('num_t[?]', npar*nout), npar
+  end
+  c.nsl, c.crad, c.srad = m.nsl, m.__sradc, m.__srado
+
+  local ems = m.__emit
+  local flow = m[cflw_[m.cmap]]
+  local sd = m.sradcor and (sd_ or 1) or 0
+  local snapshot
+  if ems then
+    if (m.__snapshot_n or 0) < npar then
+      m.__snapshot, m.__snapshot_n = ffi.new('num_t[?]', npar*nsnapshot), npar
+    end
+    snapshot = m.__snapshot
+    csnapshot[m.cmap](flow, lw, ib, sd, snapshot)
+  else
+    cdamp[m.cmap](flow, lw, ib, sd)
+  end
+
+  local o = m.__srado
+  for i=1,npar do
+    local k = (i-1)*nout
+    local em = ems and ems[m[i].id]
+    if em and o[k+o_h2] ~= 0 then
+      local h = m.eh*m.edir
+      local a = snapshot + (i-1)*nsnapshot
+      srad_emit(em, a, beam, a[snap_pt0], o[k+o_dp1], o[k+o_npx], o[k+o_npy], o[k+o_npz],
+                o[k+o_h2], o[k+o_hlw], h, 1+h*a[snap_x0], (sd_ or 1)*(aelw*aelw)/3, srad_kq(m, beam.charge))
+    end
+    if tap then srad_taper(elm, m, i, o[k+o_dp1], o[k+o_ndp1]) end
+  end
+end
+
+-- damping synchrotron radiation (double pass): radiate at slice entry then
+-- redo the slice from the radiated entry, finally radiate at slice exit.
+
+local function srad_save (elm, m, lw, islc)
+--print("srad_save:", elm.name, islc, lw, m.redo, m[1].x, m[1].y, m[1].x0, m[1].y0)
+  if m.redo or not srad_field(elm, m) then return end
+  m.__sradprev = lw
+
+  for i=1,m.npar do
+    local x, px, y, py, t, pt in m[i]
+    if is_damap(m[i]) and m[i].x0 == nil then -- own copies, else x0 is the variable x
+      x, px, y, py, t, pt = x:copy(), px:copy(), y:copy(), py:copy(), t:copy(), pt:copy()
+    end
+    m[i].x0, m[i].px0 = x, px
+    m[i].y0, m[i].py0 = y, py
+    m[i].t0, m[i].pt0 = t, pt
+  end
+end
+
+M.srad_save = srad_save
+
+function M.srad_dampp (elm, m, lw, islc)
+--print("srad_dampp:", elm.name, islc, lw, m.redo, m.redo and "exit" or "entry", m[1].x, m[1].y, m[1].x0, m[1].y0)
+  if not srad_field(elm, m) then return end
+
+  m.redo = not m.redo
+
+  local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
+  local aelw = abs(el*lw)*0.5
+  local ib   = m.redo and islc-m.sdir or islc -- boundary: entry if redo
+  local sd   = m.redo and m.sdir or -m.sdir
+  local adjacent = m.redo and m.__sradprev or m.nlw
+  local rad  = m.radiate:sub(1,-2) -- remove '+'
+  m.sradcor  = rad == "damping" and srad_corr_slice(m, aelw, ib, sd, adjacent, lw)
+  local ntap, taper in m
+
+  local c = rad == "damping" and srad_cflw(elm, m, lw)
+  if c then -- C++ maps (damaps only)
+    if m.redo then -- go back to entry (all particles are redone)
+      for i=1,m.npar do
+        local x0, px0, y0, py0, t0, pt0 in m[i]
+        m[i].x, m[i].px, m[i].y, m[i].py, m[i].t, m[i].pt = x0, px0, y0, py0, t0, pt0
+      end
+    end
+    srad_dampc(elm, m, c, lw, ib, aelw, sd, taper > 0 and ntap <= taper) -- redo: entry
+    return
+  end
+
+  local e, es = srad_face(elm, m, ib)
+
+--  printf("srad_dampp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
+--                elm.name,  elm.lrad,      lw,    islc, e)
+
+  for i=1,m.npar do
+    if m.redo then -- go back to entry (all particles are redone)
+      local x0, px0, y0, py0, t0, pt0 in m[i]
+      m[i].x, m[i].px, m[i].y, m[i].py, m[i].t, m[i].pt = x0, px0, y0, py0, t0, pt0
+    end
+
+    local beam in m[i]
+    if not (beam and beam.charge == 0) then
+      local dp1, ndp1 = srad_kick(elm, m, i, ib, aelw, e, es, rad, m.clw-(m.redo and lw or 0),
+                                  sd) -- redo: kick before its slice
+      if taper > 0 and ntap <= taper then srad_taper(elm, m, i, dp1, ndp1) end -- redo: entry
+    end
   end
 end
 
 -- damping synchrotron radiation (single pass)
 
-function M.srad_damp (elm, m, lw, islc)
+-- sd_: -1 for the kick after its slice in s (slices 1..nsl), else before (slices 0..nsl-1)
+
+function M.srad_damp (elm, m, lw, islc, sd_)
 --print("srad_damp:", elm.name, islc, lw, m[1].x, m[1].y)
-  if elm.lrad == 0 then return end
+  if not srad_field(elm, m) then return end
+  local sd = sd_ or 1
+  local adjacent = m.nlw
+  if sd*m.sdir > 0 and adjacent then lw, adjacent = adjacent, lw end -- kick of the next slice
 
-  local eh, edir, sdir, ks, nmul, knl, ksl, snm, bfx, bfy, ntap, taper, info in m
-  local bsol = (ks or 0)*edir;
+  local el   = m.ehd and abs(m.el) or m.lrad -- straight bend: knl over the chord body
+  local aelw = abs(el*lw)*0.5
+  local ntap, taper in m
+  m.sradcor  = m.radiate == "damping" and srad_corr_slice(m, aelw, islc, sd, adjacent, lw)
 
-  if nmul == 0 and snm == 0 and bsol == 0 then return end
-
-  local facr = 0.5 --  atborder(nil,m,nil,islc) and 0.5 or 1 -- (see track)
-  local el   = elm.lrad
-  local aelw = abs(el*lw)*facr
-  local e = 0
-
-  if not m.ptcmodel then -- process pole face
-        if islc == 0     then e = m.e1 or elm.e1 or 0
-    elseif islc == m.nsl then e = m.e2 or elm.e2 or 0 end
-    if eh == 0 then e = tan(e) end -- straight element
+  local c = m.radiate == "damping" and srad_cflw(elm, m, lw)
+  if c then -- C++ maps (damaps only)
+    srad_dampc(elm, m, c, lw, islc, aelw, sd_, taper > 0 and ntap <= taper)
+    return
   end
+
+  local e, es = srad_face(elm, m, islc)
 
 --printf("srad_damp: %s, lrad=%.2f, lw=%.2f, islc=%d, e=%.4f\n",
 --             elm.name,  elm.lrad,      lw,    islc, e)
 
   for i=1,m.npar do
     local beam in m[i]
-    if beam and beam.charge == 0 then goto continue end
-    local x, px, y, py, t, pt in m[i]
-    local beam = beam or m.beam
-    local bet0 = beam.beta
-    local  dp1 = sqrt(1 + (2/bet0)*pt + pt^2)
-    local ndp1 = dp1
-
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,       px,       y,       py,       t,       pt)
-
-    -- Retrieve forces
-    local bx, by, bz = 0, 0, bsol
-    if snm > 0
-    then bx, by = bxbyh(snm, bfx, bfy, x, y)
-    else bx, by = bxby(nmul, knl, ksl, x, y)
+    if not (beam and beam.charge == 0) then
+      local dp1, ndp1 = srad_kick(elm, m, i, islc, aelw, e, es, m.radiate, nil, sd_)
+      if taper > 0 and ntap <= taper then srad_taper(elm, m, i, dp1, ndp1) end
     end
-
-    if abs(bx)+abs(by)+abs(bz) ~= 0 then
-      bx, by = bx/el, by/el
-
-      -- PTC-like method to calculate curvature
-      local _dp1  = 1/dp1
-      local  npx  = px
-      local  npy  = py
-
-      if bsol ~= 0 then
-        npx = npx + y*(0.5*bsol*beam.charge)
-        npy = npy - x*(0.5*bsol*beam.charge)
-      end
-
-      local  npz  = sqrt(dp1^2 - npx^2 - npy^2)
-      local  ex   = npx*_dp1
-      local  ey   = npy*_dp1
-      local  ez   = npz*_dp1
-      local  be   = bx*ex + by*ey + bz*ez
-      local  bex  = bx - be*ex
-      local  bey  = by - be*ey
-      local  bez  = bz - be*ez
-      local  h2   = bex^2 + bey^2 + bez^2
-
---    printf("i=%d, npx=%.16e, npy=%.16e, npy=%.16e, hx=%.16e, hy=%.16e, hz=%.16e, eh=%.4e, h2=%.16e, facr=%.1f\n",
---               i,       npx,       npy,       npz,      bex,      bey,      bez,      eh,       h2,      facr)
-
-      if h2 > 0 then
-        local   hlw = (aelw*(1+eh*x)-e*x)/npz
-        local  rfac = 0
-        local nphot = 0
---      printf("hlw=%.12e, aelw=%.12e, e=%.12e\n", hlw, aelw, e)
-
-        if m.radiate == "damping" then
-          rfac = (2/3 * beam.emrad * beam.gamma^3)*(1+pt)^3 * h2*hlw
-
-        else -- radiate == "quantum" or "photon"
-          local  hkck = sqrt(h2)
-          local gamma = (1 + bet0*pt)*beam.gamma
-          local ucrit = kcrit * gamma^2/beam.mass * hkck*hlw
-          local aphot = beam.aphot * dp1 * hkck
-
-          nphot = randp(aphot)
-
-          for i=1,nphot do
-            local ph_val = _C.mad_rad_InvSynFracInt(rand())
-            local ph_fac = ph_val*ucrit
-            rfac = rfac + ph_fac
-
-            if m.radiate == "photon" and abs(ph_fac) >= 1e-12 then
-              track_photon(elm, m, i, ph_fac, beam)
-            end
-          end
-        end
-
-        if sdir < 0 then rfac = -rfac end
-
-        -- energy loss
-        pt = pt - rfac
-
-        -- momenta update
-        ndp1 = sqrt(1 + (2/bet0)*pt + pt^2)
-        local pfac = ndp1*_dp1
-
-        px = px*pfac
-        py = py*pfac
-
-        if bsol ~= 0 then
-          px = px + y*(0.5*bsol*beam.charge)*(pfac-1)
-          py = py - x*(0.5*bsol*beam.charge)*(pfac-1)
-        end
-
-        m[i].px = px
-        m[i].py = py
-        m[i].pt = pt
-
-        if info >= 3 and rfac ~= 0 then
-          if is_damap(m[i]) then
-            rfac, h2, x, y = rfac:get0(), h2:get0(), x:get0(), y:get0()
-          end
-          printf("synrad: particle #%d lost %.7e GeV in slice %d of %s (rfac=%.10e, h=%.10e, ktap=%.10e)\n",
-                 m[i].id, rfac*beam.energy, islc, elm.name, rfac, sqrt(h2), elm.ktap)
-          if nphot > 5 then
-            warn(">5 photons emitted, synch. radiat. too high at x=%.5e, y=%.5e", x, y)
-          elseif nphot > 2 then
-            warn(">2 photons emitted, thinner slicing strongly recommended")
-          end
-        end
-      end
-    end
-
-    -- tapering, should be applied only on ref particle/damap, not #1
-    if ntap <= taper and i == 1 then
-      if is_damap(m[i]) then
-        dp1, ndp1 = dp1:get0(), ndp1:get0()
-      end
-      elm.ktap = (dp1+ndp1)/2 - 1
-    end
-
---  printf("i=%d, bsol=%.16e, x=%.16e, px=%.16e, y=%.16e, py=%.16e, t=%.16e, pt=%.16e\n",
---             i,       bsol,       x,  m[i].px,       y,  m[i].py,       t,       pt)
-  ::continue::
   end
 end
+
+M.srad_dampl = \elm,m,lw,islc -> M.srad_damp(elm, m, lw, islc, -1)
 
 -- end ------------------------------------------------------------------------o
 return { synrad = M }

@@ -1,0 +1,164 @@
+-- Optics benchmark: FD, FD+Broyden, TPSA, secants, full/directional curvature.
+-- Run: OMP_NUM_THREADS=1 ./mad tests/benchmarks/match-tpsa.mad
+-- MATCH_REPEATS (default 7) excludes one warm-up; MATCH_FACTOR defaults to 1.
+-- Timings cover match, derivative extraction and local algebra. Target
+-- construction and independent scalar Twiss validation are excluded.
+-- TPSA-secant uses the default history; TPSA2 and TPSA-dir use exact curvature.
+local beam, sequence, twiss, match, damap in MAD
+local quadrupole, sbend, sextupole in MAD.element
+local pi,twopi in MAD.constant
+local sin,abs in MAD.gmath
+local hermite = dofile((arg[0]:match('^.*/') or '')..'residual-hermite.mad')
+
+local ffi in _G
+ffi.cdef [[ struct match_timespec { long tv_sec; long tv_nsec; };
+int clock_gettime(int, struct match_timespec *); ]]
+local ts=ffi.new('struct match_timespec[1]')
+local clockid=ffi.os=='OSX' and 6 or 1 -- CLOCK_MONOTONIC on macOS and Linux
+local function wall () assert(ffi.C.clock_gettime(clockid,ts)==0);return tonumber(ts[0].tv_sec)+tonumber(ts[0].tv_nsec)*1e-9 end
+local repeatn=tonumber(os.getenv('MATCH_REPEATS') or '7')
+assert(repeatn >= 1 and repeatn%1 == 0,'MATCH_REPEATS must be a positive integer')
+local factor=tonumber(os.getenv('MATCH_FACTOR') or '1')
+local stats={}
+for rep=0,repeatn do
+for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+local modes={'FD','FD-Broyden','TPSA','TPSA-secant','TPSA2','TPSA-dir','TPSA-Hermite'}
+for imode=1,#modes do
+local mode=modes[(imode+rep-1)%#modes+1]
+  local eb = beam {particle='electron',energy=1.2}
+  local mu1,mu2 = 85/360,95/360
+  local qf = quadrupole 'qf' {l=0.8,k1=4*eb.charge*sin(pi*mu1)/8}
+  local qd = quadrupole 'qd' {l=0.8,k1=-4*eb.charge*sin(pi*mu2)/8}
+  local sf = sextupole 'sf' {l=0.4,k2=0}
+  local sd = sextupole 'sd' {l=0.4,k2=0}
+  local mb = sbend 'mb' {l=3,angle=pi/11,k0=eb.charge*pi/33}
+  local seq = sequence {l=10,refer='entry',beam=eb,
+    qf {at=0},sf {at=0.2,from='prev'},mb {at=0.2,from='prev'},
+    qd {at=5},sd {at=0.2,from='prev'},mb {at=0.2,from='prev'},
+  }
+  local initial = {qf.k1,qd.k1,0,0}
+  local names = {'mu1_','mu2_','dmu1_','dmu2_'}
+  local function evaluate (X0,opts)
+    return twiss {sequence=seq,X0=X0,trkopt=opts,info=0}
+  end
+  qf.k1,qd.k1,sf.k2,sd.k2 = initial[1]*(1+0.04*factor),initial[2]*(1-0.04*factor),0.5*factor,-0.6*factor
+  local ref = evaluate(damap{nv=6,mo=3}, names)
+  local target={}
+  for i,k in ipairs(names) do target[i]=ref[k][#ref] end
+  qf.k1,qd.k1,sf.k2,sd.k2 = unpack(initial)
+
+  local calls, probes = 0, 0
+  local previous,oldr,oldJ
+  local X0, opts, jac = damap{nv=6,mo=3}, {}, nil
+  for _,k in ipairs(names) do opts[#opts+1]=k end
+  local knbs = {'10','01','0010','0001'}
+  if mode:sub(1,4)=='TPSA' then
+    X0 = damap{nv=6,mo=mode=='TPSA2' and 4 or 3,np=4,po=mode=='TPSA2' and 2 or 1,
+               ko=mode=='TPSA2' and 2 or 1,pn={'p1','p2','p3','p4'}}
+    qf.k1,qd.k1,sf.k2,sd.k2 = qf.k1+X0.p1,qd.k1+X0.p2,sf.k2+X0.p3,sd.k2+X0.p4
+    local Ddir, odir
+    if mode=='TPSA-dir' then
+      Ddir, odir = damap{nv=6,mo=3,np=1,po=2,pn={'u'}}, {}
+      for i,k in ipairs(names) do odir[i]=k..'2' end
+    end
+    if mode=='TPSA2' then
+      local elements={qf,qd,sf,sd};local attributes={'k1','k1','k2','k2'}
+      for j=1,4 do
+        local v=elements[j][attributes[j]]:get0()
+        elements[j][attributes[j]]=MAD.tpsa(X0['p'..j],4):set0(v):set('000000'..string.rep('0',j-1)..'1'..string.rep('0',4-j),1)
+      end
+    end
+    for _,k in ipairs(names) do
+      for _,knb in ipairs(knbs) do opts[#opts+1]=k..knb end
+      if mode=='TPSA2' then for j=1,4 do for l=j,4 do
+        local powers={0,0,0,0};powers[j]=powers[j]+1;powers[l]=powers[l]+1
+        opts[#opts+1]=k..table.concat(powers)
+      end end end
+    end
+    jac = function (t,_,J,env)
+      for i,k in ipairs(names) do
+        for j,knb in ipairs(knbs) do J:set(i,j,t[k..knb][#t]) end
+      end
+      if mode=='TPSA-Hermite' then
+        local r=MAD.vector(4)
+        for i,k in ipairs(names) do r[i]=t[k][#t]-target[i] end
+        env.__var.endpoint={}
+        if previous then
+          local s=env.__var.x-previous
+          env.__var.endpoint={s=s,dd=hermite(oldr,r,oldJ,J,s)}
+        end
+        previous,oldr,oldJ=env.__var.x:copy(previous),r,J:copy(oldJ)
+      end
+      if mode=='TPSA-dir' then
+        local elements, attributes = {qf,qd,sf,sd}, {'k1','k1','k2','k2'}
+        local x = {}
+        for j=1,4 do x[j]=elements[j][attributes[j]]:get0() end
+        return {curvature=function(h)
+          local saved = {}
+          for j=1,4 do
+            saved[j]=elements[j][attributes[j]]
+            elements[j][attributes[j]]=x[j]+h[j]*Ddir.u
+          end
+          calls, probes = calls+1, probes+1
+          local ok, t = pcall(evaluate,Ddir,odir)
+          for j=1,4 do elements[j][attributes[j]]=saved[j] end
+          assert(ok,t)
+          local dd = MAD.vector(4)
+          for i,k in ipairs(names) do dd[i]=t[k..'2'][#t] end
+          return dd
+        end}
+      end
+      if mode=='TPSA2' then
+        local hs={}
+        for i,k in ipairs(names) do
+          local H=MAD.matrix(4,4);hs[i]=H
+          for j=1,4 do for l=j,4 do
+            local powers={0,0,0,0};powers[j]=powers[j]+1;powers[l]=powers[l]+1
+            local v=t[k..table.concat(powers)][#t]
+            H:set(j,l,v):set(l,j,v)
+          end end
+        end
+        return {hessian=hs}
+      end
+    end
+  end
+  local eqs = {}
+  for i,k in ipairs(names) do eqs[i]={expr=\t -> t[k][#t]-target[i]} end
+  local t0,w0=os.clock(),wall()
+  local status,fmin,ncall = match {
+    command = function () calls=calls+1 ; return evaluate(X0,opts) end,
+    jacobian = jac,
+    variables = {rtol=1e-12,{var='qf.k1'},{var='qd.k1'},{var='sf.k2'},{var='sd.k2'}},
+    equalities = eqs,
+    objective = {method=method,geodesic=(mode=='TPSA-secant' or mode=='TPSA-Hermite') and 'secant' or mode=='TPSA2' or mode=='TPSA-dir',broyden=mode=='FD-Broyden',fmin=1e-10},maxcall=500,
+  }
+  local elapsed,cpu=wall()-w0,os.clock()-t0
+  local function nominal (x) return MAD.typeid.is_tpsa(x) and x:get0() or x end
+  qf.k1,qd.k1,sf.k2,sd.k2 = nominal(qf.k1),nominal(qd.k1),nominal(sf.k2),nominal(sd.k2)
+  local final = evaluate(damap{nv=6,mo=3},names)
+  local err=0
+  for i,k in ipairs(names) do err=math.max(err,abs(final[k][#final]-target[i])) end
+  print('SAMPLE',rep,method,mode,status,ncall,calls,fmin,err,elapsed,cpu,probes)
+  if rep > 0 then
+    local key=method..':'..mode
+    local t=stats[key] or {wall={},cpu={},calls={}};stats[key]=t
+    t.wall[#t.wall+1],t.cpu[#t.cpu+1],t.calls[#t.calls+1]=elapsed,cpu,ncall
+  end
+  assert(status=='FMIN' and fmin<=1e-10 and err<1e-8 and calls==ncall)
+end
+end
+
+end
+
+local function median (t)
+  table.sort(t)
+  return (t[math.floor((#t+1)/2)]+t[math.ceil((#t+1)/2)])/2
+end
+for _,method in ipairs{'LD_JACOBIAN','LD_LMDIF'} do
+  for _,mode in ipairs{'FD','FD-Broyden','TPSA','TPSA-secant','TPSA2','TPSA-dir','TPSA-Hermite'} do
+    local t=stats[method..':'..mode]
+    local w,c=median(t.wall),median(t.cpu)
+    table.sort(t.calls)
+    print('SUMMARY',method,mode,t.calls[1],t.calls[#t.calls],w,c,t.wall[1],t.wall[#t.wall])
+  end
+end

@@ -53,7 +53,7 @@ int main(int argc, const char *argv[])
     ensure(n0 == nn, "inconsistency between monomial len %d and nn %d", n0, nn);
     for (idx_t i=0; i < nn; i++)
       m0[i] = strtol(argv[argi++],0,10);
-    printf("**** m0: "); mad_mono_print(nn,m0); printf("\n");
+    printf("**** m0: "); mad_mono_print(nn,m0,0,0); printf("\n");
   }
 
   for (idx_t nv=nvl?np+1:nn; nv <= nn; nv++) {
@@ -64,8 +64,8 @@ int main(int argc, const char *argv[])
     else     mad_mono_copy(nv, m0, m);
 
     ord_t o = mad_mono_ord(nv, m);
-    printf("** "); mad_mono_print(nv,m); printf(", o=%2d | ", o);
-    mad_desc_del(mad_desc_newvpo(nv, 0, np, po, m)); printf("\n");
+    printf("** "); mad_mono_print(nv,m,0,0); printf(", o=%2d | ", o);
+    mad_desc_del(mad_desc_newvpo(nv, 0, np, po, 0, 0, m)); printf("\n");
 
     for(idx_t k=1; nol; k++) {
       if (k == 1000) { fprintf(stderr, "."); k=0; }
@@ -78,8 +78,8 @@ int main(int argc, const char *argv[])
       if (i == nv) break; // no more case
 
       ord_t o = mad_mono_ord(nv, m);
-      printf("** "); mad_mono_print(nv,m); printf(", o=%2d | ", o);
-      mad_desc_del(mad_desc_newvpo(nv, 0, np, po, m)); printf("\n");
+      printf("** "); mad_mono_print(nv,m,0,0); printf(", o=%2d | ", o);
+      mad_desc_del(mad_desc_newvpo(nv, 0, np, po, 0, 0, m)); printf("\n");
     }
   }
 

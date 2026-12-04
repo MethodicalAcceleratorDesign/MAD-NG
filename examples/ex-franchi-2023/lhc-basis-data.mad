@@ -1,0 +1,89 @@
+local C,H=require 'common',require 'hamiltonian-reference'
+local complex in MAD
+local conj,imag,norm in MAD.gmath
+local here=debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])')
+local pi=math.pi
+local function pair(a,p,pt)
+  local q,pp={0,0,0,0,0,pt,0},{0,0,0,0,0,pt,0}
+  q[2*p-1],pp[2*p]=1,1
+  return complex(a[2*p-1]:get(table.concat(q)),a[2*p-1]:get(table.concat(pp))),
+         complex(a[2*p]:get(table.concat(q)),a[2*p]:get(table.concat(pp)))
+end
+-- Quadrupole slices: the kinetic coupling of the closed orbit is integrated inside the quadrupoles
+-- (Simpson on the slices); the native integration error then falls below the comparisons.
+local nquad=8
+return function(method)
+  local warn=MADX.option.warn;MADX.option.warn=false
+  local inputs=(os.getenv('MAD_FRANCHI_LHC') or here..'../ex-lhc'):gsub('[/\\]+$','')..'/'
+  MADX:load(inputs..'lhcb1.mad');MADX:load(inputs..'lhc_var0.mad')
+  local seq=MADX.lhcb1;seq.dir=1
+  local beam=MAD.beam{particle='proton',energy=6800};local beta=beam.beta
+  local x=MAD.damap{nv=6,mo=4,np=1,po=1,to=4,pn={'j'}} -- mo=to: exact coefficients of total order 4
+  seq:foreach(function(e) if e.kind=='quadrupole' and e.l>0 then e.nslice=nquad end end)
+  local s,source
+  seq:foreach(function(e,i)
+    if not source and e.kind=='quadrupole' and e.l>0 and e.k1~=0 and
+       e.k1s==0 and e.angle==0 and e.tilt==0 then source=e.name;s=seq:spos(i) end
+  end)
+  assert(source,'no straight normal quadrupole for the skew probe')
+  local strength=2e-5
+  local probe=MAD.element.multipole 'franchi_skew_probe' {at=s,ksl={0,strength*x.j}}
+  seq:install(probe,nil,nil,'<=')
+  C.calls.twiss=C.calls.twiss+1
+  local t,m,err=MAD.twiss{sequence=seq,beam=beam,X0=x,method=method,cmap=C.cmap,
+    observe=0,savemap=true,info=0,savesel=function(e,f,lw,i)
+      return MAD.symint.slcsel.atstd(e,f,lw,i) and
+             (f.spos==f.s0 or not e or e.name==probe.name or e.kind=='sextupole')
+          or (not e or e.l>0) and (i==-1 or i==-2)              -- entry and exit of thick elements
+          or (not e or e.kind=='quadrupole') and i>=0 and i<=f.nsl -- quadrupole slices
+    end}
+  assert(not err and m.npar==1 and #t>0,'LHC Twiss failed')
+  assert(t.s[1]==0,'initial normalization point was not saved')
+  local origin={t.x[1],t.px[1],t.y[1],t.py[1]};local initial=x:copy()
+  for i=1,4 do initial[i]=initial[i]+origin[i] end
+  C.calls.track=C.calls.track+1
+  local _,flow,terr=MAD.track{sequence=seq,beam=beam,X0=initial,method=method,cmap=C.cmap,save=false}
+  assert(not terr and flow.npar==1,'LHC one-turn map failed')
+  for i=1,4 do flow[1][i]=flow[1][i]-origin[i] end
+  local nf=MAD.gphys.normal(flow[1]):analyse('all');assert(nf.rk==4,'coasting LHC expected')
+  local intrinsic=(nf.a_1*nf.a_2):real();intrinsic.status='Aset'
+  local ng=nf:analyse('all',intrinsic)
+  local data={method=method,source=source,strength=strength,origin=origin,nquad=nquad,
+    q={},dq={},rows={},linear={},geometric={},gnf={},intrinsic={},cubic={}}
+  local names=t:getcol('name');local phase,phase_derivative={},{}
+  for p=1,2 do
+    local u=pair(t.__map[1],p,0);local du=beta*pair(t.__map[1],p,1)
+    phase[p]=u/norm(u);phase_derivative[p]=imag(du/u)
+    local v=pair(m[1],p,0);local dv=beta*pair(m[1],p,1)
+    data.q[p]=(v/u):carg()/(2*pi);if data.q[p]<0 then data.q[p]=data.q[p]+1 end
+    data.dq[p]=imag(dv/v-du/u)/(2*pi)
+  end
+  for i=1,#t do
+    local a=t.__map[i];local e=seq[names[i]]
+    local row={name=names[i],s=t.s[i],l=e and e.l or 0,k2=e and e.k2 or 0,k2s=e and e.k2s or 0,
+      slc=t.slc[i],kind=e and e.kind,angle=e and e.angle,k0=e and e.k0,e1=e and e.e1,e2=e and e.e2,
+      straight=e and e.straight_field,
+      u={},p={},du={},dp={},d={},de={},orbit={},orbit_e={}}
+    for p=1,2 do
+      local u,pp=pair(a,p,0);local du,dp=pair(a,p,1)
+      row.u[p],row.p[p]=u/phase[p],pp/phase[p]
+      row.du[p]=(beta*du-1i*phase_derivative[p]*u)/phase[p]
+      row.dp[p]=(beta*dp-1i*phase_derivative[p]*pp)/phase[p]
+    end
+    for j=1,4 do
+      row.d[j]=beta*a[j]:get('0000010');row.de[j]=beta*a[j]:get('0000011')
+      row.orbit[j]=a[j]:get0();row.orbit_e[j]=a[j]:get('0000001')
+    end
+    data.rows[i]=row;if names[i]==probe.name then data.probe=i end
+  end
+  assert(data.probe,'missing skew probe optics')
+  for k,key in ipairs{'1001','1010'} do
+    local f=k==1 and 'f1001' or 'f1010';local ctx={beta=beta}
+    data.linear[k]=-conj(beta*MAD.gphys.optfun(t.__map[1],f..'-000001',1,nil,ctx))
+    data.geometric[k]=-conj(MAD.gphys.optfun(t.__map[1],f..'_',1,nil,ctx))
+    data.gnf[k]=beta*nf:gnfu(key..'01',1);data.intrinsic[k]=beta*ng:gnfu(key..'01',1)
+  end
+  H.indices(3,function(v)local key=table.concat(v);data.cubic[key]=nf:gnfu(key..'00') end)
+  MADX.option.warn=warn
+  return data
+end

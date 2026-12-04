@@ -1,0 +1,32 @@
+local C,I=require 'common',require 'integral-reference'
+local real,imag=MAD.gmath.real,MAD.gmath.imag
+return function ()
+  local h=.04
+  for _,k1 in ipairs{0,.02,-.02} do for _,method in ipairs{2,4} do
+    local last
+    for _,l in ipairs{1.2,.6,.3} do
+      -- method on the element: its integration order is measured (the command method of a
+      -- bend with a gradient may be raised by the rules of track)
+      local seq=MAD.sequence{l=l,refer='entry',MAD.element.sbend 'b' {
+        at=0,l=l,angle=h*l,k0=h,k1=k1,method=method,kill_ent_fringe=true,kill_exi_fringe=true}}
+      C.calls.track=C.calls.track+1
+      local _,m,err=MAD.track{sequence=seq,beam=C.beam,X0=MAD.damap{nv=6,mo=2},
+                             save=false,method=method,cmap=C.cmap}
+      assert(not err and m.npar==1,'isolated bend tracking failed')
+      local matrix=m[1]:get1();local residual=0
+      for plane,k in ipairs{h*h+k1,-k1} do
+        local u,disp=I.values(1,0,k,0,0,plane==1 and h or 0,l)
+        local cs,sn=real(u),imag(u);local i=2*plane-1
+        local ref={{cs,sn},{-k*sn,cs}}
+        for a=1,2 do for b=1,2 do residual=math.max(residual,math.abs(matrix:get(i+a-1,i+b-1)-ref[a][b])) end end
+        residual=math.max(residual,math.abs(C.beam.beta*matrix:get(i,6)-disp))
+      end
+      C.near(m[1].x:get0(),0,3e-14,'reference trajectory in combined bend')
+      if k1==0 then C.near(residual,0,3e-13,'C24 sector body and C36 dispersion')
+      elseif last then assert(residual<last*(method==2 and .14 or .04)+3e-13,'combined bend integrator order') end
+      last=residual
+      if C.bend_observer then C.bend_observer(k1,method,l,residual) end
+      print(string.format('BEND k1=%g method=%d L=%g residual=%.6g',k1,method,l,residual))
+    end
+  end end
+end

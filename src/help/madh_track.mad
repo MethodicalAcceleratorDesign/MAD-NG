@@ -16,7 +16,7 @@
  o-----------------------------------------------------------------------------o
 
   Purpose:
-  - TODO
+  - Provide the command track to track particles and damaps through sequences.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -27,19 +27,344 @@ local __help = {}
 
 __help.track = [=[
 NAME
-  track -- track
+  track -- track particles and damaps through a sequence
 
 SYNOPSIS
-  TODO
+  local mtbl, mflw, eidx, elm = track {
+    sequence=seq,     -- sequence (required)
+    beam=nil,         -- beam (default sequence.beam, required)
+    range=nil,        -- range of tracking (default sequence.range)
+    dir=1,            -- s-direction of tracking (1 or -1)
+    s0=0,             -- initial s-position offset [m]
+    X0=0,             -- initial coordinates, damap(s), beta0 or nform (list of)
+    O0=0,             -- initial coordinates of the reference orbit (or true)
+    deltap=0,         -- initial deltap (or list of)
+    nturn=1,          -- number of turns to track
+    nstep=-1,         -- number of elements to track (-1: all)
+    nslice=1,         -- number of slices (or weights, or generator)
+    method=2,         -- order of the integration scheme (1 to 8), raised
+                      -- per element by criteria (see DESCRIPTION)
+    model='TKT',      -- model of integration ('DKD' or 'TKT')
+    mapdef=false,     -- damap setup (or list of, true => {xy=1})
+    secnmul=false,    -- maximum number of curved multipoles for sbends
+    implicit=false,   -- slice implicit elements too (e.g. plots)
+    misalign=false,   -- consider misalignments
+    aperture=false,   -- default aperture (sequence.aperture or circle 1)
+    fringe=true,      -- enable fringe fields (or fringe flags)
+    frngmax=2,        -- maximum multipole order of fringe fields
+    radiate=false,    -- radiation 'damping[+]', 'quantum[+]' or 'photon[+]'
+    taper=false,      -- tapering compensation (or number of iterations)
+    nocavity=false,   -- disable rfcavities (i.e. enforce 5D)
+    totalpath=false,  -- variable t is the totalpath
+    save=true,        -- save in mtable (or slice selector name, see below)
+    aper=true,        -- check aperture (or slice selector name, see below)
+    observe=1,        -- save only observed elements (every n turns, 0: all)
+    reserve=0,        -- preallocate n rows (0: guess)
+    savemap=false,    -- save damaps in column __map (1: matrix only)
+    atentry=fnil,     -- action called when entering an element
+    atslice=fnil,     -- action called after each element slice
+    atexit=fnil,      -- action called when exiting an element
+    atsave=fnil,      -- action called last when saving in mtable
+    ataper=fnil,      -- action called last when checking aperture
+    atdebug=fnil,     -- action called when debugging the maps
+    savesel=fnil,     -- save selector (predicate)
+    apersel=fnil,     -- aperture selector (predicate)
+    coitr=nil,        -- closed orbit search (O0=true): maximum iterations
+    cotol=nil,        -- closed orbit search (O0=true): tolerance
+    costp=nil,        -- closed orbit search (O0=true): jacobian step
+    O1=nil,           -- closed orbit search (O0=true): final translation
+    info=nil,         -- information level (output on terminal)
+    debug=nil,        -- debugging level (output on terminal)
+    usrdef=nil,       -- user defined data attached to the mflow
+    mflow=nil,        -- mflow to resume, exclusive with other attributes
+  }                   --   except nstep, info and debug
 
 DESCRIPTION
-  The module track provides...
+  The command track tracks particles and damaps (Differential Algebra maps)
+  through the elements of a sequence over the range and the number of turns
+  requested, with the symplectic integrators of symint and the maps of dynmap.
+  - X0 sets the tracked objects (particles, damaps, beta0 blocks, normal
+    forms), see help 'track X0'. O0 is the reference orbit added to X0,
+    O0=true searches for it first with cofind (coitr, cotol, costp, O1).
+  - Objects hitting the aperture get the status 'lost' and are removed from
+    the tracking, see help 'aperture lost'.
+  - The actions atentry, atslice, atexit, ataper, atsave are called at the
+    slices of the elements, the selectors savesel and apersel filter save and
+    aper, see help 'track actions'. save and aper accept the names of the
+    slice selectors of symint, true means 'atexit' for save and 'atend' for
+    aper (see help 'track save' and 'symint selectors').
+  - By default (observe=1) only observed elements are saved, i.e. $end unless
+    the sequence observes more (e.g. seq:select(observed, {pattern='^bpm'})),
+    observe=n>1 saves every n turns, observe=0 saves all the elements.
+  - radiate with taper sets the 'damping' radiation (warning for 'quantum' and
+    'photon'). A '+' adds the radiation
+    at both ends of the slices. Damaps can only track damping radiation, see
+    synrad.
+  - Minimum method (error theory of the splitting, no minimum by kind of
+    element): a numeric method of the command is raised (an element method
+    or a named method is kept, nslice is never changed) to 4 when the kicks
+    hold a gradient or higher (beta quadratic, D linear in a straight body:
+    the linear optics integrands of degree 2, 3 are exact at method 4;
+    method 2 error l^2 (beta D)''/(24 beta D)); to 6 for a dipole kick > 1
+    mrad per slice (path length theta^2 l/12; wiggler poles, AC dipole); to
+    the first of 2, 4, 6, 8 for k0, k0s of a quadrupole with gradient (exact
+    map), without angle or with angle and straight_field=true, with an
+    estimate of the error of the matrix of the element with its n slices below
+    3e-5: theta^2 (theta = |k0| l) times a coefficient of u = |k1| l^2, n and
+    the method (closed form; tilted kick or unequal slices: upper bound; with
+    angle, the entry angle sin(angle/2) is included); method 2 kept: kicks at
+    the nodes of Simpson (ends and middle of the slice), accuracy of method 4,
+    method=2 on the element: kick in the
+    middle; if none is below 3e-5, the best one with a warning "dipole kick
+    integrated too coarsely" (recommended nslice, see below), see dynmap; a
+    quadrupole of model DKD without higher multipole keeps the method; then
+    to the first of 2, 4, 6, 8 with phi = sqrt(|G|)*l*w <= 0.02, 0.18, 0.5,
+    0.7 (G: local gradient of the kicks at 1 mm times the charge, wire: its
+    1/r field at the orbit, plus the focusing of the exact map, quadrupole
+    k1, solenoid (ks/2)^2; w: weight of the longest slice), 8 above 0.7 with
+    a warning "gradient integrated too coarsely".
+    track never changes nslice. At most one of the two warnings above is
+    emitted per command, for the first such element, and by a later command
+    only if the element, the method, its number of slices or the advice
+    differ. They recommend nslice=N, the smallest number of equal slices that
+    brings this element below the bound of the rule (gradient:
+    N = ceil(sqrt(|G|)*l/0.7), the bound is per slice, not an error of the
+    matrix; dipole kick: closed form of the error, N <= 1000 or
+    "more than 1000 slices"), to set on the element (local) or on the command
+    (global: a number nslice of the command is the minimum number of slices
+    of all the elements, also of those with a smaller nslice). N is
+    computed for this element only, another element may need more. An element
+    with its own slice weights gets N equal slices on the element only (its
+    weights replace the nslice of the command). The estimate of the dipole
+    kick is of first order in the kick: a large kick may need more slices than
+    recommended.
+    Thick RF elements keep the method (Gauss-Legendre kicks integrate the
+    phase; the drift-kick coupling goes with 1/(beta gamma)^2, see help
+    symint); their multipoles follow the rules above on knl/pc, the crabcavity
+    the dipole kick rule.
+    Bends without multipoles, also of weak or zero field, are one exact map
+    per slice: the method does not matter (exact bodies regular at weak
+    field, exact drift without field, see help dynmap).
+    Examples of methods (protons 10 GeV, 1 slice): kicker 1 m 0.1/2 mrad -> 2/6
+    (2 mrad in 4 slices -> 2), sextupole 1 m k2 = 0.01/1/100/300 ->
+    4/4/6/8, quad 1 m k1=0.1+k2=1 -> 6, quad 0.2 m k1=0.01+k2=1 -> 4, sbend
+    2 m 0.1 rad k1=1e-4/0.05 -> 4/6, solenoid 2 m ks=0.05+knl2=0.001 -> 4,
+    ks=0.5+knl2=0.01 -> 8, wire 100 A at 1 cm -> 4, wiggler 10 poles 2 mrad
+    -> 6, pure quad/solenoid, cavity 1 m 400 MHz -> 2, crab 10 MV -> 6.
+  - Tracking stops when nstep elements are tracked, at the end of the range
+    after nturn turns, or when all objects are lost. The returned mflw can be
+    passed back to track (mflow=mflw, nstep=n) to resume the tracking, see
+    help 'track mflow'.
+  - The constant part of a damap is the particle; cmap selects the C++ maps
+    of the damaps (particles always run the Lua maps). Validation: see the
+    manual, Track and Dynamical Maps.
 
 RETURN VALUES
-  The track command
+  The mtable of type 'track' (nil if save=false) with one row per saved
+  object and position (see help 'track columns'), then the mflow (tracked
+  objects in mflw[1..mflw.npar]), and the index and the element where the
+  tracking stopped before the end (nil otherwise).
+
+ERRORS
+  track triggers an error if sequence or beam are missing or invalid, or if an
+  attribute has an invalid type or value (e.g. nslice, method, model, radiate).
+  track warns when a damap does not fit the tracking: x, px, y, py not of the
+  variables order, t or pt of an order above it, t allocated below 1+po or pt
+  below max(no[pt],2)+po; and at the end, when pt changed (6D: RF elements,
+  radiation, changenrj, genmap; compared to its entry value within eps) while
+  t or pt have an order below the variables order (see help damap); and once
+  per command when an element has phi > 0.7 for method 8, or when no method
+  brings the dipole kick of a quadrupole below 3e-5; both recommend an
+  nslice, local or global (see the minimum method in DESCRIPTION).
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local quadrupole in MAD.element
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local mtbl, mflw = track { sequence=seq, X0={x=1e-3}, nturn=10 }
+  print(#mtbl, mtbl.lost, mtbl.s[#mtbl])     -- 10 0 100 ($end at each turn)
+  local mtbl = track { sequence=seq, X0={x=1e-3}, observe=0, mapdef=true }
+  print(mtbl[1].name, mtbl[2].name, mtbl[2].status) -- $start qf Xset
 
 SEE ALSO
-  element, sequence, survey
+  sequence, beam, cofind, twiss, survey, symint, dynmap, damap, mtable
+]=]
+
+__help['track X0'] = [=[
+NAME
+  track X0 -- tracked objects and their status
+
+DESCRIPTION
+  X0 is one object or a list of objects:
+  - particles {x,px,y,py,t,pt} (list or keys, missing values are 0),
+  - damaps of at least 6 variables (see damap), tracked with all their orders,
+  - beta0 blocks or normal forms, converted to damaps (normalizing maps).
+  Particles are converted to damaps only if mapdef is set (true => {xy=1}, a
+  number n => {xy=n}, or the arguments of damap, or a list of them, one per
+  object). Each object can hold a beam
+  (overrides beam), nosave=true (not saved), nocopy=true (tracked in place),
+  rfdf=e (all RF frequencies scaled by 1+e, absolute RF phases kept), O1 (see
+  cofind) and ref=true (reference for on-the-fly tapering; first tracked
+  object by default). This reference is kept when other objects are lost; if
+  it is lost, tapering is no longer updated. Each deltap of the list
+  duplicates X0 with pt computed from deltap and the beam. The objects
+  receive an id (their order) and a status: 'Xset' (coordinates), 'Mset'
+  (damap), 'Aset' (beta0 or normal form), then 'lost' if they hit the
+  aperture.
+
+SEE ALSO
+  track coordinates, damap, beta0, normal, aperture lost.
+]=]
+
+__help['track coordinates'] = [=[
+NAME
+  track coordinates -- canonical coordinates, units and reference beam
+
+DESCRIPTION
+  The six coordinates are ordered {x, px, y, py, t, pt}. They are expressed
+  in the local frame of the lattice, with the reference momentum P0 and
+  energy E0 defined by beam (or the beam attached to the tracked object):
+    x, y [m]   transverse positions,
+    px, py     canonical transverse momenta divided by P0 (dimensionless),
+    t [m]      minus c times the arrival-time difference from the reference,
+    pt         (E-E0)/(P0*c), relative energy deviation (dimensionless).
+  Thus a late particle has negative t. With totalpath=true, the reference
+  flight time is not subtracted: t accumulates minus c times the flight
+  time, starting from its initial value, and the column t of the mtable is
+  its opposite, c times the flight time (e.g. L/beta for a drift of length
+  L). s is the position along the lattice, not the distance travelled by the
+  particle.
+
+  deltap = (P-P0)/P0 is a momentum deviation, distinct from pt. With
+  beta0=beam.beta, the conversion is
+    (1+deltap)^2 = 1 + 2*pt/beta0 + pt^2.
+  Use dp2pt(deltap,beta0) and pt2dp(pt,beta0) from MAD.gphys. The command
+  attribute deltap adds the corresponding pt to the initial coordinates;
+  a nonzero initial pt is not replaced.
+
+  px and py are not slopes or angles. In a field-free straight drift,
+    pz = sqrt(1 + 2*pt/beta0 + pt^2 - px^2 - py^2),
+    dx/ds = px/pz, dy/ds = py/pz.
+  The approximation px=dx/ds requires small angles and P close to P0.
+  Beam energy and P0*c are in GeV, lengths in m, angles in rad. The phases
+  mu1, mu2, mu3 and tunes reported by twiss are in turns (units of 2*pi).
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local drift in MAD.element
+  local dp2pt, pt2dp in MAD.gphys
+  local printf in MAD.utility
+  local bm = beam { particle='proton', energy=3 }
+  local seq = sequence { l=1, beam=bm, drift 'd' { l=1 } }
+  local pt = dp2pt(.01,bm.beta)
+  printf("%.6f\n", pt2dp(pt,bm.beta))             -- 0.010000
+  local _,m = track { sequence=seq, save=false }
+  printf("%.6f\n", m[1].t)                       -- 0.000000
+  local _,m = track { sequence=seq, save=false, totalpath=true }
+  printf("%.6f\n", m[1].t*bm.beta)               -- -1.000000
+
+SEE ALSO
+  track X0, track columns, beam, gphys, cvname, twiss.
+]=]
+
+__help['track actions'] = [=[
+NAME
+  track actions -- user actions and selectors
+
+DESCRIPTION
+  The actions are functions act(elm, mflw, lw, islc) called during the
+  tracking: atentry at the entry of the elements (islc -1, -3), atslice after
+  each slice (islc 0..nsl), atexit at the exit (islc -4, -2; only -2 for the
+  markers, which have no atentry nor atslice, see help 'symint selectors'),
+  ataper and atsave when the aperture is checked and the rows are saved,
+  atdebug for debugging the maps. elm is the element, mflw the map flow (the
+  tracked objects are mflw[1..mflw.npar]), lw the length weight of the slice
+  and islc the slice index (see symint selectors). The selectors savesel and
+  apersel have the same arguments, return true to save or check the aperture,
+  replace the selectors given by save and aper, and are also called once with
+  elm=nil to find the slices to consider (see help 'track save').
+  - Use MAD.symint.actionat(act, sel) to call act only at the slices selected
+    by sel, and MAD.gfunc.achain to chain several actions.
+  - An action can stop the tracking after the current element with
+    mflw.nstep = 1, the tracking can then be resumed with mflow=mflw.
+  - The actions of the commands (e.g. twiss) are chained with the user ones.
+
+EXAMPLES
+  local sequence, beam, track in MAD
+  local quadrupole in MAD.element
+  local printf in MAD.utility
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local xmax = 0
+  local function maxx (elm, mflw, lw, islc)    -- max |x| at the exits
+    if islc == -2 then xmax = math.max(xmax, math.abs(mflw[1].x)) end
+  end
+  track { sequence=seq, X0={x=1e-3}, nturn=100, save=false, atexit=maxx }
+  printf("%.4e\n", xmax)                        -- 2.5410e-03
+  local stop = \e,m -> do
+    if m.turn == 3 and e.name == 'qd' then m.nstep=1 end end
+  local _, mflw, ei, el = track { sequence=seq, X0={x=1e-3}, nturn=10,
+                                  save=false, atexit=stop }
+  print(ei, el.name, mflw.turn)                -- 3 qd 3
+
+SEE ALSO
+  symint selectors, track mflow, gfunc.
+]=]
+
+__help['track mflow'] = [=[
+NAME
+  track mflow -- the map flow of the tracking
+
+DESCRIPTION
+  The map flow mflw holds the state of the tracking, returned by the commands
+  and passed to the actions. The fields useful to the users are:
+    mflw[1..npar]           tracked objects (particles or damaps), lost ones
+                            in mflw[npar+1..tpar]
+    npar, tpar              numbers of tracked and initial objects
+    sequ, beam, mtbl        sequence, beam (copy), mtable (if save)
+    sdir, tdir              directions of s and t
+    eidx, name, spos, ds    index, name, s position and length of the current
+                            element
+    turn, nstep             current turn and remaining number of elements
+    nsl                     number of slices of the current element
+    info, debug, usrdef     levels and user data (attribute usrdef)
+  track { mflow=mflw [, nstep=n] [, info=i] [, debug=d] } resumes the
+  tracking from the current state (the other attributes are those of the
+  first call).
+
+SEE ALSO
+  track actions, track X0.
+]=]
+
+__help['track columns'] = [=[
+NAME
+  track columns -- mtable of track
+
+DESCRIPTION
+  The mtable of type 'track' has one row per saved object and position, and
+  the columns:
+    name, kind, s, l          element data (s at the saved position),
+    id                        id of the object (order in X0),
+    x, px, y, py, t, pt       coordinates (orbit part for damaps), t is c times
+                              the flight time if totalpath=true (-t),
+    pc                        momentum of the object's beam [GeV],
+    ktap                      tapering of the element,
+    slc, turn, tdir           slice index, turn, time direction,
+    eidx, sidx                indexes of the element and sub-element,
+    status                    status of the object,
+    __map                     damaps (savemap=true) or matrices (savemap=1),
+  and the generated column ename. The header contains direction, observe,
+  implicit, misalign, radiate, totalpath, particle, energy, deltap and lost.
+
+SEE ALSO
+  track coordinates, mtable, track save.
 ]=]
 
 __help['track: references'] = [=[
@@ -63,31 +388,6 @@ __help['track: references'] = [=[
               Thick Quadrupoles for the LHC and its Upgrade", IPAC 2013.
 [MADX-PTC]    MAD-X PTC Code, rev. 6099
 ]=]
-
-__help['track: straight maps'] = [[
-  [2] p.352, ch.12.1
-      DKD: ch.12.1.3, p.353
-      MKM: ch.12.1.4, p.354
-  [3] DKD: p.72, Section K.4.2,
-           PTC, Function INTER_STREX in file Sh_def_kind.f90)
-      MKM: p.75, Section K.4.7,
-           PTC, Function INTER_TKTF  in file Sh_def_kind.f90)
-]]
-
-__help['track: curved maps'] = [[
-  [2] p.357, ch.12.2
-  [3] PTC, p.76, Section K.4.9,Function INTER_TEAPOT in file Sh_def_kind.f90)
-]]
-
-__help['track: pushtkt'] = [[
-[2] MKM: p.75, Section K.4.7,
-[3] PTC, Function INTER_TKTF  in file Sh_def_kind.f90)
-]]
-
-__help['track: straight matrix-kick'] = [[
-  [2] p.358, ch.12.2.2 Drift-Kick Split, drift in polar coordinates
-  [3] p.76, PTC, Function SPROTR in file Sh_def_kind.f90)
-]]
 
 --[[TODO:
 -Add charge, direction, mass(?)
@@ -151,179 +451,6 @@ i.e. quad only has k1 and not k0, k2 or???
   - check for angle and length to switch between integration schemes
 ]]
 
-__help['track: classification of drift-kick models versus thick elements'] = [=[
-              drift kind        kick kind        fringe kind
-- angle=0
-  rbend:      rbend_drift       rfcavity_kick    straight_fringe
-  quadrupole: quadrupole_drift  quadrupole_kick  straight_fringe
-  solenoid:   solenoid_drift    rfcavity_kick    solenoid_fringe
-  rfcavity:   solenoid_drift    rfcavity_kick    rfcavity_fringe
-  twcavity:   twcavity_drift    twcavity_kick    twcavity_fringe
-- angle~=0
-  sbend:      sbend_drift       polar_kick       sbend_fringe       sbend
-  combined:   combined_drift    combined_kick    sbend_fringe       KTK, TKTF
-
-- precedences (ordered):
-  if ks ~=0   solenoid_drift    rfcavity_kick    solenoid_fringe
-  if ang~=0   sbend_drift       polar_kick       sbend_fringe
-  if k0 ~=0   rbend_drift       rfcavity_kick    straight_fringe
-  if v  ~=0   rbend_drift       rfcavity_kick    rfcavity_fringe
-  if k1 ~=0   quadrupole_drift  quadrupole_kick  straight_fringe
-  default     straight_drift    straight_kick    straight_fringe
-
-- fallbacks:
-  straight_drift(l=0)      => (none)
-  rbend_drift(k0=0)        => straight_drift
-  solenoid_drift(ks=0)     => rbend_drift
-  quadrupole_drift(k1=0)   => rbend_drift
-
-  polar_drift(ang=0)       => rbend_drift (*)
-  sbend_drift(k0=ang)      => polar_drift
-  combined_drift(k1=0)     => sbend_drift
-
-  straight_kick(nmul=0)    => (none)
-  rfcavity_kick(v=0)       => straight_kick
-  quadrupole_kick(k1=0)    => rfcavity_kick (*)
-
-  polar_kick(ang=0)        => straight_kick (*)
-  combined_kick(k1=0)      => polar_kick
-
-  straight_fringe(nmul=0)  => (none)
-  solenoid_fringe(ks=0)    => straight_fringe (*)
-  rfcavity_fringe(v=0)     => straight_fringe (*)
-  sbend_fringe(ang=0)      => straight_fringe (*)
-
-  (*) fallbacks that should never occur according to precedences
-
-- remarks:
-  + fringe kind should be driven by element kind and not by precedence
-  + quadrupole_drift = quadrupole matrix (linear) + drift correction (nonlinear)
-    quadrupole_kick  = straight_kick - k1_kick
-  + no solution for combined ang and/or k0 and ks ??
-]=]
-
-__help['track: drift-kick models and references'] = [=[
-                   PTC KIND                         References
-straight_drift:    DRIFT{R/P}
-rbend_drift:       SPAR{R/P}
-solenoid_drift:    KICK_SOL{R/P}
-polar_drift:       SPROT{R/P}
-sbend_drift:       SSEC{R/P}
-quadrupole_kick:   PUSHTKT7{R/P}
-combined_drift:    PUSHTKT7{R/P} ?                  KTK, TKTF
-
-straight_kick:     KICKEX{R/P}
-rfcavity_kick:     KICK_CAV{R/P}
-polar_kick:        SKICK{R/P} (GETELECTRIC)
-quadrupole_kick:   KICKPATH{R/P}+KICKTKT7{R/P}
-combined_kick:     KICKPATH{R/P}+KICKTKT7{R/P}
-
-twcavity(drift+kick): CAVE{R/P}_TRAV => RK{2,4,6}_CAV{R/P}+...
-
-straight_fringe:   FRINGE_STRAIGHT{R/P}
-sbend_fringe:      FRINGE_TEAPOT{R/P}
-solenoid_fringe:   FRINGE_SOL{R/P}
-rfcavity_fringe:   FRINGECAV{R/P}
-twcavity_fringe:   FRINGE_CAV_TRAV{R/P}
-]=]
-
-__help['track: exact straight drift'] = [=[
-  [Wolski14] p.86, ch. 3.1, eq. 3.13-3.18
-  [Forest98] p.306, ch. 10.4.3.1, eq. 10.23a-10.23c
-  [MADX-PTC] Function DRIFTR in file Sh_def_kind.f90
-]=]
-
-__help['track: exact rbend drift'] = [=[
-  [Forest98] p.367, ch. 12.3.1, eq. 12.39a,12.39c, 12.39f
-  [MADX-PTC] Function SPARR in file Sh_def_kind.f90
-]=]
-
-__help['track: exact solenoid drift'] = [=[
-  [Forest98] p.377, ch. 12.5.2, eq. 12.50 and solution
-  [MADX-PTC] Function KICK_SOL in file Sh_def_kind.f90
-]=]
-
-__help['track: drift to correct pseudo-exact combined kick'] = [=[
-  [MADX-PTC] Function KICKPATHR in file Sh_def_kind.f90
-]=]
-
-__help['track: pseudo-exact quad drift'] = [=[
-  [MADX-PTC] Function PUSHTKT7 in file Sh_def_kind.f90
-]=]
-
-__help['track: pseudo-exact combined drift'] = [=[
-  [MADX-PTC] Function PUSHTKT7 in file Sh_def_kind.f90
-]=]
-
-__help['track: exact polar drift'] = [=[
-  [Forest02] p.76, ch. K.4.9, (general explaination)
-  [Forest06] p.5365, eq. 127, exact drift -- WRONG: ref is an yrotation
-  [MADX-PTC] Function SPROTR in file Sh_def_kind.f90
-]=]
-
-__help['track: exact sbend drift'] = [=[
-  [Forest06] p.5365, eq. 126, exact drift
-]=]
-
-__help['track: pseudo-exact combined drift'] = [=[
-  [MADX-PTC] Function PUSHTKT7 in file Sh_def_kind.f90
-]=]
-
-__help['track: generic thin kick'] = [[
-  [MADX-PTC] Function KICKTR in file Sh_def_kind.f90
-]]
-
-__help['track: straight kick'] = [[
-  [Forest98] p.354, ch. 12.1.3, eq. 12.6
-  [MADX-PTC] Function KICKEXR in file Sh_def_kind.f90
-  [SixTrack] p.12, ch. 3.5 (thin multipole), eq. 91-94
-  [Ripken95] p.26, ch. 4.6.2, eq. 4.23 (and solution)
-]]
-
-__help['track: exact quad kick'] = [=[
-  [Forest98] p.354, ch. 12.1.3, eq. 12.6
-  [MADX-PTC] Function KICKTKT7R in file Sh_def_kind.f90
-]=]
-
-__help['track: polar kick'] = [[
-  [Forest98] p. 358-361, ch. 12.2.2, eq. 12.18a-12.18f
-  [Forest02] p. 76
-  [MADX-PTC] Function SKICKR in file Sh_def_kind.f90
-  [Ripken95] p. 22, ch. 4.3 (bending magnet) eq. 4.12 (and solution)
-  [SixTrack] Thin Dipole, ch. 3.2.2, eq. 48-50
-]]
-
-__help['track: pseudo-exact combined kick'] = [=[
-Ref??
-]=]
-
-__help['track: exact cavity kick'] = [=[
-[MADX-PTC] Function KICCAVR in file Sh_def_kind.f90
-]=]
-
-__help['track: straight fringe'] = [=[
-  [Forest98] p. 389, ch. 13.2.2, eq. 13.31a-13.31f
-]=]
-
-__help['track: solenoid fringe'] = [=[
-
-]=]
-
-__help['track: rfcavity fringe'] = [=[
-Ref??
-]=]
-
-__help['track: sbend fringe'] = [=[
-Ref??
-]=]
-
-__help['track: exact sbend'] = [[
-  [Forest98] p.360, ch. 12.2.3
-  [Forest02] p.76 (general explaination)
-  [Forest06] p.5365, eq. 126
-  [MADX-PTC] Function SPROTR in file Sh_def_kind.f90
-]]
-
 --[[
       exact sbend SSEC
        DIR=EL%P%DIR*EL%P%CHARGE
@@ -346,7 +473,7 @@ __help['track: exact sbend'] = [[
        XN(3) = y + XN(3)*py
 ]]
 
-__help['track: comment on pz, dp and pt'] = [[
+__help['track pz, dp and pt'] = [[
   s: (- ds, dp) => dp = (p-p0)/p0
   t: (-cdt, dE) => dE = (E-E0)/(p0.c) = pt
   (1+dp)^2 = 1 + 2pt/beta0 + pt^2

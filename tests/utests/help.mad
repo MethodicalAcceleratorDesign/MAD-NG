@@ -1,0 +1,113 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Help regression tests
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Provide regression test suites for the navigation in the help (topics,
+    subtopics and search).
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertEquals, assertTrue, assertStrContains, assertNotStrContains in MAD.utest
+
+local help in MAD
+
+-- output of help as a string
+local function hlp (...)
+  local fnam = os.tmpname()
+  local out = io.output()
+  io.output(fnam) ; help(...) ; io.output():close() ; io.output(out)
+  local f = io.open(fnam) ; local s = f:read'*a' ; f:close() ; os.remove(fnam)
+  return s
+end
+
+-- regression test suite ------------------------------------------------------o
+
+TestHelp = {}
+
+function TestHelp:testSubtopics()
+  local s = hlp 'range'
+  assertStrContains(s, "Subtopics of range:")
+  s = s:match "Subtopics of range:(.*)$"
+  assertStrContains(s, "value")
+  assertStrContains(s, "why adjusting step")
+  assertNotStrContains(s, "logrange") -- not a subtopic of range
+end
+
+function TestHelp:testSubtopicName()
+  assertEquals(hlp 'range value', hlp 'range:value')
+  assertEquals(hlp 'Range Value', hlp 'range:value')
+  assertEquals(hlp 'object model scheme', hlp 'object: model scheme')
+end
+
+function TestHelp:testAliasSubtopics()
+  assertStrContains(hlp 'cdamap', "Subtopics of damap:") -- alias of damap
+  assertStrContains(hlp 'cdamap', "lie")
+end
+
+function TestHelp:testSearch()
+  assertStrContains(hlp 'no_such_topic', "No help found for 'no_such_topic'")
+  local s = hlp '^range:'
+  assertStrContains(s, "Topics matching '^range:'")
+  assertStrContains(s, "range:value")
+end
+
+function TestHelp:testTopics()
+  local s = hlp()
+  assertStrContains(s, "Topics")
+  assertStrContains(s, "twiss")
+  assertNotStrContains(s, "range:value") -- main topics only
+end
+
+function TestHelp:testDump() -- find: no message of the whole dump on failure
+  local fnam = os.tmpname()
+  help('**', fnam)
+  local f = io.open(fnam) ; local s = f:read'*a' ; f:close() ; os.remove(fnam)
+  local has = \t -> s:find(t, 1, true) ~= nil
+  assertTrue(s:find "\n%d+ twiss\n=+\nNAME\n  twiss %-%-" ~= nil)    -- main topic
+  assertTrue(s:find "\n%d+%.%d+ twiss chrom\n%-+\n" ~= nil)          -- subtopic
+  assertTrue(s:find "\n%d+ cdamap\n=+\n  Same page as help 'damap'%.\n" ~= nil) -- alias
+  assertTrue(has "search the closed orbits of a sequence")              -- page text
+  assertTrue(not has "Subtopics of twiss:")                             -- pages only
+  local n = 0 ; for _ in s:gmatch "\n%d+ [^\n]+\n=+\n" do n = n+1 end
+  assertTrue(n > 50, "main topics "..n)
+  assertTrue(hlp('**') == s)                                            -- terminal
+end
+
+function TestHelp:testMainHelp()
+  assertStrContains(hlp 'help', "navigate in topics and subtopics")
+  assertStrContains(hlp 'option', "global options of MAD")
+end
+
+function TestHelp:testInteractive()
+  local env in MAD
+  local fin, fout = os.tmpname(), os.tmpname()
+  local f = io.open(fin, 'w')
+  f:write("help 'range'\n", "value\n", "?\n", "foo\n", "\n", "\n")
+  f:close()
+  os.execute(env.progpath..env.progname.." -q -i < "..fin.." > "..fout.." 2>&1")
+  f = io.open(fout) ; local s = f:read'*a' ; f:close()
+  os.remove(fin) ; os.remove(fout)
+  assertStrContains(s, "Subtopic of range: ")         -- prompt
+  assertStrContains(s, "range interpolation")         -- page of value
+  assertStrContains(s, "No subtopic 'foo' for range") -- unknown subtopic
+  assertStrContains(s, "Help topic: ")                -- up to the top
+end
+
+-- end ------------------------------------------------------------------------o

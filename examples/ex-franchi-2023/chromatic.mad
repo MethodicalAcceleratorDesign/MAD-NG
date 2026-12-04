@@ -1,0 +1,58 @@
+local C,R=require 'common',require 'reference'
+local optfun=MAD.gphys.optfun
+-- native thin bends: deviations from the first-order dipole of the paper, see native-bend
+local laws={['Eq. 24 dispersion']={3,3e-5},['Eq. 31 chromaticity']={2,2e-3},
+  ['Eq. 35 chromatic beta']={2,2e-3},['Eq. 37 chromatic phase']={2,1e-2},
+  ['Eqs. 43/45 second dispersion']={3,1e-3},['chromaticity FD']={2,2e-3},
+  ['coupled dispersion resolvent']={3,2e-5}}
+return function () C.laws(laws,function ()
+  local beta,gamma=C.beam.beta,C.beam.gamma
+  for _,opt in ipairs{{bend=.02},{bend=.02,sext=.8},{bend=.02,vbend=.003,sext=.8,sskew=.4}} do
+    local o=R.optics(opt);local tw=C.twiss(opt)
+    local dq=R.chromatic(o,0)
+    C.near(beta*tw.t.dq1,dq[1],3e-10,'Eq. 31 chromaticity x')
+    C.near(beta*tw.t.dq2,dq[2],3e-10,'Eq. 31 chromaticity y')
+    for _,b in ipairs(C.bpm(tw)) do
+      local row=b[2];local _,beating=R.chromatic(o,row.s)
+      local dx,dy=R.dispersion(o,row.s)
+      C.near(beta*row.a.x:get('000001'),dx,3e-10,'Eq. 24 dispersion x')
+      C.near(beta*row.a.y:get('000001'),dy,3e-10,'Eq. 24 dispersion y')
+      for plane,coord in ipairs{'x','y'} do
+        local name=plane==1 and 'beta11-000001' or 'beta22-000001'
+        local value=beta*optfun(row.a,name)/o.at(row.s)[plane].beta
+        C.near(value,beating[plane],3e-9,'Eq. 35 chromatic beta')
+        local phase=beta*2*C.pi*optfun(row.a,plane==1 and 'mu1-000001' or 'mu2-000001',tw.start)
+        C.near(phase,R.dphase(o,row.s,0,plane),3e-9,'Eq. 37 chromatic phase')
+        local d2=2*beta^2*row.a[coord]:get('000002')+beta/gamma^2*row.a[coord]:get('000001')
+        C.near(d2,R.dispersion2(o,row.s,plane),3e-9,'Eqs. 43/45 second dispersion')
+      end
+    end
+    local h=2e-5
+    local p=C.twiss(opt,{deltap=h});local n=C.twiss(opt,{deltap=-h})
+    C.near((p.t.q1-n.t.q1)/(2*h),dq[1],2e-7,'chromaticity FD x')
+    C.near((p.t.q2-n.t.q2)/(2*h),dq[2],2e-7,'chromaticity FD y')
+  end
+  local opt={bend=.02,vbend=.003};local o=R.optics(opt);local last
+  for _,j in ipairs{2e-4,1e-4} do
+    local actual=C.copy(opt);actual.skew=j
+    local tw=C.twiss(actual);local model=R.model(actual);local err=0
+    local mx,my=R.dispersion(o,.5)
+    for _,b in ipairs(C.bpm(tw)) do
+      local s=b[2].s;local exact={0,0,0,0}
+      for _,e in ipairs(model.events) do if e.kind=='bend' then
+        local x,y=R.response(model,s,e.s,1),R.response(model,s,e.s,2)
+        for i=1,4 do exact[i]=exact[i]+e.kn*x[i]-e.ks*y[i] end
+      end end
+      local x,y=R.dispersion(o,s)
+      local predicted={x+j*my*R.green(o,s,.5,1),y+j*mx*R.green(o,s,.5,2)}
+      for plane,coord in ipairs{'x','y'} do
+        local value=beta*b[2].a[coord]:get('000001')
+        C.near(value,exact[plane==1 and 1 or 3],3e-10,'coupled dispersion resolvent')
+        err=math.max(err,math.abs(exact[plane==1 and 1 or 3]-predicted[plane])) -- reference level
+      end
+    end
+    if last then assert(err<last*.35+1e-12,'Eq. 24 perturbation remainder') end
+    last=err
+  end
+
+end) end

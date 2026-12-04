@@ -33,27 +33,83 @@ Notes about directions and quantities:
 
 local io, type, setmetatable, assert, ffi in _G
 
-local abs, min, max in math
+local min, max in math
 
-local command, element, mtable, damap, tpsa, symint, option, _C in MAD
-local is_nil, is_beam, is_sequence, is_boolean, is_number,
-      is_natural, is_nznatural, is_integer, is_string, is_true,
-      is_beta0, is_matrix, is_tpsa, is_damap, is_nform,
-      is_logical, is_callable, is_iterable, is_mappable         in MAD.typeid
+local command, element, mtable, damap, tpsa, symint, warn, _C in MAD
+local is_beam, is_sequence, is_boolean, is_number,
+      is_natural, is_nznatural, is_integer, is_string,
+      is_beta0, is_tpsa, is_damap, is_nform,
+      is_callable, is_iterable, is_mappable                     in MAD.typeid
 local fnil, first, ffalse, chain, achain                        in MAD.gfunc
+local fval                                                      in MAD.gmath
+local eps                                                       in MAD.constant
 local dp2pt, bet2map, par2vec, mrnk                             in MAD.gphys
 local errorf, assertf, printf                                   in MAD.utility
-local band                                                      in MAD.gfunc
+local band                                                         in MAD.gfunc
 local apercheck                                                 in MAD.aperture
-local srad_save, srad_damp, srad_dampp, srad_quant              in MAD.synrad
+local sync_cbeam                                                in MAD.dynmap
+local srad_save, srad_damp, srad_dampl, srad_dampp              in MAD.synrad
 local is_implicit                                               in element.drift
-local slcsel, slcbit, noredo, action, actionat, getslcbit       in symint
+local slcsel, slcbit, actionat, getslcbit                       in symint
 
 -- load track methods into elements -------------------------------------------o
 
 require 'madl_etrck'
 
 -- helper ---------------------------------------------------------------------o
+
+-- damap orders of the variables (parameters excluded)
+local function dmord (m)
+  return m.x.mo, m.px.mo, m.y.mo, m.py.mo, m.t.mo, m.pt.mo
+end
+
+-- damaps consistency for track (vo: variables order, po: parameters order, no:
+-- exponents, ao: allocated order of the variables, d.mo = to = vo+po by default):
+-- entry: x,px,y,py of exponent vo and allocated at ao, t of exponent <= vo
+-- allocated >= 1+po, pt of exponent <= vo allocated >= max(no[pt],2)+po
+-- exit: t,pt of exponent vo if pt changed or a RF element or radiation was tracked
+local function chk_dmord (mflw)
+  local ptin
+  for i=1,#mflw do
+    local m = mflw[i]
+    if is_damap(m) then
+      local td = m.__td
+      local vo, po, no = td.vo, td.po, td.no -- no[0..5]: exponents of x..pt
+      local ox, opx, oy, opy, ot, opt = dmord(m)
+      local ao = max(ox, opx, oy, opy, ot, opt) -- maps may be truncated (e.g. cofind)
+      if not (ox == ao and opx == ao and oy == ao and opy == ao and
+              no[0] == vo and no[1] == vo and no[2] == vo and no[3] == vo and
+              no[4] <= vo and ot >= min(1+po, ao) and
+              no[5] <= vo and opt >= min(max(no[5], min(2, vo))+po, ao)) then
+        warn("damap %d orders {%d,%d,%d,%d,%d,%d} exponents {%d,%d,%d,%d,%d,%d} (po=%d): "..
+             "invalid for track", i, ox, opx, oy, opy, ot, opt,
+             no[0], no[1], no[2], no[3], no[4], no[5], po)
+      end
+      if no[4] < vo or no[5] < vo then -- 5D exponents: pt must not change
+        ptin = ptin or setmetatable({}, {__mode='k'})
+        ptin[m] = m.pt:copy()
+      end
+    end
+  end
+  mflw.__ptin = ptin
+end
+
+local function chk_dmpt (mflw) -- pt changed (6D): pt allocated at to sees all the orders
+  local ptin = mflw.__ptin
+  if not ptin then return end
+  for i=1,mflw.npar do
+    local m = mflw[i]
+    local p0 = ptin[m]
+    if p0 then
+      local no, ao = m.__td.no, max(dmord(m)) -- exponents matter up to ao only
+      if (no[4] < ao or no[5] < ao) and not m.pt:eq(p0, eps) then -- roundoff of maps ops
+        warn("damap %d exponents of t,pt {%d,%d}: 6D (RF, radiation or pt changed) "..
+             "needs t,pt of the variables order", m.id or i, no[4], no[5])
+        ptin[m] = nil
+      end
+    end
+  end
+end
 
 local function mshow (mflw)
   MAD.show(mflw)
@@ -75,6 +131,8 @@ end
 -- debug ----------------------------------------------------------------------o
 
 local fmt = "% -.16e  % -.16e  % -.16e  % -.16e  % -.16e  % -.16e "
+local lngfmt, lngfmt1 = fmt, "% -.16e " -- xdump
+local shtfmt, shtfmt1 = "% -.6e  % -.6e  % -.6e  % -.6e  % -.6e  % -.6e ", "% -.6e "
 
 local function mdump (elm, mflw, str)
   local dbg = mflw.debug
@@ -131,21 +189,24 @@ end
 
 -- track mtable ---------------------------------------------------------------o
 
-local function fill_row (elm, mflw, lw, islc)
-  if mflw.savesel(elm, mflw, lw, islc) == false then
+local function fill_row (elm, mflw, lw, islc, ip_) -- ip_: only this particle (lost)
+  if not ip_ and mflw.savesel(elm, mflw, lw, islc) == false then
     return false
   end
 
   local name, kind, ktap in elm
-  local ds, eidx, clw, sdir, tdir, spos, turn, beam, mtbl, savemap, sdir in mflw
+  local ds, eidx, sidx, clw, sdir, tdir, spos, turn, beam, mtbl, savemap, sdir in mflw
 
-  local lw  = (islc<0 and 0.5*(1+sdir)-islc%2 or clw)*sdir
+  -- s is scalar (clw is a tpsa if l is a parameter)
+  local lw  = fval((islc<0 and 0.5*(1+sdir)-islc%2 or clw)*sdir)
+  local spw = spos+ds*lw      -- s of the row
   local dsw = ds*lw
   local pc  = beam.pc
+  local ttot = mtbl.totalpath -- t column is c times the flight time (0-t: no -0)
 
   eidx = is_implicit(elm) and eidx+0.5*sdir or eidx
 
-  for i=1,mflw.npar do
+  for i=ip_ or 1,ip_ or mflw.npar do
     if mflw[i].nosave then goto continue end
 
     local m, M = mflw[i]
@@ -157,9 +218,9 @@ local function fill_row (elm, mflw, lw, islc)
     end
 
     -- keep order!
-    mtbl = mtbl + { name, kind, spos+dsw, dsw, id,
-                    x, px, y, py, t, pt, pc, ktap or 0,
-                    islc, turn, tdir, eidx, status, M }
+    mtbl = mtbl + { name, kind, spw, dsw, id,
+                    x, px, y, py, ttot and 0-t or t, pt, pc, ktap or 0,
+                    islc, turn, tdir, eidx, sidx, status, M }
 
     ::continue::
   end
@@ -175,12 +236,12 @@ end
 
 local header = {
   'direction', 'observe', 'implicit', 'misalign',
-  'radiate', 'particle', 'energy', 'deltap', 'lost'
+  'radiate', 'totalpath', 'particle', 'energy', 'deltap', 'lost'
 }
 
 local function make_mtable (self, range)
   local range, nturn, dir, observe, reserve, implicit, misalign, radiate, taper,
-        deltap, savemap in self
+        deltap, savemap, totalpath in self
   local sequ = self.sequence
   local beam = self.beam or sequ.beam
   local par, nrj = beam.particle, beam.energy
@@ -191,11 +252,12 @@ local function make_mtable (self, range)
   local mtbl = mtable(sequ.name, {
     type='track', header=header,
     direction=dir, observe=observe, implicit=implicit, misalign=misalign,
-    radiate=radiate, taper=taper, particle=par, energy=nrj, deltap=deltap,
-    lost=0, range=range, reserve=nrow, __seq=sequ,
+    radiate=radiate, taper=taper, totalpath=totalpath, particle=par, energy=nrj,
+    deltap=deltap, lost=0, range=range, reserve=nrow, __seq=sequ, __beam=beam,
     {'name'}, 'kind', 's', 'l', 'id', 'x','px','y','py','t','pt', 'pc', 'ktap',
     'slc', 'turn', 'tdir',      -- t-direction of the tracking: sdir * seq.dir
     'eidx',                     -- index of element in the sequence
+    'sidx',                     -- index of subelement in the element (0: element)
     'status',                   -- status: 'Xset', 'Mset', 'Aset', 'stable', ...
     savemap and '__map' or nil, -- optional column to save the (da)map
   })
@@ -217,7 +279,12 @@ local function reset_si (mflw)
   m.s0=s0
   m.eidx=eidx
   m.turn=0
+  table.clear(m.tapin) -- taper: entries of the previous pass
+  m.sdir=state and state.dir or sdir or 1
+  m.edir=sequ.dir
+  m.tdir=m.sdir*m.edir
   m.beam=m.beam.__par {} -- reset/clone beam
+  sync_cbeam(m)          -- C/C++ flows (cmap)
 
   m.__sitr.iter=iter
   m.__sitr.state=state
@@ -235,7 +302,12 @@ local function change_si (mflw, sequ, range_, nturn_, dir_)
   m.s0=m.spos
   m.eidx=eidx
   m.turn=0
+  table.clear(m.tapin) -- taper: entries of the previous pass
+  m.sdir=state and state.dir or dir_ or 1
+  m.edir=sequ.dir
+  m.tdir=m.sdir*m.edir
   m.beam=m.beam.__par {} -- reset/clone beam
+  sync_cbeam(m)          -- C/C++ flows (cmap)
 
   m.__sitr.iter=iter
   m.__sitr.state=state
@@ -251,11 +323,14 @@ local prms_list = { -- must be consistent with cflw_p in etrck!!!
   'eh', 'ehd', 'ang', 'mang',
   -- quad, solenoid, multipole, esptum, rfcav
   'k1', 'ks', 'volt', 'freq', 'lag',
+  'ex', 'ey',
   -- fringes
   'e', 'h', 'a', 'fint', 'hgap', 'f1', 'f2',
   -- patches
   'dx'  , 'dy'  , 'ds',
   'dthe', 'dphi', 'dpsi', 'tlt',
+  -- synchrotron radiation
+  'e1', 'e2',
 }
 
 local function sync_cflow (mflw, i)
@@ -270,10 +345,10 @@ local function sync_cflow (mflw, i)
 
   if i then
     assert(m[i].__ta, "sync_cflow: invalid damap, missing __ta")
-    m.__cmap[i-1] = m[i].__ta
+    m.__cmap[i-1], m.__crfdf[i-1] = m[i].__ta, m[i].rfdf or 0
   else for i=1,m.npar do
     assert(mflw[i].__ta, "sync_cflow: invalid damap, missing __ta")
-    m.__cmap[i-1] = m[i].__ta
+    m.__cmap[i-1], m.__crfdf[i-1] = m[i].__ta, m[i].rfdf or 0
   end end
 
   return mflw
@@ -300,16 +375,18 @@ local function make_cflow (mflw)
     c.pc     = beam.pc
     c.betgam = beam.betgam
     c.charge = beam.charge
+    c.echarge= beam.echarge
 
     if i == 1 then
-      mflw.__cmap = ffi.new('tpsa_t**[?]', npar)
+      mflw.__cmap  = ffi.new('tpsa_t**[?]', npar)
+      mflw.__crfdf = ffi.new('num_t[?]'   , npar)
       for i=1,npar do
         assert(is_damap(mflw[i]), "cmap: invalid mix of damaps and particles")
-        mflw.__cmap[i-1] = mflw[i].__ta
+        mflw.__cmap[i-1], mflw.__crfdf[i-1] = mflw[i].__ta, mflw[i].rfdf or 0
       end
     end
 
-    c.par = mflw.__cmap
+    c.par, c.rfdf = mflw.__cmap, mflw.__crfdf
     m = mflw.__sdat
   end
 
@@ -334,25 +411,26 @@ local function make_cflow (mflw)
     p.pc     = beam.pc
     p.betgam = beam.betgam
     p.charge = beam.charge
+    p.echarge= beam.echarge
 
     m.__tpsa = {}
 
     local t = m.__tpsa
     for i,k in ipairs(prms_list) do
-      t[i] = tpsa(td,1) ; p[k] = t[i]
+      t[i] = tpsa(td,td.po) ; p[k] = t[i]
     end
     local n = #t+1
     for i=0,nmul_max-1 do
-      t[n+2*i  ] = tpsa(td,1) ; p.knl[i] = t[n+2*i  ]
-      t[n+2*i+1] = tpsa(td,1) ; p.ksl[i] = t[n+2*i+1]
+      t[n+2*i  ] = tpsa(td,td.po) ; p.knl[i] = t[n+2*i  ]
+      t[n+2*i+1] = tpsa(td,td.po) ; p.ksl[i] = t[n+2*i+1]
     end
     local n = #t+1
     for i=0,snm_max-1 do
-      t[n+2*i  ] = tpsa(td,1) ; p.bfx[i] = t[n+2*i  ]
-      t[n+2*i+1] = tpsa(td,1) ; p.bfy[i] = t[n+2*i+1]
+      t[n+2*i  ] = tpsa(td,td.po) ; p.bfx[i] = t[n+2*i  ]
+      t[n+2*i+1] = tpsa(td,td.po) ; p.bfy[i] = t[n+2*i+1]
     end
 
-    p.par = mflw.__cmap
+    p.par, p.rfdf = mflw.__cmap, mflw.__crfdf
     m = mflw.__sdat
   end
 end
@@ -463,6 +541,17 @@ local function make_mflow (self)
       end
 
       if savebit > 0 then
+        -- a marker has one output (its exit), saved if the selector accepts the element at
+        -- any place (exit, entry, slices 0, 1, begin, end), whatever the atxxx
+        local sel = savesel
+        savesel = function (e,m,w,i)
+          if m.mrk ~= true then return sel(e,m,w,i) end
+          return sel(e,m,w,-2) or sel(e,m,w,-1) or sel(e,m,w,0) or sel(e,m,w,1) or
+                 sel(e,m,w,-3) or sel(e,m,w,-4)
+        end
+        if band(savebit, slcbit.atexit) == 0 then
+          atexit = fchain(atexit, \e,m,w,i -> m.mrk == true and m.atsave(e,m,w,i))
+        end
         local saveact = actionat('atsave', savesel)
         if band(savebit, slcbit.atentry) ~= 0 then
           atentry = fchain(atentry, saveact)
@@ -488,7 +577,7 @@ local function make_mflow (self)
         aperbit = getslcbit(apersel)
       elseif aper == true then
         aperbit = slcbit.atend
-        apersel = slcsel.atend
+        apersel = \_,m,_,i -> i == -4 or i == -2 and m.mrk == true -- markers have no end slice
       else
         aperbit = slcbit[aper]
         apersel = slcsel[aper]
@@ -521,19 +610,29 @@ local function make_mflow (self)
   -- activate radiation
   if radiate then
     local radplus = string.find(radiate, "+", 1, true)
+    if taper > 0 and (string.find(radiate, "quan", 1, true) or
+                      string.find(radiate, "phot", 1, true)) then
+      warn("radiate='%s' is tracked as 'damping' while tapering (taper=%d): the tapering "..
+           "follows the mean energy loss", radiate, taper)
+    end
     if taper > 0 or
-           string.find(radiate, "damp", 1, true) then radiate = "damping"
+           string.find(radiate, "damp", 1, true) or
+           string.find(radiate, "aver", 1, true) then radiate = "damping" -- 'average' (doc)
     elseif string.find(radiate, "quan", 1, true) then radiate = "quantum"
     elseif string.find(radiate, "phot", 1, true) then radiate = "photon"
     else error("invalid radiate value '"..radiate.."'") end
 
-    if radplus then
+    if radplus then -- slice exit radiates at both ends, slice entry saves (see synrad)
+      local atslcx, atslce = slcsel.atslicel, slcsel.atslicer
+      if dir < 0 then atslcx, atslce = atslce, atslcx end
       radiate = radiate .. "+"
-      atslice = fchain(         achain(slcsel.atslicel, srad_dampp), atslice)
-      atslice = fchain(atslice, achain(slcsel.atslicer, srad_save))
-    else
-      atslice = fchain(         achain(slcsel.atslicel, srad_damp), atslice)
-      atslice = fchain(atslice, achain(slcsel.atslicer, srad_damp))
+      atslice = fchain(         achain(atslcx, srad_dampp), achain(\_,m -> not m.redo, atslice))
+      atslice = fchain(atslice, achain(atslce, srad_save))
+    else -- backward: the two kicks of a boundary undone in reverse order (end correction)
+      local atslcl, atslcr, dampl, dampr = slcsel.atslicel, slcsel.atslicer, srad_dampl, srad_damp
+      if dir < 0 then atslcl, atslcr, dampl, dampr = atslcr, atslcl, dampr, dampl end
+      atslice = fchain(         achain(atslcl, dampl), atslice)
+      atslice = fchain(atslice, achain(atslcr, dampr))
     end
 
     if save then mtbl.radiate = radiate end -- update mtbl
@@ -545,12 +644,11 @@ local function make_mflow (self)
   local T = totalpath and 1 or 0
 
   -- model, method, secnmul
-  local method, model, secnmul, ptcmodel in self
+  local method, model, secnmul in self
   assertf(modint[model],
                     "invalid integration model %s (DKD or TKT expected)", model)
   assertf(symint[model][method], "invalid integration method '%s'", method)
   assert(is_natural((secnmul or 0)+2), "invalid secnmul (integer or strategy expected)")
-  assert(is_logical(ptcmodel), "invalid ptcmodel (boolean or nil expected)")
 
   -- retrieve initial conditions
   local s0, X0, O0 in self
@@ -608,28 +706,28 @@ local function make_mflow (self)
       local dpt  = X0i.beam and dp2pt(dp, X0i.beam.beta) or dpt
       local nc   = j1 and X0i.nocopy
 
-      if j1 and X0i.ref then refid = i end
-
       ii = ii+1
+      if j1 and X0i.ref then refid = ii end
       x0[6] = pt0+dpt
 
       if is_damap(X0i) then     -- damap (copy)
+        assertf(X0i.__td.nv >= 6, "invalid X0[%d] (damap of at least 6 variables expected)", i)
         mflw[ii] = (nc and X0i or X0i:copy()):set0(x0,1)           -- x0 added
-        damo, dapo = max(damo, mflw[ii].__td.mo), max(dapo, mflw[ii].__td.po)
+        damo, dapo = max(damo, mflw[ii].__td.vo), max(dapo, mflw[ii].__td.po)
         if stat ~= 'Aset' then stat = 'Mset' end
       elseif is_beta0(X0i) then -- damap created from beta0
         mflw[ii] = bet2map(X0i, damap(mdef[i] or mdef)):set0(x0,1) -- x0 added
-        damo, dapo = max(damo, mflw[ii].__td.mo), max(dapo, mflw[ii].__td.po)
+        damo, dapo = max(damo, mflw[ii].__td.vo), max(dapo, mflw[ii].__td.po)
         stat = 'Aset'
       elseif is_nform(X0i) then -- damap created from nform
         mflw[ii] = (nc and X0i.m0 or X0i.m0:copy()):set0(x0,1)     -- x0 added
-        damo, dapo = max(damo, mflw[ii].__td.mo), max(dapo, mflw[ii].__td.po)
+        damo, dapo = max(damo, mflw[ii].__td.vo), max(dapo, mflw[ii].__td.po)
         stat = 'Aset' ; mflw[ii].__nf = X0i
       elseif is_iterable(X0i) then
         local x = x0 + par2vec(X0i)                                -- x0 added
         if mapdef then          -- damap created from particle
           mflw[ii] = damap(mdef[i] or mdef):set0(x)
-          damo, dapo = max(damo, mflw[ii].__td.mo), max(dapo, mflw[ii].__td.po)
+          damo, dapo = max(damo, mflw[ii].__td.vo), max(dapo, mflw[ii].__td.po)
         else                    -- particle (copy)
           local p = nc and X0i or {x=0, px=0, y=0, py=0, t=0, pt=0}
           p.x, p.px, p.y, p.py, p.t, p.pt = x[1], x[2], x[3], x[4], x[5], x[6]
@@ -645,13 +743,16 @@ local function make_mflow (self)
       mflw[ii].status = stat
       mflw[ii].beam   = X0i.beam
       mflw[ii].nosave = X0i.nosave
+      mflw[ii].rfdf   = X0i.rfdf   -- RF frequency f(1+rfdf)
+      mflw[ii].O1     = X0i.O1     -- cofind final translation
     ::continue::
     end
   end
 
   -- sanity check
-  if radiate == "photon" and damo > 0 then
-    error("tracking photon with damap is not allowed...")
+  if damo > 0 then chk_dmord(mflw) end
+  if radiate and radiate:sub(1,4) ~= "damp" and damo > 0 then -- random photons
+    error("tracking "..radiate.." radiation with damap is not allowed (damping expected)")
   end
 
   -- complete mflow
@@ -660,6 +761,7 @@ local function make_mflow (self)
   mflw.sequ=sequ             -- current sequence
   mflw.beam=beam {}          -- current beam (clone)
   mflw.mtbl=mtbl             -- current mtable (nil if not save)
+  mflw.savelost=mtbl and \e,m,i,s -> m.ccmd == "track" and fill_row(e,m,nil,s,i) -- row of lost particle
   mflw.sdir=dir              -- s-direction of tracking
   mflw.tdir=tdir             -- t-direction of tracking
   mflw.edir=edir             -- current element direction
@@ -668,6 +770,7 @@ local function make_mflow (self)
   mflw.ds=0                  -- current element s-length (signed)
   mflw.spos=0                -- current element s-position (signed)
   mflw.eidx=eidx             -- current element index
+  mflw.sidx=0                -- current subelement index (0: element)
   mflw.turn=0                -- current turn index
   mflw.nstep=nstep           -- current number of remaining steps
 
@@ -688,6 +791,8 @@ local function make_mflow (self)
   mflw.radiate=radiate       -- radiate at slices
   mflw.taper=taper           -- set ktap on first n passes
   mflw.ntap=0                -- taper counter
+  mflw.tapin={}              -- taper: 1+delta at the entry of the elements
+  mflw.tapd0=0               -- taper: delta subtracted from ktap (see cofind)
   mflw.nocav=nocavity        -- disable rfcavities
   mflw.nphot=0               -- number of tracked photons
 
@@ -710,7 +815,6 @@ local function make_mflow (self)
   mflw.secnmul=secnmul       -- default maximum number of multipoles for bends
   mflw.T=T                   -- cancel compensation for time of flight
 
-  mflw.ptcmodel=ptcmodel     -- use PTC maps
 
   mflw.mapdef=mapdef         -- save damap definitions (for info)
   mflw.savemap=savemap       -- save damaps
@@ -744,12 +848,14 @@ local function make_mflow (self)
   mflw.mang=0                -- current element misalignment angle
   mflw.elc=0                 -- current element chord length
   mflw.tlt=0                 -- current element tilt angle
+  mflw.frot=0                -- current element frame roll angle (tilt)
   mflw.clw=0                 -- current element cumulated length weights
   mflw.nsl=0                 -- current element number of slices
   mflw.ks, mflw.k1=0,0       -- strengths
   mflw.ca, mflw.sa=0,0       -- angles
   mflw.volt, mflw.freq=0,0   -- rfcavity parameters
   mflw.lag , mflw.nbsl=0,0
+  mflw.rfs=0                 -- rfcavity s for particles rfdf (relative time)
 
   mflw.algn=false            -- current element misalignment
   mflw.frng=false            -- current element fringe fields
@@ -757,11 +863,13 @@ local function make_mflow (self)
   mflw.knl={[0]=0}           -- current element multipoles
   mflw.ksl={[0]=0}           -- current element multipoles skew
   mflw.snm=0                 -- current element sector nmul max
+  mflw.snp=false             -- current element sector multipoles without skew component
   mflw.bfx={[0]=0}           -- current element curved field x coefficients
   mflw.bfy={[0]=0}           -- current element curved field y coefficients
 
   -- for processing subelements (pre-alloc to avoid rehash)
   mflw.__sdat = setmetatable({
+    sidx=0,                  -- current subelement index in the element
     el=0, lrad=0,            -- current subelement lengths
     eh=0,  ang=0,            -- current subelement curvature and angle
     mang=0,                  -- current subelement misalignment angle
@@ -772,6 +880,9 @@ local function make_mflow (self)
     ks=0, k1=0, ca=0, sa=0,  -- strengths and angles
     volt=0, freq=0, lag=0,   -- rfcavity parameters
     nbsl=0,
+    e1=false, e2=false,      -- rbend patches (false: not inherited from the element)
+    eld=false, ehd=false,    -- rbend arc length and curvature
+    pdir=false, ex=false, ez=false,
 
     algn=false,              -- current subelement misalignment
     frng=false,              -- current subelement fringe fields
@@ -779,12 +890,13 @@ local function make_mflow (self)
     knl={[0]=0},             -- current subelement multipoles
     ksl={[0]=0},             -- current subelement multipoles skew
     snm=0,                   -- current subelement sector nmul max
+    snp=false,               -- current subelement sector multipoles without skew component
     bfx={[0]=0},             -- current subelement curved field x coefficients
     bfy={[0]=0},             -- current subelement curved field y coefficients
   }, {__index=mflw})
 
   -- prepare tflw (and pflw) for C/C++ maps
-  if self.cmap and damo > 0 then make_cflow(mflw) end
+  if self.cmap and damo > 0 and sync_cbeam(mflw) then make_cflow(mflw) end
 
   return mflw
 end
@@ -829,7 +941,7 @@ local function exec (self)
 
     -- dynamic tracking
     for ei,elm,spos,ds in iter, state, eidx do
-      if ei == ti and not is_implicit(elm) then
+      if ei == ti and not is_implicit(elm) and state.cycle ~= false then -- skip cycle closing
         mflw.turn = mflw.turn+1
         mflw.ntap = mflw.ntap+1
       end
@@ -849,6 +961,7 @@ local function exec (self)
   -- store number of particles/damaps lost
   if mtbl then mtbl.lost = mflw.tpar - mflw.npar end
 
+  chk_dmpt(mflw)
   return mtbl, mflw, ie, el
 end
 
@@ -866,10 +979,10 @@ local track = command 'track' {
   nturn=1,          -- number of turns to track                           (iter)
   nstep=-1,         -- number of elements to track                        (iter)
   nslice=1,         -- number of slices (or weights) for each element     (mflw)
-  method=4,         -- method or order for integration (1 to 8)           (mflw)
+  method=2,         -- method or order for integration (1 to 8)           (mflw)
   model='TKT',      -- model for integration ('DKD' or 'TKT')             (mflw)
   mapdef=false,     -- setup for damap (or list of, true => {})           (mflw)
-  secnmul=false,    -- maximun number of curved multipoles for sbends     (mflw)
+  secnmul=false,    -- maximum number of curved multipoles for sbends     (mflw)
   implicit=false,   -- slice implicit elements too (e.g. plots)           (mflw)
   misalign=false,   -- consider misalignment                              (mflw)
   aperture=false,   -- default aperture                                   (mflw)
@@ -880,10 +993,9 @@ local track = command 'track' {
   nocavity=false,   -- disable rfcavities (i.e. enforce 5D)               (mflw)
   totalpath=false,  -- variable 't' is the totalpath                      (mflw)
   cmap=true,        -- use C/C++ maps when available                      (mflw)
-  ptcmodel=nil,     -- use PTC model (nil=MADNG, true=PTC, false=MADX)    (mflw)
 
   save=true,        -- create mtable and save results (default atsave)    (mtbl)
-  aper=true,        -- check for aperture (default atsave)                (mtbl)
+  aper=true,        -- check for aperture (default atend)                 (mtbl)
   observe=1,        -- save only in observed elements (every n turns)     (mtbl)
   reserve=0,        -- preallocate nrows (0 => guess)                     (mtbl)
   savemap=false,    -- save damap in the in the column __map              (mtbl)
@@ -896,7 +1008,7 @@ local track = command 'track' {
   atdebug=fnil,     -- action called when debugging the maps              (mflw)
 
   savesel=fnil,     -- save selector (predicate, default atexit)          (mflw)
-  apersel=fnil,     -- aper selector (predicate, default atentry)         (mflw)
+  apersel=fnil,     -- aper selector (predicate, default atend)           (mflw)
 
   coitr=nil,         -- maximum number of iterations                      (cofn)
   cotol=nil,         -- closed orbit tolerance (i.e. min |dx|)            (cofn)
@@ -914,7 +1026,7 @@ local track = command 'track' {
     'sequence', 'beam', 'range', 'dir', 's0', 'X0', 'O0', 'deltap',
     'nturn', 'nstep', 'mapdef', 'method', 'model', 'secnmul', 'implicit',
     'misalign', 'aperture', 'fringe', 'frngmax', 'radiate', 'taper', 'nocavity',
-    'totalpath', 'ptcmodel', 'cmap', 'save', 'aper', 'observe', 'reserve', 'savemap',
+    'totalpath', 'cmap', 'save', 'aper', 'observe', 'reserve', 'savemap',
     'coitr', 'cotol', 'costp', 'O1', 'info', 'debug', 'usrdef',
     noeval = {'nslice', 'savesel', 'apersel',
               'atentry', 'atslice', 'atexit', 'atsave', 'ataper', 'atdebug'},

@@ -1,0 +1,78 @@
+local C,R,N,D=require 'common',require 'reference',require 'normalform-reference',require 'coupled-reference'
+local norm=MAD.gmath.norm
+-- native thin bends: deviations from the first-order dipole of the paper, see native-bend
+local laws={['B71/B77 zero-geometric']={2,5e-4},['zero-geometric optfun']={2,5e-4},
+  ['zero-geometric off-momentum control']={2,5e-4}}
+return function ()
+  C.laws(laws,function ()
+  for _,opt in ipairs{{bend=.02,vbend=.003,sext=.8},
+                      {bend=.02,sskew=.4},{bend=.02,vbend=.003,sext=.8,sskew=.4}} do
+    local o=R.optics(opt);local tw=C.twiss(opt,{coupling=true})
+    for _,b in ipairs(C.bpm(tw)) do
+      local q=N.complex(o,b[2].s,N.from_map(b[2].a))
+      local d=N.complex(o,b[2].s,N.from_map(b[2].a,true))
+      local _,v,_,extra=R.chromatic_rdt(o,b[2].s)
+      C.near(.5i*d[1][3]/q[3][3],v[1],3e-11,'B71/B77 zero-geometric f10011')
+      C.near(.5i*d[1][4]/q[4][4],v[2],3e-11,'B71/B77 zero-geometric f10101')
+      for k,f in ipairs{'f1001','f1010'} do
+        local native=C.beam.beta*MAD.gphys.optfun(b[2].a,f..'-000001',nil,nil,{beta=C.beam.beta})
+        C.near(native,-MAD.gmath.conj(v[k]),3e-11,'zero-geometric optfun '..f)
+      end
+      for k=1,2 do C.near(extra[k],0,0,'B77 zero-geometric F') end
+    end
+  end
+  local opt={bend=.02,vbend=.003,sext=.8,sskew=.4};local o=R.optics(opt);local h=1e-5
+  local plus,minus=C.twiss(opt,{deltap=h,coupling=true}),C.twiss(opt,{deltap=-h,coupling=true})
+  for _,b in ipairs(C.bpm(plus)) do
+    local _,pred=R.chromatic_rdt(o,b[2].s)
+    for k,f in ipairs{'f1001','f1010'} do
+      local a=MAD.gphys.optfun(b[2].a,f..'-',nil,nil,{beta=C.beam.beta})
+      local z=MAD.gphys.optfun(minus.rows[b[1]].a,f..'-',nil,nil,{beta=C.beam.beta})
+      C.near((a-z)/(2*h),-MAD.gmath.conj(pred[k]),3e-7,'zero-geometric off-momentum control')
+    end
+  end
+  end)
+  local o=R.optics{skew=1e-4};local h=1e-5
+  local p,n=R.optics({},h),R.optics({},-h)
+  for _,s in ipairs{2,10,18,26,34,42} do
+    local _,v=R.chromatic_rdt(o,s)
+    local a,b=R.rdt(p,s,1e-4);local c,d=R.rdt(n,s,1e-4)
+    C.near((a-c)/(2*h),v[1],2e-10,'B77 full derivative difference resonance')
+    C.near((b-d)/(2*h),v[2],2e-10,'B77 full derivative sum resonance')
+    for plane=1,2 do
+      local fd=(R.phase(p,s,.5,plane)-R.phase(n,s,.5,plane))/(2*h)
+      C.near(R.dphase(o,s,.5,plane),fd,3e-8,'chromatic phase source endpoint')
+    end
+  end
+  -- truncation of B77 in the skew strength J: the native deviation d(J) = native - B77 also has a
+  -- part linear in J (deviation of the exact bend seen through the coupling); d(J)-2d(J/2)+d(0)
+  -- removes it and keeps the truncation remainder, J^3 without sextupoles and J^2 with them
+  for _,sext in ipairs{false,true} do for _,sign in ipairs{-1,1} do
+    local d,last={}
+    for i,amp in ipairs{0,.002,.001,.0005,.00025} do
+      local opt={bend=.02,vbend=.003,skew=sign*amp,sext=sext and .8 or 0,sskew=sext and .4 or 0}
+      local o=R.optics(opt);local model=R.model(opt)
+      local dispersion={}
+      o.dispersion=function(_,s)
+        if not dispersion[s] then dispersion[s]=D.dispersion(model,s) end
+        return unpack(dispersion[s])
+      end
+      local tw=C.twiss(opt,{coupling=true});d[i]={}
+      for _,b in ipairs(C.bpm(tw)) do
+        local _,pred=R.chromatic_rdt(o,b[2].s)
+        for k,f in ipairs{'f1001','f1010'} do
+          local native=C.beam.beta*MAD.gphys.optfun(b[2].a,f..'-000001',nil,nil,{beta=C.beam.beta})
+          d[i][b[1]..f]=native+MAD.gmath.conj(pred[k])
+        end
+      end
+    end
+    for i=2,4 do
+      local err=0
+      for key,v in pairs(d[i]) do err=math.max(err,norm(v-2*d[i+1][key]+d[1][key])) end
+      if last then assert(err<last*(sext and .32 or .15)+1e-12,'B77 full chromatic coupling truncation') end
+      last=err
+      print(string.format('B77 sext=%s J=%g truncation_remainder=%.6g',tostring(sext),sign*.004/2^(i-1),err))
+    end
+  end end
+
+end

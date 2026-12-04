@@ -23,10 +23,12 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, error, table in _G
+local assert, table in _G
 
-local command, mtable, track, warn, tostring                    in MAD
-local printf, tblcat                                            in MAD.utility
+local abs, max in math
+
+local command, mtable, track, warn                              in MAD
+local printf, tblcat, strbracket                                in MAD.utility
 local is_nil, is_string, is_sequence, is_nonzero                in MAD.typeid
 local pt2dp                                                     in MAD.gphys
 
@@ -38,7 +40,7 @@ local function clear_taper (self, sequ, clr)
   end
 
   local v = clr ~= true and 0 or nil
-  sequ:foreach(\e => e.ktap = v end, self.range, self.selector)
+  sequ:foreach(\e -> do e.ktap = v end, self.range, self.select)
 end
 
 local function table_taper (self, sequ, tbl)
@@ -46,8 +48,17 @@ local function table_taper (self, sequ, tbl)
   for i,v in ipairs(cn) do cn[v:lower()] = i end
   assert(cn.name, "invalid mtable of errors, missing column 'name'")
 
-  tbl:foreach(\r,ri =>
-    local e, k = sequ[r[cn.name]], r[cn.ktap]
+  local names = tbl
+  if tbl.refcol ~= cn[cn.name] then
+    names = mtable {{'name'}}
+    for i=1,#tbl do names = names+{tbl[i][cn.name]} end
+  end
+
+  tbl:foreach(\r,ri -> do
+    local nam, k = r[cn.name], r[cn.ktap]
+    local _, cnt = strbracket(nam)
+    local ei = sequ:index_of(cnt and nam or names:name_of(ri))
+    local e = ei and sequ[ei]
     if not e then
       if k ~= 0 then
         warn("%s not found in sequence %s, ktap ignored", r[cn.name], sequ.name)
@@ -57,7 +68,7 @@ local function table_taper (self, sequ, tbl)
 
     if not is_nil(e.ktap) then e.ktap = k or 0 end
 
-  end, self.range, self.selector)
+  end, self.range, self.select)
 end
 
 local function set_taper (self, sequ, taper)
@@ -67,9 +78,11 @@ local function set_taper (self, sequ, taper)
     printf("computing geometric tapering for sequence %s\n", sequ.name)
   end
 
-  if taper == true then taper = 3 end
+  -- true: passes up to the fix point (ktap depend on the previous ktap through the losses)
+  local npass, ktol = taper == true and 20 or taper, 1e-15
 
-  for itr=1,taper do
+  for itr=1,npass do
+    local dk = 0
     local _, m = track { exec=false } :copy_variables(self) { sequence=sequ,
       X0=X0, O0=0, save=false, radiate=true, taper=false, nstep=0, info=info-1 }
 
@@ -81,7 +94,8 @@ local function set_taper (self, sequ, taper)
       local _, _, ei, el = track { mflow=m, nstep=1 }
       if not ei then break end
       if not is_nil(el.ktap) then
-        el.ktap = 0.5*(pt2dp(pt, beta) + pt2dp(m[1].pt, beta))
+        local k = 0.5*(pt2dp(pt, beta) + pt2dp(m[1].pt, beta))
+        dk, el.ktap = max(dk, abs(k-el.ktap)), k
       end
       if info >= 2 and is_nonzero(el.ktap) then
         io.write("tapering element ", el.name, " [", el.kind, "], ktap=", el.ktap, "\n")
@@ -90,6 +104,10 @@ local function set_taper (self, sequ, taper)
     if m.npar ~= 1 then
       warn("reference orbit is unstable/singular/lost after tapering 1st pass")
     end
+    if info >= 1 then
+      printf("tapering pass %d, max ktap change %.3e\n", itr, dk)
+    end
+    if taper == true and dk <= ktol then break end
   end
 end
 
@@ -108,16 +126,20 @@ local function save_taper (self, sequ)
            mtbl.name, sequ.name)
   end
 
-  sequ:foreach(\e,ei =>
+  sequ:foreach(\e,ei,ip_ -> do
     if e.name:sub(1,1) == '$' then return end
 
     local ktap = e.ktap or 0
 
     if save or ktap ~= 0 then
-      mtbl = mtbl + {e.name, e.kind, sequ:spos(ei), e.l, ktap}
+      local s = ip_ and sequ:spos(ip_)+e.sat*sequ[ip_].l or sequ:spos(ei)
+      mtbl = mtbl + {e.name, e.kind, s, e.l, ktap}
+      if not ip_ and sequ:index_of(mtbl:name_of(#mtbl)) ~= ei then
+        mtbl:set(#mtbl, 'name', sequ:name_of(ei))
+      end
     end
 
-  end, self.range, self.selector)
+  end, self.range, self.select)
 
   return mtbl
 end
@@ -181,43 +203,3 @@ local taper = command 'taper' {
 
 -- end ------------------------------------------------------------------------o
 return { taper = taper }
-
---[[
--- Old command set_ktap
-
-local _, m = track { sequence=fcc, radiate=true, taper=true, save=false, info=2, nstep=0, __taper="none" }
-
-local n = 1
-while true do
---  local eidx in m
---  io.write("iter=", n, ", eidx=", eidx, "\n") ; n=n+1
---  local t, pt = m[1].t, m[1].pt
-  m[1].x, m[1].px = 0, 0
-  m[1].y, m[1].py = 0, 0
-  local _, _, ei, el = track { mflow=m, info=2, nstep=1, __taper="none" }
-  if not ei then break end
-  if is_nonzero(el.ktap) then
-    io.write("tapering element ", el.name, " [", ei, "], kind=", el.kind, ", ktap=", el.ktap or 0, "\n")
-  end
-
---[=[
-  if is_nonzero(el.ktap) then
---    io.write("tapering element ", el.name, " [", ei, "], kind=", el.kind, ", ktap=", el.ktap or 0, ", pt=", m[1].pt, "\n")
-    m[1].x, m[1].px = 0, 0
-    m[1].y, m[1].py = 0, 0
-    m[1].t, m[1].pt = t, pt
-    m.eidx = ei-1
-    local _, _, ei, el = track { mflow=m, info=2, nstep=1 }
-    if not ei then break end
-    if el:is_implicit() then -- case implicit drift
-      m[1].x, m[1].px = 0, 0
-      m[1].y, m[1].py = 0, 0
-      m[1].t, m[1].pt = t, pt
-      local _, _, ei_, el_ = track { mflow=m, info=2, nstep=1 } ; ei, el = ei_, el_
-      if not ei then break end
-    end
---    io.write("tapering element ", el.name, " [", ei, "], kind=", el.kind, ", ktap=", el.ktap or 0, ", pt=", m[1].pt, "\n")
-  end
---]=]
-end
---]]

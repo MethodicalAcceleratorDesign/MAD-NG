@@ -22,19 +22,83 @@ local __help = {}
 
 __help.taper = [=[
 NAME
-  taper -- compute geometrical tapering and clear it
+  taper -- compute, load, clear or save the tapering of the elements
 
 SYNOPSIS
-  TODO
+  local mtbl = taper {
+    sequence=seq,     -- sequence (required)
+    range=nil,        -- range of the sequence (or of the table)
+    select=nil,       -- selector of the elements (see sequence:foreach)
+    clear=false,      -- clear ktap first (true: nil, other: 0)
+    taper=false,      -- compute ktap: true up to the fix point, n passes
+    table=false,      -- mtable (or file name) of ktap to load
+    save=false,       -- save ktap in a mtable (or file name)
+    compact=false,    -- do not save the elements without ktap
+    info=0,           -- information level (output on terminal)
+    -- all the other attributes of track with the same meaning
+  }
 
 DESCRIPTION
-  The module taper provides...
+  The command taper sets the attribute ktap of the elements, i.e. the relative
+  change of their strengths (scaled by 1+ktap) compensating the energy sawtooth
+  due to the radiation losses, in the order: clear, compute, load, save.
+  - The tapering is computed by tracking the reference particle with damping
+    radiation on the design orbit (transverse coordinates reset after each
+    element): ktap is the mean of the relative momentum deviations at the entry
+    and the exit of the element.
+  - taper=true repeats the passes up to the fix point (max change of ktap
+    1e-15, at most 20 passes) as the losses depend on ktap, a number sets the
+    number of passes.
+  - Elements shared in the sequence (e.g. repeated by a bline) share their ktap.
+  - Table rows with the same name follow the sequence occurrence order; an
+    explicit name such as MQ[2] addresses that occurrence directly. A table
+    range or selection keeps the occurrence ranks of the complete table.
+    Partial saves decorate names when needed to preserve those ranks.
+  - track with taper=n (true: 3) computes ktap on the fly during the n first
+    turns, using the X0 object marked ref=true (first tracked object by
+    default). If this reference is lost, ktap is no longer updated. The
+    result of a single turn is not converged.
+  - cofind and twiss with taper=true converge the closed orbit and ktap
+    together (both below cotol); taper=n updates ktap for the n first
+    iterations. A common shift c of ktap and of delta changes neither the
+    optics nor the path length: it is fixed by delta of the closed orbit at
+    the start of the sequence, kept to the one of X0+O0+deltap (default 0).
+  - Shared elements share ktap: a ring of repeated cells (N*cell) cannot
+    follow the sawtooth, the tapering only scales all the strengths and the
+    orbit is unchanged; use distinct elements, e.g. ring:unique() or
+    ring:unique"%s_%d" before taper (residual orbit: see the manual, Taper).
+    X0=0 instead of the 6D closed orbit adds a common offset to ktap (energy
+    of the cavity at t=0 if the RF is first): the closed orbit energy shifts,
+    the corrected orbit does not change.
 
 RETURN VALUES
-  The taper command...
+  The mtable of ktap if save is set (nil otherwise), with the columns:
+    name, kind, s, l, ktap, and the generated column ename.
 
+ERRORS
+  taper triggers an error if the sequence is missing or invalid, or if the table
+  of ktap has no column name.
+
+EXAMPLES
+  local sequence, beam, taper in MAD
+  local quadrupole, sbend, rfcavity in MAD.element
+  local printf in MAD.utility
+  local pi in math
+  local els = {}
+  for c=0,3 do
+    els[#els+1] = quadrupole('qf'..c) { at=10*c  , l=1, k1= 0.3 }
+    els[#els+1] = sbend     ('ba'..c) { at=10*c+1, l=4, angle=pi/4 }
+    els[#els+1] = quadrupole('qd'..c) { at=10*c+5, l=1, k1=-0.3 }
+    els[#els+1] = sbend     ('bb'..c) { at=10*c+6, l=4, angle=pi/4 }
+  end
+  els[#els+1] = rfcavity 'rf' { at=40, volt=0.1, harmon=1, lag=0.4 }
+  local seq = sequence 'ring' { l=40, refer='entry', table.unpack(els) }
+  seq.beam = beam { particle='positron', energy=1 }
+  local tbl = taper { sequence=seq, taper=true, save=true, compact=true }
+  printf("%d %s %.6e\n", #tbl, tbl[1].name, tbl[1].ktap) -- 16 ba0 -1.085597e-06
+                                         -- i.e. half of the loss U0/E/8 in ba0
 SEE ALSO
-  sequence, element, track
+  track, synrad, twiss, mtable
 ]=]
 
 -- end ------------------------------------------------------------------------o

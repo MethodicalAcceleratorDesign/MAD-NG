@@ -23,14 +23,15 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local ffi in _G
+local ffi, rawequal, type in _G
 
 local abs, sqrt, min, max in math
 
 local _C, command, vector, matrix, warn, option                  in MAD
 local fnil, ident                                                in MAD.gfunc
 local assertf, errorf, printf, strsplit, log2num                 in MAD.utility
-local is_nil, is_string, is_iterable, is_mappable, is_callable   in MAD.typeid
+local is_nil, is_string, is_mappable, is_callable               in MAD.typeid
+local is_matrix, is_vector                                       in MAD.typeid
 local eps, inf, nan                                              in MAD.constant
 
 local strfmt = string.format
@@ -82,6 +83,7 @@ Algorithm specs:
   gr = require explicit computation of gradient
   lo = require local optimiser specification
   lg = augmented lagrangian method
+  av = available (n: AGS and STOGO need NLopt C++, LBFGS_NOCEDAL is not in NLopt)
 
 Algorithm names:
   {G/L}{D/N}_* = global/local derivative/no-derivative optimization
@@ -105,13 +107,13 @@ local optalgo = {
   GN_MLSL_LDS                = { bd='r', eq='n', le='n', gr='n', lo='n', lg='n' },
   GN_ORIG_DIRECT             = { bd='r', eq='n', le='y', gr='n', lo='n', lg='n' },
   GN_ORIG_DIRECT_L           = { bd='r', eq='n', le='y', gr='n', lo='n', lg='n' },
-  GN_AGS                     = { bd='r', eq='n', le='y', gr='n', lo='n', lg='n' },
+  GN_AGS                     = { bd='r', eq='n', le='y', gr='n', lo='n', lg='n', av='n' },
   GN_ISRES                   = { bd='r', eq='y', le='y', gr='n', lo='n', lg='n' },
   -- global optimisers with derivatives
   GD_MLSL                    = { bd='r', eq='n', le='n', gr='y', lo='n', lg='n' },
   GD_MLSL_LDS                = { bd='r', eq='n', le='n', gr='y', lo='n', lg='n' },
-  GD_STOGO                   = { bd='r', eq='n', le='n', gr='y', lo='n', lg='n' },
-  GD_STOGO_RAND              = { bd='r', eq='n', le='n', gr='y', lo='n', lg='n' },
+  GD_STOGO                   = { bd='r', eq='n', le='n', gr='y', lo='n', lg='n', av='n' },
+  GD_STOGO_RAND              = { bd='r', eq='n', le='n', gr='y', lo='n', lg='n', av='n' },
   -- local optimisers without derivatives
   LN_BOBYQA                  = { bd='y', eq='n', le='n', gr='n', lo='n', lg='n' },
   LN_NELDERMEAD              = { bd='y', eq='n', le='n', gr='n', lo='n', lg='n' },
@@ -124,7 +126,7 @@ local optalgo = {
   LN_AUGLAG_EQ               = { bd='y', eq='y', le='y', gr='n', lo='n', lg='y' },
   -- local optimisers with derivatives
   LD_LBFGS                   = { bd='y', eq='n', le='n', gr='y', lo='n', lg='n' },
-  LD_LBFGS_NOCEDAL           = { bd='y', eq='n', le='n', gr='y', lo='n', lg='n' },
+  LD_LBFGS_NOCEDAL           = { bd='y', eq='n', le='n', gr='y', lo='n', lg='n', av='n' },
   LD_TNEWTON                 = { bd='y', eq='n', le='n', gr='y', lo='n', lg='n' },
   LD_TNEWTON_PRECOND         = { bd='y', eq='n', le='n', gr='y', lo='n', lg='n' },
   LD_TNEWTON_PRECOND_RESTART = { bd='y', eq='n', le='n', gr='y', lo='n', lg='n' },
@@ -175,9 +177,9 @@ local expr_weights = { -- default weight = 1
   --
   wx    =   1,  wy    =   1,  wxp   =   1,  wyp  =   1,
   --
-  betx  =   1,  bety  =   1,  betz  =   1,  beta =   1,
-  alfx  =  10,  alfy  =  10,  alfz  =  10,  alfa =   1,
-  mux   =  10,  muy   =  10,  muz   =  10,  mu   =  10,
+  betx  =   1,  bety  =   1,  betz  =   1,
+  alfx  =  10,  alfy  =  10,  alfz  =  10,
+  mux   =  10,  muy   =  10,  muz   =  10,
   --
   beta1 =   1,  beta2 =   1,  beta3 =   1,  beta =   1,
   alfa1 =  10,  alfa2 =  10,  alfa3 =  10,  alfa =  10,
@@ -191,50 +193,46 @@ local expr_weights = { -- default weight = 1
 
 local isa_tpsa in MAD.typeid
 
+local function getlvl (fun) -- stack level of fun seen from the accessor
+  for i=3,1e6 do
+    local info = debug.getinfo(i, 'f')
+    assert(info, 'local not found in accessor (unexpected)')
+    if info.func == fun then return i-1 end
+  end
+end
+
 local function mklocacc (env, fun, vnam, vidx)
-  local var, scp = env.__var, env.__var.scope
-  return \ => if scp[vnam] == nil then
-                for i=3,1e6 do
-                  local info = debug.getinfo(i, 'f')
-                  assert(info, 'local not found in getter (unexpected)')
-                  if info.func == fun then scp[vnam]=i; break end
-                end
-              end
-              local k, v = debug.getlocal(scp[vnam], vidx)
+  local var = env.__var
+  return \ -> do local lvl = getlvl(fun) -- depth differs between calls
+              local k, v = debug.getlocal(lvl, vidx)
               assert(k == vnam, 'invalid local variable in getter')
               return isa_tpsa(v) and v:get0() or v
             end,
-        \x => if scp[vnam] == nil then
-                for i=3,1e6 do
-                  local info = debug.getinfo(i, 'f')
-                  assert(info, 'local not found in setter (unexpected)')
-                  if info.func == fun then scp[vnam]=i; break end
-                end
-              end
-              local k, v = debug.getlocal(scp[vnam], vidx)
+        \x -> do local lvl = getlvl(fun) -- depth differs between calls
+              local k, v = debug.getlocal(lvl, vidx)
               assert(k == vnam, 'invalid local variable in setter')
               if isa_tpsa(v) then
                 v:set0(x)
               else
-                debug.setlocal(scp[vnam], vidx, x)
-                var.flush = var.jitf
+                debug.setlocal(lvl, vidx, x)
+                var.flush = true -- folded upvalues
               end
             end
 end
 
 local function mkupvacc (env, fun, vnam, vidx)
   local var = env.__var
-  return \ => local k, v = debug.getupvalue(fun, vidx)
+  return \ -> do local k, v = debug.getupvalue(fun, vidx)
               assert(k == vnam, 'invalid upvalue in getter')
               return isa_tpsa(v) and v:get0() or v
             end,
-        \x => local k, v = debug.getupvalue(fun, vidx)
+        \x -> do local k, v = debug.getupvalue(fun, vidx)
               assert(k == vnam, 'invalid upvalue in setter')
               if isa_tpsa(v) then
                 v:set0(x)
               else
                 debug.setupvalue(fun, vidx, x)
-                var.flush = var.jitf
+                var.flush = true -- folded upvalues
               end
             end
 end
@@ -281,7 +279,7 @@ local function accessors (env)
       if isep > 0 then   -- local variable with indirect access
         local fmt = strfmt([[return \%s,__typ ->
           (\    ->    __typ(%s) and %s:get0() or %s,
-           \__x => if __typ(%s) then %s:set0(__x) else %s=__x end end)
+           \__x -> do if __typ(%s) then %s:set0(__x) else %s=__x end end)
         ]], nam, var, var, var, var, var, var)
         -- printf("fmt_loc='%s'\n", fmt)
         get, set = assert(loadstring(fmt))()(loc[loc[nam]], isa_tpsa)
@@ -294,7 +292,7 @@ local function accessors (env)
       if isep > 0 then   -- upvalue with indirect access
         local fmt = strfmt([[return \%s,__typ ->
           (\    ->    __typ(%s) and %s:get0() or %s,
-           \__x => if __typ(%s) then %s:set0(__x) else %s=__x end end)
+           \__x -> do if __typ(%s) then %s:set0(__x) else %s=__x end end)
         ]], nam, var, var, var, var, var, var)
         -- printf("fmt_upv='%s'\n", fmt)
         get, set = assert(loadstring(fmt))()(upv[upv[nam]], isa_tpsa)
@@ -306,7 +304,7 @@ local function accessors (env)
     elseif ctx[nam] then -- caller context
       local fmt = strfmt([[return \__ctx,__typ ->
           (\    ->    __typ(__ctx.%s) and __ctx.%s:get0() or __ctx.%s,
-           \__x => if __typ(__ctx.%s) then __ctx.%s:set0(__x) else __ctx.%s=__x end end)
+           \__x -> do if __typ(__ctx.%s) then __ctx.%s:set0(__x) else __ctx.%s=__x end end)
         ]], var, var, var, var, var, var)
       -- printf("fmt_ctx='%s'\n", fmt)
       get, set = assert(loadstring(fmt))()(ctx, isa_tpsa)
@@ -381,14 +379,31 @@ local function disp_summ (env)
             env.ncall, env.dtime, var.fval, var.fstp, var.ccnt)
   else
     printf("\nncall=%d [%.1fs], fbst[%d]=%-.5e, fstp=%-.5e, status=%s.\n\n",
-            env.ncall, env.dtime, var.bst.ncall, var.bst.fval, var.bst.fstp,
+            env.ncall, env.dtime, var.bst.ncall or 0, var.bst.fval or nan, var.bst.fstp or nan,
             retstr[var.status])
   end
 end
 
 -- stopping criteria ----------------------------------------------------------o
 
-local function chkstp (env)
+local function out_ubnd (var, x_) -- out of user bounds (rxtr extends the search only)
+  local umin, umax, n in var
+  local x = x_ or var.x
+  for iv=1,n do
+    if x[iv] < umin[iv] or x[iv] > umax[iv] then return true end
+  end
+  return false
+end
+
+local function confirm_stop (var)
+  if var.ccnt > 0 and not var.jfresh then
+    var.jrecheck = true
+    return false
+  end
+  return true
+end
+
+local function chkstp (env, target_only_)
   local var, obj = env.__var, env.objective
 
   env.dtime = os.clock()-var.time0 -- update timer
@@ -399,31 +414,35 @@ local function chkstp (env)
   end
 
   if var.ccnt == 0 or obj.bstra == 0 then -- feasible point
-    local fval, fstp, fmin, ftol, frtol, umin, umax, x, n in var
+    local fval, fstp, fmin, ftol, frtol in var
 
-    local vbnd = false
-    for iv=1,n do
-      if x[iv] < umin[iv] or x[iv] > umax[iv] then vbnd = true ; break end
-    end
-
-    if vbnd then
+    if out_ubnd(var) then
       -- out of bound, not a feasible point
     elseif fval <= fmin then
       var.status = _C.NLOPT_STOPVAL_REACHED  ; return true
 
-    elseif abs(fstp)-ftol <= 0 or abs(fstp)-frtol*(abs(fval)+eps) <= 0 then
+    elseif not target_only_ and (abs(fstp)-ftol <= 0 or abs(fstp)-frtol*(abs(fval)+eps) <= 0) and
+           confirm_stop(var) then
       var.status = _C.NLOPT_FTOL_REACHED     ; return true
     end
   end
 
-  if env.ncall > 1 then
+  if not target_only_ and env.ncall > 1 then
     local x, h, xtol, xrtol, xtolf in var
     local ax, adx = x:abs(), h:abs()
 
-    if xtolf and ((adx-xtol):max() <= 0 or (adx-xrtol*(ax+eps)):max() <= 0) then
+    if xtolf and ((adx-xtol):max() <= 0 or (adx-xrtol*(ax+eps)):max() <= 0) and
+       confirm_stop(var) then
       var.status = _C.NLOPT_XTOL_REACHED     ; return true
 
-    elseif xrtol < eps and (adx-eps*(ax+eps)):max() <= 0 then
+    elseif xrtol < eps and (adx-eps*(ax+eps)):max() <= 0 and confirm_stop(var) then
+      var.status = _C.NLOPT_ROUNDOFF_LIMITED ; return true
+    end
+
+    -- noise level: 3 checks of steps <= sqrt(eps) without a better case
+    local small = (adx-sqrt(eps)*(ax+eps)):max() <= 0
+    var.nstg = small and var.bst.ncall ~= env.ncall and (var.nstg or 0)+1 or 0
+    if var.nstg >= 3 and confirm_stop(var) then
       var.status = _C.NLOPT_ROUNDOFF_LIMITED ; return true
     end
   end
@@ -462,8 +481,8 @@ local function update_vars (env)
 end
 
 local function backup (src, dst, xtr_)
-  dst.fval, dst.fstp, dst.ccnt =
-  src.fval, src.fstp, src.ccnt
+  dst.fval, dst.fstp, dst.ccnt, dst.cres = -- cres: user jacobian at the kept point
+  src.fval, src.fstp, src.ccnt, src.cres
 
   dst.x  = src.x :copy(dst.x )
   dst.h  = src.h :copy(dst.h )
@@ -478,17 +497,40 @@ local function backup (src, dst, xtr_)
   return dst
 end
 
+-- best case according to selected strategy (bstra)
+local function is_better (var, bst, bstra)
+  if bstra == 0 then return var.fval < bst.fval
+  elseif bstra == 1 then return var.ccnt <= bst.ccnt and var.fval < bst.fval
+  else return var.ccnt < bst.ccnt or var.ccnt == bst.ccnt and var.fval < bst.fval
+  end
+end
+
 -- optimizer functions --------------------------------------------------------o
+
+-- Gradient of the default penalty from its weighted residual Jacobian.
+-- A scalar objective supplied by the user keeps its own gradient contract.
+local function penalty_gradient (var)
+  local c, cjac, fgrd, m, n, p, cn, fval, fwgt in var
+  if fval == 0 then fgrd:zeros() ; return end
+  for j=1,n do
+    local g = 0
+    for i=1,m do
+      if i <= p or cn[i] ~= 0 then g = g+c[i]*cjac:get(i,j) end
+    end
+    fgrd[j] = g/(fwgt*fwgt*fval)
+  end
+end
 
 -- compute objective function(s)
 local function compute_fval (env)
   local command, equalities, inequalities in env
   local var, obj = env.__var, env.objective
-  local m, n, p, q, x, c, cn, cjac, ctol, bst in var
+  local m, n, p, q, x, c, cn, cjac, ctol, bst, ubs in var
   local fval = 0
 
   env.ncall = env.ncall + 1
   env.dtime = os.clock()-var.time0
+  local cres = var.cres -- detect a command reusing its mutable result
   var.cres  = nil
 
   update_vars(env)                            -- update user variables
@@ -496,17 +538,22 @@ local function compute_fval (env)
   if command ~= nil then
     var.cres = command(env)                   -- call user defined command
     if is_nil(var.cres) then return nil end   -- invalid domain
+    if (type(cres) == 'table' or type(cres) == 'cdata') and rawequal(cres, var.cres) then
+      var.cres_reused = true
+    end
   end
 
   if obj.exec ~= nil then
     fval = obj.exec(x, var.fgrd)              -- call user defined function
-    if is_nil(fval) then return nil end       -- invalid domain
+    if is_nil(fval) or not (abs(fval) < inf) then return nil end -- invalid domain
   end
 
   if inequalities.exec ~= nil then
     inequalities.exec(x, c, cjac)             -- call user function
-    c:copy(c,1+p)                             -- move data to the right place
-    if cjac then cjac:copy(cjac,1+p*n) end
+    if p > 0 and q > 0 then -- move raw inequality rows before equalities overwrite them
+      c:movev(1,q,p+1)
+      if cjac then cjac:movev(1,q*n,p*n+1) end
+    end
   else
     for i=1,q do c[p+i] = inequalities[i].expr(var.cres, env) end
   end
@@ -520,15 +567,30 @@ local function compute_fval (env)
   c:emul(var.cwgt, c)                         -- apply weights
 
   -- compute penalty function, count invalid constraints
-  local cv = 0 ; cn:zeros()
+  local cv = 0 ; cn:zeros() -- nan fails
   for i=1,p do
-    if abs(c[i]) > ctol[i] then cn[i] = 1 end cv = cv+c[i]^2
+    if not (abs(c[i]) <= ctol[i]) then cn[i] = 1 end cv = cv+c[i]^2
   end
-  if var.optf
-  then for i=p+1,m do -- nlopt algorithms prefer to have full jacobian
-    if c[i] > ctol[i] then cn[i] = 1               end cv = cv+c[i]^2 end
-  else for i=p+1,m do -- madng algorithms prefer to have reduced jacobian
-    if c[i] > ctol[i] then cn[i] = 1 else c[i] = 0 end cv = cv+c[i]^2 end
+  for i=p+1,m do
+    if not (c[i] <= ctol[i]) then
+      cn[i], cv = 1, cv+c[i]^2
+    elseif not var.optf then
+      c[i] = 0 -- LSopt uses a reduced system; NLopt keeps the signed constraints
+    end
+    if not (c[i] > -inf) then return nil end
+  end
+
+  -- non finite constraints (overflow): invalid domain, as LAPACK would abort on the Jacobian
+  if not (cv < inf) then return nil end
+
+  -- Explicit residual callbacks provide raw rows, just like env.jacobian.
+  if cjac then
+    for i=1,m do
+      if i <= p and equalities.exec or i > p and inequalities.exec then
+        local w = i > p and not var.optf and c[i] == 0 and 0 or var.cwgt[i]
+        if w ~= 1 then for j=1,n do cjac:set(i,j,w*cjac:get(i,j)) end end
+      end
+    end
   end
 
   -- the objective is the penalty function
@@ -536,80 +598,164 @@ local function compute_fval (env)
 
   -- save current values
   var.fval, var.fstp, var.ccnt = fval, fval-var.fval, cn:sum() -- prv.fval better?
+  if obj.exec == nil and cjac and (equalities.exec or inequalities.exec) then
+    penalty_gradient(var)
+  end
 
   -- backup best result according to selected strategy (bstra)
-  local bakbst
-  if  env.ncall == 1 or
-     (obj.bstra == 0 and var.fval < bst.fval) or
-     (obj.bstra == 1 and var.ccnt <= bst.ccnt and var.fval < bst.fval) or
-     (var.ccnt < bst.ccnt or var.ccnt == bst.ccnt and var.fval < bst.fval) then
+  local bstra = obj.bstra
+  if env.ncall == 1 or is_better(var, bst, bstra) then
     if env.debug >= 2 then io.write("nlopt: best case updated\n") end
     backup(var, bst) ; bst.ncall = env.ncall
+  end
+  -- backup best result within user bounds (final result)
+  if not out_ubnd(var) and (not ubs.x or is_better(var, ubs, bstra)) then
+    backup(var, ubs) ; ubs.ncall = env.ncall
   end
 
   -- var: fval, fstp, ccnt, eval, lval, [fgrd, ejac, ljac]
   return fval
 end
 
+-- compute directional residual curvature, counted as an additional evaluation
+local function compute_curvature (env, fun, h)
+  local var = env.__var
+  if chkstp(env, true) then return end
+  env.ncall = env.ncall+1
+  local dd = fun(h:copy(), env)
+  if chkstp(env, true) or dd == nil then return end
+  assert(is_vector(dd) and #dd == var.m, "invalid directional curvature dimensions")
+  return dd:copy():emul(var.cwgt)
+end
+
 -- compute gradient and (in)equalities jacobian
 local function compute_fgrd (env)
   local var, trc = env.__var, env.info >= 3
+  local recheck = var.jrecheck
+  var.jfresh, var.jrecheck = true, false
 
   if env.jacobian then
     local cres, fval, fgrd, cjac in var
-    if is_nil(cres) then return nil end   -- invalid domain
+    if env.command ~= nil and is_nil(cres) then return nil end   -- invalid domain
+    var.chess, var.curvature = nil, nil -- curvature belongs to this point only
     local jret = env.jacobian(cres, fgrd, cjac, env)
+    local m, n, p, c, cwgt, optf in var   -- rows weighted as c, satisfied inequalities removed as c
+    for i=1,m do
+      local w = i > p and not optf and c[i] == 0 and 0 or cwgt[i]
+      if w ~= 1 then for j=1,n do cjac:set(i,j, w*cjac:get(i,j)) end end
+    end
+    -- Optional raw residual Hessians, in the same row/variable order as J.
+    -- Copy before weighting: callbacks may reuse these matrices on later calls.
+    local ret = type(jret) == 'table' and jret
+    if ret and env.objective.geodesic == true and var.q == 0 and
+       var.method.id >= _C.NLOPT_NUM_ALGORITHMS and env.objective.exec == nil then
+      local hs, fun = ret.hessian, ret.curvature
+      if hs then
+        assertf(#hs == m, "invalid residual Hessian count (expected %d)", m)
+        var.chess = {}
+        for i=1,m do
+          local H = hs[i]
+          assert(is_matrix(H) and H.nrow == n and H.ncol == n,
+                 "invalid residual Hessian dimensions")
+          var.chess[i] = H:copy():mul(cwgt[i])
+        end
+      elseif fun then
+        assert(is_callable(fun), "invalid directional curvature callback")
+        var.curvature = \h -> compute_curvature(env, fun, h)
+      end
+    end
+    if env.objective.exec == nil then penalty_gradient(var) end
     if jret ~= 'debug' then return fval end
     var.cjac_f = cjac:copy(var.cjac_f)
   end
 
   local n, x, h, c, xstp, xslp, xmin, xmax, xtra, fval, fgrd, cjac, prv, bak in var
 
-  -- backup states
-  backup(var, bak)
+  local cn = c:norm()
+  if trc then printf("nlopt: computing derivatives\n") end
 
-  -- estimate dh from last step or current point
-  local hn = h:norm()
-  local dh = 1e-4*hn
-  if dh == 0 then dh = 1e-8*x:norm() end
-  if dh == 0 then dh = 1e-10 end
-
-  if trc then printf("nlopt: computing derivatives with dh=%-.5e\n", dh) end
-
-  -- Broyden's Jacobian update
-  local bro, Bc = env.objective.broyden and prv.c ~= nil and hn ~= 0
-  if bro then
-    if trc then printf("nlopt: Broyden's update with |hn|=%-.5e\n", hn) end
-    Bc = cjac + (c - prv.c - cjac*h)*h:t()/hn^2
+  -- Broyden's rank one update (no call) if the linear model predicted the last step very well
+  -- (rho >= 0.75, More 1978), only for compatible systems (m <= n), poor for least squares
+  local p, m in var
+  local same = true
+  if not var.optf and prv.c then
+    for i=p+1,m do
+      if (c[i] == 0) ~= (prv.c[i] == 0) then same = false ; break end
+    end
   end
-
-  -- compute jacobian
-  for iv=1,n do
-    if bro and h[iv] >= 0.8*hn then             -- Broyden's rank one update
-      cjac:setcol(iv, Bc:getcol(iv))
-      if trc then
-        printf("nlopt: Broyden's update for variable %d (%-.5e)\n", iv, h[iv])
-      end
-    else                                        -- finite difference required
-      local ih = x[iv]*xstp[iv]
-      if ih == 0 then ih = dh end
-      x[iv] = x[iv]+ih ; var.fval = fval
-      if x[iv] < xmin[iv] or x[iv] > xmax[iv] or 0 > xslp[iv]*ih then
-        x[iv], ih = x[iv]-2*ih, -ih   -- take -ih if bbox are violated
-      end
-
-      local dfval = compute_fval(env)
-      if is_nil(dfval) then fval = nil ; break end
-
-      fgrd[iv] = (dfval-fval)/ih
-      cjac:setcol(iv, (c - bak.c)/ih)
-
-      x[iv] = bak.x[iv]
+  if not recheck and env.objective.broyden and prv.x and m <= n and not var.optf then
+    local hb = x - prv.x
+    local cp, hn2 = prv.c + cjac*hb, hb:sumsqr()      -- predicted constraints
+    local dp = prv.c:sumsqr() - cp:sumsqr()
+    local rho = hn2 > 0 and dp > 0 and (prv.c:sumsqr() - c:sumsqr())/dp or 0
+    if not same then rho = 0 end -- same active set of inequalities
+    if rho >= 0.75 then
+      if trc then printf("nlopt: Broyden's update with rho=%-.5e\n", rho) end
+      cjac:add((c - cp)*hb:t()/hn2, cjac)
+      backup(var, prv)
+      var.jfresh = false
+      return fval
     end
   end
 
+  -- Isolate FD accumulation only when callbacks can write the derivatives.
+  local fd = (env.objective.exec or env.equalities.exec or env.inequalities.exec) and bak or var
+  backup(var, bak, fd == bak)
+  local grad, jac = fd.fgrd, fd.cjac
+
+  -- compute jacobian by finite difference, reuse columns of variables without effect (PCA)
+  local jskp, jrec = var.jskp, 5 -- full recheck period
+  var.jcnt = var.jcnt + 1
+  if jskp and (recheck or var.jcnt % jrec == 0 or var.fstp > 0 or not same) then jskp = nil end
+  for iv=1,n do
+    if var.maxcall > 0 and env.ncall >= var.maxcall then break end
+    if jskp and jskp[iv] then var.jfresh = false ; goto continue end
+    local ih = x[iv]*xstp[iv]
+    -- estimate dh from the last move or the value of this variable
+    local dh = max(1e-4*abs(h[iv]), 1e-8*abs(x[iv]))
+    if dh == 0 then dh = sqrt(eps) end -- above the thresholds of the models (minang, minstr: 1e-10)
+    if ih == 0 then -- last move, not below roundoff unless close to a zero residual
+      local jn = cjac and cjac:getcol(iv):norm() or 0
+      ih = jn > 0 and max(dh, min(sqrt(eps)*abs(x[iv]), 1e-4*cn/jn)) or dh
+      if x[iv] == 0 then ih = max(ih, sqrt(eps)) end -- a zero attribute below the thresholds is ignored
+    end
+    local xi, xp = x[iv], x[iv]+ih
+    if xp < xmin[iv] or xp > xmax[iv] or 0 > xslp[iv]*ih then
+      xp, ih = xp-2*ih, -ih -- keep the ordinary probe and its rounding unchanged
+    end
+    if xp < xmin[iv] or xp > xmax[iv] or ih*xslp[iv] < 0 then
+      -- Both nominal probes may exceed a narrow interval. Use the available
+      -- side, respecting the slope, and shorten only this exceptional probe.
+      if ih*xslp[iv] < 0 then ih = -ih end
+      if (ih > 0 and xi >= xmax[iv] or ih < 0 and xi <= xmin[iv]) and ih*xslp[iv] <= 0 then
+        ih = -ih
+      end
+      if ih > 0 then ih = min(ih, max(0, xmax[iv]-xi))
+      else           ih = max(ih, min(0, xmin[iv]-xi)) end
+      xp = xi+ih
+    end
+    if ih*xslp[iv] < 0 or xp == xi then
+      grad[iv] = 0 ; jac:setcol(iv, 0)
+      goto continue
+    end
+    x[iv] = xp ; var.fval = fval
+
+    local dfval = compute_fval(env)
+    if is_nil(dfval) then fval = nil ; break end
+    if env.stop == true then chkstp(env, true) ; break end
+    -- FD probes are real command calls: keep a reached target immediately and
+    -- obey hard budgets without finishing an expensive, now unnecessary Jacobian.
+    if var.method.id >= _C.NLOPT_NUM_ALGORITHMS and chkstp(env, true) then break end
+
+    grad[iv] = (dfval-fval)/ih
+    jac:setcol(iv, (c - bak.c)/ih)
+
+    x[iv] = bak.x[iv]
+  ::continue::
+  end
+
   -- restore states
-  backup(bak, var)
+  backup(bak, var, fd == bak)
   update_vars(env)
 
   -- save current state for next call
@@ -628,9 +774,18 @@ local function opt_fun (env)
     -- compute objective function and (in)equalities constraints
     local fval = not var.funf and var.fval or compute_fval(env)
     -- compute function gradient and (in)equalities jacobian
-    if fval ~= nil and var.grdf then fval = compute_fgrd(env) end
+    if fval ~= nil and var.grdf and env.stop ~= true then fval = compute_fgrd(env) end
     -- check returned value
-    if fval == nil then invalid_dom(env) end
+    if fval == nil then
+      invalid_dom(env)
+      -- Invalid trials still consume calls and may request a stop. LSopt must
+      -- not retry a rejected point past a hard limit or an explicit stop.
+      if var.method.id >= _C.NLOPT_NUM_ALGORITHMS then chkstp(env, true) end
+    end
+
+    if env.stop == true and var.method.id >= _C.NLOPT_NUM_ALGORITHMS then
+      chkstp(env, true)
+    end
 
     -- some debug display
     if env.debug >= 2 and fval then
@@ -694,6 +849,9 @@ local function exec (self)
   assert(is_mappable(inequalities), "invalid match 'inequalities' (mappable expected)")
   assert(is_mappable(weights)     , "invalid match 'weights' (mappable expected)")
   assert(is_mappable(objective)   , "invalid match 'objective' (mappable expected)")
+  assert(objective.geodesic == nil or objective.geodesic == false or
+         objective.geodesic == true or objective.geodesic == 'secant',
+         "invalid objective.geodesic (boolean or 'secant' expected)")
   assert(is_callable(cmdexec)     , "invalid match 'command' (callable expected)")
   assert(is_callable(jacexec)     , "invalid match 'jacobian' (callable expected)")
   assert(is_callable(objexec)     , "invalid objective function (callable expected)")
@@ -701,13 +859,15 @@ local function exec (self)
   assert(is_callable(inqexec)     , "invalid inequality function (callable expected)")
 
   -- check selected method (and submethod)
-  local mthd = objective.method or objective.exe and 'LN_COBYLA' or 'LD_JACOBIAN'
+  local mthd = objective.method or objective.exec and 'LN_COBYLA' or 'LD_JACOBIAN'
   local mopt = assertf(optalgo[mthd], "unknown optimisation method '%s'", mthd)
+  assertf(mopt.av ~= 'n', "unavailable optimisation method '%s'", mthd)
   local sopt = nil
 
   if mopt.lo == 'y' then
     local smthd = objective.submethod or 'LN_COBYLA'
     sopt = assertf(optalgo[smthd], "unknown optimisation submethod '%s'", smthd)
+    assertf(sopt.av ~= 'n', "unavailable optimisation submethod '%s'", smthd)
   end
 
   -- check info and debug level
@@ -715,22 +875,25 @@ local function exec (self)
   local ninf = assertf(log2num(info  or 0), "invalid info '%s'" , tostring(info ))
   local ndbg = assertf(log2num(debug or 0), "invalid debug '%s'", tostring(debug))
 
-  -- gradient (and jacobians) computation (explicitly) needed
-  local grdm = mopt.gr == 'y' or mopt.gr == '?' and sopt.gr == 'y'
-  local exef = equalities.exec or inequalities.exec or objective.exec
-  local grdf = false
-  if grdm then
-    if objective.grad == nil then grdf = not exef else grdf = objective.grad end
-  end
-
   -- local sizes
   local n =    variables.nvar or #variables
   local p =   equalities.nequ or #equalities
   local q = inequalities.nequ or #inequalities
   local m = p+q
 
+  -- gradient (and jacobians) computation (explicitly) needed
+  local grdm = mopt.gr == 'y' or mopt.gr == '?' and sopt.gr == 'y'
+  local exef = (p == 0 or equalities.exec) and (q == 0 or inequalities.exec)
+  local grdf = false
+  if grdm then
+    if jacobian then grdf = true
+    elseif objective.grad == nil then grdf = not exef else grdf = objective.grad end
+  end
+
   -- check sizes compatiblity
   assert(n > 0, "invalid objective (variables expected)")
+  assert(m > 0 or objective.exec, "invalid objective (constraints or function expected)")
+  local mc = max(m,1) -- unconstrained: one null constraint
 
   -- matching environment
   local env = {
@@ -771,11 +934,15 @@ local function exec (self)
       xadj  = {n=0, cur={n=0}},           -- variables adjusted (index)
       xrej  = {n=0, cur={n=0}},           -- variables rejected (index)
 
-      c     = vector(m),                  -- constraints values
-      cn    = vector(m),                  -- constraints validity (failed: ~=0)
-      cwgt  = vector(m),                  -- constraints weights
-      ctol  = vector(m),                  -- constraints tolerances
-      cjac  = grdm and matrix(m,n) or nil,-- constraints jacobian
+      c     = vector(mc),                 -- constraints values
+      cn    = vector(mc),                 -- constraints validity (failed: ~=0)
+      cwgt  = vector(mc),                 -- constraints weights
+      ctol  = vector(mc),                 -- constraints tolerances
+      cjac  = grdm and matrix(mc,n) or nil,-- constraints jacobian
+      jfresh = true,                     -- no reused columns or Broyden update
+      jrecheck = false,                  -- confirm a non-root stop with a full Jacobian
+      jcnt  = 0,                          -- jacobian count (finite difference)
+      jskp  = nil,                        -- jacobian columns reused (variables without effect)
       ccnt  = inf,                        -- constraints violated count
       crej  = {n=0, cur={n=0}},           -- constraints rejected (index)
       edsp  = equalities.disp ~= false,   -- constraints display (e.g. data fit)
@@ -789,13 +956,14 @@ local function exec (self)
       fgrd  = grdm and vector(n) or nil,  -- objective func gradient
       fmin  = objective.fmin or nil,      -- objective func minimum (target)
       ftol  = objective.tol  or 0,        -- objective func tolerance (target)
-      frtol = objective.rtol or 0,        -- objective func relative tolerance (target)
+      frtol = objective.rtol or 1e-12,    -- objective func relative tolerance (target)
 
       fun   = nil,                        -- objective function (see above)
       efun  = nil,                        -- equalities function (see above)
       lfun  = nil,                        -- inequalities function (see above)
 
       bst = {fval=inf,ccnt=inf,ncall=0},  -- state best
+      ubs = {fval=inf,ccnt=inf,ncall=0},  -- state best within user bounds
       prv = {fval=inf,ccnt=inf},          -- state previous
       bak = {fval=inf,ccnt=inf},          -- state backup (e.g. jacobian, bisec)
 
@@ -803,13 +971,12 @@ local function exec (self)
       submthd = sopt,                     -- algorithm submethod (optalgo row)
       status  = _C.NLOPT_RUNNING,         -- algorithm status
       errmsg  = nil,                      -- algorithm error message
-      jitf    = false,                    -- JIT must be flushed (C API)
-      scope   = {},                       -- local variables scope level
 
       maxcall = self.maxcall or 0,        -- call limit
       maxtime = self.maxtime or 0,        -- time limit
 
       backup  = backup,                   -- backup routine to save/rollback
+      update_vars = update_vars,          -- restore knobs without a command call
       chkstp  = chkstp,                   -- stopping criteria check
       time0   = os.clock(),               -- start time
     },
@@ -846,7 +1013,8 @@ local function exec (self)
       elseif var.x[i] < 0 and var.xmax[i] > 0 then var.xmax[i] = 0 end
     end
     if var.x[i] < var.xmin[i] or var.x[i] > var.xmax[i] then
-      warn("invalid initial value %d (out of bounds)", i)
+      warn("initial value %d projected onto its bounds", i)
+      var.x[i] = min(max(var.x[i], var.xmin[i]), var.xmax[i])
     end
 
     var.umin[i], var.umax[i] = var.xmin[i], var.xmax[i]
@@ -873,21 +1041,38 @@ local function exec (self)
 
   -- constraint weights
   var.fwgt = var.cwgt:norm()
+  if var.fwgt == 0 then var.fwgt = 1 end -- all constraints disabled: zero penalty
 
   -- adjust fmin
-  if var.fmin == nil then var.fmin = var.ctol:norm()/var.fwgt end
+  if var.fmin == nil then -- penalty tolerance, no target for objective.exec
+    var.fmin = objective.exec and -inf or var.ctol:norm()/var.fwgt
+  end
 
   -- build optimizer functions
   var.fun, var.efun, var.lfun = opt_fun(env)
 
   -- set flags about algorithms used
-  var.optf = var.method.id < _C.NLOPT_NUM_ALGORITHMS or inequalities.exec
+  var.optf = var.method.id < _C.NLOPT_NUM_ALGORITHMS or objective.exec and inequalities.exec
 
   -- call optimiser
-  local status, errmsg
-  if var.method.id < _C.NLOPT_NUM_ALGORITHMS
-  then status, errmsg = nloptrun(env)
-  else status, errmsg = lsoptrun(env)
+  local optrun = var.method.id < _C.NLOPT_NUM_ALGORITHMS and nloptrun or lsoptrun
+  local status, errmsg = optrun(env)
+
+  -- final search within the user bounds (rxtr), from the best case projected on them
+  local bst, umin, umax, xmin, xmax in var
+  if status ~= false and bst.x and out_ubnd(var, bst.x) and
+     var.status ~= _C.NLOPT_FORCED_STOP     and
+     var.status ~= _C.NLOPT_MAXEVAL_REACHED and
+     var.status ~= _C.NLOPT_MAXTIME_REACHED then
+    if env.info >= 3 then io.write("nlopt: final search within the user bounds.\n") end
+    backup(bst, var)
+    for i=1,n do -- h is the projection (no XTOL before the first step)
+      local xi = min(max(var.x[i], umin[i]), umax[i])
+      var.x[i], var.h[i] = xi, xi-var.x[i]
+      xmin[i], xmax[i] = umin[i], umax[i]
+    end
+    var.status = _C.NLOPT_RUNNING
+    status, errmsg = optrun(env)
   end
 
   -- backup reset flag and status string
@@ -896,10 +1081,13 @@ local function exec (self)
   -- display error or final summary
   if status == false then
     reset = true
-    warn("error '%s' occured during matching", errmsg or '?')
+    if var.status == _C.NLOPT_RUNNING then var.status = _C.NLOPT_FAILURE end
+    warn("error '%s' occurred during matching", errmsg or '?')
   else
     -- restore best case
-    if env.ncall > 0 then backup(var.bst, var) end
+    local bst, ubs in var -- final result within user bounds
+    if bst.x and out_ubnd(var, bst.x) and ubs.x then backup(ubs, bst) ; bst.ncall = ubs.ncall end
+    if env.ncall > 0 and bst.x then backup(bst, var) end -- none if invalid from the start
     -- display final summary
     if env.info >= 1 then disp_summ(env) end
     -- update variables
@@ -922,18 +1110,18 @@ local match = command 'match' {
   jacobian = nil,
   -- state variables
   variables = {
-  ! { var=nil, rstp=nil, min=nil, max=nil, sign=nil, slope=nil, tol=nil, name=nil,           get=nil, set=nil },
-     nvar=nil, rstp=nil, min=nil, max=nil, sign=nil, slope=nil, tol=nil, rtol=nil, rmov=nil, get=nil, set=nil,
+  -- { var=nil, rstp=nil, rxtr=nil, min=nil, max=nil, sign=nil, slope=nil, tol=nil, name=nil,           get=nil, set=nil },
+     nvar=nil, rstp=nil, rxtr=nil, min=nil, max=nil, sign=nil, slope=nil, tol=nil, rtol=nil, rmov=nil, get=nil, set=nil,
      nowarn=nil,
   },
   -- equalities constraints (i.e. val = expr(cres, env))
   equalities = {
-  ! {expr=nil, name=nil, kind=nil, weight=nil, tol=nil},
+  -- {expr=nil, name=nil, kind=nil, weight=nil, tol=nil},
      exec=nil, nequ=nil, disp=nil,             tol=nil,
   },
   -- inequalities constraints (i.e. val = expr(cres, env))
   inequalities = {
-  ! {expr=nil, name=nil, kind=nil, weight=nil, tol=nil},
+  -- {expr=nil, name=nil, kind=nil, weight=nil, tol=nil},
      exec=nil, nequ=nil,                       tol=nil,
   },
   -- constraints weights by kinds (i.e. weights[kind])
@@ -943,7 +1131,8 @@ local match = command 'match' {
     method=nil, submethod=nil, fmin=nil, tol=nil, rtol=nil,
     exec=nil, grad=nil, reset=nil, bstra=nil, broyden=nil,
     -- jacobian and lmdif only
-    bisec=nil, rcond=nil, ncond=nil, jtol=nil, jiter=nil, jstra=nil, jrand=nil
+    bisec=nil, rcond=nil, ncond=nil, jtol=nil, jiter=nil,
+    geodesic=nil, -- true for supplied Hessians, 'secant' (default) for estimates
   },
 
   maxcall=nil,          -- call limit

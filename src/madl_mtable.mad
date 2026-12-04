@@ -24,23 +24,23 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local string, table, io in _G
+local string, table in _G
 local ipairs, pairs, tostring, tonumber in _G
-local type, getmetatable, setmetatable, assert, error, rawequal in _G
+local type, getmetatable, setmetatable, assert, error, pcall, rawequal in _G
 
-local abs, min, max, ceil, floor in math
+local min, max, ceil, floor in math
 
 local object, vector, cvector, toboolean, tocomplex, torange, option, env in MAD
 
 local round                                                       in MAD.gmath
-local bind1st, bind2nd, bind2st                                   in MAD.gfunc
-local sub, ltrue, lfalse                                          in MAD.gfunc
+local bind1st, bind2st                                            in MAD.gfunc
+local ltrue, lfalse                                               in MAD.gfunc
 local strtrim, strsplit, strbracket, strquote, strsplitall,
       num2str, str2cmp, fprintf, errorf, assertf, openfile,
       tblicpy, tblcpy, tblcat, lst2tbl                            in MAD.utility
 local is_nil, is_boolean, is_number, is_integer, is_complex,
       is_string, is_table, is_rawtable, is_range, isa_matrix,
-      is_object, is_element, is_file, set_concept, concept,
+      is_element, set_concept, concept,
       is_iterable, is_mappable, is_callable,
       is_cdata, is_vector, is_cvector                             in MAD.typeid
 local not_mappable, not_extendable, not_mutable                   in concept
@@ -64,7 +64,7 @@ local mtable = object 'mtable' {
 
 -- backup original methods and metamethods
 local mtable_mt = getmetatable(mtable)
-local var_get, var_val in mtable
+local var_get, var_val, clear_array in mtable
 local tbl_cpy, var_set = mtable.copy, mtable_mt.__newindex
 
 -- identity -------------------------------------------------------------------o
@@ -73,7 +73,7 @@ local _id = {} -- identity
 
 local function is_mtable (a)
   local mt = getmetatable(a)
-  return mt ~= nil and mt.__mtbl == _id
+  return type(mt) == 'table' and mt.__mtbl == _id
 end
 
 -- sanity checks --------------------------------------------------------------o
@@ -156,13 +156,15 @@ local function index_of_cnam (tbl, nam, cnt)
 end
 
 -- get index from name [with relative count] (linear)
+-- {1} is the first at or after ref, {-1} the first strictly before ref: one relative name
+-- per row, name_of_idx is the inverse (as in sequence)
 local function index_of_rnam (tbl, nam, cnt, ref)
   local ri = tbl.__dat.ridx[nam]
   if is_nil(ri) then return nil end
   local idx = index_of_ref(tbl, ref)
   if is_number(ri) then
     return (cnt ==  1 and ri >= idx and ri) or
-           (cnt == -1 and ri <= idx and ri) or nil
+           (cnt == -1 and ri <  idx and ri) or nil
   end
   if cnt > 0 then
     for i=1,ri.n do
@@ -170,16 +172,20 @@ local function index_of_rnam (tbl, nam, cnt, ref)
     end
   elseif cnt < 0 then
     for i=ri.n,1,-1 do
-      if ri[i] <= idx then return ri[i+cnt+1] end
+      if ri[i] <  idx then return ri[i+cnt+1] end
     end
   end
 end
 
 -- get index from row position (direct)
 local function index_of_num (tbl, num, ref_, dir_)
-  if ref_ then return num + index_of_ref(tbl, ref_) end
-  local num = index_of_idx(tbl, num)
-  if not num then return nil end
+  if ref_ then
+    num = num + index_of_ref(tbl, ref_)
+    if num < 1 or num > tbl.__dat.nr then return nil end
+  else
+    num = index_of_idx(tbl, num)
+    if not num then return nil end
+  end
   local idx, dir = num, dir_ or 0
   if not is_integer(idx) then
         if dir ==  0 then idx = round(idx)
@@ -200,9 +206,9 @@ local function index_of_str (tbl, str, ref_, dir_)
   cnt = is_nil(cnt) and 1 or tonumber(cnt)
   assert(is_integer(cnt) and cnt ~= 0, "invalid argument #2 (non-zero count expected)")
   if is_nil(ref_) or bra == 1 then
-    return index_of_cnam(tbl, nam, cnt      )
+    return index_of_cnam(tbl, nam, cnt) or index_of_cnam(tbl, str, 1)
   else
-    return index_of_rnam(tbl, nam, cnt, ref_)
+    return index_of_rnam(tbl, nam, cnt, ref_) or index_of_rnam(tbl, str, 1, ref_)
   end
 end
 
@@ -210,13 +216,14 @@ end
 function index_of_fnam (tbl, nam, ref_) -- already declared local
   assert(is_string(nam), "invalid argument #2 (string expected)")
   assert(tbl.__dat.cref, "no reference column found")
+  local raw = nam
   local nam, cnt, _, bra = strbracket(nam)
   cnt = is_nil(cnt) and 1 or tonumber(cnt)
   assert(is_integer(cnt) and cnt ~= 0, "invalid argument #2 (non-zero count expected)")
   if is_nil(ref_) or bra ~= 2 then -- need both for relative from
-    return index_of_cnam(tbl, nam, cnt      ), bra
+    return index_of_cnam(tbl, nam, cnt) or index_of_cnam(tbl, raw, 1), bra
   else
-    return index_of_rnam(tbl, nam, cnt, ref_), bra
+    return index_of_rnam(tbl, nam, cnt, ref_) or index_of_rnam(tbl, raw, 1, ref_), bra
   end
 end
 
@@ -229,18 +236,18 @@ local function index_of_elm (tbl, elm, ref_, dir_)
   local ei, eidx = data.ridx[nam], data[data.cidx.eidx]
   if is_nil(ei) then return nil end
   local idx = ref_ and index_of_ref(tbl, ref_) or 1
-  if is_number(ei) then
-    return ei >= idx and seq[eidx[ei]] == elm and ei or nil
-  end
   local dir = dir_ or 1
   assert(dir == 1 or dir == -1, "invalid direction (1 or -1 expected)")
+  if is_number(ei) then
+    return (dir == 1 and ei >= idx or dir == -1 and ei <= idx) and seq[eidx[ei]] == elm and ei or nil
+  end
   if dir == 1 then
     for i=1,ei.n do
-      if ei[i] >= idx and seq[eidx[ei]] == elm then return ei[i] end
+      if ei[i] >= idx and seq[eidx[ei[i]]] == elm then return ei[i] end
     end
   else
     for i=ei.n,1,-1 do
-      if ei[i] <= idx and seq[eidx[ei]] == elm then return ei[i] end
+      if ei[i] <= idx and seq[eidx[ei[i]]] == elm then return ei[i] end
     end
   end
 end
@@ -255,6 +262,7 @@ local function name_of_idx (tbl, idx, ref_)
   local ri  = data.ridx[nam]
   if is_number(ri) then
     assert(ri == idx, "unexpected corrupted dictionnary")
+    if ref_ and ri < index_of_ref(tbl, ref_) then return tostring(nam).."{-1}" end -- before ref
     return tostring(nam)
   end
 
@@ -366,9 +374,6 @@ end
 
 -- finalize mtable
 local function fini_mtbl (tbl)
-  -- clear cycle (if any)
-  tbl:raw_set('__cycle', nil)
-
   -- sanity checks
   if option.debug > 2 then check_mtbl(tbl) end
 end
@@ -428,7 +433,7 @@ if nc > 0 then -- check if mtable needs __dat
   end
 
   -- clear list of column names
-  tbl:clear_array()
+  clear_array(tbl)
 
   -- set current date and time
   tbl.date, tbl.time = os.date'%d/%m/%y', os.date'%H:%M:%S'
@@ -510,7 +515,7 @@ end
 local ref_mt = set_concept({
   __len      = \s   -> s.__dat.nr,
   __index    = \s,i -> s.__col[i],
-  __newindex = \s,i,v => local data = s.__dat
+  __newindex = \s,i,v -> do local data = s.__dat
                        assert(i >= 1 and i <= data.nr, "row index out of bounds")
                        if not v then
                          error("invalid argument #3 (valid reference key expected)")
@@ -533,11 +538,11 @@ end
 
 local row_mt = set_concept({
   __len      = \s   -> s.__dat.nc,
-  __index    = \s,i => local data = s.__dat
+  __index    = \s,i -> do local data = s.__dat
                        local ci = is_integer(i) and ireflect(i, data.nc) or data.cidx[i]
                        if data[ci] then return data[ci][s.__idx] end
                      end,
-  __newindex = \s,i,v => local data = s.__dat
+  __newindex = \s,i,v -> do local data = s.__dat
                        local ci = is_integer(i) and ireflect(i, data.nc) or data.cidx[i]
                        assert(data[ci], "invalid column in row write access")
                        local ri = s.__idx
@@ -562,11 +567,42 @@ local function cnt_iter (s, i)
   if ri then s.__dat.__idx = ri return i, s.__dat end
 end
 
+-- count proxy: index -> row, key -> common value (read) or all rows (write)
+local function cnt_get (s, k)
+  local idx, row = s.__idx, s.__dat
+  if is_integer(k) then
+    local ri = idx[ireflect(k, idx.n)]
+    if ri then row.__idx = ri return row end
+    return nil
+  end
+  row.__idx = idx[1]
+  local v = row[k]
+  for i=2,idx.n do
+    row.__idx = idx[i]
+    if row[k] ~= v then
+      local data = row.__dat
+      local nam = data[data.cref][idx[1]]
+      errorf("'%s.%s' differs between the %d rows (use %s[i])", nam, k, idx.n, nam)
+    end
+  end
+  return v
+end
+
+local function cnt_set (s, k, v)
+  local idx, row = s.__idx, s.__dat
+  if is_integer(k) then
+    local data = row.__dat
+    errorf("invalid write access to '%s[%d]' (use row keys)", data[data.cref][idx[1]], k)
+  end
+  local ri = table.new(idx.n, 0) -- copy: writing the reference column updates idx
+  for i=1,idx.n do ri[i] = idx[i] end
+  for i=1,#ri do row.__idx = ri[i] ; row[k] = v end
+end
+
 local cnt_mt = set_concept({
   __len      = \s   -> s.__idx.n,
-  __index    = \s,i => local ri = s.__idx[ ireflect(i, s.__idx.n) ]
-                       if ri then s.__dat.__idx = ri return s.__dat end
-                       end,
+  __index    = cnt_get,
+  __newindex = cnt_set,
   __ipairs   = \s   -> (cnt_iter, s, 0),
   __tostring = \s   -> string.format("mtable count: %p", s),
 }, not_mappable + not_extendable + not_mutable)
@@ -764,6 +800,7 @@ local function get_cel (tbl, row, col, cnt_)
       if is_nil(ri) then return nil end
     end
   end
+  if is_nil(ri) then return nil end -- unknown row name
   return data[ci][ri]
 end
 
@@ -843,6 +880,20 @@ local function set_col (tbl, key, val)
   return tbl
 end
 
+-- renumber nvec from the columns names (nvec is cidx if no column is specialized)
+local function upd_nvec (data, onam_, nnam_)
+  local nvec, nams = data.nvec, {}
+  if nvec == data.cidx then return end
+  for k in pairs(nvec) do
+    if is_string(k) then nams[#nams+1] = k == onam_ and nnam_ or k end
+  end
+  table.clear(nvec)
+  for _,k in ipairs(nams) do
+    local ci = data.cidx[k]
+    if ci then nvec[k], nvec[ci] = ci, k end
+  end
+end
+
 local function ins_col (tbl, key_, kval, val, nvec_)
   if is_nil(val) then
     kval, val, key_ = key_, kval -- right shift
@@ -861,27 +912,25 @@ local function ins_col (tbl, key_, kval, val, nvec_)
     table.insert(data, ci, setmetatable({__col=val, __dat=data, __slf=tbl}, gen_mt) )
     data.ng = data.ng+1
   elseif is_iterable(val) then -- iterable
-    local nr = data.nr
+    local nr, rmax = data.nr, data.rmax == 1e8 and max(data.nr,2) or data.rmax -- 1e8: no vector
     if ci > cg then ci = cg end
-    if is_vector(val) or is_number(val[1]) and nr > 0 and not nvec_ and data.nvec ~= data.cidx then
-      table.insert(data, ci,  vector(data.rmax):reshape(nr):fill(val))
-    elseif is_cvector(val) or is_complex(val[1]) and nr > 0 and not nvec_ and data.nvec ~= data.cidx then
-      table.insert(data, ci, cvector(data.rmax):reshape(nr):fill(val))
+    if nr > 0 and (is_vector(val) or is_number(val[1]) and not nvec_ and data.nvec ~= data.cidx) then
+      table.insert(data, ci,  vector(rmax):reshape(nr):fill(val)) ; data.rmax = rmax
+    elseif nr > 0 and (is_cvector(val) or is_complex(val[1]) and not nvec_ and data.nvec ~= data.cidx) then
+      table.insert(data, ci, cvector(rmax):reshape(nr):fill(val)) ; data.rmax = rmax
     else
       local nn = max(nr,#val)
       table.insert(data, ci, table.new(nn,0))
       for ri=1,nn do data[ci][ri] = val[ri] end
     end
-    if nvec_ and data.nvec ~= data.cidx then
-      data.nvec[kval] = ci
-      table.insert(data.nvec, ci, kval)
-    end
+    if nvec_ and data.nvec ~= data.cidx then data.nvec[kval] = ci end
     if data.cref and ci <= data.cref then data.cref = data.cref+1 end
   else error("invalid argument #4 (callable or iterable expected)")
   end
   data.nc, data.cidx[kval] = data.nc+1, ci
   table.insert(data.cidx, ci, kval)
   for i=ci+1,data.nc do data.cidx[data.cidx[i]] = i end
+  upd_nvec(data)
   return tbl
 end
 
@@ -903,6 +952,7 @@ local function rem_col (tbl, key)
         if ci <  data.cref then data.cref = data.cref-1
     elseif ci == data.cref then data.cref, data.ridx = nil, {}
   end end
+  upd_nvec(data)
   return tbl
 end
 
@@ -913,7 +963,10 @@ local function ren_col (tbl, key, nkey)
   local data = tbl.__dat
   local ci = is_integer(key) and ireflect(key, data.nc) or data.cidx[key]
   assert(ci and ci >= 1 and ci <= data.nc, "invalid argument #2 (valid column expected)")
-  data.cidx[ci], data.cidx[nkey], data.cidx[data.cidx[ci]] = nkey, ci, nil
+  assertf(is_nil(data.cidx[nkey]), "invalid argument #3 (column name '%s' already in use)", nkey)
+  local onam = data.cidx[ci]
+  data.cidx[ci], data.cidx[nkey], data.cidx[onam] = nkey, ci, nil
+  upd_nvec(data, onam, nkey)
   if data.cref == ci then tbl.refcol = nkey end
   return tbl
 end
@@ -1007,9 +1060,9 @@ local function ins_row (tbl, key, val, ref_)
     if is_nil(v) then v = val[data.cidx[ci]] end
     if isa_matrix(data[ci])
     then data[ci]:_reshapeto(nr):shiftv(ri, 1):seti(ri, v or 0) -- warning: increase size by 1
-    else table.insert(data[ci], ri, v)
+    else table.move(data[ci], ri, nr-1, ri+1)[ri] = v -- nil safe
   end end
-  data[0][ri] = nil
+  table.move(data[0], ri, nr-1, ri+1)[ri] = nil -- selection
   shf_idx(data, ri, 1)
   ins_idx(data, ri) -- insert after update
   data.nr = nr
@@ -1020,7 +1073,8 @@ local function rem_row (tbl, key, ref_)
   assert(is_mtable(tbl), "invalid argument #1 (mtable expected)")
   local data = tbl.__dat
   local ri = assert(index_of(tbl, key, ref_), "invalid argument #2 (valid row expected)")
-  local nr = data.nr,
+  local nr = data.nr
+  if nr == 1 then return clr_dat(tbl) end
   rem_idx(data, ri) -- remove before update
   shf_idx(data, ri, -1)
   for ci=0,data.nc-data.ng do
@@ -1059,6 +1113,11 @@ local pfalse = \p,_ ,   r,i -> p(r,i) or false
 
 local l2t = \l -> not is_table(l) and {[l]=true} or is_nil(l[1]) and l or lst2tbl(l)
 
+local isattr = \s -> is_rawtable(s) and is_nil(s[1]) and
+  (next(s) == nil   or s.select ~= nil or s.pattern ~= nil or s.list   ~= nil or s.table   ~= nil or s.class ~= nil or
+   s.flag   ~= nil or s.subelem ~= nil or s.action ~= nil or s.range   ~= nil or s.default ~= nil or
+   s.where  ~= nil or s.rows    ~= nil)
+
 local function foreach (tbl, act, rng_, sel_, not_) -- action, range, selection, default
   if is_nil(sel_) and (is_callable(rng_) or is_rawtable(rng_) and is_nil(rng_[1])) then
     sel_, rng_ = rng_, nil -- right shift [rng_: number, string, list or range]
@@ -1090,7 +1149,7 @@ local function foreach (tbl, act, rng_, sel_, not_) -- action, range, selection,
       op, p = pand, bind2st(op, bind2st(ptbl,data[data.cidx[rc]],l2t(sel_.list)), p)
     end
     if sel_.table ~= nil then
-      local rc = is_string(sel_.list.colname) and sel_.list.colname or rc
+      local rc = is_string(sel_.table.colname) and sel_.table.colname or rc
       assert(is_string(rc), "invalid 'table' column selection (string expected)")
       assertf(data.cidx[rc], "unexpected 'table' selection (no '%s' column)", rc)
       op, p = pand, bind2st(op, bind2st(ptbl,data[data.cidx[rc]],l2t(sel_.table)), p)
@@ -1110,7 +1169,7 @@ local function foreach (tbl, act, rng_, sel_, not_) -- action, range, selection,
         is_callable(sel_) and sel_                                 or nil
   end
   if is_nil(p) then
-    if is_mappable(sel_) then -- remaining case
+    if is_mappable(sel_) and not isattr(sel_) then -- remaining case (a set of attributes is not a list)
       assert(data.cref, "unexpected list or table selection (no reference column)")
       p = bind2st(ptbl, data[data.cref], l2t(sel_))
     else
@@ -1128,21 +1187,21 @@ local function foreach (tbl, act, rng_, sel_, not_) -- action, range, selection,
   return tbl
 end
 
-local do_select = \sel,_,i => sel[i] = true end
+local do_select = \sel,_,i -> do sel[i] = true end
 
 local function select (tbl, rng_, sel_, not_)
   local act = bind1st(do_select, tbl.__dat[0])
   return tbl:foreach(act, rng_, sel_, not_)
 end
 
-local do_deselect = \sel,_,i => sel[i] = nil end
+local do_deselect = \sel,_,i -> do sel[i] = nil end
 
 local function deselect (tbl, rng_, sel_, not_)
   local act = bind1st(do_deselect, tbl.__dat[0])
   return tbl:foreach(act, rng_, sel_, not_)
 end
 
-local do_filter = \ri,_,i => local n=ri.n+1 ; ri[n], ri.n = i, n end
+local do_filter = \ri,_,i -> do local n=ri.n+1 ; ri[n], ri.n = i, n end
 
 local function filter (tbl, rng_, sel_, not_)
   local ri = table.new(8,1)
@@ -1161,13 +1220,14 @@ local function remove (tbl, rng_, sel_)
 
   -- collect indexes of elements to remove
   local idx_r, nr
-  if is_number(rng_) and is_nil(sel_) and 1 <= rng_ and rng_ <= data.nr+1 then
+  if is_number(rng_) and is_nil(sel_) and 1 <= rng_ and rng_ <= data.nr then
     idx_r, nr = { rng_ }, 1
     -- if true then tbl:remrow(rng_) return tbl end -- uniformity test
   else
     idx_r, nr = filter(tbl, rng_, sel_, true)
   end
   if nr == 0 then return tbl end
+  if nr == data.nr then return clr_dat(tbl) end
   assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
 
   -- remove rows by increasing indexes
@@ -1198,6 +1258,10 @@ local function insert (tbl, rows, rng_, sel_)
   assert(is_mtable(tbl), "invalid argument #1 (mtable expected)")
   local data = tbl.__dat
 
+  if is_rawtable(rows) and is_nil(rng_) and is_nil(sel_) and rows.rows then
+    rng_, sel_ = rows.range, rows -- packed form: extract range, selector (rows below)
+  end
+
   -- collect indexes of rows to select
   local idx_r, nr
   if is_number(rng_) and is_nil(sel_) and 1 <= rng_ and rng_ <= data.nr+1 then
@@ -1223,7 +1287,7 @@ local function insert (tbl, rows, rng_, sel_)
   if data.cref then
     local ki, kr = data.cref, data.cidx[data.cref]
     for ri=1,rsize do
-      assert(rows[ri][ki] or rows[ri][kn], "invalid argument #2 (nil reference value)")
+      assert(rows[ri][ki] or rows[ri][kr], "invalid argument #2 (nil reference value)")
     end
   end
 
@@ -1268,14 +1332,14 @@ local function sort (tbl, cmp, rng_, sel_)
 
   -- collect indexes of elements to sort
   local idx_r, nr = filter(tbl, rng_, sel_)
-  if nr == 0 then return end
+  if nr == 0 then return tbl end
   assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
 
   -- sort indexes (indirectly)
   local row1  = setmetatable({__idx=0, __dat=data, __slf=tbl}, row_mt)
   local row2  = setmetatable({__idx=0, __dat=data, __slf=tbl}, row_mt)
   local idx_s = tblicpy(idx_r, table.new(nr,0))
-  table.sort(idx_s, \i1,i2 => row1.__idx, row2.__idx = i1, i2
+  table.sort(idx_s, \i1,i2 -> do row1.__idx, row2.__idx = i1, i2
                               return cmp(row1,row2) end)
 
   -- build lookup table
@@ -1303,15 +1367,6 @@ local function sort (tbl, cmp, rng_, sel_)
   assert(is_nil(next(idx_l)), "unexpected corrupted lookup indexes (sort)")
 
   return tbl:make_dict()
-end
-
--- special --------------------------------------------------------------------o
-
-local function cycle (tbl, a)
-  assert(is_mtable(tbl), "invalid argument #1 (mtable expected)")
-  assert(is_nil(a) or index_of(tbl, a), "invalid argument #2 (valid reference expected)")
-  tbl:raw_set('__cycle', a)
-  return tbl
 end
 
 -- iterators ------------------------------------------------------------------o
@@ -1349,15 +1404,8 @@ local function iter (tbl, rng_, ntrn_, dir_)
 
   local data, start, stop = tbl.__dat
   if is_nil(rng_) then
-    local idx1, idxn = 1, data.nr
-    dir = dir_ or 1
-    if dir < 0 then idx1, idxn = idxn, idx1 end
-    if is_nil(tbl.__cycle) then
-      start, stop = idx1, idxn
-    else
-      start = assert(index_of(tbl, tbl.__cycle), "invalid cycle reference")
-      stop  = start == idx1 and idxn or start-dir
-    end
+    start, stop, dir = 1, data.nr, dir_ or 1
+    if dir < 0 then start, stop = stop, start end
   else
     start, stop, dir = range_of(tbl, rng_, nil, dir_)
     if is_nil(start) then return niliter end
@@ -1379,7 +1427,7 @@ local function save_sel (tbl, sel_)
   local dat0 = data[0]
   local sel  = sel_ or table.new(data.nr,0)
   for i=1,data.nr do sel[i] = dat0[i] == true end
-  return sels
+  return sel
 end
 
 local function restore_sel (tbl, sel)
@@ -1462,7 +1510,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   -- collect column
   local j = 1
   for i=1,ncol do
-    local ci = is_number(cnam[i]) and ireflect(cnam[i], ncol) or data.cidx[cnam[i]]
+    local ci = is_number(cnam[i]) and ireflect(cnam[i], data.nc) or data.cidx[cnam[i]]
     if not data[ci] then
       errorf("invalid column name (or index) '%s'", tostring(cnam[i]))
     end
@@ -1472,10 +1520,6 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
     end
   end
   ncol = j-1
-
-  -- open file
-  local file = assert(openfile(filnam_, 'w', tblext),
-                      "unable to open MTable file in write mode")
 
   -- setup format
   local fmt = option.numfmt -- backup
@@ -1488,81 +1532,89 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
     errorf("invalid column format '%s' (string or table expected)", tostring(cfmt))
   end
 
-  if is_nil(cfmt.numfmt)
-  then cfmt.numfmt = option.numfmt
-  else option.numfmt = cfmt.numfmt
-  end
+  if is_nil(cfmt.numfmt) then cfmt.numfmt = option.numfmt end
 
-  -- dump header
-  local sfmt, v = '@ %-'..hwd..'s %%'
-  for i, k in ipairs(hnam) do
-    k, v = hnam[k] or k, tbl[k]
-    if is_number(v) then
---    if is_integer(v) then
---      fprintf(file, sfmt..'d       %s\n', k, tostring(v))
---    else
-      fprintf(file, sfmt..'le      %s\n', k, num2str(v))
---    end
-    elseif is_complex(v) then
-      fprintf(file, sfmt..'lz      %s\n', k, tostring(v))
-    elseif is_range(v) then
-      fprintf(file, sfmt..'lr      %s\n', k, tostring(v))
-    elseif is_string(v) then
-      fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
-    elseif is_table(v) then
-      local n = #v
-      local s = '{'.. table.concat(tbl2str(v,1,n), ', ') ..'}'
-      fprintf(file, sfmt..'%02dt     %s\n', k, n, s)
-    elseif is_boolean(v) then
-      fprintf(file, sfmt..'b       %s\n', k, tostring(v))
-    elseif is_nil(v) then
-      fprintf(file, sfmt..'n       %s\n', k, tostring(v))
-    else
-      fprintf(file, sfmt..'?       %s\n', k, tostring(v))
-    end
-  end
+  -- open file
+  local file = assert(openfile(filnam_, 'w', tblext),
+                      "unable to open MTable file in write mode")
 
-  if ncol > 0 then
-    local sfmt = '%-'..cwd..'s '
+  local function dump ()
+    option.numfmt = cfmt.numfmt
 
-    -- dump col names
-    file:write('* ')
-    for i=1,ncol do
-      fprintf(file, i < ncol and sfmt or '%s\n', clst[i])
+    -- dump header
+    local sfmt, v = '@ %-'..hwd..'s %%'
+    for i, k in ipairs(hnam) do
+      k, v = hnam[k] or k, tbl[k]
+      if is_number(v) then
+--      if is_integer(v) then
+--        fprintf(file, sfmt..'d       %s\n', k, tostring(v))
+--      else
+        fprintf(file, sfmt..'le      %s\n', k, num2str(v))
+--      end
+      elseif is_complex(v) then
+        fprintf(file, sfmt..'lz      %s\n', k, MAD.tostring(v)) -- numfmt
+      elseif is_range(v) then
+        fprintf(file, sfmt..'lr      %s\n', k, tostring(v))
+      elseif is_string(v) then
+        fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
+      elseif is_table(v) then
+        local n = #v
+        local s = '{'.. table.concat(tbl2str(v,1,n), ', ') ..'}'
+        fprintf(file, sfmt..'%02dt     %s\n', k, n, s)
+      elseif is_boolean(v) then
+        fprintf(file, sfmt..'b       %s\n', k, tostring(v))
+      elseif is_nil(v) then
+        fprintf(file, sfmt..'n       %s\n', k, tostring(v))
+      else
+        fprintf(file, sfmt..'?       %s\n', k, tostring(v))
+      end
     end
 
-    -- dump col types
-    file:write('$ ')
-    for i=1,ncol do
-      v = cols[i][1]
-      local s = is_string (v) and '%s'  or
-                is_number (v) and '%le' or
-                is_complex(v) and '%lz' or
-                is_range  (v) and '%lr' or
-                is_boolean(v) and '%b'  or '%?'
-      fprintf(file, i < ncol and sfmt or '%s\n', s)
-    end
+    if ncol > 0 then
+      local sfmt = '%-'..cwd..'s '
 
-    -- dump rows
-    for j=1,nrow do
-      if not rowsel_ or data[0][j] then -- is_selected
-        file:write('  ')
-        for i=1,ncol do
-          v = cols[i][j]
-          option.numfmt = cfmt[cnam[i]] or cfmt.numfmt
-              if is_number(v) then v = num2str(v)
-          elseif is_string(v) then v = string.format("%q", v)
-          else                     v = tostring(v) end
-          fprintf(file, i < ncol and sfmt or '%s\n', v)
+      -- dump col names
+      file:write('* ')
+      for i=1,ncol do
+        fprintf(file, i < ncol and sfmt or '%s\n', clst[i])
+      end
+
+      -- dump col types
+      file:write('$ ')
+      for i=1,ncol do
+        v = cols[i][1]
+        local s = is_string (v) and '%s'  or
+                  is_number (v) and '%le' or
+                  is_complex(v) and '%lz' or
+                  is_range  (v) and '%lr' or
+                  is_boolean(v) and '%b'  or '%?'
+        fprintf(file, i < ncol and sfmt or '%s\n', s)
+      end
+
+      -- dump rows
+      for j=1,nrow do
+        if not rowsel_ or data[0][j] then -- is_selected
+          file:write('  ')
+          for i=1,ncol do
+            v = cols[i][j]
+            option.numfmt = cfmt[clst[i]] or cfmt.numfmt
+                if is_number (v) then v = num2str(v)
+            elseif is_string (v) then v = string.format("%q", v)
+            elseif is_complex(v) then v = MAD.tostring(v) -- numfmt (Lua tostring has 14 digits)
+            else                      v = tostring(v) end
+            fprintf(file, i < ncol and sfmt or '%s\n', v)
+          end
         end
       end
     end
   end
 
-  -- restore format
-  option.numfmt = fmt
+  local ok, err = pcall(dump)
 
+  -- restore format, close file
+  option.numfmt = fmt
   if is_string(filnam_) then file:close() else file:flush() end
+  if not ok then error(err, 0) end
   return tbl
 end
 
@@ -1580,8 +1632,10 @@ local function read (tbl, filnam_)
   local row  = {n=0}
   local ln   = 0
 
+  local lines, first = file:lines()
+
   -- read header
-  for line in file:lines() do
+  for line in lines do
     ln = ln+1
     row, ncol = strsplitall(line, " \t,", nil, row)
     if row[1] == '@' then
@@ -1621,12 +1675,15 @@ local function read (tbl, filnam_)
     elseif row[1] == '*' then -- col names
       cnam, row.n = table.new(ncol-1,0), ncol-1
       for i=1,ncol-1 do cnam[i] = row[i+1] end
-    elseif row[1] == '$' then -- col types (discarded, optionnal)
+    elseif row[1] == '$' then -- col types (discarded, optional)
       break
+    elseif cnam and ncol > 0 and row[1]:sub(1,1) ~= '#' then
+      first, ln = line, ln-1 ; break
     end
   end
 
   -- create table from header
+  assertf(cnam, "invalid header format (missing column names, line %d)", ln)
   for i,v in ipairs(hnam) do
     cnam[v], hnam[v] = hnam[v], nil
   end
@@ -1634,9 +1691,10 @@ local function read (tbl, filnam_)
   tbl.header = hnam
 
   -- read and add rows
-  for line in file:lines() do
+  local line = first or lines()
+  while line do
     ln = ln+1
-    row, ncol = strsplitall(line, " \t", nil, row)
+    row, ncol = strsplitall(line:match("^%s*(.-)%s*$"), " \t", nil, row) -- no empty token
     if row.n ~= ncol then
       errorf("invalid row format (%d missing columns, line %d)", row.n-ncol, ln)
     end
@@ -1647,6 +1705,7 @@ local function read (tbl, filnam_)
       row[i] = r
     end
     tbl:addrow(row)
+    line = lines()
   end
 
   if is_string(filnam_) then file:close() end
@@ -1706,7 +1765,6 @@ mtable :set_methods {
   remove       = remove,
 --replace      = replace, ??
 
-  cycle        = cycle,
   iter         = iter,
 
   -- read/write
@@ -1724,8 +1782,12 @@ mtable :set_methods {
   -- for debugging
   check_mtbl  = check_mtbl,
 
-  -- disabled method
+  -- disabled methods (object array)
   is_selected := error("invalid mtable operation", 2),
+  move        := error("invalid mtable operation", 2),
+  bsearch     := error("invalid mtable operation", 2),
+  lsearch     := error("invalid mtable operation", 2),
+  clear_array := error("invalid mtable operation", 2),
 
 } :set_metamethods {
   __mtbl       = _id,

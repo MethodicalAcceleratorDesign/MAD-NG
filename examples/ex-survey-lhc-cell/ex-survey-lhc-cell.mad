@@ -1,0 +1,145 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment tutorial and regression suite: a real LHC arc cell
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  What this suite is about
+  -------------------------
+  The ultimate test: everything checked in isolation by ex-survey-elem,
+  ex-survey-subelem and ex-survey-assem, combined in one realistic LHC arc
+  cell (106.9m, real dipole/quadrupole/corrector lengths and bend angle).
+  Every physical magnet assembly (short straight section around a
+  quadrupole, long straight section around a main dipole) is shared by
+  the two counter-rotating beams CELL_LHCB1/CELL_LHCB2 at a fixed lateral
+  separation `sep` = 194mm (the sref/changeref passage -- see
+  ex-survey-assem's tutorial header).
+
+  CELL_LHCB1 and CELL_LHCB2 are both real LHC beam names: LHCB1 circulates
+  in the design (dir=1) direction, LHCB2 the other way around the ring
+  (dir=-1) -- the ONE sign of edir this suite does not sweep synthetically
+  but takes from the real machine, on top of the exhaustive misalignment
+  sweep (round-trip + downstream invariance, ex-survey-elem's tutorial
+  header) already exercised on every other construction elsewhere in this
+  suite.
+
+  The assembly templates (sssa, sssb, lba, lbb) are built ONCE, at file
+  scope, and reused -- not rebuilt from scratch for every survey{} call --
+  because that is how a real lattice script uses them, AND because it is
+  the harder, more realistic version of the "reused assembly template"
+  pattern that used to corrupt the shared sref sub-table on its second use
+  anywhere (madl_sequence.mad's flatten_asm): each template is placed
+  several times within one beam's own cell (lba x3, lbb x3), AND the exact
+  same template object is used again, minutes later in this same process,
+  to build the OTHER beam's entirely separate sequence, with its
+  misalignment mutated in between. If flatten_asm's fix only covered
+  "reused within one sequence" and not "the same object reused to build
+  two different sequences", THIS is where it would show up.
+
+  Adapted from the LHC arc cell description slide (L. Deniau, ATS
+  Seminar, "Accurate Misalignment Model"): same elements, lengths,
+  assembly/sequence layout and passage; `from=prv` in the original is
+  written here as the equivalent `from='prev'`.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence in MAD
+local sbend, quadrupole, sextupole, octupole, hkicker, vkicker, monitor,
+      assembly                                                     in MAD.element
+local twopi                                                         in MAD.constant
+
+local common = dofile('common.mad')
+local cases = common.all_cases()
+
+local sep = 0.194 -- LHC beam 1 / beam 2 separation [m]
+
+-- element and assembly templates, built ONCE (see the tutorial header above
+-- for why this matters more than it may look) -------------------------------o
+
+local mb   = sbend      'mb'   { l=14.30, from='prev', angle=twopi/1232 }
+local mq   = quadrupole 'mq'   { l= 3.10, from='prev' }
+local ms   = sextupole  'ms'   { l= 0.37, from='prev' }
+local mo   = octupole   'mo'   { l= 0.32, from='prev' }
+local mcs  = sextupole  'mcs'  { l= 0.11, from='prev' }
+local mcdo = octupole   'mcdo' { l= 0.07, from='prev' }
+local mcbh = hkicker    'mcbh' { l= 0.65, from='prev' }
+local mcbv = vkicker    'mcbv' { l= 0.65, from='prev' }
+local bpm  = monitor    'bpm'  { l= 0   , from='prev' }
+
+local mba = mb 'mba' {}
+local mbb = mb 'mbb' {}
+
+-- short straight sections (quad + sextupole + octupole + orbit corrector)
+local sssa = assembly 'sssa' { l=5.58,
+  CELL_LHCB1 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbv {at=0.08}, misalign={dx=-sep} },
+  CELL_LHCB2 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbh {at=0.08}, misalign={dx=+sep} },
+}
+local sssb = assembly 'sssb' { l=5.58,
+  CELL_LHCB1 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbh {at=0.08}, misalign={dx=-sep} },
+  CELL_LHCB2 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbv {at=0.08}, misalign={dx=+sep} },
+}
+
+-- long straight sections (spool piece(s) + main dipole)
+local lba = assembly 'lba' { l=15, at=0.75, from='prev',
+  CELL_LHCB1 = { mcdo {}, mba {at=0.3}, mcs {at=0.22}, misalign={dx=-sep} },
+  CELL_LHCB2 = { mcdo {}, mba {at=0.3}, mcs {at=0.22}, misalign={dx=+sep} },
+}
+local lbb = assembly 'lbb' { l=15, at=0.75, from='prev',
+  CELL_LHCB1 = {          mbb {at=0.3}, mcs {at=0.22}, misalign={dx=-sep} },
+  CELL_LHCB2 = {          mbb {at=0.3},                misalign={dx=+sep} },
+}
+
+local assemblies = {sssa=sssa, sssb=sssb, lba=lba, lbb=lbb}
+
+-- errs = {sssa=, sssb=, lba=, lbb=} -- each assembly's own misalignment
+-- error (nil for none), on top of the fixed dx=-+sep passage, applied by
+-- mutating the SHARED template's own misalign field (not rebuilding it) --
+-- edir=1 builds CELL_LHCB1, edir=-1 CELL_LHCB2, matching common.check's own
+-- (misalign, edir, ...) calling convention for `build`, so common.check can
+-- be used directly, with no wrapper closure. Only the SEQUENCE itself is
+-- fresh each call, as common.check requires; the assemblies it references
+-- are the same shared objects throughout the whole file.
+local function build_cell (errs, edir)
+  errs = errs or {}
+  local beam = edir < 0 and 'CELL_LHCB2' or 'CELL_LHCB1'
+
+  for name, asm in pairs(assemblies) do asm.misalign = errs[name] end
+
+  -- one arc cell, shared by both beams (fresh sequence per beam name:
+  -- 'CELL_LHCB1' selects each assembly's own sub-table, 'CELL_LHCB2' its
+  -- other one -- the sequence's OWN name is the key get_algn/track_assembly
+  -- reads via elm[m.sequ.name], so beam MUST be exactly the sequence name).
+  return sequence (beam) { l=106.9, dir=edir, refer="entry",
+    sssa { at=0 }, lba {}, lbb {}, lba {},
+    sssb { at=53.45 }, lbb {}, lba {}, lbb {},
+  }
+end
+
+-- each assembly type is placed several times, both within one beam's cell
+-- (lba x3, lbb x3) and across both beams (every assembly, in both
+-- CELL_LHCB1 and CELL_LHCB2) -- misaligning one assembly type at a time
+-- keeps the case count sane while still exercising every reused instance
+-- of that type simultaneously. common.check exercises round-trip AND
+-- downstream invariance for every case, on the REAL beam direction.
+
+for _, edir in ipairs{1, -1} do
+  local beam = edir < 0 and 'CELL_LHCB2' or 'CELL_LHCB1'
+  for _, asm in ipairs{'sssa', 'sssb', 'lba', 'lbb'} do
+    for _, c in ipairs(cases) do
+      common.check(("%-10s %-4s %-40s"):format(beam, asm, c.label),
+                   build_cell, {[asm]=c.mis}, edir)
+    end
+  end
+  local errs_all = {sssa=cases[7].mis, sssb=cases[8].mis, lba=cases[7].mis, lbb=cases[8].mis}
+  common.check(("%-10s all assemblies misaligned simultaneously"):format(beam),
+               build_cell, errs_all, edir)
+end
+
+os.exit(common.summary("LHC CELL") > 0 and 1 or 0)
+
+-- end ------------------------------------------------------------------------o

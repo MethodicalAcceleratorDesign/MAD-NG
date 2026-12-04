@@ -67,7 +67,7 @@ int   mad_mat_svd      (const num_t x[], num_t u[], num_t s[],  num_t v[], ssz_t
 int   mad_mat_eigen    (const num_t x[], cpx_t w[], num_t vl[], num_t vr[],         ssz_t n);                       //  w, vl, vr
 void  mad_mat_fft      (const num_t x[],                        cpx_t r[], ssz_t m, ssz_t n);                       //  mat ->cmat
 void  mad_mat_rfft     (const num_t x[],                        cpx_t r[], ssz_t m, ssz_t n);                       //  mat ->cmat
-void  mad_mat_nfft     (const num_t x[], const num_t x_node[],  cpx_t r[], ssz_t m, ssz_t n, ssz_t nr);
+void  mad_mat_nfft     (const num_t x[], const num_t x_node[],  cpx_t r[], ssz_t m, ssz_t n, ssz_t nx);
 void  mad_mat_sympconj (const num_t x[],                        num_t r[],          ssz_t n);                       //  -J M' J
 num_t mad_mat_symperr  (const num_t x[],                        num_t r[],          ssz_t n, num_t *tol_);          //  M' J M - J
 
@@ -109,10 +109,10 @@ int   mad_cmat_svdcnd  (const cpx_t a[],       idx_t c[],                  ssz_t
 int   mad_cmat_svd     (const cpx_t x[], cpx_t u[], num_t s[],  cpx_t v[], ssz_t m, ssz_t n);                       //  u * s * v.t
 int   mad_cmat_eigen   (const cpx_t x[], cpx_t w[], cpx_t vl[], cpx_t vr[],         ssz_t n);                       //  w, vl, vr
 void  mad_cmat_fft     (const cpx_t x[],                        cpx_t r[], ssz_t m, ssz_t n);                       //  cmat ->cmat
-void  mad_cmat_nfft    (const cpx_t x[], const num_t x_node[],  cpx_t r[], ssz_t m, ssz_t n, ssz_t nr);
+void  mad_cmat_nfft    (const cpx_t x[], const num_t x_node[],  cpx_t r[], ssz_t m, ssz_t n, ssz_t nx);
 void  mad_cmat_ifft    (const cpx_t x[],                        cpx_t r[], ssz_t m, ssz_t n);                       //  cmat ->cmat
 void  mad_cmat_irfft   (const cpx_t x[],                        num_t r[], ssz_t m, ssz_t n);                       //  cmat -> mat
-void  mad_cmat_infft   (const cpx_t x[], const num_t r_node[],  cpx_t r[], ssz_t m, ssz_t n, ssz_t nx);
+void  mad_cmat_infft   (const cpx_t x[], const num_t r_node[],  cpx_t r[], ssz_t m, ssz_t n, ssz_t nr);
 void  mad_cmat_sympconj(const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  -J M' J
 num_t mad_cmat_symperr (const cpx_t x[],                        cpx_t r[],          ssz_t n, num_t *tol_);          //  M' J M - J
 
@@ -125,6 +125,12 @@ void  mad_imat_trans   (const idx_t x[],                        idx_t r[], ssz_t
 
 // global fft cleanup
 void  mad_fft_cleanup  (void);
+
+// matrix functions (mad_mfun.c), return 0 on success
+int   mad_mat_expm     (const num_t x[],                        num_t r[],          ssz_t n);                       //  exp(mat)
+int   mad_cmat_expm    (const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  exp(cmat)
+int   mad_cmat_sqrtm   (const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  sqrt(cmat)
+int   mad_cmat_logm    (const cpx_t x[],                        cpx_t r[],          ssz_t n);                       //  log(cmat)
 
 // 2D/3D geometry -------------------------------------------------------------o
 
@@ -152,8 +158,13 @@ void  mad_mat_rotq     (      num_t x[3*3], const num_t q[4], log_t inv);
 void  mad_mat_torotq   (const num_t x[3*3],       num_t q[4], log_t inv);
 
 // misalignments
-void  mad_mat_rtbar    (      num_t Rb[3*3],       num_t Tb[3], num_t el, num_t ang, num_t tlt,
+void  mad_mat_rtbar    (      num_t Rb[3*3],       num_t Tb[3],
+                        const num_t Ve[3], const num_t We[3*3], num_t tlt,
                         const num_t R_[3*3], const num_t T [3]);
+void  mad_mat_rtbar_scal (    num_t Rb[3*3],       num_t Tb[3],
+                        num_t ex, num_t ez, num_t mang,
+                        const num_t R_[3*3], const num_t T [3]);
+void  mad_mat_ortho(      num_t R [3*3]);
 
 // matrix functions -----------------------------------------------------------o
 

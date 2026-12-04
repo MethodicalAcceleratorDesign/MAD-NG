@@ -1,0 +1,159 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment round-trip: plain elements
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Regression-check the misalignment patches (misalignent/misalignexi,
+    i.e. the Rbar/Tbar closing transform) for every element kind that goes
+    through them: drift, thick sbend, thin multipole kick, true rbend (all
+    e1/e2 combinations), a sub-element chain (tracksub), and changedir.
+  - Every one of the 6 misalignment quantities (dx, dy, dz, dtheta, dphi,
+    dpsi) is exercised individually and in combination, crossed with tilt
+    and element direction (edir), in both survey directions.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence in MAD
+local drift, sbend, rbend, multipole, quadrupole, changedir in MAD.element
+
+local common = dofile('common.mad')
+
+-- misalignment cases -----------------------------------------------------------o
+
+local cases = {
+  {label="dx alone",   mis={dx=0.12}},
+  {label="dy alone",   mis={dy=0.09}},
+  {label="dz alone",   mis={dz=0.15}},
+  {label="dtheta alone", mis={dtheta=0.3}},
+  {label="dphi alone", mis={dphi=0.2}},
+  {label="dpsi alone", mis={dpsi=0.4}},
+  {label="all 6 combined", mis={dx=0.12, dy=0.09, dz=0.15, dtheta=0.3, dphi=0.2, dpsi=0.4}},
+  {label="all 6, mixed signs", mis={dx=-0.12, dy=0.09, dz=-0.15, dtheta=-0.3, dphi=0.2, dpsi=-0.4}},
+}
+
+local tilts = {0, 0.15, -0.25}
+local edirs = {1, -1}
+
+-- drift --------------------------------------------------------------------o
+
+local function build_drift (misalign, edir, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    drift 'd1' { l=1, tilt=tilt, at=0.5, misalign=misalign } }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("drift %-24s tilt=%+.2f edir=%+d"):format(c.label, tilt, edir),
+                   build_drift(c.mis, edir, tilt), build_drift(c.mis, edir, tilt))
+    end
+  end
+end
+
+-- thick sbend (curved body) --------------------------------------------------o
+
+local function build_sbend (misalign, edir, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    sbend 'b1' { l=1, angle=0.3, tilt=tilt, at=0.5, misalign=misalign } }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("sbend %-24s tilt=%+.2f edir=%+d"):format(c.label, tilt, edir),
+                   build_sbend(c.mis, edir, tilt), build_sbend(c.mis, edir, tilt))
+    end
+  end
+end
+
+-- thin multipole kick (bend angle, zero length) -------------------------------o
+
+local function build_thin (misalign, edir, tilt, angle)
+  return sequence 'SEQ' { l=1, dir=edir,
+    multipole 'k1' { angle=angle, tilt=tilt, at=0.5, misalign=misalign } }
+end
+
+for _, angle in ipairs{0.3, -0.3} do
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("thin(angle=%+.1f) %-24s tilt=%+.2f edir=%+d"):format(angle, c.label, tilt, edir),
+                     build_thin(c.mis, edir, tilt, angle), build_thin(c.mis, edir, tilt, angle))
+      end
+    end
+  end
+end
+
+-- true rbend: symmetric, e1-only, e2-only, both -------------------------------o
+
+local function build_rbend (misalign, edir, tilt, e1, e2)
+  return sequence 'SEQ' { l=1, dir=edir,
+    rbend 'r1' { l=1, angle=0.3, tilt=tilt, at=0.5, misalign=misalign,
+                 true_rbend=true, e1=e1, e2=e2 } }
+end
+
+local rbend_variants = {
+  {label="symmetric",   e1=0.15, e2=0.15},
+  {label="e1-only",     e1=0.10, e2=false},
+  {label="e2-only",     e1=false, e2=0.08},
+  {label="e1&e2 asym",  e1=0.10, e2=0.05},
+}
+
+for _, v in ipairs(rbend_variants) do
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("rbend[%s] %-24s tilt=%+.2f edir=%+d"):format(v.label, c.label, tilt, edir),
+                     build_rbend(c.mis, edir, tilt, v.e1, v.e2),
+                     build_rbend(c.mis, edir, tilt, v.e1, v.e2))
+      end
+    end
+  end
+end
+
+-- tracksub: element with an explicit sub-element chain ------------------------o
+
+local function build_tracksub (misalign, edir, tilt)
+  local seq = sequence 'SEQ' { l=1, dir=edir,
+    quadrupole 'q1' { l=1, k1=0.2, tilt=tilt, at=0.5, misalign=misalign } }
+  -- a thin kick installed INSIDE q1's body, at s=0.7 of q1's own length
+  seq:install { multipole 'k1sub' { at=0.7, angle=0.05 }, subelem=true }
+  return seq
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("tracksub %-24s tilt=%+.2f edir=%+d"):format(c.label, tilt, edir),
+                   build_tracksub(c.mis, edir, tilt), build_tracksub(c.mis, edir, tilt))
+    end
+  end
+end
+
+-- changedir: misaligned element inside a reversed section ---------------------o
+
+local function build_changedir (misalign, edir)
+  return sequence 'SEQ' { l=2, dir=edir,
+    changedir 'rev' { at=0 },
+    quadrupole 'q1' { l=1, k1=0.2, at=0.5, misalign=misalign },
+    changedir 'unrev' { at=1 },
+    drift 'd1' { l=1, at=1.5 } }
+end
+
+for _, edir in ipairs(edirs) do
+  for _, c in ipairs(cases) do
+    common.check(("changedir %-24s edir=%+d"):format(c.label, edir),
+                 build_changedir(c.mis, edir), build_changedir(c.mis, edir))
+  end
+end
+
+-- end ------------------------------------------------------------------------o
+
+os.exit(common.summary("ELEMENTS") > 0 and 1 or 0)

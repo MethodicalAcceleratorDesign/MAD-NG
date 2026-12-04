@@ -32,6 +32,43 @@ local assertAlmostEquals = utest.assertAlmostEquals
 
 TestLuaCore = {}
 
+function TestLuaCore:testVexOperandWidth()
+  if MAD == nil then return end
+  local dis = require 'ljit_dis_x86'
+  for _,v in ipairs {{0x79,'vmovd xmm0, eax'}, {0xf9,'vmovq xmm0, rax'}} do
+    local text = ''
+    dis.disass64(string.char(0xc4,0xe1,v[1],0x6e,0xc0),0,
+                 function(s) text = text..s end)
+    assertEquals(text:find(v[2],1,true) ~= nil,true)
+  end
+end
+
+function TestLuaCore:testDebuggerWrappedResults()
+  if MAD == nil then return end
+  local dbg = MAD.dbg
+  local read, write = dbg.read, dbg.write
+  local hook, mask, count = debug.gethook()
+  dbg.read, dbg.write = function() return 'c' end, function() end
+  local env = {f=function(a,b) return a+b,nil,a*b end}
+  local original = dbg.dbgfun('f',env)
+  local ok,a,b,c = pcall(env.f,2,3)
+  dbg.read, dbg.write = read, write
+  debug.sethook(hook,mask,count)
+  assertEquals(ok,true)
+  assertEquals(a,5)
+  assertEquals(b,nil)
+  assertEquals(c,6)
+  assertEquals(original(2,3),5)
+end
+
+function TestLuaCore:testDebuggerOpaqueMetatable()
+  if MAD == nil then return end
+  for _,token in ipairs {true,7} do
+    local ok = pcall(MAD.dbg.pretty,setmetatable({}, {__metatable=token}))
+    assertEquals(ok,true)
+  end
+end
+
 -- modf regression test -------------------------------------------------------o
 
 function TestLuaCore:testFrac()
@@ -210,6 +247,45 @@ function Test_LuaCore:testLinkedList()
   local dt = os.clock() - t0
   assertEquals( s, n )
   assertAlmostEquals( dt , 0.5, 1 )
+end
+
+function TestLuaCore:testLoopLeftNotBlacklisted()
+  -- a loop left after one iteration (one particle) must stay compilable when its trip count
+  -- grows (100 particles): LuaJIT blacklisted it for ever after about 11 aborted recordings
+  -- "leaving loop in root trace" and the loop stayed interpreted (lib/luajit lj_trace.c)
+  local util, bcnames = require 'jit.util', require 'ljit_vmdef'.bcnames
+  local sqrt, sin, cos = math.sqrt, math.sin, math.cos
+  local function nojit () end ; jit.off(nojit) -- no trace through map: only its loop can compile
+  local function map (m, k)                    -- long body: not unrolled in the caller
+    nojit()
+    for i=1,m.n do
+      local p = m[i]
+      local x, px, y, py, t, pt = p.x, p.px, p.y, p.py, p.t, p.pt
+      local ip = 1/sqrt(1 + 2*pt + pt*pt)
+      local c, s = cos(k*ip), sin(k*ip)
+      local nx, npx = x*c + px*s*ip, px*c - x*s*k
+      local ny, npy = y*c + py*s*ip, py*c - y*s*k
+      p.t = t - (x*nx + y*ny)*ip*0.5 - (px*npx + py*npy)*ip*0.25
+      p.x, p.px, p.y, p.py = nx, npx, ny, npy
+    end
+  end
+  local function loop () -- name of the loop instruction of map
+    for pc=1,util.funcinfo(map).bytecodes-1 do
+      local o = util.funcbc(map, pc) % 256
+      local n = bcnames:sub(o*6+1, o*6+6):gsub(' ', '')
+      if n:find('FORL') then return n end
+    end
+  end
+  local m1, m100 = { n=1 }, { n=100 }
+  for i=1,100 do m100[i] = { x=1e-3, px=0, y=1e-3, py=0, t=0, pt=1e-3 } end
+  m1[1] = m100[1]
+  assertEquals( loop(), 'FORL' )
+  for r=1,100000 do map(m1, 0.1) ; map(m1, -0.1) end
+  assertEquals( loop(), 'FORL' )  -- was IFORL: blacklisted
+  if jit.status() then
+    for r=1,2000 do map(m100, 0.1) ; map(m100, -0.1) end
+    assertEquals( loop(), 'JFORL' ) -- compiled
+  end
 end
 
 -- end ------------------------------------------------------------------------o

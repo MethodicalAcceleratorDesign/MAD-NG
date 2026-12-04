@@ -32,30 +32,36 @@ Notes about directions and quantities:
 -- locals ---------------------------------------------------------------------o
 
 local type, ffi in _G
-local max in math
+local max, min, floor, ceil in math
 
-local element, damap, symint, option, warn, _C                  in MAD
-local is_nil, is_number, is_function                            in MAD.typeid
-local fnil, fset, fcut, ftst, bind3rd                           in MAD.gfunc
+local element, symint, warn, _C, option                         in MAD
+local is_nil, is_number, is_function, is_table                  in MAD.typeid
+local fnil, fcut, ftst                                          in MAD.gfunc
 local fact, arc2cord, abs, sqrt, sin, cos, atan2, fval, fabs, fchk
                                                                 in MAD.gmath
 local assertf, errorf                                           in MAD.utility
-local minlen, minang, minstr, clight, mu0, twopi, pi_2          in MAD.constant
+local minlen, minang, minstr, clight, twopi, pi_2, mu0          in MAD.constant
 local is_implicit                                               in element.drift
 
 -- constants
 local minvolt = 1e-6
 
 local getanbnr in require("madl_curvmul")
+local vec, mat in require("madl_tmat")
 
 -- integrator schemes ---------------------------------------------------------o
 
-local thinonly, thickonly, driftonly, DKD, TKT, KMK                in MAD.symint
+local thinonly, thickonly, driftonly, DKD, TKT, KMK, GLK           in MAD.symint
+local get_slicing                                                  in MAD.symint
 
 -- dynamic maps ---------------------------------------------------------------o
 
+-- frames in assembly
+local frame, frame_add                                             in MAD.dynmap
+
 -- straight elements (DKD)
 local strex_drift, strex_kick             , strex_fringe           in MAD.dynmap
+local wigl_fringe                                              in MAD.dynmap
 local              strex_kickhs                                    in MAD.dynmap
 
 -- curved elements (DKD)
@@ -76,7 +82,7 @@ local quad_thick , quad_kick , quad_kick_ ,
 local solen_thick                         , solen_fringe           in MAD.dynmap
 
 -- electrostatic separator
-local esept_thick                                                  in MAD.dynmap
+local esept_thick, esept_kick                                      in MAD.dynmap
 
 -- non-linear elliptical lens
 local nllens_kick                                                  in MAD.dynmap
@@ -91,17 +97,19 @@ local bbeam_kick, bbeam_kick6D                                     in MAD.dynmap
 local wire_kick                                                    in MAD.dynmap
 
 -- generic linear map and damap
-local linm_thin, genm_thick                                        in MAD.dynmap
+local linm_thin, genm_thin                                         in MAD.dynmap
 
 -- hackicker and vackicker
 local acdip_kick, acquad_kick                                      in MAD.dynmap
 
 -- patches
 local xrotation, yrotation, srotation, translate,
-      changeref, changedir, changenrj, misalign, tilt              in MAD.dynmap
+      changeref, changedir, changenrj, misalign, tilt, asmframe    in MAD.dynmap
 
 -- fringe flags
 local fringe                                                       in MAD.dynmap
+
+local check_subelem in MAD.element
 
 -- dynamic maps in C ----------------------------------------------------------o
 
@@ -114,13 +122,17 @@ struct cflw_r { // must be identical to def in mad_dynmap.cpp with M=par_t !!
 
   // beam
   num_t pc, beta, betgam;
-  int charge;
+  int charge, echarge;
 
   // directions, path
   int sdir, edir, pdir, T, Tbak;
 
   // internal sine & cosine
   num_t sa, ca;
+
+  // assembly body frame (exit position and orientation, sref included)
+  bool  asmb;
+  num_t Va[3], Wa[9];
 
 // start of polymorphic section
 
@@ -130,7 +142,14 @@ struct cflw_r { // must be identical to def in mad_dynmap.cpp with M=par_t !!
 
   // quad, solenoid, multipole, esptum, rfcav
   num_t k1, ks, volt, freq, lag;
+  num_t ex, ey;
   int nbsl;
+  num_t rfs;
+
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
 
   // fringes
   int frng, fmax;
@@ -147,13 +166,20 @@ struct cflw_r { // must be identical to def in mad_dynmap.cpp with M=par_t !!
   num_t ksl[nmul_max];
 
   // curved multipoles
-  int   snm;
+  int   snm, snp;
   num_t bfx[snm_max];
   num_t bfy[snm_max];
+
+  // synchrotron radiation (mad_synrad.cpp): pole faces, slices, Lienard factor, outputs
+  num_t  e1, e2;
+  int    nsl;
+  num_t  crad;
+  num_t *srad;
 
   // particles
   int    npar;
   num_t **par;
+  num_t *rfdf;
 };
 
 struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
@@ -162,13 +188,17 @@ struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
 
   // beam
   num_t pc, beta, betgam;
-  int charge;
+  int charge, echarge;
 
   // directions, path
   int sdir, edir, pdir, T, Tbak;
 
   // internal sine & cosine
   num_t sa, ca;
+
+  // assembly body frame (exit position and orientation, sref included)
+  bool  asmb;
+  num_t Va[3], Wa[9];
 
 // start of polymorphic section
 
@@ -178,7 +208,14 @@ struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
 
   // quad, solenoid, multipole, esptum, rfcav
   num_t k1, ks, volt, freq, lag;
+  num_t ex, ey;
   int nbsl;
+  num_t rfs;
+
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
 
   // fringes
   int frng, fmax;
@@ -195,13 +232,20 @@ struct cflw_t { // must be identical to def in mad_dynmap.cpp with M=map_t !!
   num_t ksl[nmul_max];
 
   // curved multipoles
-  int   snm;
+  int   snm, snp;
   num_t bfx[snm_max];
   num_t bfy[snm_max];
+
+  // synchrotron radiation (mad_synrad.cpp): pole faces, slices, Lienard factor, outputs
+  num_t  e1, e2;
+  int    nsl;
+  num_t  crad;
+  num_t *srad;
 
   // damaps
   int      npar;
   tpsa_t* **par;
+  num_t *rfdf;
 };
 
 struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
@@ -210,13 +254,17 @@ struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
 
   // beam
   num_t pc, beta, betgam;
-  int charge;
+  int charge, echarge;
 
   // directions, path
   int sdir, edir, pdir, T, Tbak;
 
   // internal sine & cosine
   num_t sa, ca;
+
+  // assembly body frame (exit position and orientation, sref included)
+  bool  asmb;
+  num_t Va[3], Wa[9];
 
 // start of polymorphic section
 
@@ -226,7 +274,14 @@ struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
 
   // quad, solenoid, multipole, esptum, rfcav
   tpsa_t *k1, *ks, *volt, *freq, *lag;
+  tpsa_t *ex, *ey;
   int nbsl;
+  num_t rfs;
+
+  // RF multipoles (rfcav_kickn): phases per order, offsets to the phase of the voltage [rad] (nrfp = 0: pi)
+  int   nrfp;
+  num_t pnl[nmul_max];
+  num_t psl[nmul_max];
 
   // fringes
   int frng, fmax;
@@ -243,13 +298,20 @@ struct cflw_p { // must be identical to def in mad_dynmap.cpp with M=prm_t !!
   tpsa_t *ksl[nmul_max];
 
   // curved multipoles
-  int     snm;
+  int     snm, snp;
   tpsa_t *bfx[snm_max];
   tpsa_t *bfy[snm_max];
+
+  // synchrotron radiation (mad_synrad.cpp): pole faces, slices, Lienard factor, outputs
+  tpsa_t *e1, *e2;
+  int     nsl;
+  num_t   crad;
+  num_t  *srad;
 
   // parametric damaps
   int      npar;
   tpsa_t* **par;
+  num_t *rfdf;
 };
 
 union cflw_x {
@@ -275,7 +337,18 @@ local txflw  = { r = 'rflw' , t = 'tflw' , p = 'pflw'  } --, T = 'tflw'
 local txflw_ = { r = 'rflw_', t = 'tflw_', p = 'pflw_' } --, T = 'tflw_'
 local  xflw  = \m -> assert(m[txflw [m.cmap]], "invalid cmap")
 local  xflw_ = \m -> assert(m[txflw_[m.cmap]], "invalid cmap")
-local  kflw  = \m => local tm = xflw(m) ; tm.knd = string.byte(m.cmap) ; return tm end
+local  kflw  = \m -> do local tm = xflw(m) ; tm.knd, tm.sdir, tm.edir = string.byte(m.cmap), m.sdir, m.edir ; return tm end
+
+-- the maps with parameters need a parametric damap (pflw), e.g. not for knobs given as
+-- variables of the damap: the Lua maps are used for the element
+local function chk_cmap (m)
+  if m.cmap == 'p' and not m.pflw then m.cmap, m.xflw, m.lcmap = false, fnil, true end
+  return m.cmap
+end
+
+local function end_cmap (m)
+  if m.cmap == 'p' or m.lcmap then m.cmap, m.lcmap = 't', nil end
+end
 
 local function xcpy (a, b)
       if type(a) == "number" then return b
@@ -290,6 +363,7 @@ local maps = {
     [strex_kick  ] = _C.mad_trk_strex_kick_r  ,
     [strex_kickhs] = _C.mad_trk_strex_kickhs_r,
     [strex_fringe] = _C.mad_trk_strex_fringe_r,
+    [wigl_fringe ] = _C.mad_trk_wigl_fringe_r ,
     [curex_drift ] = _C.mad_trk_curex_drift_r ,
     [curex_kick  ] = _C.mad_trk_curex_kick_r  ,
     [curex_fringe] = _C.mad_trk_curex_fringe_r,
@@ -313,11 +387,13 @@ local maps = {
     [rfcav_kickn ] = _C.mad_trk_rfcav_kickn_r ,
     [rfcav_fringe] = _C.mad_trk_rfcav_fringe_r,
     [esept_thick ] = _C.mad_trk_esept_thick_r ,
+    [esept_kick  ] = _C.mad_trk_esept_kick_r  ,
     [nllens_kick ] =            nllens_kick   ,
     [bbeam_kick  ] =            bbeam_kick    ,
     [bbeam_kick6D] =            bbeam_kick6D  ,
     [wire_kick   ] =            wire_kick     ,
-    [genm_thick  ] =            genm_thick    ,
+    [genm_thin   ] =            genm_thin     ,
+    [linm_thin   ] =            linm_thin     ,
     [acdip_kick  ] =            acdip_kick    ,
     [acquad_kick ] =            acquad_kick   ,
     [xrotation   ] = _C.mad_trk_xrotation_r   ,
@@ -336,6 +412,7 @@ local maps = {
     [strex_kick  ] = _C.mad_trk_strex_kick_t  ,
     [strex_kickhs] = _C.mad_trk_strex_kickhs_t,
     [strex_fringe] = _C.mad_trk_strex_fringe_t,
+    [wigl_fringe ] = _C.mad_trk_wigl_fringe_t ,
     [curex_drift ] = _C.mad_trk_curex_drift_t ,
     [curex_kick  ] = _C.mad_trk_curex_kick_t  ,
     [curex_fringe] = _C.mad_trk_curex_fringe_t,
@@ -359,11 +436,13 @@ local maps = {
     [rfcav_kickn ] = _C.mad_trk_rfcav_kickn_t ,
     [rfcav_fringe] = _C.mad_trk_rfcav_fringe_t,
     [esept_thick ] = _C.mad_trk_esept_thick_t ,
+    [esept_kick  ] = _C.mad_trk_esept_kick_t  ,
     [nllens_kick ] =            nllens_kick   ,
     [bbeam_kick  ] =            bbeam_kick    ,
     [bbeam_kick6D] =            bbeam_kick6D  ,
     [wire_kick   ] =            wire_kick     ,
-    [genm_thick  ] =            genm_thick    ,
+    [genm_thin   ] =            genm_thin     ,
+    [linm_thin   ] =            linm_thin     ,
     [acdip_kick  ] =            acdip_kick    ,
     [acquad_kick ] =            acquad_kick   ,
     [xrotation   ] = _C.mad_trk_xrotation_t   ,
@@ -382,6 +461,7 @@ local maps = {
     [strex_kick  ] = _C.mad_trk_strex_kick_p  ,
     [strex_kickhs] = _C.mad_trk_strex_kickhs_p,
     [strex_fringe] = _C.mad_trk_strex_fringe_p,
+    [wigl_fringe ] = _C.mad_trk_wigl_fringe_p ,
     [curex_drift ] = _C.mad_trk_curex_drift_p ,
     [curex_kick  ] = _C.mad_trk_curex_kick_p  ,
     [curex_fringe] = _C.mad_trk_curex_fringe_p,
@@ -405,11 +485,13 @@ local maps = {
     [rfcav_kickn ] = _C.mad_trk_rfcav_kickn_p ,
     [rfcav_fringe] = _C.mad_trk_rfcav_fringe_p,
     [esept_thick ] = _C.mad_trk_esept_thick_p ,
+    [esept_kick  ] = _C.mad_trk_esept_kick_p  ,
     [nllens_kick ] =            nllens_kick   ,
     [bbeam_kick  ] =            bbeam_kick    ,
     [bbeam_kick6D] =            bbeam_kick6D  ,
     [wire_kick   ] =            wire_kick     ,
-    [genm_thick  ] =            genm_thick    ,
+    [genm_thin   ] =            genm_thin     ,
+    [linm_thin   ] =            linm_thin     ,
     [acdip_kick  ] =            acdip_kick    ,
     [acquad_kick ] =            acquad_kick   ,
     [xrotation   ] = _C.mad_trk_xrotation_p   ,
@@ -452,7 +534,7 @@ local function adj_mult (elm, m) -- adjust multipoles in mflw
     if fchk(knl[i],0) or fchk(ksl[i],0) then m.nmul = i ; break end
   end
 
-  if ktap ~= 0 then
+  if ktap ~= 0 and m.radiate then -- tapering compensates radiation: both or none
     local scl = 1+ktap
     for i=1,m.nmul do
       knl[i], ksl[i] = knl[i]*scl, ksl[i]*scl
@@ -471,6 +553,7 @@ end
 local function cpy_mult (m, c) -- copy multipoles from mflw to cflw
   c.nmul = m.nmul
   c.snm  = m.snm
+  c.snp  = m.snp and 1 or 0
 
   if m.nmul <= 2 then -- always set/clear bends & quads multipoles
     c.knl[0] = xcpy(c.knl[0], 0)
@@ -505,24 +588,43 @@ local function get_tilt (elm, m)
   return tlt
 end
 
+local function get_lrad (elm, m) -- unless set by the element (multipole, linmap, genmap)
+  if m.lrad == 0 then
+    m.lrad = elm.lrad
+    if m.cmap == 't' and not is_number(m.lrad) then m.cmap = 'p' end
+    if chk_cmap(m) then xflw(m).lrad = xcpy(xflw(m).lrad, m.lrad) end -- mirror in cflw
+  end
+end
+
+-- 'ds' is the MAD-X name of the longitudinal displacement, the attribute is 'dz'
+local ds_warned = false
+local function chk_ds (a, elm)
+  if a.ds ~= nil and not ds_warned then
+    ds_warned = true
+    warn("'ds' is not a misalignment attribute and is ignored (element '%s'), use 'dz'", elm.name)
+  end
+end
+
 local function get_algn (elm, m)
-  local al = elm.misalign or  m.sequ:align (m.eidx)
-  local el = m  .misalign and m.sequ:ealign(m.eidx) or nil
+  local al = elm.misalign or m.sidx == 0 and m.sequ:align (m.eidx) or nil -- subelement: own only
+  local el = m  .misalign and m.sidx == 0 and m.sequ:ealign(m.eidx) or nil
 
   if not (al or el) then m.algn = nil ; return nil end
 
   local dx, dy, ds, dthe, dphi, dpsi = 0, 0, 0, 0, 0, 0
 
   if al then -- element abolute/permanent misalignments
+    chk_ds(al, elm)
     dx, dthe = dx+(al.dx or 0), dthe+(al.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(al.dy or 0), dphi+(al.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(al.ds or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(al.dz or 0), dpsi+(al.dpsi   or 0) -- longitudinal/roll
   end
 
   if el then -- element relative/error misalignments
+    chk_ds(el, elm)
     dx, dthe = dx+(el.dx or 0), dthe+(el.dtheta or 0) -- horizontal/azimutal
     dy, dphi = dy+(el.dy or 0), dphi+(el.dphi   or 0) -- vertical/elevation
-    ds, dpsi = ds+(el.ds or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
+    ds, dpsi = ds+(el.dz or 0), dpsi+(el.dpsi   or 0) -- longitudinal/roll
   end
 
   local trn = fchk(dx  , minlen) or fchk(dy  , minlen) or fchk(ds  , minlen)
@@ -536,7 +638,7 @@ local function get_algn (elm, m)
     m.cmap = 'p'
   end
 
-  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,ds=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
+  m.algn = {trn=trn,rot=rot,dx=dx,dy=dy,dz=ds,dthe=dthe,dphi=dphi,dpsi=dpsi}
   return m.algn
 end
 
@@ -614,17 +716,33 @@ local function cmisalign (elm, m, dir)
 --n_cmisalign = n_cmisalign+1
 --io.write("cmisalign: ", n_cmisalign, "\n")
 
-  if dir == m.sdir then -- copy only once
+  if dir == m.sdir or elm.kind == 'assembly' then -- copy only once (assembly: one call)
     local a = m.algn
     local c = xflw(m)
     c.trn  = a.trn
     c.rot  = a.rot
     c.dx   = xcpy(c.dx  , a.dx   )
     c.dy   = xcpy(c.dy  , a.dy   )
-    c.ds   = xcpy(c.ds  , a.ds   )
+    c.ds   = xcpy(c.ds  , a.dz   )
     c.dthe = xcpy(c.dthe, a.dthe )
     c.dphi = xcpy(c.dphi, a.dphi )
     c.dpsi = xcpy(c.dpsi, a.dpsi )
+    c.tlt  = xcpy(c.tlt , m.tlt  )
+    c.el   = xcpy(c.el  , m.el   )
+    c.eld  = xcpy(c.eld , m.eld  or 0)
+    c.mang = xcpy(c.mang, m.mang or 0)
+  end
+
+  if elm.kind == 'assembly' and dir < 0 then -- exit closure: body frame (numbers only, else Lua maps)
+    local Ve, We = asmframe(m)
+    for i=1,3 do if not is_number(Ve[i]) then return misalign(elm, m, dir) end end
+    for i=1,9 do if not is_number(We[i]) then return misalign(elm, m, dir) end end
+    local c = xflw(m)
+    c.asmb = true
+    for i=1,3 do c.Va[i-1] = Ve[i] end
+    for i=1,9 do c.Wa[i-1] = We[i] end
+  else
+    xflw(m).asmb = false
   end
 
   maps[m.cmap][misalign](xflw_(m), dir)
@@ -671,16 +789,12 @@ end
 local slc_fwd = {-1, -3, -4, -2}
 local slc_bwd = {-2, -4, -3, -1}
 
-local function trackmrk (elm, m, inter, thick_or_thin)
-  local sdir, atentry, atexit in m
-  local slc = slc_fwd
-
-  if sdir < 0 then
-    atentry, atexit, slc = atexit, atentry, slc_bwd
-  end
-
-  atentry(elm, m,  sdir, slc[1])
-  atexit (elm, m, -sdir, slc[4])
+-- a marker has one output whatever the setup: its exit, always saved (no entry, no slice,
+-- no tilt nor misalignment); the default aper checks there too
+local function trackmrk (elm, m)
+  m.mrk, m.nsl = true, 1
+  m.atexit(elm, m, -1, -2)
+  m.mrk = nil
 end
 
 local function trackone (elm, m, inter, thick_or_thin)
@@ -691,7 +805,7 @@ local function trackone (elm, m, inter, thick_or_thin)
     atentry, atexit, slc = atexit, atentry, slc_bwd
   end
 
-  if m.cmap then
+  if chk_cmap(m) then
     thick_or_thin = maps[m.cmap][thick_or_thin]
     xflw(m).name = elm.name ; kflw(m)
   end
@@ -703,7 +817,7 @@ local function trackone (elm, m, inter, thick_or_thin)
   m:xflw (true)
 
   m.xflw = fnil
-  if m.cmap == 'p' then m.cmap = 't' end
+  end_cmap(m)
 end
 
 local function trackmis (elm, m)
@@ -716,7 +830,7 @@ local function trackmis (elm, m)
     atentry, atexit, slc = atexit, atentry, slc_bwd
   end
 
-  if m.cmap then
+  if chk_cmap(m) then
     xflw(m).name = elm.name ; kflw(m)
   end
 
@@ -724,23 +838,29 @@ local function trackmis (elm, m)
   if elm.entexi == sdir then
     atentry(elm, m,  sdir, slc[1])
     mis    (elm, m,  sdir)
+    if alg then m.frot = m.frot + alg.dpsi end -- roll of the frame of the assembly (no edir)
     atexit (elm, m,  sdir, slc[4])
   else
     atentry(elm, m, -sdir, slc[1])
+    if alg then m.frot = m.frot - alg.dpsi end
     mis    (elm, m, -sdir)
     atexit (elm, m, -sdir, slc[4])
   end
   m:xflw (true)
 
   m.algn, m.xflw = nil, fnil
-  if m.cmap == 'p' then m.cmap = 't' end
+  end_cmap(m)
 end
 
 local function trackelm (elm, m, inter, thick, thin, fringe)
-  local sdir, atentry, atexit in m
+  local sdir, atentry, atexit, frot in m
   local tlt = get_tilt(elm, m)
+  if chk_cmap(m) and tlt then -- eager copy, needed before misalignexi on a fresh
+    xflw(m).tlt = xcpy(xflw(m).tlt, m.tlt) -- backward track (dir<0 from start)
+  end
   local alg = get_algn(elm, m)
   local frg = get_frng(elm, m, fringe)
+  get_lrad(elm, m)
   local rot = tlt and ctilt     or fnil
   local mis = alg and cmisalign or fnil
   local fng = frg and cfringe   or fnil
@@ -750,7 +870,7 @@ local function trackelm (elm, m, inter, thick, thin, fringe)
     atentry, atexit, slc = atexit, atentry, slc_bwd
   end
 
-  if m.cmap then
+  if chk_cmap(m) then
     local cmap = maps[m.cmap]
     if not (is_function(cmap[thick]) or is_function(cmap[thin])) then
       thick, thin = cmap[thick], cmap[thin] -- ensure consistency
@@ -762,6 +882,7 @@ local function trackelm (elm, m, inter, thick, thin, fringe)
   atentry(elm, m,  sdir, slc[1])
   mis    (elm, m,  sdir)
   rot    (elm, m,  sdir)
+  m.frot = frot + (tlt and m.tlt or 0) + (alg and alg.dpsi or 0) -- roll of the frame: tilt and dpsi (no edir)
   atentry(elm, m,  sdir, slc[2])
   fng    (elm, m,  sdir, fringe)
 if not elm.kill_body then
@@ -769,35 +890,41 @@ if not elm.kill_body then
 end
   fng    (elm, m, -sdir, fringe)
   atexit (elm, m, -sdir, slc[3])
+  m.frot = frot
   rot    (elm, m, -sdir)
   mis    (elm, m, -sdir)
   atexit (elm, m, -sdir, slc[4])
   m:xflw (true)
 
-  m.nmul, m.tlt, m.algn, m.frng, m.xflw = 0, 0, nil, nil, fnil
-  if m.cmap == 'p' then m.cmap = 't' end
+  m.nmul, m.tlt, m.lrad, m.algn, m.frng, m.xflw = 0, 0, 0, nil, nil, fnil
+  end_cmap(m)
 end
 
 local function tracksub (elm, m, inter, thick, thin, fringe)
-  if m.eidx == 0 then
+  if m.sidx > 0 then
     errorf("invalid subelement track %s (contain subelements)", elm.name)
   end
 
-  local eidx, sdir, atentry, atexit, __sdat in m
+  local sdir, atentry, atexit, __sdat, frot in m
   local tlt = get_tilt(elm, m)
+  if chk_cmap(m) and tlt then -- eager copy, needed before misalignexi on a fresh
+    xflw(m).tlt = xcpy(xflw(m).tlt, m.tlt) -- backward track (dir<0 from start)
+  end
   local alg = get_algn(elm, m)
   local frg = get_frng(elm, m, fringe)
+  get_lrad(elm, m)
   local rot = tlt and ctilt     or fnil
   local mis = alg and cmisalign or fnil
   local fng = frg and cfringe   or fnil
   local slc  = slc_fwd
-  m.eidx = 0
 
   if sdir < 0 then
     atentry, atexit, slc = atexit, atentry, slc_bwd
   end
 
-  if m.cmap then
+  local lthick, lthin = thick, thin -- Lua maps, the C maps need a number for lw
+
+  if chk_cmap(m) then
     local cmap = maps[m.cmap]
     if not (is_function(cmap[thick]) or is_function(cmap[thin])) then
       thick, thin = cmap[thick], cmap[thin] -- ensure consistency
@@ -805,10 +932,19 @@ local function tracksub (elm, m, inter, thick, thin, fringe)
     xflw(m).name = elm.name ; kflw(m)
   end
 
+  -- body step of weight lw (a tpsa if the length of the element is a parameter)
+  local function bodystep (lw)
+    if m.cmap and is_number(lw) then inter(elm, m, lw, thick, thin)
+    else                             inter(elm, m, lw, lthick, lthin) end
+  end
+
+  check_subelem(elm, nil, m.el)
+
   m:xflw (false)
   atentry(elm, m, sdir, slc[1])
   mis    (elm, m, sdir)
   rot    (elm, m, sdir)
+  m.frot = frot + (tlt and m.tlt or 0) + (alg and alg.dpsi or 0) -- roll of the frame: tilt and dpsi (no edir)
   atentry(elm, m, sdir, slc[2])
   fng    (elm, m, sdir, fringe)
 if not elm.kill_body then
@@ -816,45 +952,50 @@ if not elm.kill_body then
     local at, lw = 0
     for i=1,#elm do
       at, lw = elm[i].sat, elm[i].sat - at
-      if fabs(lw) > minlen then -- body step
-        inter(elm, m, lw, thick, thin)
+      if fchk(lw, minlen) then -- body step
+        bodystep(lw)
       end
-      __sdat.clw = at
+      local wl = elm[i].l/m.el -- the subelement is located in the parent: s, l and clw of its own
+      __sdat.spos, __sdat.ds = m.spos + m.ds*fval(at), m.ds*fval(wl) -- scalars (l may be a parameter)
+      __sdat.clw, __sdat.frot, __sdat.sidx = 0, m.frot, i -- raw fields of __sdat shadow the parent ones
       elm[i]:track(__sdat)
-      at = at + elm[i].l/m.el
+      at, m.clw = at + wl, at + wl
     end
     lw = 1 - at
-    if fabs(lw) > minlen then  -- last body step
-      inter(elm, m, lw, thick, thin)
+    if fchk(lw, minlen) then  -- last body step
+      bodystep(lw)
     end
 
   else -- backtrack (sdir < 0)
     local at, lw = 1
     for i=#elm,1,-1 do
-      local sat = elm[i].sat + elm[i].l/m.el
+      local wl, sat = elm[i].l/m.el
+      sat = elm[i].sat + wl
       at, lw = sat, at - sat
-      if fabs(lw) > minlen then -- body step
-        inter(elm, m, -lw, thick, thin)
+      if fchk(lw, minlen) then -- body step
+        bodystep(-lw)
       end
-      __sdat.clw = at
+      __sdat.spos, __sdat.ds = m.spos + m.ds*fval(1-at), m.ds*fval(wl)
+      __sdat.clw, __sdat.frot, __sdat.sidx = 0, m.frot, i -- raw fields of __sdat shadow the parent ones
       elm[i]:track(__sdat)
-      at = at - elm[i].l/m.el
+      at = at - wl ; m.clw = at - 1
     end
     lw = at
-    if fabs(lw) > minlen then -- first body step
-      inter(elm, m, -lw, thick, thin)
+    if fchk(lw, minlen) then -- first body step
+      bodystep(-lw)
     end
   end
 end
   fng    (elm, m, -sdir, fringe)
   atexit (elm, m, -sdir, slc[3])
+  m.frot = frot
   rot    (elm, m, -sdir)
   mis    (elm, m, -sdir)
   atexit (elm, m, -sdir, slc[4])
   m:xflw (true)
 
-  m.nmul, m.tlt, m.algn, m.frng, m.xflw, m.eidx = 0, 0, nil, nil, fnil, eidx
-  if m.cmap == 'p' then m.cmap = 't' end
+  m.nmul, m.tlt, m.lrad, m.algn, m.frng, m.xflw = 0, 0, 0, nil, nil, fnil
+  end_cmap(m)
 end
 
 -- kinds ----------------------------------------------------------------------o
@@ -874,10 +1015,8 @@ local function track_marker (elm, m)
 end
 
 local function xflw_rot (m, clr)
-  if not clr then
-    local c = xflw(m)
-    c.ang = xcpy(c.ang, m.ang)
-  end
+  local c = xflw(m)
+  c.ang = xcpy(c.ang, clr and 0 or m.ang) -- no leak to the next elements
 end
 
 local function track_rotation (elm, m, rot)
@@ -896,16 +1035,16 @@ local function xflw_trn (m, clr)
     local c = xflw(m)
     c.dx = xcpy(c.dx, m.dx)
     c.dy = xcpy(c.dy, m.dy)
-    c.ds = xcpy(c.ds, m.ds)
+    c.ds = xcpy(c.ds, m.dz)
   end
 end
 
 local function track_translate (elm, m)
-  m.dx, m.dy, m.ds = elm.dx, elm.dy, elm.ds
+  m.dx, m.dy, m.dz = elm.dx, elm.dy, elm.dz
 
   if m.cmap then
     if m.cmap == 't' and not (
-       is_number(m.dx) and is_number(m.dy) and is_number(m.ds)) then
+       is_number(m.dx) and is_number(m.dy) and is_number(m.dz)) then
       m.cmap = 'p'
     end
     m.xflw = xflw_trn
@@ -919,22 +1058,20 @@ local function xflw_cref (m, clr)
     local c = xflw(m)
     c.dx   = xcpy(c.dx  , m.dx  )
     c.dy   = xcpy(c.dy  , m.dy  )
-    c.ds   = xcpy(c.ds  , m.ds  )
+    c.ds   = xcpy(c.ds  , m.dz )
     c.dthe = xcpy(c.dthe, m.dthe)
     c.dphi = xcpy(c.dphi, m.dphi)
     c.dpsi = xcpy(c.dpsi, m.dpsi)
   end
 end
 
-local function track_changeref (elm, m, skp_)
-  if not skp_ then
-    m.dx  , m.dy  , m.ds   = elm.dx    , elm.dy  , elm.ds
-    m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
-  end
+local function track_changeref (elm, m)
+  m.dx  , m.dy  , m.dz  = elm.dx    , elm.dy  , elm.dz
+  m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
 
   if m.cmap then
     if m.cmap == 't' and not (
-       is_number(m.dx)   and is_number(m.dy)   and is_number(m.ds)    and
+       is_number(m.dx)   and is_number(m.dy)   and is_number(m.dz)   and
        is_number(m.dthe) and is_number(m.dphi) and is_number(m.dpsi)) then
       m.cmap = 'p'
     end
@@ -944,47 +1081,94 @@ local function track_changeref (elm, m, skp_)
   trackone(elm, m, thinonly, changeref)
 end
 
+local function track_changenrj (elm, m)
+  m.dnrj = elm.dnrj -- read by the map (it was never set)
+  trackone(elm, m, thinonly, changenrj)
+  m.dnrj = nil
+end
+
 local xflw_dft -- fwd decl
+
+-- body frame (Va,Wa) of an assembly: track has no global frame (V,W). (Va,Wa) are
+-- propagated through the body by the survey element maps, applied to a survey
+-- mflow (same fields as survey's make_mflow) where (V,W) are (Va,Wa); it is
+-- created at first use, nothing is saved nor tracked.
+
+local function make_geoflow (m)
+  local sequ = m.sequ
+  local geo = {
+    sequ=sequ, sdir=1, edir=sequ.dir, eidx=0, sidx=0,
+    redo=false, nslc=1, nslice=1, implicit=false, misalign=false, nosub=true, nomis=true,
+    debug=0, usrdef={__asmref=true},
+    atentry=fnil, atslice=fnil, atexit=fnil, atdebug=fnil,
+    el=0, tlt=0, ang=0, clw=0, nsl=0,
+  }
+  geo.V, geo.W = vec(), mat()
+  geo._Ve, geo._We, geo._U = vec(), mat(), vec()
+  m.__geo = geo
+  return geo
+end
+
+local function misassm (m, ent, elm)
+  local sequ in m
+  local geo = m.__geo or make_geoflow(m)
+  geo.sequ, geo.edir = sequ, sequ.dir
+  geo.V:zeros() ; geo.W:eye()
+  m._Va, m._Wa = geo.V, geo.W
+  local iter, state, start = sequ:siter({sequ:index_of(ent), sequ:index_of(elm), 'idx'}, 1, 1)
+  for ei, e in iter, state, start do
+    geo.eidx, geo.clw = ei, 0
+    e:survey(geo)
+  end
+end
 
 local function track_assembly (elm, m)
   local entexi in elm
   local sdir   in m
-  local sref = elm[m.sequ.name]
+  local aref = elm[m.sequ.name]
+  local sref = aref and aref.misalign
 
   if sref then
-    m.dx  , m.dy  , m.ds   = sref.dx    , sref.dy  , sref.ds
-    m.dthe, m.dphi, m.dpsi = sref.dtheta, sref.dphi, sref.dpsi
-    local trn = fchk(m.dx  , minlen) or fchk(m.dy  , minlen) or fchk(m.ds  , minlen)
-    local rot = fchk(m.dthe, minang) or fchk(m.dphi, minang) or fchk(m.dpsi, minang)
+    local trn = fchk(sref.dx    , minlen) or fchk(sref.dy  , minlen) or fchk(sref.dz  , minlen)
+    local rot = fchk(sref.dtheta, minang) or fchk(sref.dphi, minang) or fchk(sref.dpsi, minang)
     if not (trn or rot) then sref = nil end
   end
 
-  if sref then
-    assert(sref.kind == 'changeref')
-    m.sdir = sdir*entexi
-    track_changeref(sref, m, true)
-    m.sdir = sdir
-  end
-
-  if entexi == -sdir then
+  if entexi < 0 then
     local lrad in elm
     if lrad <= 0 then
       errorf("invalid assembly '%s' length=%.4e [m] (>0 expected)", elm.name, lrad)
     end
     m.el = lrad
-    if m.cmap then
-      if not is_number(m.el) then m.cmap = 'p' end
-      m.xflw = xflw_dft
-    end
+    misassm(m, elm.lnk_, elm)
+    m._sref = sref
+  end
+
+  local edir = m.edir
+  m.edir = 1 -- the assembly and its named lines share a frame which has no edir
+
+  if m.cmap and entexi == -sdir then
+    m.el = elm.lrad
+    if not is_number(m.el) then m.cmap = 'p' end
+    m.xflw = xflw_dft
+  end
+
+  if sref then
+    assert(sref.kind == 'changeref')
+    m.sdir = 1
+    track_changeref(sref, m)
+    m.sdir = sdir
   end
 
   trackmis(elm, m)
 
   if sref then
-    m.sdir = -sdir*entexi
-    track_changeref(sref, m, false)
+    m.sdir = -1
+    track_changeref(sref, m)
     m.sdir = sdir
   end
+
+  m.edir = edir
 end
 
 function xflw_dft (m, clr)
@@ -1015,23 +1199,27 @@ end
 local function xflw_mult (m, clr)
   local c = xflw(m)
   if not clr then
+    c.el   = xcpy(c.el  , m.el  )
     c.lrad = xcpy(c.lrad, m.lrad)
     c.ks   = xcpy(c.ks  , m.ks or 0)
+    c.mang = xcpy(c.mang, m.mang)
     cpy_mult(m,c)
   else
     c.ks   = xcpy(c.ks  , 0)
+    c.mang = xcpy(c.mang, 0)
     clr_mult(m,c)
   end
 end
 
 local function track_multipole (elm, m)
   get_mult(elm, m, 1) ; adj_mult(elm, m)
+  local ksi, lrad in elm
+  local angle = elm.angle or 0
 
-  if m.nmul == 0 and not fchk(elm.ksi, minstr) then
+  if m.nmul == 0 and not fchk(ksi, minstr) and not fchk(angle, minang) then
     return track_marker(elm, m)
   end
 
-  local ksi, lrad in elm
   local knl, ksl in m
 
   if lrad == 0 and fabs(ksi) > 0 then
@@ -1044,17 +1232,20 @@ local function track_multipole (elm, m)
   if fchk(m.ksi, minstr) then
     m.ks = m.ksi/(m.lrad > 0 and m.lrad or 1)
     kick = strex_kickhs
+  elseif fchk(angle, minang) then
+    kick = strex_kickhs -- multipole with an angle is a thin bend, see strex_kickhs
   end
 
   if m.cmap then
-    if m.cmap == 't' and not (is_number(ksi) and is_number(lrad)) then
+    if m.cmap == 't' and not (is_number(ksi) and is_number(lrad) and is_number(angle)) then
       m.cmap = 'p'
     end
     m.xflw = xflw_mult
   end
 
+  m.el, m.mang = 0, angle
   trackelm(elm, m, thinonly, kick, nil, fnil)
-  m.ks, m.ksi = 0, nil
+  m.ks, m.ksi, m.mang = 0, nil, 0
 end
 
 local track_strexgen -- fwd decl
@@ -1074,11 +1265,459 @@ local function xflw_sbend (m, clr)
   end
 end
 
+-- strengths k0..k5 (and skew) of the thick multipolar elements, the absent ones are zero
+local function add_kstr (elm, knl, ksl, l)
+  local k0, k0s, k1, k1s, k2, k2s, k3, k3s, k4, k4s, k5, k5s in elm
+  local k, ks = {k0, k1, k2, k3, k4, k5}, {k0s, k1s, k2s, k3s, k4s, k5s}
+  for i=1,6 do
+    knl[i] = knl[i] + (k [i] or 0)*l/fact(i-1)
+    ksl[i] = ksl[i] + (ks[i] or 0)*l/fact(i-1)
+  end
+end
+
+-- minimum method (USER: raised only for a significant gain, from the error theory of the
+-- splitting, never a minimum by class of element). The thin kicks (TKT, DKD) are exact for a
+-- dipole kick in a drift only, up to the path length. The numeric method of the command is raised
+-- (method of the element and named methods kept, nslice kept):
+-- - to 4 at least when the kicks hold a gradient or a higher multipole: in a straight body beta is
+--   quadratic and D linear in s, the integrands of the linear optics (tune shift int K beta ds,
+--   chromaticity int k2 D beta ds) are polynomials of degree 2 and 3, exact with method 4 (exact
+--   to the degree 3); method 2 leaves l^2 (beta D)''/(24 beta D), amplified by the correction of
+--   the chromaticity (HL-LHC, 1608 sextupoles: dq1 1.99929651 with method 2, 2.00000420 with 4,
+--   6, 8 and 8 with 4 slices); the gain beyond 4 is O(l^4), not significant (the phase raises);
+-- - to 6 at least for a dipole kick above kckmax per slice (path length error of a kick theta
+--   over l, theta^2 l/12 with method 2, 0.04 theta^4 l with method 4);
+-- - with phi = sqrt(|G|)*l/nslice the phase per slice of the local gradient of the kicks,
+--   G = sum (n-1) |k(n-1)|/(n-1)! rref^(n-2) at the reference amplitude rref (an amplitude is
+--   needed: a pure sextupole has no scale of its own; wire: gradient of its 1/r field at the
+--   orbit), plus the focusing of the exact map around the kicks (quadrupole k1, solenoid
+--   (ks/2)^2: the kicks do not commute with it, quadrupole k1=0.1 + k2=1 at 1 slice, 1 mm:
+--   8.5e-9 with method 2, i.e. 1.7% of the sextupole kick, 6.3e-14 with 6), to the first of 2,
+--   4, 6, 8 with phi below its bound; warning if method 8 is not
+--   enough (first such element of the command, not repeated for the same element and setting).
+--   At the bounds the error of the linear map of one slice against the matrix of a sector with
+--   gradient is 3e-5 to 4e-5 (lengths in units of the slice length; R12 grows with it).
+-- The slices are those of the integrators (symint get_slicing: number, weights or generator); with
+-- weights, phi and the kick are those of the longest slice
+local grdmax = { 0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7 }
+local rref   = 1e-3 -- reference amplitude [m] of the local gradient
+local kckmax = 1e-3 -- dipole kick [rad] per slice
+local grdwrn = { nslmax=1000 } -- last warning (elm, mth, nsl: not repeated), most slices tried (dip_choose)
+
+-- recommendation of the two warnings below (USER: the code never changes nslice, it recommends one and says
+-- where to set it): n, the smallest number of equal slices that brings this element below the bound with one
+-- of the methods. Where: on the element (local), or on the command (global: a number there is the minimum of
+-- slices of all the elements, see get_slicing); own: the element has its own weights, the command does not
+-- apply to it
+function grdwrn.advice (n, uneq, own)
+  local s = n and string.format("nslice=%d%s", n, uneq and " (equal slices)" or "")
+              or  string.format("more than %d slices", grdwrn.nslmax)
+  if own then
+    return "recommended for this element: "..s..", set on the element (local: its own slices replace the "
+         .."nslice of the command)"
+  end
+  return "recommended for this element: "..s..", set on the element (local) or on the command (global: at "
+       .."least as many slices for all the elements); value computed for this element only"
+end
+
+-- Suppress identical advice on repeated passes, but report a changed recommendation.
+function grdwrn.changed (elm, mth, nsl, advice)
+  if grdwrn.elm == elm and grdwrn.mth == mth and grdwrn.nsl == nsl and grdwrn.text == advice then
+    return false
+  end
+  grdwrn.elm, grdwrn.mth, grdwrn.nsl, grdwrn.text = elm, mth, nsl, advice
+  return true
+end
+
+-- method from the dipole kick kck [rad] and the local gradient gl = |G l| [1/m] of the body
+local function grd_choose (elm, m, method, l, kck, gl)
+  if kck <= kckmax and gl == 0 then return method end -- exact but the path length
+  local nsl, wmx, slc = get_slicing(elm, m, 1) -- slices of the whole body, wmx: largest weight
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  if kck*wmx > kckmax and method < 6 then method = 6 end
+  if gl == 0 then return method end
+  local phi = sqrt(gl*fabs(l))*wmx
+  if phi <= grdmax[method] then return method end
+  for mth=method+2-method%2,8,2 do
+    if phi <= grdmax[mth] then return mth end
+  end
+  method = 8
+  if not m.wgrd then
+    local pht = sqrt(gl*fabs(l)) -- phase of the element: n equal slices with pht/n below the bound of method 8
+    local n = max(1, ceil(pht/grdmax[8])) ; while pht/n > grdmax[8] do n = n+1 end
+    m.wgrd = n -- flag of the command, holds the recommended nslice
+    local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
+    if grdwrn.changed(elm, method, nsl, advice) then
+      warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for "
+         .."method %d (k1: local gradient of the kicks at %g m; first such element, reported once); to meet the per-slice phase limit, %s",
+           elm.kind, elm.name, phi, grdmax[method], method, rref,
+           advice)
+    end
+  end
+  return method
+end
+
+-- multipoles of the kicks from the order n0 (2: gradient; 3: no gradient), kck_: knl[1] is a kick
+-- of the kicks, scl_: physical strengths (RF: 1/pc), gm_: |K l| of the exact map (focusing), nk_:
+-- first order of the kicks (3: the gradient is in the exact map)
+local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
+  if elm.method or not grdmax[method] then return method end
+  local n0, nmul, knl, ksl = n0_ or 2, m.nmul, m.knl, m.ksl
+  local chg = fabs(m.beam.charge)*(scl_ or 1)
+  local kck = kck_ and nmul >= 1 and sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*chg or 0
+  local gl, r, grd = 0, rref^(n0-2), false -- |G l| seen by the beam, gradient in the kicks
+  for n=n0,nmul do
+    gl, r = gl + (n-1)*sqrt(fval(knl[n])^2 + fval(ksl[n])^2)*r, r*rref
+    grd = grd or n >= (nk_ or n0) and (fchk(knl[n], minstr) or fchk(ksl[n], minstr))
+  end
+  if grd and method < 4 then method = 4 end -- linear optics exact in the body
+  return grd_choose(elm, m, method, l, kck, gl*chg + (gm_ or 0))
+end
+
+-- dipole terms in the exact map of a straight quadrupole: the path length is exact, the kicks hold the
+-- non-paraxial drift V = p^4/8+.. (P = 1) along the bent orbit p = -theta S(s)/l. To first order in V the map
+-- is exp(:H0:) (1 + int_0^l V(s) ds), V(s) = V transported by H0 from s, and the integrator replaces the
+-- integral by the sum over its kicks: the error of the matrix is the quadrature error of
+--   F(s) = M(l-s) G(s) M(s), G = [0 g; 0 0], g = 3/2 p^2 (plane of the kick), 1/2 p^2 (other plane),
+-- M the matrix of the gradient (cos, sin or cosh, sinh of w s, w^2 = |k1|). F is a sum of exp(a s), a =
+-- 0, 2w, 4w (same plane), 2w, 2iw, 2w(1+-i) (other plane) times i or 1, and n equal slices of length h
+-- multiply the integral of exp(a s) by rho(a h), rho(z) = (z/2)/sinh(z/2) sum_j k_j cosh(z d_j) for kicks
+-- k_j at d_j h from the middle of the slice (rho-1 = O(z^order)): closed form of the error, exact to first
+-- order in V for any gradient and number of slices (dip_err; entries R11, R12/l, R21 l, R22 over theta^2
+-- of both planes, u = |k1| l^2 of the element). Checked against the tracking to 3 digits (methods 2, 4, 6,
+-- 1 to 8 slices, u up to 4, both planes), e.g. method 2, 1 slice: 1/8 for u -> 0, 0.073 (focusing plane)
+-- and 0.21 (defocusing) at u = 0.5, 0.33 and 4.1 at u = 4. Kick tilted from the planes of the gradient or
+-- unequal slices: bound by the leading term of rho-1 with the kick in the defocusing plane and the longest
+-- slice (above the error for any tilt, 1.2 times or more for unequal slices). Next order in the angle
+-- (p^6/16 of V: g (1 + 5/4 p^2), harmonics 6w for 4w): estimated by the factor 1 + 5/4 (3/2)^(order-1) p^2
+-- at the largest p of the orbit, plus 0.0186 theta^4 for method 4 (its only term for u -> 0; measured at
+-- 0.1 rad, u = 4, defocusing: +4% for method 2, +6% for 4, +38% for 6). Raised above the error accepted
+-- for the gradients (see above)
+local grderr = 3e-5
+local dip_method, quadh_auto
+
+do -- limit of 200 locals of the module
+local cosh, sinh, huge in math
+local dipkck, dipser, dipnsr, dipxsr = {}, {}, 12, 4 -- kicks, series of rho-1 in z^2 (|z^2| <= dipxsr)
+local dipmom = {} -- quadrature errors of the kicks for s^2 and s^4 over a slice (from its middle): E2, E4
+local dpref  = 1e-3 -- reference momentum deviation (quadh_auto): rref over a dispersion of 1 m; not critical,
+                    -- none of the 660 choices of the scan changes from 1e-4 to 1e-2
+
+for mth=2,8,2 do -- offsets and weights of the kicks (pairs), series from sinh and the moments
+  local d, k = MAD.symint.yoshida[mth][1], MAD.symint.yoshida[mth][2]
+  local n, p, o, w, a, s, b, g = #k, 0, {}, {}, {}, {}, {}, {}
+  for i=1,n do p = p+d[i] ; o[i], w[i] = p-0.5, i < n and 2*k[i] or k[i] end
+  local f = 1 -- (2j)!
+  for j=0,dipnsr-1 do
+    if j > 0 then f = f*(2*j-1)*(2*j) end
+    s[j], g[j] = 1/(f*(2*j+1)*4^j), 0
+    for i=1,n do g[j] = g[j] + w[i]*o[i]^(2*j)/f end
+    b[j] = j == 0 and 1 or 0
+    for i=1,j do b[j] = b[j] - s[i]*b[j-i] end
+  end
+  for j=0,dipnsr-1 do
+    a[j] = 0
+    if 2*j >= mth then for i=0,j do a[j] = a[j] + b[i]*g[j-i] end end
+  end
+  dipkck[mth], dipser[mth] = { o, w, n }, a
+  local m2, m4 = 0, 0
+  for i=1,n do m2, m4 = m2 + w[i]*o[i]^2, m4 + w[i]*o[i]^4 end
+  dipmom[mth] = { fabs(1/12-m2), fabs(1/80-m4) }
+end
+
+local function dip_rre (mth, x, lead) -- rho-1 for z^2 = x (real: x > 0 hyperbolic, x < 0 circular)
+  local a = dipser[mth]
+  if lead then return a[mth/2]*x^(mth/2) end
+  if fabs(x) <= dipxsr then
+    local r = 0
+    for j=dipnsr-1,0,-1 do r = r*x + a[j] end
+    return r
+  end
+  local o, w, n = dipkck[mth][1], dipkck[mth][2], dipkck[mth][3]
+  local q, r = sqrt(fabs(x))/2, 0
+  if x > 0 then
+    for i=1,n do r = r + w[i]*cosh(2*q*o[i]) end
+    return q/sinh(q)*r - 1
+  end
+  for i=1,n do r = r + w[i]*cos(2*q*o[i]) end
+  return q/sin(q)*r - 1
+end
+
+local function dip_rim (mth, y, lead) -- rho-1 for z^2 = i y, y > 0: real and imaginary parts
+  local a = dipser[mth]
+  if lead then
+    local j = mth/2
+    local v = a[j]*y^j
+    if j%2 == 0 then return j%4 == 0 and v or -v, 0 end
+    return 0, j%4 == 1 and v or -v
+  end
+  if y <= dipxsr then
+    local re, im = 0, 0
+    for j=dipnsr-1,0,-1 do re, im = a[j]-im*y, re*y end
+    return re, im
+  end
+  local o, w, n = dipkck[mth][1], dipkck[mth][2], dipkck[mth][3]
+  local q = sqrt(y/2)/2 -- z/2 = q (1+i)
+  local sr, si = sinh(q)*cos(q), cosh(q)*sin(q)
+  local d = sr*sr + si*si
+  local qr, qi, cr, ci = q*(sr+si)/d, q*(sr-si)/d, 0, 0
+  for i=1,n do
+    local t = 2*q*o[i]
+    cr, ci = cr + w[i]*cosh(t)*cos(t), ci + w[i]*sinh(t)*sin(t)
+  end
+  return qr*cr-qi*ci-1, qr*ci+qi*cr
+end
+
+-- largest entry of the error over theta^2: k = k1 l^2 in the plane of the kick (> 0 focusing), slices h l.
+-- Orbit entering the body with an angle p0 (quadrupole with angle, in the plane of the kick): p = p0 C(s) -
+-- theta S(s)/l, the square p^2 = wa C^2 + wb C S + wc S^2 adds the quadratures of C^4, C^3 S (same plane), of
+-- C^2 and C S times the squares of the other plane (same harmonics); wa, wb, wc over the scale of the caller
+-- (0, 0, 1 without angle: same operations as before)
+local function dip_err (mth, k, h, lead, wa, wb, wc)
+  local u = fabs(k)
+  local w, x = sqrt(u), u*h*h
+  local ct, st, ch, sh = cos(w), sin(w)/w, cosh(w), sinh(w)/w -- circular, hyperbolic: C, S(l)
+  local c2t, s2t, c2h, s2h = 1-2*u*st*st, 2*st*ct, 1+2*u*sh*sh, 2*sh*ch -- C, S(2l)
+  local rt, rh = dip_rre(mth, -4*x, lead), dip_rre(mth, 4*x, lead)
+  local c, s, c2, s2, r2, r4, cp, sp, s2p, r2p
+  if k > 0 then c, s, c2, s2, r2, r4, cp, sp, s2p, r2p =
+                ct, st, c2t, s2t, rt, dip_rre(mth, -16*x, lead), ch, sh, s2h, rh
+           else c, s, c2, s2, r2, r4, cp, sp, s2p, r2p =
+                ch, sh, c2h, s2h, rh, dip_rre(mth,  16*x, lead), ct, st, s2t, rt
+  end
+  -- plane of the kick: quadrature errors of g C^2, g C S, g S^2 (C, S at s)
+  local d2, d4, s4 = 2*k*s*s, 2*k*s2*s2, 2*s2*c2 -- 1-C(2l), 1-C(4l), S(4l)
+  local da = -1.5*r4*s4/(32*k)
+  local db =  1.5*(r2*d2/(2*k) - r4*d4/(8*k))/(4*k)
+  local dd =  1.5*(r4*s4/4 - 2*r2*s2)/(8*k*k)
+  if wa then -- quadratures of C^4, C^3 S
+    local e40, e31 = 1.5*(r2*s2 + r4*s4/8)/4, 1.5*(r2*d2/(2*k) + r4*d4/(8*k))/4
+    da, db, dd = wa*e40 + wb*e31 + wc*da, wa*e31 + wb*da + wc*db, wa*da + wb*db + wc*dd
+  end
+  local e  = max(fabs(k*(c*db+k*s*dd)), fabs(c*da+k*s*db), fabs(k*k*(s*db-c*dd)), fabs(k*(c*db-s*da)))
+  -- other plane (-k): harmonics 2w(1+-i), Z = 2w(1+i)
+  local cr, ci = dip_rim(mth, 8*x, lead)
+  local ar, ai = s2h*c2t, c2h*s2t         -- sinh(Z)/w
+  local br, bi = c2h*c2t-1, u*s2h*s2t     -- cosh(Z)-1
+  local jc = (cr*(ar+ai) - ci*(ai-ar))/4  -- quadrature error of C(2s) C'(2s)
+  local tr, ti = br+bi, bi-br
+  local js = (k > 0 and cr*tr-ci*ti or cr*ti+ci*tr)/(4*u) -- of C(2s) S'(2s)
+  da =  0.5*(r2p*s2p/2 - r2*s2/2 - jc)/(4*k)
+  db = -0.5*(js - r2p*sp*sp)/(4*k)
+  dd = -0.5*(jc - r2*s2/2 - r2p*s2p/2)/(4*k*k)
+  local p2 = (k < 0 or w < pi_2) and s*s or 1/u -- largest (p/theta)^2
+  if wa then -- quadratures of S(2s) C'(2s), S(2s) S'(2s)
+    local jt = (k > 0 and cr*ti+ci*tr or cr*tr-ci*ti)/(4*u)
+    local jj = (cr*(ai-ar) + ci*(ar+ai))/(4*u)
+    local a1, b1, d1 = 0.5*(r2*s2/2 + r2p*s2p/2 + jc)/4, 0.5*(r2p*sp*sp + js)/4,
+                       0.5*(r2p*s2p/2 - r2*s2/2 + jc)/(4*k)
+    local a2, b2, d2 = 0.5*(r2*s*s + jt)/4, 0.5*jj/4, 0.5*(jt - r2*s*s)/(4*k)
+    da, db, dd = wa*a1 + wb*a2 + wc*da, wa*b1 + wb*b2 + wc*db, wa*d1 + wb*d2 + wc*dd
+    p2 = (sqrt(wa)*(k < 0 and c or 1) + sqrt(wc*p2))^2 -- bound of the largest p^2 (over the scale)
+  end
+  return max(e, fabs(k*(cp*db-k*sp*dd)), fabs(cp*da-k*sp*db), fabs(k*k*(sp*db-cp*dd)),
+                fabs(k*(cp*db-sp*da))), p2
+end
+
+-- first method from method with an error below grderr (th2: squared kick, the scale of dip_err), or nil, the
+-- smallest error and its method
+local function dip_best (method, u, wmx, bnd, wa, wb, wc, th2)
+  local emin, mmin = huge, method
+  for mth=method+method%2,8,2 do
+    local e, p2 = dip_err(mth, u, wmx, bnd, wa, wb, wc)
+    if bnd and wa then e = max(e, (dip_err(mth, u, wmx, bnd, wa, -wb, wc))) end -- any sign of the cross term
+    e = th2*e*(1 + 1.25*1.5^(mth-1)*th2*p2)
+    if mth == 4 then e = e + 0.0186*(wc or 1)^2*th2*th2*wmx^4 end
+    if e <= grderr then return mth end
+    if e < emin then emin, mmin = e, mth end -- strong gradient: the far kicks of 8 can be worse than 6
+  end
+  return nil, emin, mmin
+end
+
+-- p0: angle of the orbit at the entry of the body (quadrupole with angle: sin(angle/2), in x); second
+-- value: warning case
+local function dip_choose (elm, m, method, l, p0)
+  local knl, ksl, edir, beam in m
+  local b, bs = fval(knl[1]), -fval(ksl[1])
+  local chg = beam.charge
+  local b2  = b*b + bs*bs
+  local th2 = b2*chg*chg
+  if th2 + p0*p0 <= 1e-3*grderr then return method end -- below for any gradient (u < 16)
+  local nsl, wmx, slc = get_slicing(elm, m, 1)
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local kn, ks = fval(knl[2]), fval(ksl[2])
+  local k = sqrt(kn*kn + ks*ks)
+  local u = max(k*fabs(chg*l), 1e-12)                             -- phase of the gradient (squared)
+  if p0 == 0 and u <= 1 and th2*wmx*wmx*(0.125 + 0.33*u) <= grderr then return method end -- method 2: chord of the bound
+  local q = k*b2 > 0 and (kn*(b*b-bs*bs) - 2*ks*b*bs)/(k*b2) or 0 -- 1: focusing, -1: defocusing
+  if b2 == 0 and k > 0 then q = kn/k end                          -- no kick: plane of the angle (x)
+  q = (1 - (chg*edir < 0 and -q or q))/2                          -- part of the kick in the defocusing plane
+  local uneq = wmx*nsl > 1+1e-12                                  -- unequal slices: bound
+  local bne  = q > 1e-8 and q < 1-1e-8                            -- tilted kick: bound
+  local wa, wb, wc -- angle at the entry: p^2 over the largest of p0^2, theta^2 (scl)
+  if p0 ~= 0 then
+    bne = bne or bs ~= 0 or ks ~= 0 -- angle and kick not in the same plane of the gradient: bound
+    local th = (b < 0 and -1 or 1)*chg*sqrt(b2)
+    if th2 >= p0*p0 then wa, wb, wc = (p0/th)^2, -2*p0/th, 1
+                    else wa, wb, wc = 1, -2*th/p0, (th/p0)^2 ; th2 = p0*p0 end
+  end
+  local bnd = uneq or bne
+  local mth, emin, mmin = dip_best(method, (bnd or q > 0.5) and -u or u, wmx, bnd, wa, wb, wc, th2)
+  if mth then return mth end
+  if not m.wgrd then
+    local n, ue = nil, (bne or q > 0.5) and -u or u -- smallest number of equal slices with a method below grderr
+    for i=uneq and 1 or nsl+1,grdwrn.nslmax do
+      if dip_best(method, ue, 1/i, bne, wa, wb, wc, th2) then n = i break end
+    end
+    m.wgrd = n or true -- flag of the command, holds the recommended nslice
+    local advice = grdwrn.advice(n, uneq, slc and elm.nslice)
+    if grdwrn.changed(elm, mmin, nsl, advice) then
+      warn("%s '%s': dipole kick integrated too coarsely, error of the matrix %.2g > %.2g with method "
+         .."%d, the best one (kick %.3g rad, |k1|*l^2 = %.3g, %d slice(s); first such element, reported "
+         .."once); to meet the matrix error estimate, %s", elm.kind, elm.name, emin, grderr, mmin, sqrt(b2)*fabs(chg), u, nsl,
+           advice)
+    end
+  end
+  return mmin, true
+end
+
+-- the method is kept by element while its inputs are the same (strengths, charge, direction, length, angle,
+-- slices and method of the command): the closed form costs as much as the map of a few particles
+local dipmem = setmetatable({}, {__mode='k'})
+
+function dip_method (elm, m, method, l, p0_)
+  if elm.method or not grdmax[method] or method >= 8 then return method end
+  local knl, ksl, edir, nslc, beam in m
+  local b, bs, kn, ks = fval(knl[1]), fval(ksl[1]), fval(knl[2]), fval(ksl[2])
+  local chg, p0, ns = beam.charge, p0_ and fval(p0_) or 0, elm.nslice or m.nslice
+  local c = type(l) == 'number' and type(ns) == 'number' and dipmem[elm]
+  if c and c[1] == method and c[2] == b and c[3] == bs and c[4] == kn and c[5] == ks and c[6] == chg and
+     c[7] == edir and c[8] == l and c[9] == p0 and c[10] == ns and c[11] == nslc then return c[12] end
+  local mth, wrn = dip_choose(elm, m, method, l, p0)
+  if c ~= false and not wrn then
+    if not c then c = table.new(12,0) ; dipmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12] =
+      method, b, bs, kn, ks, chg, edir, l, p0, ns, nslc, mth
+  end
+  return mth
+end
+
+-- automatic choice of the fast map of the curved quadrupole (quadrupole with angle and curved field, fastmap
+-- not set) against the body of the sbend (USER: at least as accurate as the sbend at each tracked order, and
+-- faster). Returns the method of the fast map, the first of the method of the command and 4 that is both
+-- (nil: sbend); the maps of order above 2 take the sbend (no method is both). Order of the variables: the
+-- terms with parameters follow (USER: they are used indirectly, e.g. the Jacobian of match, no need of
+-- accuracy at any cost). Same map for the particles and the maps of order 1 and 2: the second order is asked
+-- whatever the order tracked, it holds the chromaticity, read from maps of order 1 at two momenta as well.
+-- Measured, rings of 200 elements, l = 1, angle 2 pi/200, twiss with chrom, errors of q1, q2, dq1, dq2
+-- against method 8, 8 slices: k1 = +-0.5: sbend (method 8) 2e-3, 2e-3, 7e-3, 1e-2; fast map method 2 1e-9,
+-- 2e-7, 1e-4, 5e-2 (vertical chromaticity: curvature terms x py^2, x y^2 by one kick); method 4 1e-9, 1e-9,
+-- 2e-4, 4e-5. k1 = +-0.2: sbend (method 6) 2e-3, 3e-3, 3e-3, 6e-3; method 2 3e-9, 3e-7, 1e-4, 1e-1; method 4
+-- 1e-9, 1e-9, 1e-4, 1e-5 but slower than the sbend. 6000 elements, 1 mrad, k1 = +-0.25, method 2 taken:
+-- 2e-6, 7e-7, 1e-2, 8e-4 against 0.15, 0.15, 0.43, 0.44 for the sbend (method 6).
+-- - speed: one step of the fast map costs 2 to 3 steps of the sbend (matrix at the momentum of each particle,
+--   curvature kicks): taken only two methods below the one ms of the sbend (grd_method: 6 for a phase of the
+--   gradient above 0.18 per slice, 8 above 0.5), ms - mf >= 4: method 2 against 8, 2.2 to 3.8 times faster;
+--   4 against 8, 1.3 to 1.9 times; 2 against 6, 2 times for 100 particles, 1.2 for a map of order 1.
+-- - accuracy: the fast map is exact for the quadratic part of H (dipole, gradient, dispersion, at the momentum
+--   of the particle). Its kicks hold V = h k1 (x^3/3 - x y^2/2) (field of the curved multipoles beyond the
+--   gradient), h x p^2/2 (kinetic curvature) and p^4/8 (drift). To first order in V the error of the map is the
+--   quadrature error of V transported by the linear flow: products of 3 (4 for p^4) functions cos, sin, cosh,
+--   sinh of w s, i.e. harmonics w (3/4) and 3w (1/4), resp. 0 (3/8), 2w (1/2) and 4w (1/8), each multiplied by
+--   rho-1 (dip_rre; larger of the circular and hyperbolic ones). Orbit at the reference amplitude rref, plus
+--   the one driven by the dipole term left by the curvature, b = k0 q - h (1+delta): other charge, k0 set,
+--   and any particle off momentum (reference dpref, as rref: a scale is needed); kick pb = |b| l over the
+--   body, offset pb l/2. In the units of the slice (length ls, angle th, u = |K| ls^2; orbit a = (rref +
+--   pb l/2)/ls, p = a sqrt(u) + pb), sums of the entries:
+--     order 1 (second derivatives of V): th (a + p + 2 a u) R3 + 3/2 p^2 R4
+--     order 2 (third derivatives of V) : th (1 + u) R3         + 3/2 p R4
+--   The driven orbit grows in the slice as a polynomial, x = b s^2/2, p = b s: its quadrature error does not
+--   vanish with the phase (R3, R4 do). Along it the quadratic part of V is h b (s x p + 5/4 s^2 px^2 +
+--   1/4 s^2 py^2) + b^2 s^2 (3/4 px^2 + 1/4 py^2) + h k1 b s^2/2 ((x + px s)^2 - (y + py s)^2/2), and with
+--   E2, E4 the quadrature errors of the kicks for s^2, s^4 (1/12, 1/80 for the method 2; E2 = 0 beyond) and
+--   ps = |b| ls, at the first order in u (terms in s^4 and of the transport):
+--     order 1, entry R12/ls: ps (th (5/2 E2 + u (3/4 E2 + 3.2 E4)) + ps (3/2 E2 + 2 u E4))
+--   i.e. dR12 = 5/24 h^2 delta l^3 (1 - 0.30 K l^2), dR34 = 1/24 h^2 delta l^3 for the method 2, one slice
+--   (tracking: 0.3% in the drift limit, angles 0.01 to 0.2, l = 1 and 2.2, one and two slices; 1 +- 0.30 u
+--   up to u = 0.5; method 4: 1.2 to 1.9 u E4 against 3.2). The terms of order 2 (cubic) hold no orbit.
+--   The sbend holds the gradient in its kicks: error of its matrix grderr (phi/grdmax[ms])^ms (grderr at the
+--   bound, phi^ms is the order of the splitting) and ms/2 times for its second order (chromatic derivative,
+--   phi^2 ~ 1/(1+delta)); both independent of the angle.
+-- No skew term and no multipole beyond the gradient (other terms in the kicks, see grd_method).
+-- Cost when the sbend is kept: set-up of the quadrupole before the one of the sbend, and the rule; the choice
+-- is kept by element while its inputs are the same (as dip_method). Per element, x64, one particle and map of
+-- order 1, before the rule -> with it: 13.0 -> 12.7 us and 35.1 -> 35.4 (k1 = 0.2, 10 mrad), 11.2 -> 12.0
+-- and 18.4 -> 20.8 (k1 = 0.02); without the memory 13.9, 39.5, 10.7, 22.4.
+-- Checked against the tracking: TestTrackReview.testQuadrupoleFastMapAuto
+local function quadh_choose (elm, m, mf, l, ang, k0l, k1l, chg)
+  local nsl, wmx, slc = get_slicing(elm, m, 1) -- slices of the whole body, wmx: largest weight
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local al  = fabs(l)
+  local w2  = fabs(chg)*al*(wmx*wmx)
+  local phi = sqrt(fabs(k1l)*w2)                 -- phase of the sbend (grd_method)
+  local ms  = 4 ; while ms < 8 and phi > grdmax[ms] do ms = ms+2 end -- method of the sbend
+  if ms - mf < 4 then return end
+  local es  = grderr*(phi/grdmax[ms])^ms
+  local u   = max(fabs(k1l + ang/l*k0l), fabs(k1l))*w2
+  local pb  = fabs(k0l*chg - ang) + fabs(ang)*dpref -- kick of the dipole term left by the curvature
+  local th, a, w = fabs(ang)*wmx, (rref + pb*al/2)/(al*wmx), sqrt(u)
+  local p, ps = a*w + pb, pb*wmx
+  for mf=mf,min(4,ms-4),2 do
+    local r1 = max(fabs(dip_rre(mf,    -u)), fabs(dip_rre(mf,    u)))
+    local r2 = max(fabs(dip_rre(mf,  -4*u)), fabs(dip_rre(mf,  4*u)))
+    local r3 = max(fabs(dip_rre(mf,  -9*u)), fabs(dip_rre(mf,  9*u)))
+    local r4 = max(fabs(dip_rre(mf, -16*u)), fabs(dip_rre(mf, 16*u)))
+    local R3, R4 = (3*r1 + r3)/4, (4*r2 + r4)/8
+    local e2, e4 = dipmom[mf][1], dipmom[mf][2]
+    local eb = ps*(th*(2.5*e2 + u*(0.75*e2 + 3.2*e4)) + ps*(1.5*e2 + 2*u*e4)) -- driven orbit
+    if th*(a + p + 2*a*u)*R3 + 1.5*(p*p)*R4 + eb <= es and th*(1 + u)*R3 + 1.5*p*R4 <= ms/2*es then
+      return mf
+    end
+  end
+end
+
+local quahmem = setmetatable({}, {__mode='k'}) -- choice kept by element while its inputs are the same
+
+function quadh_auto (elm, m, mf, l, angle)
+  if elm.method or not grdmax[m.method] or mf > 4 or mf%2 ~= 0 then return end
+  local nmul, knl, ksl, nslc, beam in m
+  if nmul ~= 2 or fchk(ksl[1], 0) or fchk(ksl[2], 0) then return end
+  local ang, k0l, k1l, chg, ns = fval(angle), fval(knl[1]), fval(knl[2]), beam.charge, elm.nslice or m.nslice
+  local c = type(l) == 'number' and type(ns) == 'number' and quahmem[elm]
+  if c and c[1] == mf and c[2] == l and c[3] == ang and c[4] == k0l and c[5] == k1l and c[6] == chg and
+     c[7] == ns and c[8] == nslc then return c[9] or nil end
+  local mth = quadh_choose(elm, m, mf, l, ang, k0l, k1l, chg)
+  if c ~= false then
+    if not c then c = table.new(9,0) ; quahmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9] = mf, l, ang, k0l, k1l, chg, ns, nslc, mth or false
+  end
+  return mth
+end
+
+end -- do
+
+-- RF elements (rare): the kicks depend on the time, which runs along the body with the reference
+-- velocity (phase 2 pi f l/(beta c) over the body). The Gauss-Legendre kicks (symint GLK) integrate
+-- this oscillation exactly whatever the length of the slices. What remains is the coupling of the
+-- drifts and the kicks inside a slice (double commutators of the splitting), reduced by the N
+-- kicks of the slice (as N slices): for the energy kick it goes with the slip of the time of flight
+-- with the energy, 1/(beta gamma)^2, and the method is kept (USER: raised only for a significant
+-- gain; 10 MV/m, 400 MHz, 1 slice, methods 2/4/6: 450 GeV at the rounding for all; 1 GeV kinetic,
+-- 1.46 lambda: 7.2e-9/1.3e-9/7.6e-10, lambda/16: 1.9e-11/4.6e-13/2.6e-16; 3 to 6 times the cost
+-- for 4 and 6; Yoshida kicks at method 6 for 1.46 lambda: 1.3e-6 and 3.1e-4). The transverse
+-- multipoles couple with the transverse drift as the static ones: rules of grd_method on their
+-- strengths over pc (rfmultipole knl={0,5}, 1 GeV, 1 slice of lambda/16: 2.2e-6 with method 2,
+-- 1.1e-8 with 4). With no_cavity_totalpath the time is relative in the body (no oscillation)
+local function rf_method (elm, m, method, l)
+  if m.nmul == 0 then return method end
+  return grd_method(elm, m, method, l, 2, true, 1/m.beam.pc)
+end
+
 local function track_sbend (elm, m, e1_, e2_)
-  get_mult(elm, m, 3)
+  get_mult(elm, m, 6)
 
   local nmul, knl, ksl, bfx, bfy in m
-  local l, angle, k0, k0s, k1, k1s, k2, k2s in elm
+  local l, angle in elm
 
   if elm.kill_body then l = elm.lrad end
 
@@ -1086,16 +1725,19 @@ local function track_sbend (elm, m, e1_, e2_)
     errorf("invalid sbend '%s' length=%.4e [m] (>0 expected)", elm.name, l)
   end
 
-  knl[1], ksl[1] = knl[1]+k0*l  , ksl[1]+k0s*l
-  knl[2], ksl[2] = knl[2]+k1*l  , ksl[2]+k1s*l
-  knl[3], ksl[3] = knl[3]+k2*l/2, ksl[3]+k2s*l/2
+  add_kstr(elm, knl, ksl, l)
   m.el, m.eh = l, angle/l
   m.e1, m.e2 = (e1_ or elm.e1), (e2_ or elm.e2)
   m.mang     = angle
 
   if not fchk(angle, minang) then
-    m.eh, m.e1, m.e2, m.mang = 0, nil, nil, 0
+    m.eh, m.e1, m.e2, m.mang = 0, false, false, 0
     return track_strexgen(elm, m)
+  end
+
+  if fabs(m.e1) >= pi_2 or fabs(m.e2) >= pi_2 then -- no particle can cross
+    errorf("invalid %s '%s' pole face angles e1=%.6g, e2=%.6g [rad] (|e| < pi/2 expected)",
+           elm.kind, elm.name, fval(m.e1), fval(m.e2))
   end
 
   local model  = elm.model   or m.model
@@ -1103,16 +1745,14 @@ local function track_sbend (elm, m, e1_, e2_)
   local snmul  = elm.secnmul or m.secnmul or -1
   local inter, thick, kick
 
-  -- validity for length or strength are too small
-  if not fabs(knl[1], minstr) or fabs(m.eh) < 1e-6 then
-    model, method = 'DKD', max(method,4)
-  end
+  -- weak field or curvature: the exact body is regular (map of Sagan below bend_kmin, dynmap)
+  m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD')
 
-  m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m)
+  method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient
 
   if model == 'DKD' then                          -- curved thin
     inter, thick, kick = DKD[method], curex_drift , curex_kick
-  elseif m.nmul == 1 and ksl[1] == 0 and not m.ptcmodel then -- curved thick only
+  elseif m.nmul <= 1 and ksl[1] == 0 then -- curved thick only (no field: one exact map too)
     inter, thick, kick = thickonly  , sbend_thick , fnil
   else                                            -- curved thick
     inter, thick, kick = TKT[method], sbend_thick , sbend_kick
@@ -1128,7 +1768,7 @@ local function track_sbend (elm, m, e1_, e2_)
 
   local track = is_nil(elm[1]) and trackelm or tracksub
   track(elm, m, inter, thick, kick, curex_fringe)
-  m.eh, m.e1, m.e2, m.mang, m.snm = 0, nil, nil, 0, 0
+  m.eh, m.e1, m.e2, m.mang, m.snm = 0, false, false, 0, 0
 end
 
 local function xflw_rbend (m, clr)
@@ -1152,16 +1792,16 @@ local function xflw_rbend (m, clr)
 end
 
 local function track_rbend (elm, m)
-  local angle, e1, e2, true_rbend in elm
+  local angle, e1, e2, straight_field in elm
 
-  if not true_rbend then                                                      -- checked
+  if not straight_field then                                                  -- checked
     return track_sbend(elm, m, e1+angle/2, e2+angle/2)
   end
 
-  get_mult(elm, m, 3)                                                         -- checked
+  get_mult(elm, m, 6)                                                         -- checked
 
   local nmul, knl, ksl in m
-  local l, k0, k0s, k1, k1s, k2, k2s in elm
+  local l in elm
 
   if elm.kill_body then l = elm.lrad end
 
@@ -1188,6 +1828,11 @@ local function track_rbend (elm, m)
   else errorf("True parallel rbend '%s' must set e1 or e2", elm.name)
   end
 
+  if fabs(m.e1) >= pi_2 or fabs(m.e2) >= pi_2 then -- no particle can cross
+    errorf("invalid rbend '%s' pole face angles e1=%.6g, e2=%.6g [rad] (|e| < pi/2 expected)",
+           elm.name, fval(m.e1), fval(m.e2))
+  end
+
   l = m.el
   m.ehd = angle/m.eld                                                         -- Must be divided by eld.
 
@@ -1195,9 +1840,7 @@ local function track_rbend (elm, m)
     errorf("invalid rbend angle (or pole face) '%s' giving length=%.4e [m] (>0 expected)", elm.name, l)
   end
 
-  knl[1], ksl[1] = knl[1]+k0*l  , ksl[1]+k0s*l
-  knl[2], ksl[2] = knl[2]+k1*l  , ksl[2]+k1s*l
-  knl[3], ksl[3] = knl[3]+k2*l/2, ksl[3]+k2s*l/2
+  add_kstr(elm, knl, ksl, l)
 
   adj_mult(elm, m)
 
@@ -1205,14 +1848,12 @@ local function track_rbend (elm, m)
   local method = elm.method or m.method
   local inter, thick, kick
 
-  -- validity for length or strength are too small
-  if not fabs(knl[1], minstr) or fabs(m.ehd) < 1e-6 then
-    model, method = 'DKD', max(method,4)
-  end
+  -- weak field: the exact body is regular (map of Sagan below bend_kmin, dynmap)
+  method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient
 
   if model == 'DKD' then
     inter, thick, kick = DKD[method], strex_drift, strex_kick
-  elseif m.nmul == 1 and ksl[1] == 0 and not m.ptcmodel then
+  elseif m.nmul <= 1 and ksl[1] == 0 then -- (no field: one exact map too)
     inter, thick, kick = thickonly  , rbend_thick , fnil
   else
     inter, thick, kick = TKT[method], rbend_thick, rbend_kick
@@ -1228,8 +1869,8 @@ local function track_rbend (elm, m)
 
   local track = is_nil(elm[1]) and trackelm or tracksub
   track(elm, m, inter, thick, kick, strex_fringe)
-  m.e1, m.e2, m.elc, m.eld, m.ehd, m.mang, m.pdir =
-   nil,  nil,     0,   nil,   nil,      0,    nil
+  m.e1, m.e2, m.elc, m.eld, m.ehd, m.mang, m.pdir, m.ex, m.ez =
+ false,false,     0, false, false,      0,  false,false,false
 end
 
 local function xflw_quad (m, clr)
@@ -1241,8 +1882,18 @@ local function xflw_quad (m, clr)
     c.ca   = xcpy(c.ca  , m.ca   or 0)
     c.sa   = xcpy(c.sa  , m.sa   or 0)
     c.mang = xcpy(c.mang, m.mang or 0)
+    if m.eld then -- with angle: pole faces as an rbend
+      c.pdir = 0
+      c.eld  = xcpy(c.eld , m.eld )
+      c.ehd  = xcpy(c.ehd , m.ehd )
+      c.elc  = xcpy(c.elc , m.elc )
+    end
     cpy_mult(m,c)
   else
+    if m.eld then
+      c.eld  = xcpy(c.eld , 0)
+      c.ehd  = xcpy(c.ehd , 0)
+    end
     c.eh   = xcpy(c.eh  , 0)
     c.k1   = xcpy(c.k1  , 0)
     c.ca   = xcpy(c.ca  , 0)
@@ -1253,22 +1904,50 @@ local function xflw_quad (m, clr)
   end
 end
 
+-- quadrupole with angle and straight field (default): geometry, pole faces and fringes of the rbend
+-- (track_rbend, straight case), the body is the exact map of the quadrupole with its dipole terms along the
+-- chord, not the exact map of the dipole with the gradient in the kicks: same map as the quadrupole without
+-- angle when the angle vanishes, the gradient is exact whatever the method. The kicks hold the non-paraxial
+-- drift along the orbit, which enters the body with sin(angle/2): rule dip_method. No gradient, true parallel
+-- faces (e1 or e2 false), DKD: as an rbend.
+-- Quadrupole with angle and curved field (straight_field=false): body of the sbend (track_sbend), or fast map
+-- (exact map of the quadratic part, curvature in the kicks) for the particles and the maps up to the order 2:
+-- fastmap=true asks for it (method 4 at least for the order 2), false never, not set: taken when faster and
+-- at least as accurate, with its method (quadh_auto)
 local function track_quadrupole (elm, m)
-  local angle in elm
+  local angle, e1, e2 in elm
+  local bent = fabs(angle) > minang and elm.straight_field and (elm.model or m.model) ~= 'DKD'
+               and e1 and e2 and not (is_number(e1) and fabs(e1) > twopi or is_number(e2) and fabs(e2) > twopi)
 
-  if fabs(angle) > minang and (not elm.fastmap or m[1].__td and m[1].__td.mo > 2) then
-    return (elm.true_rbend and track_rbend or track_sbend)(elm, m)
+  local mo -- curved quadrupole: order of the variables of the map, 0: particle
+
+  if not bent and fabs(angle) > minang then
+    mo = m[1].__td and m[1].__td.vo or 0
+    if elm.straight_field or elm.fastmap == false or mo > 2
+                          or (elm.model or m.model) == 'DKD' then -- DKD drift is straight
+      return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+    end
   end
 
   get_mult(elm, m, 3)
 
-  local nmul, knl, ksl in m -- , ptcmodel
+  local nmul, knl, ksl in m
   local l, k0, k0s, k1, k1s, k2, k2s in elm
+  local larc
 
   if elm.kill_body then l = elm.lrad end
 
+  if bent then
+    if l < minlen then return track_rbend(elm, m) end -- error of the rbend
+    larc, l = l, arc2cord(l, angle)
+  end
+
   if l == 0 and fabs(k1)+fabs(k1s)+fabs(k0)+fabs(k0s)+fabs(k2)+fabs(k2s) > 0 then
     warn("quadrupole '%s' defines strength with zero length", elm.name)
+  end
+
+  if l < minlen then -- thin: one kick as the other straight magnets (k1 = knl[2]/l was NaN)
+    return track_strexgen(elm, m)
   end
 
   knl[1], ksl[1] = knl[1]+k0*l  , ksl[1]+k0s*l
@@ -1282,27 +1961,67 @@ local function track_quadrupole (elm, m)
   local method = elm.method  or m.method
   local no_k1  = not fchk(knl[2], minstr)
   local no_k1s = not fchk(ksl[2], minstr)
-  local no_ang = not (fchk(angle , minang) or fchk(knl[1], minstr))
-  local no_tlt = false -- ptcmodel and not no_k1s and (fabs(knl[1]) > minstr or nmul > 2 or elm.fringe > 0)
-  local inter  = TKT[method] -- ptcmodel and method > 2 and KMK[method] or TKT[method]
+  local no_ang = not fchk(angle , minang) -- curvature (fastmap)
+  local no_dip = not (fchk(knl[1], minang) or fchk(ksl[1], minang))
+  if bent then
+    if no_k1 and no_k1s then return track_rbend(elm, m) end -- no gradient: exact map of the dipole
+    no_ang = true -- straight body
+    m.eld, m.elc, m.ehd, m.mang = larc, l, angle/larc, angle
+    m.e1, m.e2, m.pdir = e1+angle/2, e2+angle/2, nil
+    if fabs(m.e1) >= pi_2 or fabs(m.e2) >= pi_2 then -- no particle can cross
+      errorf("invalid quadrupole '%s' pole face angles e1=%.6g, e2=%.6g [rad] (|e| < pi/2 expected)",
+             elm.name, fval(m.e1), fval(m.e2))
+    end
+  end
+  local straight = no_k1 and no_k1s and no_ang -- no gradient (below minstr): a straight element
+  local exact    = no_ang and model ~= 'DKD'   -- the dipole terms are in the exact map
   local fringe, thick, kick = strex_fringe
+  local inter
 
-  if model == 'DKD' or no_k1 and no_k1s and no_ang then
+  -- minimum method: multipoles (sextupole or higher) on the phase of their local gradient with the
+  -- gradient of the quadrupole (exact map or kicks of the model asked); a pure quadrupole is exact.
+  -- The dipole terms k0, k0s in the exact map have their own rule (dip_method)
+  if straight then
+    method = grd_method(elm, m, method, l, 3, true)
+  elseif m.nmul >= 3 then
+    method = grd_method(elm, m, method, l, 2, nil, nil, nil, model == 'DKD' and 2 or 3)
+  end
+  if exact and not straight and (bent or not no_dip) then
+    method = dip_method(elm, m, method, l, bent and sin(angle/2))
+    -- method 2 kept: kicks at the nodes of Simpson (KMK[4]) instead of the middle, quadrature of order 4 of the
+    -- non-paraxial terms (first order in V, see dip_method), i.e. the matrix of the method 4 for 3 kicks and 2
+    -- maps (R11, R33 of an entry on the axis were 30 times less accurate than with the kicks at the ends of 1.2.0)
+    if method == 2 and not elm.method then inter = KMK[4] end
+  end
+  if mo then -- curved quadrupole, fast map: automatic choice and method, or asked (method 4 at the order 2)
+    if elm.fastmap == nil then
+      method = quadh_auto(elm, m, method, l, angle)
+      if not method then return track_sbend(elm, m) end
+    elseif mo >= 2 and not elm.method and grdmax[method] and method < 4 then
+      method = 4
+    end
+  end
+
+  if model == 'DKD' or straight then
     inter, thick, kick = DKD[method], strex_drift, strex_kick
-  elseif no_k1s and no_ang or no_tlt then -- normal thick
+  elseif no_k1s and no_ang then -- normal thick
     m.k1 = knl[2]/l
-    thick, kick = quad_thick, quad_kick -- ptcmodel and quad_kick_ or quad_kick
+    thick, kick = quad_thick, quad_kick
   elseif no_ang then                                -- skew thick
     local k = fabs(knl[2])+fabs(ksl[2])
     local a = -0.5*atan2(fval(ksl[2]), fval(knl[2]))
     m.k1 = k > 0 and sqrt(knl[2]^2+ksl[2]^2)/l or (knl[2]+ksl[2])/l
     m.ca, m.sa = cos(a), sin(a)
-    thick, kick = quad_thicks, quad_kicks -- ptcmodel and quad_kicks_ or quad_kicks
+    thick, kick = quad_thicks, quad_kicks
   else                                              -- combined thick
     m.eh, m.mang = angle/l, angle
-    if fabs(angle) > minang then fringe = curex_fringe end
-    thick, kick = quad_thickh, quad_kickh -- ptcmodel and quad_kickh_ or quad_kickh
+    if fabs(angle) > minang then -- curved reference: fringe and field of the curved multipoles, as the sbend
+      fringe = curex_fringe
+      m.snm  = elm.secnmul or m.secnmul or -1 ; getanbnr(elm, m)
+    end
+    thick, kick = quad_thickh, quad_kickh
   end
+  inter = inter or TKT[method]
 
   if m.cmap then
     if m.cmap == 't' and not (is_number(angle)  and is_number(l) and
@@ -1314,8 +2033,9 @@ local function track_quadrupole (elm, m)
 
   local track = is_nil(elm[1]) and trackelm or tracksub
   track(elm, m, inter, thick, kick, fringe)
-  m.eh, m.k1, m.ca, m.sa, m.e1, m.e2, m.mang =
-     0,    0,    0,    0,  nil,  nil,      0
+  m.eh, m.k1, m.ca, m.sa, m.e1, m.e2, m.mang, m.snm =
+     0,    0,    0,    0,false,false,      0,     0
+  if bent then m.elc, m.eld, m.ehd, m.pdir = 0, false, false, false end
 end
 
 -- straigth magnets (-rbend -quad -solenoid)
@@ -1332,24 +2052,21 @@ local function xflw_strex (m, clr)
   end
 end
 
-function track_strexgen (elm, m, ptc_, mth_) -- see fwd decl
+function track_strexgen (elm, m) -- see fwd decl
   local l in elm
   m.el = l
 
   adj_mult(elm, m)
 
   local model  = elm.model  or m.model
-  local method = elm.method or mth_ or m.method
+  local method = elm.method or m.method
   local inter, thick, kick, fringe
 
   if l < minlen then
     inter, thick, kick, fringe = thinonly, strex_kick, fnil, fnil
-  elseif not ptc_ then
+  else
+    method = grd_method(elm, m, method, l, 2, true) -- minimum method: multipoles, strong kick
     inter, thick, kick, fringe = DKD[method], strex_drift, strex_kick, strex_fringe
-  else -- special case for compatibility with PTC
-    m.k1 = m.knl[2]/l
-    inter = method > 2 and KMK[method] or TKT[method]
-    thick, kick, fringe = quad_thick, quad_kick_, strex_fringe
   end
 
   if m.cmap then
@@ -1363,6 +2080,10 @@ function track_strexgen (elm, m, ptc_, mth_) -- see fwd decl
 end
 
 local function track_sextupole (elm, m)
+  if fchk(elm.angle, minang) then -- curved reference: as a bend (straight or curved field)
+    return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+  end
+
   get_mult(elm, m, 3)
 
   local nmul, knl, ksl in m
@@ -1377,10 +2098,14 @@ local function track_sextupole (elm, m)
   knl[3] = knl[3]+k2 *l/2
   ksl[3] = ksl[3]+k2s*l/2
 
-  track_strexgen (elm, m, m.ptcmodel)
+  track_strexgen (elm, m)
 end
 
 local function track_octupole (elm, m)
+  if fchk(elm.angle, minang) then -- curved reference: as a bend (straight or curved field)
+    return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+  end
+
   get_mult(elm, m, 4)
 
   local nmul, knl, ksl in m
@@ -1395,10 +2120,14 @@ local function track_octupole (elm, m)
   knl[4] = knl[4]+k3 *l/6
   ksl[4] = ksl[4]+k3s*l/6
 
-  track_strexgen (elm, m, m.ptcmodel)
+  track_strexgen (elm, m)
 end
 
 local function track_decapole (elm, m)
+  if fchk(elm.angle, minang) then -- curved reference: as a bend (straight or curved field)
+    return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+  end
+
   get_mult(elm, m, 5)
 
   local nmul, knl, ksl in m
@@ -1417,6 +2146,10 @@ local function track_decapole (elm, m)
 end
 
 local function track_dodecapole (elm, m)
+  if fchk(elm.angle, minang) then -- curved reference: as a bend (straight or curved field)
+    return (elm.straight_field and track_rbend or track_sbend)(elm, m)
+  end
+
   get_mult(elm, m, 6)
 
   local nmul, knl, ksl in m
@@ -1439,13 +2172,12 @@ end
 local function track_kickgen (elm, m, hk, vk)
   get_mult(elm, m, 2)
 
-  local nmul, knl, ksl, ptcmodel in m
-  local method = ptcmodel == false and 2 or nil -- false=MADX
+  local nmul, knl, ksl in m
 
   knl[1] = knl[1] - hk
   ksl[1] = ksl[1] + vk
 
-  track_strexgen (elm, m, ptcmodel, method)
+  track_strexgen (elm, m)
 end
 
 local function track_tkicker (elm, m, hk_, vk_)
@@ -1485,13 +2217,13 @@ local function track_wiggler (elm, m)
 
   get_mult(elm, m, 1)
 
-  local nmul, knl, ksl, edir, sdir in m
+  local nmul, knl, ksl in m
 
   knl[1] = knl[1] - hkick
   ksl[1] = ksl[1] + vkick
-  m.el = l/npole
+  m.el = l
 
-  local dir, k0l, k0sl = edir*sdir, knl[1], ksl[1]
+  local k0l, k0sl = knl[1], ksl[1]
 
   adj_mult(elm, m)
 
@@ -1502,17 +2234,77 @@ local function track_wiggler (elm, m)
 
   local model  = elm.model  or m.model
   local method = elm.method or m.method
-  local inter  = symint[model][method]
-  local track  = is_nil(elm[1]) and trackelm or tracksub
-
+  method = grd_method(elm, m, method, l/npole, 2, true) -- strong poles, multipoles
+  local inter0 = symint[model][method]
   local nw, np = #wpole, npole
-  for i=1,np do
-    local wp = i <= nw    and dir*wpole[   i  ] or
-               i <= np-nw and dir*wpole[np-i+1] or dir
-    knl[1], ksl[1] = wp*k0l, wp*k0sl
-    track(elm, m, inter, strex_drift, strex_kick, fnil)
-    dir = -dir
+
+  -- poles of a single body of length l: alternating field with ramps, pole j counted from the
+  -- entry, each pole of length l/np with the kicks hkick, vkick and multipoles knl, ksl (x np
+  -- for their fractional lengths); slices are numbered over the body, pole boundaries saved once
+  for i=2,m.nmul do knl[i], ksl[i] = knl[i]*np, ksl[i]*np end
+  local function kpole (j) -- dipole strengths of the pole j
+    local w = j <= nw and wpole[j] or j > np-nw and wpole[np-j+1] or 1
+    if j%2 == 0 then w = -w end
+    return w*k0l*np, w*k0sl*np
   end
+
+  -- pole faces (hard edges normal to the axis): dipole fringe of the step of the field, the
+  -- source of the vertical focusing -int k0^2 ds of a wiggler; entry and exit faces by the
+  -- fringe of the element (first and last pole), faces between the poles j and j+1 below
+  local frng = ftst(fcut(m.fringe, elm.fringe), fringe.bend) and wigl_fringe or fnil
+  local jc -- current pole
+  local function face (j)
+    local kn1, ks1 = kpole(j)
+    local kn2, ks2 = kpole(j+1)
+    knl[1], ksl[1] = kn2-kn1, ks2-ks1
+    m:xflw(false)
+    if m.cmap then
+      local c, f = xflw(m), m.frng
+      c.frng, c.fint = f.frng, xcpy(c.fint, f.fint)
+      maps[m.cmap][wigl_fringe](xflw_(m), 1)
+    else
+      wigl_fringe(elm, m, 1, true)
+    end
+  end
+
+  local function inter (elm, m, lw, thick, kick)
+    local fsl, j, first, initial = m.atslice, nil, nil, true
+    local pos = m.sdir > 0 and m.clw or 1+m.clw
+    local fin = pos+lw
+    local dir = fval(lw) > 0 and 1 or -1
+    m.atslice = \e, mf, wl, i -> do
+      local nsl = mf.nsl
+      if first then
+        first = false
+        if not initial then return end
+        initial = false
+      end
+      mf.nsl = np*nsl ; fsl(e,mf,wl,(j-1)*nsl+i) ; mf.nsl = nsl
+    end
+    while dir*fval(fin-pos) > 0 do
+      j = dir > 0 and floor(fval(pos)*np)+1 or ceil(fval(pos)*np)
+      j = max(1,min(np,j))
+      -- Multiplication by np can round an exact boundary to its previous pole.
+      if dir > 0 and j < np and fval(pos) >= j/np then j = j+1
+      elseif dir < 0 and j > 1 and fval(pos) <= (j-1)/np then j = j-1 end
+      local stop = dir > 0 and (j == np and fin or min(fval(fin),j/np))
+                          or (j == 1 and fin or max(fval(fin),(j-1)/np))
+      -- Preserve a parametric end point when it lies before the next pole.
+      if fval(stop) == fval(fin) then stop = fin end
+      if frng ~= fnil and jc and jc ~= j then face(min(jc,j)) end
+      knl[1], ksl[1] = kpole(j)
+      jc, first = j, true
+      m:xflw(false)
+      inter0(elm,m,stop-pos,thick,kick)
+      pos = stop
+    end
+    m.nsl, m.atslice = np*m.nsl, fsl
+  end
+
+  knl[1], ksl[1] = kpole(m.sdir > 0 and 1 or np) -- pole of the first face
+
+  local track = is_nil(elm[1]) and trackelm or tracksub
+  track(elm, m, inter, strex_drift, strex_kick, frng)
 end
 
 -- solenoid
@@ -1556,10 +2348,16 @@ local function track_solenoid (elm, m)
   local thick, kick, fringe
 
   if no_ksi then
+    method = grd_method(elm, m, method, l, 2, true) -- as the other straight elements
     thick, kick, fringe = strex_drift, strex_kick , strex_fringe
   else
+    if m.nmul >= 1 then -- multipoles around the exact map (focusing (ks/2)^2)
+      local kq = fval(ksi)*m.beam.charge/2
+      method = grd_method(elm, m, method, l, 2, nil, nil, kq*kq/fabs(l))
+    end
     m.ks = ksi/l
-    thick, kick, fringe = solen_thick, strex_kick, elm.new_fringe and solen_fringe or strex_fringe
+    local sfrng = elm.sol_fringe or elm.m1 ~= 0 or elm.m2 ~= 0 or elm.p0 ~= 0 or elm.s0 ~= 0 -- else hard edge (identity)
+    thick, kick, fringe = solen_thick, strex_kick, sfrng and solen_fringe or strex_fringe
   end
 
   if m.cmap then
@@ -1579,18 +2377,19 @@ end
 local function xflw_esep (m, clr)
   local c = xflw(m)
   if not clr then
-    c.el   = xcpy(c.el  , m.el       )
-    c.volt = xcpy(c.volt, m.volt or 0)
-    c.ca   = xcpy(c.ca  , m.ca   or 0)
-    c.sa   = xcpy(c.sa  , m.sa   or 0)
+    c.el = xcpy(c.el, m.el      )
+    c.ex = xcpy(c.ex, m.eex or 0)
+    c.ey = xcpy(c.ey, m.eey or 0)
     cpy_mult(m,c)
   else
-    c.volt = xcpy(c.volt, 0)
+    c.ex = xcpy(c.ex, 0)
+    c.ey = xcpy(c.ey, 0)
     clr_mult(m,c)
   end
 end
 
 local function track_eseptum (elm, m)
+  m.eex, m.eey = false, false -- shadow a parametric parent in a subelement flow
   get_mult(elm, m) ; adj_mult(elm, m)
 
   local l, ex, ey, exl, eyl in elm
@@ -1601,30 +2400,35 @@ local function track_eseptum (elm, m)
 
   m.el = l
 
+  local thin = l < minlen
   local exl = exl + ex*l
   local eyl = eyl + ey*l
-  local volt = sqrt(exl^2 + eyl^2)/l
+  local knob = not (is_number(exl) and is_number(eyl))
   local thick
-
-  if not fchk(volt, minvolt) then
-    thick = strex_drift
-  else
-    local a = -atan2(fval(eyl), fval(exl))
-    m.volt, m.ca, m.sa = volt*1e-3, cos(a), sin(a)
-    thick = esept_thick
+  if not knob and not fchk(sqrt(exl^2 + eyl^2)/(thin and 1 or l), minvolt) then
+    thick = thin and strex_kick or strex_drift
+  else -- Cartesian fields (Lua and C++), knobs included, even with a zero nominal field
+    m.eex, m.eey = exl*1e-3/(thin and 1 or l), eyl*1e-3/(thin and 1 or l)
+    thick = thin and esept_kick or esept_thick
   end
 
   if m.cmap then
-    if m.cmap == 't' and not (is_number(l) and is_number(volt)) then
+    if m.cmap == 't' and (knob or not is_number(l)) then
       m.cmap = 'p'
     end
     m.xflw = xflw_esep
   end
 
-  local inter = m.nmul == 0 and thickonly or KMK[elm.method or m.method]
+  -- multipoles: Yoshida as the other thick elements, order of the method in the slices (the kicks
+  -- at the nodes of Boole around the exact map, KMK, are of order 2 whatever the method)
+  local inter = thin and thinonly or m.nmul == 0 and thickonly or
+                TKT[grd_method(elm, m, elm.method or m.method, l, 2)] -- phase of the gradient
   local track = is_nil(elm[1]) and trackelm or tracksub
-  track(elm, m, inter, thick, strex_kick, strex_fringe)
-  m.volt = 0
+  if thin
+  then track(elm, m, inter, thick, fnil, fnil)
+  else track(elm, m, inter, thick, strex_kick, strex_fringe)
+  end
+  m.eex, m.eey = false, false
 end
 
 -- rf cavities
@@ -1634,14 +2438,18 @@ local function xflw_cav (m, clr)
   if not clr then
     c.nbsl = m.nbsl
     c.Tbak = m.Tbak
+    c.rfs  = m.rfs
     c.el   = xcpy(c.el  , m.el  )
     c.volt = xcpy(c.volt, m.volt)
     c.freq = xcpy(c.freq, m.freq)
     c.lag  = xcpy(c.lag , m.lag )
+    c.nrfp = m.pnl and m.nmul or 0
+    for i=1,c.nrfp do c.pnl[i-1], c.psl[i-1] = m.pnl[i], m.psl[i] end
     cpy_mult(m,c)
   else
     c.volt = xcpy(c.volt, 0)
     c.freq = xcpy(c.freq, 0)
+    c.nrfp = 0
     clr_mult(m,c)
   end
 end
@@ -1667,8 +2475,50 @@ local function track_rfcavgen (elm, m, crab)
   end
 
   m.Tbak = elm.no_cavity_totalpath and -2 or -1
+  m.rfs  = m.T == 0 and m.spos or 0 -- particles rfdf: lag ramp in relative time
 
-  local inter  = l < minlen and thinonly or DKD[elm.method or m.method]
+  -- RF multipoles (one element for rfcavity, rfmultipole, crabcavity, as the cavity of PTC): knl, ksl
+  -- are physical strengths (as volt, 1/pc in the map) with the phase of the voltage, the multipoles
+  -- having the sign of the static multipole at lag = 1/2. pnl, psl [2 pi]: phases per order instead
+  -- (absent orders: 0), sign of the static multipole at 0. knorm (MADX environment): knl, ksl are
+  -- normalised strengths as for a multipole (MAD-X), times pc of the beam
+  local pnl, psl, phnum = elm.pnl, elm.psl, true
+  if pnl or psl then
+    m.pnl, m.psl = m.__pnl or {}, m.__psl or {}
+    m.__pnl, m.__psl = m.pnl, m.psl
+    for i=1,m.nmul do -- kept as offsets to the phase of the voltage
+      m.pnl[i], m.psl[i] = twopi*(pnl and pnl[i] or 0) - m.lag, twopi*(psl and psl[i] or 0) - m.lag
+      phnum = phnum and is_number(m.pnl[i]) and is_number(m.psl[i])
+    end
+  else
+    m.pnl, m.psl = nil, nil
+  end
+  if elm.knorm then
+    local knl, ksl, nmul in m
+    local pc = m.beam.pc
+    for i=1,nmul do knl[i], ksl[i] = pc*knl[i], pc*ksl[i] end
+  end
+
+  local method = elm.method or m.method
+  if l >= minlen and (fchk(m.volt, 0) or m.nmul > 0) then method = rf_method(elm, m, method, l) end
+  local inter  = l < minlen and thinonly or GLK[method]
+
+  -- pc and beta of the beam for the kicks (deferred attributes, evaluated at each access): once
+  -- per pass, cleared at the end (the kicks fall back on the beam)
+  local pc, beta = m.beam.pc, m.beam.beta
+  m.rfpc, m.rfbeta = pc, beta
+
+  -- Gauss-Legendre kicks (see symint): phase of the time running in the body and bound of the
+  -- kick (pt) per unit weight; no phase with the relative time of no_cavity_totalpath, or with
+  -- option.nocavglk (Yoshida kicks)
+  if l >= minlen then
+    local ka, knl, ksl, nmul = fabs(m.volt), m.knl, m.ksl, m.nmul
+    for i=1,nmul do ka = ka + fabs(knl[i]) + fabs(ksl[i]) end
+    m.glth   = (elm.no_cavity_totalpath or option.nocavglk) and 0 or
+               twopi*fabs(m.freq*l)/(beta*clight)
+    m.glka   = fabs(m.beam.charge)*ka/pc
+    m.__glk  = m.__glk or {}
+  end
   local kick   = m.nmul+m.nbsl == 0 and rfcav_kick or rfcav_kickn
   local thick  = l < minlen and kick or strex_drift
   local fringe = l < minlen and fnil or rfcav_fringe
@@ -1679,11 +2529,12 @@ local function track_rfcavgen (elm, m, crab)
       m.cmap = 'p'
     end
     m.xflw = xflw_cav
+    if not phnum then m.cmap, m.xflw, m.lcmap = false, fnil, true end -- phases as tpsa: Lua maps
   end
 
   local track = is_nil(elm[1]) and trackelm or tracksub
   track(elm, m, inter, thick, kick, fringe)
-  m.volt, m.freq = 0, 0
+  m.volt, m.freq, m.pnl, m.psl, m.rfpc, m.rfbeta = 0, 0, nil, nil, nil, nil
 end
 
 local function track_rfcavity (elm, m)
@@ -1693,9 +2544,7 @@ end
 
 local function track_crabcavity (elm, m)
   get_mult      (elm, m, 1)
-  local l, volt in elm
-  if elm.kill_body then l = elm.lrad end
-  m.knl[1] = m.knl[1] + volt*l*1e-3
+  m.knl[1] = m.knl[1] + elm.volt*1e-3 -- total voltage (as rfcavity), thick -> thin continuous
   track_rfcavgen(elm, m, true)
 end
 
@@ -1724,6 +2573,19 @@ local function track_wire (elm, m)
   elseif current == 0 then
     inter, thick, kick = thickonly, strex_drift, fnil
   else
+    if not elm.method and grdmax[method] then -- kick and gradient of the 1/r fields at the orbit
+      local c0, kx, ky, gl = 1e-9*mu0/(2*twopi)*clight*fabs(m.beam.charge)/m.beam.pc, 0, 0, 0
+      for j=1,m.nwire do
+        local xj, yj = fval(m.xma[j]), fval(m.yma[j])
+        local r2, l1p, l1m = xj*xj + yj*yj, fval(m.l_int[j]+m.l_phy[j]), fval(m.l_int[j]-m.l_phy[j])
+        if r2 > 0 then
+          local c1 = c0*fval(m.current[j])*(sqrt(l1p*l1p+4*r2) - sqrt(l1m*l1m+4*r2))/r2
+          kx, ky, gl = kx - c1*xj, ky - c1*yj, gl + abs(c1)
+        end
+      end
+      if gl > 0 and method < 4 then method = 4 end -- gradient: linear optics exact in the body
+      method = grd_choose(elm, m, method, l, sqrt(kx*kx + ky*ky), gl)
+    end
     inter, thick, kick = DKD[method], strex_drift, wire_kick
   end
 
@@ -1739,6 +2601,7 @@ end
 
 local function track_bbeam (elm, m)
   if not elm.enabled then return track_marker(elm, m) end
+  m.el = 0 -- thin (length of the misalignment)
 
   local kick = elm.bb6D and bbeam_kick6D or bbeam_kick
   trackelm(elm, m, thinonly, kick, fnil, fnil)
@@ -1746,6 +2609,7 @@ end
 
 local function track_nllens (elm, m)
   if not elm.enabled then return track_marker(elm, m) end
+  m.el = 0 -- thin (length of the misalignment)
 
   trackelm(elm, m, thinonly, nllens_kick, fnil, fnil)
 end
@@ -1756,7 +2620,7 @@ local function track_linmap (elm, m)
   local sdir, edir, cmap in m
   local l, lrad, angle in elm
 
-  m.el, m.lrad, m.eh = l*sdir, lrad*sdir, angle/l*edir
+  m.el, m.lrad, m.eh = l*sdir, lrad*sdir, l ~= 0 and angle/l*edir or 0 -- thin: no 0/0
 
   trackelm(elm, m, thinonly, linm_thin, fnil, fnil)
   m.eh = 0
@@ -1764,24 +2628,19 @@ end
 
 -- genmap element
 
+-- thin lens (generalises the MAD-X matrix): the map is applied once whatever
+-- the method and nslice, between the two half kicks of the multipoles (as a
+-- thin multipole, no curvature, no fringe); l is the length of the layout.
+
 local function track_genmap (elm, m)
   get_mult(elm, m) ; adj_mult(elm, m)
 
-  local sdir, edir, nmul, cmap in m
-  local l, lrad, angle in elm
+  local sdir in m
+  local l, lrad in elm
 
-  m.el, m.lrad, m.eh = l*sdir, lrad*sdir, angle/l*edir
+  m.el, m.lrad = l*sdir, lrad*sdir
 
-  if nmul > 0 and fabs(angle) > minang then
-    m.snm = elm.secnmul or m.secnmul or -1 ; getanbnr(elm, m)
-  end
-
-  local inter  = nmul == 0  and thickonly or KMK[elm.method or m.method]
-  local kick   = nmul == 0  and fnil or fabs(angle) > minang and curex_kick   or strex_kick
-  local fringe = l < minlen and fnil or fabs(angle) > minang and curex_fringe or strex_fringe
-
-  trackelm(elm, m, inter, genm_thick, kick, fringe)
-  m.eh, m.snm = 0, 0
+  trackelm(elm, m, thinonly, genm_thin, fnil, fnil)
 end
 
 -- AC kicker element
@@ -1791,6 +2650,7 @@ local plan = {x='x', y='y'}
 local function track_ackicker (elm, m)
   local l, ac_bet in elm
   local ackick
+  m.el = l
 
   m.cor = assert(plan[elm.plane], "invalid ackicker, h or v expected")
 
@@ -1824,7 +2684,20 @@ local function track_ackicker (elm, m)
   elseif ackick == fnil then
     inter, thick, kick = thickonly, strex_drift, fnil
   else
+    if not elm.method and grdmax[method] then -- uniform kick (phase per turn) or gradient
+      local chg = fabs(m.beam.charge)
+      if ackick == acdip_kick then
+        method = grd_choose(elm, m, method, l, chg*fabs(m.vscl*m.spha)/m.beam.pc, 0)
+      else -- gradient: linear optics exact in the body
+        method = grd_choose(elm, m, method < 4 and 4 or method, l, 0, chg*fabs(m.egrad))
+      end
+    end
     inter, thick, kick = DKD[method], strex_drift, ackick
+  end
+
+  if m.cmap and ackick == fnil then -- strex_drift cmap only
+    if not is_number(l) then m.cmap = 'p' end
+    m.xflw = xflw_dft
   end
 
   local track = is_nil(elm[1]) and trackelm or tracksub
@@ -1891,7 +2764,7 @@ E.translate  :set_methods {track = track_translate}
 E.xrotation  :set_methods {track = \e,m -> track_rotation(e,m,xrotation)}
 E.yrotation  :set_methods {track = \e,m -> track_rotation(e,m,yrotation)}
 E.srotation  :set_methods {track = \e,m -> track_rotation(e,m,srotation)}
-E.changenrj  :set_methods {track = \e,m -> trackone(e,m,thinonly,changenrj)}
+E.changenrj  :set_methods {track = track_changenrj}
 E.changedir  :set_methods {track = \e,m -> trackone(e,m,thinonly,changedir)}
 
 -- end ------------------------------------------------------------------------o

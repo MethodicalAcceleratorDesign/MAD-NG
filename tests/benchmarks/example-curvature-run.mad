@@ -1,0 +1,70 @@
+-- Benchmark-only hook: run an unchanged example with plain/Hermite history.
+-- No production source replacement, descriptor changes or added physics calls.
+local mode=os.getenv('EXAMPLE_CURVATURE') or 'plain'
+assert(mode=='plain' or mode=='interpolated','invalid EXAMPLE_CURVATURE')
+local maxcall=tonumber(os.getenv('EXAMPLE_MAXCALL') or '0')
+assert(maxcall and maxcall>=0 and maxcall%1==0,'invalid EXAMPLE_MAXCALL')
+local function upvalue (f,key)
+  for i=1,100 do
+    local name,value=debug.getupvalue(f,i)
+    if not name then break end
+    if name==key then return value,i end
+  end
+  error('missing benchmark hook: '..key)
+end
+local dispatch=upvalue(require 'madl_lsopt','dispatch')
+local forced=os.getenv('EXAMPLE_METHOD')
+assert(not forced or forced=='LD_JACOBIAN' or forced=='LD_LMDIF','invalid EXAMPLE_METHOD')
+local solvers={}
+for id,f in pairs(dispatch) do solvers[id]=f end
+local used,matched=0,0
+for id,f in pairs(dispatch) do
+  dispatch[id]=function(env)
+    matched=matched+1
+    local serial,start,count=matched,os.clock(),used
+    local jac=env.jacobian
+    local previous,oldr,oldJ
+    local v,obj=env.__var,env.objective
+    if maxcall>0 then
+      v.maxcall=v.maxcall>0 and math.min(v.maxcall,maxcall) or maxcall
+      print('EXAMPLE BUDGET',serial,v.maxcall)
+    end
+    local solve,method=f,id
+    if forced then
+      method=MAD._C['NLOPT_'..forced]
+      local spec={}
+      for k,value in pairs(v.method) do spec[k]=value end
+      spec.id, v.method, obj.method=method,spec,forced
+      solve=solvers[method]
+    end
+    if mode=='interpolated' and jac and not obj.exec and
+       (obj.geodesic==nil or obj.geodesic=='secant') and v.q==0 and v.m<=v.n then
+      env.jacobian=function(t,g,J,e)
+        local ret=jac(t,g,J,e)
+        local r=v.c:copy()
+        for i=1,v.m do r[i]=v.cwgt[i]~=0 and r[i]/v.cwgt[i] or 0 end
+        v.endpoint={}
+        if previous then
+          local s=v.x-previous
+          local dd=6*(oldr-r)+2*(oldJ*s)+4*(J*s)
+          v.endpoint={s=s,dd=dd}
+          used=used+1
+        end
+        previous,oldr,oldJ=v.x:copy(previous),r,J:copy(oldJ)
+        return ret
+      end
+    end
+    local ret=solve(env)
+    env.jacobian=jac
+    local v=env.__var
+    print('EXAMPLE MATCH',serial,mode,method,v.n,v.m,v.q,env.ncall,v.status,
+          v.bst.fval,v.fval,used-count,os.clock()-start)
+    return ret
+  end
+end
+local target=assert(arg[1],'example path expected')
+for i=0,#arg do arg[i]=arg[i+1] end
+local ret=dofile(target)
+-- Franchi blocks return functions; their common runner supplies both engines.
+print('EXAMPLE DONE',mode,matched,used)
+return ret

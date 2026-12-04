@@ -22,19 +22,208 @@ local __help = {}
 
 __help.correct = [=[
 NAME
-  correct -- Orbit Correction
+  correct -- correct the closed orbit with the orbit correctors
 
 SYNOPSIS
-  TODO
+  local mtbl = correct {
+    sequence=seq,     -- sequence (or list of) (required)
+    range=nil,        -- range (or list of) of the sequence(s)
+    model=tws,        -- twiss mtable (or list of) of the model (required)
+    orbit=nil,        -- mtable (or list of) of the measured orbit (or model)
+    target=nil,       -- mtable (or list of) of the target orbit (or zero)
+    kind='ring',      -- 'ring' or 'line' response matrix
+    plane='xy',       -- plane(s) to correct: 'x', 'y' or 'xy'
+    method='micado',  -- 'LSQ', 'SVD' or 'MICADO'
+    ncor=0,           -- number of correctors used by the method (0: all)
+    tol=1e-8,         -- rms tolerance on the orbit
+    units=1,          -- input orbit scale: values/units are in m
+    corcnd=false,     -- preconditioning of correctors: 'svdcnd' or 'pcacnd'
+    corcut=0,         -- threshold of singular values for the preconditioning
+    cortol=0,         -- threshold of correctors for svdcnd
+    corset=true,      -- update the correctors strengths in the sequence(s)
+    monon=false,      -- fraction (0<f<=1) of randomly available monitors
+    moncut=false,     -- remove monitors above moncut sigmas
+    monerr=false,     -- monitors errors: 1 offsets (mredx, mredy), 2 scaling
+                      --   (mresx, mresy), 3 both
+    info=nil,         -- information level (output on terminal)
+    debug=nil,        -- debugging level (output on terminal)
+  }
 
 DESCRIPTION
-  The module correct provides...
+  The command correct computes the strengths of the orbit correctors that
+  minimize the orbit at the monitors from the response matrix built with the
+  optical functions of the model (beta, mu and q of twiss), as the MAD-X
+  command CORRECT. The planes x and y are corrected independently.
+  - The monitors are the elements of kind monitor, hmonitor (x) and vmonitor
+    (y), the correctors are the elements of kind kicker, hkicker (x) and
+    vkicker (y), in the range. Disabled elements (flag disabled) are
+    ignored, e.g. seq:select(disabled, {pattern='^bpm%.1'}).
+    Monitor and corrector names must be unique within each sequence; use
+    seq:unique '%s[%d]' before computing the model if needed (unique()
+    alone gives distinct objects without renaming them).
+  - The correction strengths are added to the attributes chkck (x) and cvkck
+    (y) of the correctors if corset=true, i.e. the total kick is hkick+chkck
+    and vkick+cvkck, the settings hkick and vkick are not changed.
+  - Orbit and target tables with a reference column are matched to the
+    monitors by name; their row order can differ from the model and they
+    may contain only monitors. Without a reference column, rows must match
+    the model. Both x and y columns are required.
+  - The orbit after correction in the mtable is the orbit predicted by the
+    response matrix, a new twiss gives the orbit of the corrected machine.
+    Iterate correct and twiss for large orbits or nonlinear lattices.
+  - The details are in the subtopics response, methods, monitors,
+    preconditioning, sequences and columns.
 
 RETURN VALUES
-  The correct command...
+  The mtable (or list of, one per sequence) of type 'correct', sorted by s,
+  see help 'correct columns'.
+
+ERRORS
+  correct triggers an error if the sequence, the model (twiss mtable expected),
+  the orbit, the target or the plane are invalid, or if the sequence and the
+  model are inconsistent.
+
+EXAMPLES
+  local sequence, beam, twiss, correct in MAD
+  local quadrupole, multipole, hkicker, monitor in MAD.element
+  local printf in MAD.utility
+  local seq = sequence 'fodo' { l=20, refer='entry',
+    quadrupole 'qf1' { at= 0, l=1, k1= 0.3 }, monitor 'bpm1' { at= 1 },
+    multipole  'err' { at= 2, knl={1e-4} },   hkicker 'hc1'  { at= 3 },
+    quadrupole 'qd1' { at= 5, l=1, k1=-0.3 }, monitor 'bpm2' { at= 6 },
+    quadrupole 'qf2' { at=10, l=1, k1= 0.3 }, monitor 'bpm3' { at=11 },
+    hkicker    'hc2' { at=13 },
+    quadrupole 'qd2' { at=15, l=1, k1=-0.3 }, monitor 'bpm4' { at=16 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local tws = twiss { sequence=seq }
+  correct { sequence=seq, model=tws, plane='x', method='svd' }
+  local tws2 = twiss { sequence=seq }
+  printf("%.3e %.3e\n", tws:getcol'x':maxabs(), tws2:getcol'x':maxabs())
+                                                    -- 6.526e-04 9.803e-05
+SEE ALSO
+  twiss, cofind, errors, matrix (svd, solve)
+]=]
+
+__help['correct response'] = [=[
+NAME
+  correct response -- response matrix and orbit vector
+
+DESCRIPTION
+  The response matrix A gives the orbit at the monitors i for unit kicks of
+  the correctors j, from the optical functions of the model (twiss mtable):
+    ring: A_ij = sqrt(beta_i beta_j) cos(2pi|mu_i - mu_j| - pi q)/(2 sin(pi q))
+    line: A_ij = sqrt(beta_i beta_j) sin(2pi*abs(mu_i - mu_j)) for monitors
+                 downstream in the model's tracking direction, else 0,
+  with beta, mu (in 2pi units) and q the absolute tune of the plane (beta11,
+  mu1, q1 for x, beta22, mu2, q2 for y). kind selects the formula (default
+  'ring').
+  These formulas describe the response to canonical momentum kicks.
+  Conversion to corrector parameters includes the sequence direction and
+  beam charge. The model's particle and energy headers identify its beam;
+  otherwise sequence.beam is used, or charge +1 if neither is available.
+  The orbit vector is (orbit - target)/units at the monitors, orbit the
+  measured orbit (default the orbit of the model), target the target orbit
+  (default zero). units is a nonzero divisor converting the input orbit and
+  target values to metres (default 1): use units=1000 for values in mm with
+  a model in m. The returned orbit columns are in m.
 
 SEE ALSO
-  sequence, track, twiss, mtable
+  correct methods, twiss.
+]=]
+
+__help['correct methods'] = [=[
+NAME
+  correct methods -- solvers of the correction
+
+DESCRIPTION
+  The corrections X minimize |A X + B| with the method:
+  - 'LSQ' (solve): least squares solution with the rank tolerance tol.
+  - 'SVD' (ssolve): least squares solution with the singular values below
+    tol (relative) removed, i.e. minimum norm of the corrector strengths.
+  - 'MICADO' (nsolve, default): best ncor correctors (0: all) selected one by
+    one (Householder), stops when the rms of the residual orbit is below tol.
+  The method names are case insensitive. With info >= 1, correct prints the
+  rank and the average, standard deviation, rms and peak-to-peak of the orbit
+  residual relative to the target before and after correction (in mm).
+
+SEE ALSO
+  correct preconditioning, matrix (solve, ssolve, nsolve).
+]=]
+
+__help['correct monitors'] = [=[
+NAME
+  correct monitors -- selection and errors of the monitors
+
+DESCRIPTION
+  - monon=f keeps each monitor with the probability f (0 < f <= 1, global
+    random generator, see gmath random), the others are ignored.
+  - moncut=n removes the monitors whose normalized measured orbit
+    q/sqrt(beta) is
+    farther than n standard deviations from its average (outliers).
+  - monerr uses the errors of the monitors in the attribute merr of the
+    monitor elements: 1 adds the offsets mredx, mredy after the rotation by
+    the tilt of the monitor, 2 scales the orbit by (1+mresx), (1+mresy), 3
+    applies both (scaling first), e.g. monitor 'bpm' { merr={mredx=1e-4} }.
+    These operations apply to the orbit residual relative to the target,
+    after conversion to metres; offsets are in m.
+
+SEE ALSO
+  correct, element kinds, errors.
+]=]
+
+__help['correct preconditioning'] = [=[
+NAME
+  correct preconditioning -- removal of redundant correctors
+
+DESCRIPTION
+  corcnd='svdcnd' (or true) or 'pcacnd' removes the correctors (columns of
+  the response matrix) that are nearly collinear before the correction, using
+  matrix:svdcnd(0, corcut, cortol) or matrix:pcacnd(0, corcut): corcut is the
+  threshold of the singular values and cortol the threshold of the
+  correctors for svdcnd. The removed correctors keep their strengths.
+
+SEE ALSO
+  correct methods, matrix.
+]=]
+
+__help['correct sequences'] = [=[
+NAME
+  correct sequences -- correction of several sequences together
+
+DESCRIPTION
+  sequence, range, model, orbit and target can be lists (one item per
+  sequence, e.g. the two beams of a collider). The response matrices are
+  assembled in one system. Correctors with the same name share one parameter
+  increment, including between nonconsecutive sequences, and are marked
+  shared in the mtables. Distinct instances receive that same increment;
+  an element object used by several sequences is updated only once.
+  The response includes each beam's direction and charge, so opposite
+  directions and charges can use a common corrector. The mtables are returned
+  in a list in the same order. Omitting range uses each complete sequence.
+
+SEE ALSO
+  correct columns, sequence.
+]=]
+
+__help['correct columns'] = [=[
+NAME
+  correct columns -- mtable of correct
+
+DESCRIPTION
+  The mtable of type 'correct' (one per sequence) has one row per monitor and
+  corrector used, sorted by s, and the columns:
+    name, kind, s, l          element data,
+    x_old, y_old, x, y        monitor readings before and after (predicted),
+                              including the target, in m,
+    hkick_old, vkick_old,     total kicks before and after at correctors,
+    hkick, vkick
+    shared                    corrector shared with a previous sequence,
+    eidx                      index of the element in the sequence,
+  and the generated column ename. The planes not corrected stay 0.
+
+SEE ALSO
+  correct, mtable.
 ]=]
 
 -- end ------------------------------------------------------------------------o

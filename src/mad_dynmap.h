@@ -36,6 +36,8 @@ void mad_trk_slice_dkd (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int ord);
 void mad_trk_slice_tkt (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int ord);// yoshida
 void mad_trk_slice_kmk (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int ord);// boole
 void mad_trk_slice_tpt (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int knd);// teapot
+void mad_trk_slice_glk (mflw_t *m, num_t lw, trkfun *dft, trkfun *kck, int n,    // gauss-
+                        const num_t *d, const num_t *k);                         // legendre
 void mad_trk_slice_one (mflw_t *m, num_t lw, trkfun *dft_or_kck);               // single
 
 // -- tilt & misalignment
@@ -51,14 +53,17 @@ void mad_trk_misalign_p     (mflw_t *m, num_t lw);
 void mad_trk_strex_fringe_r (mflw_t *m, num_t lw);
 void mad_trk_curex_fringe_r (mflw_t *m, num_t lw);
 void mad_trk_rfcav_fringe_r (mflw_t *m, num_t lw);
+void mad_trk_wigl_fringe_r  (mflw_t *m, num_t lw);
 
 void mad_trk_strex_fringe_t (mflw_t *m, num_t lw);
 void mad_trk_curex_fringe_t (mflw_t *m, num_t lw);
 void mad_trk_rfcav_fringe_t (mflw_t *m, num_t lw);
+void mad_trk_wigl_fringe_t  (mflw_t *m, num_t lw);
 
 void mad_trk_strex_fringe_p (mflw_t *m, num_t lw);
 void mad_trk_curex_fringe_p (mflw_t *m, num_t lw);
 void mad_trk_rfcav_fringe_p (mflw_t *m, num_t lw);
+void mad_trk_wigl_fringe_p  (mflw_t *m, num_t lw);
 
 // -- patches
 void mad_trk_xrotation_r    (mflw_t *m, num_t lw, int _);
@@ -144,16 +149,19 @@ void mad_trk_quad_kickh__p  (mflw_t *m, num_t lw, int is);
 // -- other maps
 void mad_trk_solen_thick_r  (mflw_t *m, num_t lw, int _);
 void mad_trk_esept_thick_r  (mflw_t *m, num_t lw, int _);
+void mad_trk_esept_kick_r   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kick_r   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kickn_r  (mflw_t *m, num_t lw, int _);
 
 void mad_trk_solen_thick_t  (mflw_t *m, num_t lw, int _);
 void mad_trk_esept_thick_t  (mflw_t *m, num_t lw, int _);
+void mad_trk_esept_kick_t   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kick_t   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kickn_t  (mflw_t *m, num_t lw, int _);
 
 void mad_trk_solen_thick_p  (mflw_t *m, num_t lw, int _);
 void mad_trk_esept_thick_p  (mflw_t *m, num_t lw, int _);
+void mad_trk_esept_kick_p   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kick_p   (mflw_t *m, num_t lw, int _);
 void mad_trk_rfcav_kickn_p  (mflw_t *m, num_t lw, int _);
 

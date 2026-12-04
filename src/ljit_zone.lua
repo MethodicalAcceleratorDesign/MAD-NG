@@ -9,7 +9,7 @@
 --
 -- Example usage:
 --
---   local zone = require("jit.zone")
+--   local zone = require("ljit_zone")
 --   zone("AI")
 --   ...
 --     zone("A*")

@@ -86,7 +86,7 @@ mad_mcheck (str_t loc, void *ptr_, size_t sz)
 
 #undef  mad_alloc_tmp
 #define mad_alloc_tmp(T,NAME,L) \
-  T NAME##_local_tmp__[sizeof(T)*(L) < 8192 ? (L) : 1]; \
+  T NAME##_local_tmp__[sizeof(T)*(L) < 8192 ? MAX(1,L) : 1]; \
   T *NAME = (sizeof(T)*(L) < 8192 ? \
              NAME##_local_tmp__ : mad_malloc(sizeof(T)*(L)) )
 

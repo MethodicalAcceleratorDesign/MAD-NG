@@ -1,0 +1,34 @@
+-- A reserved parameter in the original descriptor measures the endpoint curvature.
+-- All knobs and the map keep that descriptor; no second evaluation in a match step.
+-- Here full Hessians are computed separately only to validate the measurement.
+local matrix, vector in MAD
+local abs, max, sin in math
+local makecase = dofile((arg[0]:match('^.*/') or '')..'clic-curvature-case.mad')
+local full = makecase(2)
+local x, s = {}, vector(full.np)
+for j=1,full.np do x[j]=full.initial[j]+1e-4*sin(j) ; s[j]=1e-3*sin(2*j) end
+local t = full.evaluate(x)
+local J = matrix(5,full.np)
+local hs = full.jacobian(t,nil,J).hessian
+local expected, values = {}, {}
+for i,k in ipairs(full.cols) do expected[i]=s:dot(hs[i]*s) ; values[i]=t.IP[k] end
+local warn = MADX.option.warn ; MADX.option.warn=false
+local case = makecase(os.getenv('CURV_COMPACT') and 'compact' or 'reserved')
+MADX.option.warn=warn
+case.install(x) ; case.set_direction(s)
+local d = case.evaluate_direct()
+local worst, prefix = 0, string.rep('0',case.mdef.nv)
+for i,k in ipairs(case.cols) do
+  local f = d.IP[k]
+  assert(abs(f:get0()-values[i])/max(1,abs(values[i])) < 1e-10, k..' value')
+  for j=1,case.np do
+    local v = f:get(prefix..case.mons[j])
+    assert(abs(v-J:get(i,j))/max(1,abs(v),abs(J:get(i,j))) < 1e-10, k..' Jacobian')
+  end
+  local dd = 2*f:get(case.u2mon)
+  local err = abs(dd-expected[i])/max(1,abs(dd),abs(expected[i]))
+  print('ONEPASS CURVATURE',k,dd,expected[i],err)
+  assert(err < 1e-6, k..' directional curvature')
+  worst = max(worst,err)
+end
+print('ONEPASS CHECK',worst,'TWISS CALLS',2)

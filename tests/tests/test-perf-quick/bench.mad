@@ -1,0 +1,165 @@
+-- Quick benchmark of the mainstream commands: each command is run once, as a user does (first call,
+-- includes the warm-up of the JIT); with env NREP=n > 1 it is run n times and the best of the next
+-- calls is also given (steady state). env ONLY=clic|lhc|fcc selects one lattice.
+-- Lattices: CLIC FFS (electrons 3.5 TeV, line), LHC beam 1 (protons 6.8 TeV) and FCC-ee ttbar (positrons
+-- 182.5 GeV, RF, radiation); defaults of each version (methods, slices).
+-- Runs with MAD-NG 1.1.14, 1.2.0 and later in a directory holding the lattices: see run.sh.
+local beam, beta0, survey, twiss, track, cofind, match, damap, option in MAD
+local normal in MAD.gphys
+local fmt = string.format
+local old = MAD.env.version:sub(1,3) == '1.1'
+local nrep = tonumber(os.getenv("NREP")) or 1
+local only = os.getenv("ONLY")
+local tot = 0
+
+local val = \x -> type(x) == 'number' and x or x:get0()
+
+local function step (name, f, once)
+  if only and name:sub(1,#only) ~= only then return end
+  local t1, tn, ok, res = 0, math.huge
+  for i=1,once and 1 or nrep do
+    collectgarbage()
+    local t0 = os.clock()
+    ok, res = pcall(f)
+    local t = os.clock()-t0
+    if i == 1 then t1 = t else tn = math.min(tn, t) end
+    if not ok then break end
+  end
+  tot = tot+t1
+  io.write(fmt("%-22s| %8.3f | %8.3f | %s\n", name, t1, tn == math.huge and t1 or tn,
+               ok and res or 'FAILED: '..tostring(res):sub(1,60)))
+  io.flush()
+end
+
+io.write(fmt("MAD-NG %s %s %s\n", MAD.env.version, jit.os, jit.arch))
+
+-- CLIC FFS -------------------------------------------------------------------
+local ffs, ffb, ffx
+
+step("clic load", function ()
+  option.nocharge = true -- MAD-X lattices of electrons
+  MADX:load("clic_bds_ffs.seq", "clic_bds_ffs.mad")
+  MADX.boctf, MADX.boctd, MADX.koct0, MADX.kod1 = 0, 0, 0, 0
+  MADX.knewoct1, MADX.knewoct2, MADX.knewdec1, MADX.knewdec2 = 0, 0, 0, 0
+  ffs, ffb = MADX.sequencetouse, beam { particle="electron", energy=3500 }
+  ffx = beta0 { beta11=104.3174308, beta22=28.88802903 }
+  return fmt("%d elements", #ffs)
+end, true)
+
+step("clic twiss line", function ()
+  local t = twiss { sequence=ffs, beam=ffb, X0=ffx }
+  return fmt("betx*=%.8e bety*=%.8e", t.IP.beta11, t.IP.beta22)
+end)
+
+step("clic match 30 calls", function () -- beta* 8.5mm/0.17mm -> 9mm/0.16mm, 17 quadrupoles
+  local vars = {}
+  for i,k in ipairs{ 'bqmd11', 'bqmd12', 'bqmd13', 'bqmd14', 'kqf8', 'kqd7', 'kqd6c', 'kqd6b', 'kqf5b',
+                     'kqf5a', 'kqd4b', 'kqd4a', 'kqf3b', 'kqf3a', 'kqd2', 'kqf1', 'kqd0' } do
+    vars[i] = { var='MADX.'..k, name=k }
+  end
+  local st, fmin, nc = match {
+    command   := twiss { sequence=ffs, beam=ffb, X0=ffx },
+    variables  = vars,
+    equalities = { { expr = \t -> t.IP.beta11 - 9e-3  , name='betx*' },
+                   { expr = \t -> t.IP.beta22 - 1.6e-4, name='bety*' },
+                   { expr = \t -> t.IP.alfa11         , name='alfx*' },
+                   { expr = \t -> t.IP.alfa22         , name='alfy*' },
+                   { expr = \t -> t.IP.dx             , name='dx*'   } },
+    objective  = { method='LD_LMDIF', fmin=1e-30 }, maxcall=30, info=0,
+  }
+  return fmt("ncall=%d fmin=%.2e", nc, fmin)
+end)
+
+-- LHC ------------------------------------------------------------------------
+local lhc, tw
+
+step("lhc load", function ()
+  MADX:load("lhcb1.seq", "lhcb1.mad") ; MADX:load("lhc_var0.mad")
+  lhc = MADX.lhcb1 ; lhc.beam = beam { particle="proton", energy=6800 }
+  return fmt("%d elements", #lhc)
+end, true)
+
+step("lhc survey", function ()
+  local sv = survey { sequence=lhc }
+  return fmt("x=%.6e z=%.6e", sv.x[#sv], sv.z[#sv])
+end)
+
+step("lhc twiss", function ()
+  tw = twiss { sequence=lhc, info=0 }
+  return fmt("q1=%.8f q2=%.8f dq1=%.4f dq2=%.4f", tw.q1, tw.q2, tw.dq1, tw.dq2)
+end)
+
+step("lhc cofind", function ()
+  local _, m = cofind { sequence=lhc, X0={x=1e-4, px=1e-6, y=-1e-4, py=1e-6}, info=0 }
+  return fmt("x=%.8e py=%.8e", val(m[1].x), val(m[1].py))
+end)
+
+step("lhc track 100p 1t", function ()
+  local X0 = {} ; for i=1,100 do X0[i] = {x=1e-6*i, px=0, y=-1e-6*i, py=0, t=0, pt=1e-6*i} end
+  local _, m = track { sequence=lhc, X0=X0, save=false }
+  return fmt("lost=%d x=%.8e py=%.8e", 100-m.npar, m[100].x, m[100].py)
+end)
+
+step("lhc twiss 2 knobs", function ()
+  local X0 = damap { nv=6, mo=old and 2 or 1, np=2, po=1, pn={'dqx','dqy'} }
+  MADX.dqx_b1_op, MADX.dqy_b1_op = X0.dqx, X0.dqy
+  local tk = twiss { sequence=lhc, X0=X0, info=0 }
+  MADX.dqx_b1_op, MADX.dqy_b1_op = 0, 0
+  return fmt("q1=%.8f q2=%.8f", tk.q1, tk.q2)
+end)
+
+step("lhc match tunes", function ()
+  local st, fmin, nc = match {
+    command   := twiss { sequence=lhc, info=0 },
+    variables  = { rtol=1e-6, { var='MADX.dqx_b1_op', name='dqx' }, { var='MADX.dqy_b1_op', name='dqy' } },
+    equalities = { { expr = \t -> t.q1-62.312, name='q1', tol=1e-6 },
+                   { expr = \t -> t.q2-60.318, name='q2', tol=1e-6 } },
+    objective  = { fmin=1e-8 }, maxcall=20, info=0,
+  }
+  local r = fmt("ncall=%d dqx=%.6e dqy=%.6e", nc, MADX.dqx_b1_op, MADX.dqy_b1_op)
+  MADX.dqx_b1_op, MADX.dqy_b1_op = 0, 0
+  return r
+end, true)
+
+step("lhc normal form o4", function ()
+  local X0 = damap { nv=6, mo=4 } ; X0:set0 {tw.x[1], tw.px[1], tw.y[1], tw.py[1], tw.t[1], tw.pt[1]}
+  local _, m = track { sequence=lhc, X0=X0, save=false }
+  local nf = normal(m[1]):analyse('all')
+  return fmt("q1=%.8f q2=%.8f", nf.q1_ or nf.q1, nf.q2_ or nf.q2)
+end)
+
+-- FCC-ee ---------------------------------------------------------------------
+local fcc, lag1, lag2
+
+step("fcc load", function ()
+  MADX:load("fccee_t.seq", "fccee_t.mad")
+  fcc = MADX.fccee_p_ring
+  fcc.beam = beam { particle="positron", pc=182.5 } fcc:cycle"SP.8"
+  lag1, lag2 = MADX.lagca1+0.5, MADX.lagca2+0.5 -- phase lags with radiation (from SAD)
+  MADX.lagca1, MADX.lagca2 = 0.5, 0.5           -- without radiation
+  return fmt("%d elements", #fcc)
+end, true)
+
+step("fcc twiss 6D", function ()
+  local t = twiss { sequence=fcc, info=0 }
+  return fmt("q1=%.8f q2=%.8f q3=%.8f", t.q1, t.q2, t.q3)
+end)
+
+step("fcc track 100p 1t 6D", function ()
+  local X0 = {} ; for i=1,100 do X0[i] = {x=1e-6*i, px=0, y=-1e-6*i, py=0, t=0, pt=1e-6*i} end
+  local _, m = track { sequence=fcc, X0=X0, save=false }
+  return fmt("lost=%d x=%.8e t=%.8e", 100-m.npar, m[100].x, m[100].t)
+end)
+
+step("fcc track rad. taper", function ()
+  MADX.lagca1, MADX.lagca2 = lag1, lag2
+  local _, m = track { sequence=fcc, radiate=true, taper=true, save=false }
+  return fmt("x=%.8e pt=%.8e", m[1].x, m[1].pt)
+end)
+
+step("fcc twiss radiation", function ()
+  local t = twiss { sequence=fcc, radiate=true, info=0 }
+  return fmt("q1=%.8f q3=%.8f ex=%.6e", t.q1, t.q3, t.ex or 0/0)
+end)
+
+io.write(fmt("%-22s| %8.3f |\n", "total", tot))

@@ -1,0 +1,49 @@
+local C,R,N=require 'common',require 'reference',require 'normalform-reference'
+local norm=MAD.gmath.norm
+return function ()
+  local o=R.optics{};local last
+  for _,strength in ipairs{0,2e-4,1e-4,5e-5} do
+    local opt={skew=strength};local model=R.model(opt)
+    local tw=C.twiss(opt,{coupling=true});local err=0
+    for _,b in ipairs(C.bpm(tw)) do
+      local s=b[2].s;local a=N.from_map(b[2].a)
+      local native=C.mul(a,C.mul(N.rotation(tw.t.q1,tw.t.q2),N.inverse(a)))
+      local exact=N.turn(model,s)
+      for i=1,4 do for j=1,4 do C.near(native[i][j],exact[i][j],2e-10,'C81 one-turn reconstruction') end end
+      local q=N.complex(o,s,a)
+      local f,g=R.rdt(o,s,strength)
+      err=math.max(err,norm(.5i*q[1][3]/q[3][3]-f),norm(.5i*q[1][4]/q[4][4]-g))
+      for source,w in ipairs{3,7} do
+        local orm=N.orm(o,s,w,strength);local v=R.response(model,s,w,source)
+        for plane=1,2 do
+          local residual=math.abs(orm[plane][source]-v[2*plane-1]);err=math.max(err,residual)
+          if strength==0 then C.near(residual,0,2e-11,'A22 uncoupled B-matrix ORM') end
+        end
+      end
+    end
+    if strength>0 then
+      if last then assert(err<last*.3+1e-12,'A13/A22 first-order remainder') end
+      last=err
+    end
+  end
+  for _,sign in ipairs{-1,1} do
+    local last
+    for _,amplitude in ipairs{.001,.0005,.00025} do
+      local strength=sign*amplitude;local tw=C.twiss{qerr=strength};local err=0
+      for _,b in ipairs(C.bpm(tw)) do
+        local a=N.from_map(b[2].a)
+        local m=C.mul(a,C.mul(N.rotation(tw.t.q1,tw.t.q2),N.inverse(a)))
+        local f=N.focusing(o,b[2].s,m,{tw.t.q1,tw.t.q2})
+        for plane=1,2 do
+          local predicted=(plane==1 and -1 or 1)*strength*o.at(.5)[plane].beta*MAD.gmath.exp(2i*R.phase(o,b[2].s,.5,plane))/(8*(1-MAD.gmath.exp(4i*C.pi*o.q[plane])))
+          err=math.max(err,norm(f[plane]-predicted))
+          local amp=norm(f[plane]);local ratio=math.cosh(8*amp)+math.sinh(8*amp)*MAD.gmath.imag(f[plane])/amp
+          C.near((plane==1 and b[2].bx or b[2].by)/o.at(b[2].s)[plane].beta,ratio,3e-12,'B44 all-order focusing beta identity')
+        end
+      end
+      if last then assert(err<last*.3+1e-13,'C61/C88 focusing truncation order') end
+      last=err
+    end
+  end
+
+end

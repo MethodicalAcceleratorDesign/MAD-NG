@@ -44,6 +44,19 @@ local _msg = {
   "forbidden write access to readonly object"
 }
 
+function TestObject:testOpaquePayload()
+  local is_command in MAD.typeid
+  for _,lock in ipairs{false,true,0,'locked'} do
+    local value = setmetatable({value=1}, {__metatable=lock})
+    assertFalse(is_object(value))
+    assertFalse(is_functor(value))
+    assertFalse(is_command(value))
+    local obj = object {payload=value}
+    assertEquals(obj:get_varkeys(), {'payload'})
+    assertTrue(rawequal(obj.payload,value))
+  end
+end
+
 function TestObject:testConstructor()
   local p0 = object 'p0' {}
   local p1 = object {}
@@ -92,7 +105,7 @@ function TestObjectErr:testConstructor()
   local notraw_table = setmetatable({}, {})
 
   local getv = \s,k s[k]
-  local setv = \s,k,v => s[k]=v end
+  local setv = \s,k,v -> do s[k]=v end
   local msg = {
     "forbidden read access to incomplete object",
     "forbidden write access to incomplete object",
@@ -226,9 +239,9 @@ function TestObject:testIsClass()
   assertTrue ( p03   :is_class() )
   assertFalse( p00   :is_class() )
   assertFalse( p01   :is_class() )
-! assertFalse( p02   :is_class() )
+  assertErrorMsgContains("forbidden read access to incomplete object", \ p02:is_class())
   assertFalse( p1    :is_class() )
-! assertFalse( p2    :is_class() )
+  assertErrorMsgContains("forbidden read access to incomplete object", \ p2 :is_class())
 end
 
 function TestObject:testIsReadonly()
@@ -346,7 +359,7 @@ function TestObject:testSetGetFlags()
   assertEquals(p0:set_flags(-1), p0)
   assertEquals(p1:set_flags(-1), p1)
   assertEquals(p2:set_flags(-1), p2)
-  assertEquals(p3:set_flags(-1), p3)
+  assertTrue(rawequal(p3:set_flags(-1), p3)) -- returns self
 
   -- new: get_flags does not return bits 29..31 state
   assertEquals(p0:get_flags(), 0x1fffffff) -- object (class+        )
@@ -707,8 +720,6 @@ function TestObjectErr:testSetVariables()
   assertErrorMsgContains(msg[1], p0.setvar, p0, "")
   assertErrorMsgContains(msg[1], p0.setvar, p0, \ ())
 
-  assertErrorMsgContains(msg[2], p0.setvar, p0, {x=2}, false) --No error thrown since ovrd policy updated on 11 Jan 2021 in " remove cachemethod variant replaced by objalt, add __par, update ovrd… "
-  assertErrorMsgContains(msg[2], p1.setvar, p1, {y=2}, false) --No error thrown since ovrd policy updated on 11 Jan 2021 in " remove cachemethod variant replaced by objalt, add __par, update ovrd… "
 end
 
 function TestObject:testWrapVariables()
@@ -849,14 +860,12 @@ function TestObjectErr:testSetMethods()
   assertErrorMsgContains(msg[3], p0.set_methods, p1, {x=""},        'init')
   assertErrorMsgContains(msg[3], p0.set_methods, p1, {x={}},        'init')
 
-  assertErrorMsgContains(msg[4], p0.set_methods, p0, {x:=3}, false) --No error thrown since ovrd policy updated on 11 Jan 2021 in " remove cachemethod variant replaced by objalt, add __par, update ovrd… "
-  assertErrorMsgContains(msg[5], p1.set_methods, p1, {y:=3}, false) --No error thrown since ovrd policy updated on 11 Jan 2021 in " remove cachemethod variant replaced by objalt, add __par, update ovrd… "
 end
 
 function TestObject:testSetMetamethod()
   local p0 = object 'p0' { 1, 2, z:=3 }
   local p1 = p0 'p1' {}
-  local tostr = \s =>
+  local tostr = \s -> do
       local str, lst = '', {}
       for i in ipairs(s) do lst[#lst+1] = tostring(i) end
       for k in kpairs(s) do lst[#lst+1] = tostring(k) end
@@ -928,8 +937,8 @@ end
 function TestObject:testGetVarKeys()
   local p0 = object 'p0' { x=1, y=2, z:=3 }
   local p1 = p0 'p1' { x=-1, y={} }
-  local r  = {"name", "parent"}
-  local r2 = {"name", "parent", 'x','y','z'}
+  local r  = {"name", "parent", "self"}
+  local r2 = {"name", "parent", "self", 'x','y','z'}
 
   local t = object:get_varkeys()   table.sort(t) assertEquals (t, r ) -- object not excluded
   t = p0:get_varkeys()             table.sort(t) assertEquals (t, {'x','y','z'})
@@ -979,6 +988,10 @@ function TestObject:testInsert()
 
   p0:insert(1000,"test")
   assertEquals(p0[1000], "test")
+
+  local p2 = object 'p2' { 1, 2 } -- as table.insert: a single value is appended
+  p2:insert("a") ; p2:insert(true)
+  assertEquals(#p2, 4) ; assertEquals(p2[3], "a") ; assertEquals(p2[4], true)
 end
 
 function TestObjectErr:testInsert()
@@ -998,11 +1011,12 @@ function TestObjectErr:testInsert()
   assertErrorMsgContains(_msg[3], object.insert, object, 1)
   assertErrorMsgContains(_msg[3], p1.insert, p1, 1)
 
-  assertErrorMsgContains(msg[1], p0.insert, p0, nil)
-  assertErrorMsgContains(msg[2], p0.insert, p0, true)
-  assertErrorMsgContains(msg[3], p0.insert, p0, "")
-  assertErrorMsgContains(msg[4], p0.insert, p0, {})
-  assertErrorMsgContains(msg[5], p0.insert, p0, \ ())
+  assertErrorMsgContains(msg[1], p0.insert, p0, nil , 1)
+  assertErrorMsgContains(msg[2], p0.insert, p0, true, 1)
+  assertErrorMsgContains(msg[3], p0.insert, p0, ""  , 1)
+  assertErrorMsgContains(msg[4], p0.insert, p0, {}  , 1)
+  assertErrorMsgContains(msg[5], p0.insert, p0, \ (), 1)
+  assertErrorMsgContains("wrong number of arguments to 'insert'", p0.insert, p0)
 end
 
 function TestObject:testRemove()
@@ -1045,13 +1059,32 @@ function TestObjectErr:testRemove()
   assertErrorMsgContains(msg[4], p0.remove, p0, \ ())
 end
 
+function TestObject:testMove()
+  local p0 = object 'p0' { 1, 2, 3, 4 }
+  local p1 = object 'p1' { 5, 6 }
+
+  assertEquals(p0:move(1, 2, 3, p1), p1)
+  assertEquals(p1:getvar{1,2,3,4}, {5,6,1,2})
+  assertEquals(p0:move(3, 4, 1), p0)
+  assertEquals(p0:getvar{1,2,3,4}, {3,4,3,4})
+end
+
+function TestObjectErr:testMove()
+  local p0 = object 'p0' { 1, 2, 3, 4 }
+  local p1 = object 'p1' { 5, 6 }:set_readonly()
+
+  assertErrorMsgContains(_msg[3], p0.move, p0, 1, 2, 3, p1)
+  assertErrorMsgContains(_msg[3], p1.move, p1, 1, 2, 3)
+  assertEquals(p1:getvar{1,2,3}, {5,6})
+end
+
 function TestObject:testBsearch()
   local p0 = object 'p0' { 1, 2, 2, 2, 3, 4, 5 }
 
-  local lt, le, gt, ge in MAD.operator
+  local lt, le, gt, ge in MAD.gfunc
 
   local res, resEq = {}, {}
-  for i in ipairs(1..7) do
+  for i in ipairs(MAD.range(1,7)) do
     res[i]   = p0:bsearch(i, le)
     resEq[i] = p0:bsearch(i, lt)
   end
@@ -1061,7 +1094,7 @@ function TestObject:testBsearch()
 
   res, resEq = {}, {}
   p0:sort(gt)
-  for i in ipairs(1..7)  do
+  for i in ipairs(MAD.range(1,7))  do
     res[i]   = p0:bsearch(i, gt)
     resEq[i] = p0:bsearch(i, ge)
   end
@@ -1081,11 +1114,15 @@ end
 function TestObject:testSort()
   local p0 = object 'p0' { 1, 5, 2, -10, 3, 4, 2, 200 }
   local p1 = p0 'p1' { }
-  local lt, gt in MAD.operator
+  local lt, gt in MAD.gfunc
 
   p0:sort(lt)
   assertEquals(p0:getvar{1,2,3,4,5,6,7,8}, {-10,1,2,2,3,4,5,200})
   p0:sort(gt)
+  assertEquals(p0:getvar{1,2,3,4,5,6,7,8}, {200,5,4,3,2,2,1,-10})
+  p0:sort'lt'
+  assertEquals(p0:getvar{1,2,3,4,5,6,7,8}, {-10,1,2,2,3,4,5,200})
+  p0:sort'>'
   assertEquals(p0:getvar{1,2,3,4,5,6,7,8}, {200,5,4,3,2,2,1,-10})
 end
 
@@ -1122,7 +1159,7 @@ function TestObject:testClearArray()
   assertEquals(#p1, 5)
   assertEquals(#p0, 5)
 
-  assertEquals(p0:clear_array(), p0)
+  assertTrue(rawequal(p0:clear_array(), p0)) -- returns self
   assertEquals(p0:getvar(name, true), tbl)
   assertEquals(p1:getvar(name, true), tbl)
   assertEquals(#p1, 0)
@@ -1165,7 +1202,7 @@ function TestObject:testClearVariables()
   assertEquals(#p1, 5)
   assertEquals(#p0, 5)
 
-  assertEquals(p0:clear_variables(), p0)
+  assertTrue(rawequal(p0:clear_variables(), p0)) -- returns self
   assertEquals(p0:getvar(name, true), {})
   assertEquals(p1:getvar(name, true), {})
   assertEquals(#p1, 5)
@@ -1277,7 +1314,7 @@ function TestObjectErr:testRawGet()
     "forbidden write access to 'p0.x' (readonly object, method or variable)",
   }
 
-  assertErrorMsgContains(msg[1], \p0 => p0.x=false end, p0)
+  assertErrorMsgContains(msg[1], \p0 -> do p0.x=false end, p0)
 end
 
 function TestObject:testVarVal()
@@ -1475,7 +1512,7 @@ end
 function TestObject:testEnvResetv()
   local p0 = object 'p0' { }
   local error = error
-  local func = \ =>
+  local func = \ -> do
     p0:open_env()
     error("throw error")
   end
@@ -1508,7 +1545,6 @@ function TestObjectErr:testDumpObj()
   assertErrorMsgContains(msg[2], p0.dumpobj, p0, '-', \ ())
 
   assertErrorMsgContains(msg[3], p0.dumpobj, p0, '-', object, 0)
-  -- assertErrorMsgContains(msg[3], p0.dumpobj, p0, '-', object, true) --This causes a rshift and nval is set to true (remove this assert?)
   assertErrorMsgContains(msg[3], p0.dumpobj, p0, '-', object, {})
   assertErrorMsgContains(msg[3], p0.dumpobj, p0, '-', object, \ ())
   assertErrorMsgContains(msg[3], p0.dumpobj, p0, '-', object, object)
@@ -1568,7 +1604,7 @@ function TestObject:testMetamethodForwarding()
   local parent = ro_obj.parent
 
   ro_obj:set_methods {
-    set_readonly = \s,f =>
+    set_readonly = \s,f -> do
       assert(s ~= ro_obj, msg[1])
       return parent.set_readonly(s,f)
     end
@@ -1622,7 +1658,7 @@ end
 function TestObject:testMetamethodCounting()
   local count = 0
   local set_counter = \s s:set_metamethods {
-    __init = \s => count=count+1 ; return s end
+    __init = \s -> do count=count+1 ; return s end
   }
 
   local o0 = object 'o0' {}          set_counter(o0)
@@ -1639,7 +1675,7 @@ function Test_object:testPrimes()
   local Primes = object {}
 
   Primes:set_methods {
-    isPrimeDivisible = \s,c =>
+    isPrimeDivisible = \s,c -> do
       for i=3, s.prime_count do
         if s.primes[i] * s.primes[i] > c then break end
         if c % s.primes[i] == 0 then return true end
@@ -1647,12 +1683,12 @@ function Test_object:testPrimes()
       return false
     end,
 
-    addPrime = \s,c =>
+    addPrime = \s,c -> do
       s.prime_count = s.prime_count + 1
       s.primes[s.prime_count] = c
     end,
 
-    getvPrimes = \s,n =>
+    getvPrimes = \s,n -> do
       s.prime_count, s.primes = 3, { 1,2,3 }
       local c = 5
       while s.prime_count < n do
@@ -1676,7 +1712,7 @@ function Test_object:testDuplicates()
   local DupFinder = object {}
 
   DupFinder:set_methods {
-    find_duplicates = \s,res =>
+    find_duplicates = \s,res -> do
       for _,v in ipairs(s) do
         res[v] = res[v] and res[v]+1 or 1
       end
@@ -1688,7 +1724,7 @@ function Test_object:testDuplicates()
       end
     end,
 
-    clear = \s =>
+    clear = \s -> do
       for i=1,#s do s[i]=nil end
       return s
     end
@@ -1710,7 +1746,7 @@ function Test_object:testDuplicates2()
   local _len = {}
 
   DupFinder:set_methods {
-    find_duplicates = \s,res =>
+    find_duplicates = \s,res -> do
       for _,v in ipairs(s) do
         res[v] = (res[v] or 0) + 1
       end
@@ -1723,7 +1759,7 @@ function Test_object:testDuplicates2()
       end
     end,
 
-    clear = \s =>
+    clear = \s -> do
       for i=1,s[_len] do s[i]=nil end
       s[_len] = 0
       return s

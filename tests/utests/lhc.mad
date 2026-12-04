@@ -1,0 +1,167 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | LHC tests (twiss and track with the injection optics)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Check twiss and track on the LHC (beam 1 and beam 2, i.e. sequence direction
+    1 and -1) with the injection optics LHC/opt_inj.mad, against the
+    values imposed by the optics file (tunes, separation bump at IP1) and the
+    periodicity of the closed orbit.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertEquals, assertAlmostEquals, assertTrue in MAD.utest
+
+local twiss, track, beam, option in MAD
+local observed                   in MAD.element.flags
+
+local toolbox = require 'toolbox'
+local mtable = MAD.mtable
+
+-- helpers --------------------------------------------------------------------o
+
+-- tunes and separation at IP1 imposed by opt_inj.mad (qxb1, qyb1, on_sep1*1mm)
+local qx, qy, sep1 = 64.28, 59.31, 2e-3
+
+local function loadLHC ()
+  local lhcb1, lhcb2 = toolbox.loadLHC()
+  toolbox.loadOptics()
+  lhcb1:deselect(observed) ['#e']:select(observed)
+  lhcb2:deselect(observed) ['#e']:select(observed)
+  return lhcb1, lhcb2
+end
+
+-- regression test suite ------------------------------------------------------o
+
+TestLHC = {}
+
+function TestLHC:tearDown ()
+  MADX:close_env()
+end
+
+toolbox.fixture(TestLHC, {numfmt="%-18.11g"})
+
+-- twiss: tunes of the optics file and closed orbit, then one turn of the closed
+-- orbit by track returns to the start (the time is not periodic)
+local function chkBeam (seq, sign)
+  local bm = beam { particle='proton', energy=450 }
+  local mtbl, mflw = twiss { sequence=seq, beam=bm, cofind=true, observe=1 }
+  local co = mflw[1]:get0():totable()
+
+  assertAlmostEquals(mtbl.mu1[#mtbl], qx, 1e-5)
+  assertAlmostEquals(mtbl.mu2[#mtbl], qy, 1e-5)
+  assertAlmostEquals(co[1], sign*sep1, 1e-6) -- separation bump of IP1 (first element)
+
+  local tbl, f = track { sequence=seq, beam=bm, X0=co, observe=1 }
+  assertEquals(f.npar, 1) -- no particle lost
+  assertEquals(#tbl  , 1) -- observed at the end only
+  local p = f[1]
+  for i,v in ipairs{'x','px','y','py','pt'} do
+    local c = co[({x=1,px=2,y=3,py=4,pt=6})[v]]
+    assertAlmostEquals(p[v], c, 5e-8, v)
+  end
+end
+
+function TestLHC:testBeam1 ()
+  local lhcb1 = loadLHC()
+  chkBeam(lhcb1, -1)
+end
+
+function TestLHC:testBeam2 ()
+  local _, lhcb2 = loadLHC()
+  chkBeam(lhcb2,  1)
+end
+
+-- backtracking: 3 turns forward then 3 turns backward (dir=-1) from the final
+-- state return to the initial state, also for the beam 2 (sequence direction -1)
+local function chkRoundTrip (seq)
+  local bm = beam { particle='proton', energy=450 }
+  local _, mflw = twiss { sequence=seq, beam=bm, cofind=true, observe=1 }
+  local co = mflw[1]:get0():totable()
+  local X0 = { co[1]+1e-4, co[2]+1e-5, co[3]-1e-4, co[4]+1e-5, 0, 0 }
+
+  local _, f = track { sequence=seq, beam=bm, X0=X0, nturn=3, observe=1 }
+  assertEquals(f.npar, 1)
+  local F = f[1]
+  local _, g = track { sequence=seq, beam=bm, X0={F.x,F.px,F.y,F.py,F.t,F.pt},
+                       nturn=3, observe=1, dir=-1 }
+  assertEquals(g.npar, 1)
+  local G = g[1]
+  for i,v in ipairs{'x','px','y','py','t','pt'} do
+    assertAlmostEquals(G[v], X0[i], 1e-11, v)
+  end
+end
+
+function TestLHC:testRoundTripBeam1 ()
+  local lhcb1 = loadLHC()
+  chkRoundTrip(lhcb1)
+end
+
+function TestLHC:testRoundTripBeam2 ()
+  local _, lhcb2 = loadLHC()
+  chkRoundTrip(lhcb2)
+end
+
+-- Twiss of the LHC at injection (450 GeV) against MAD-X 5.08.01 (twiss_ref/lhc_twiss.madx ->
+-- lhc_b1_twiss.tfs, lhc_b2_twiss.tfs) at the IPs, BPMs and quadrupoles: optical functions,
+-- orbit (crossing angles and separations), dispersion, tunes, chromaticities, momentum compaction
+local refdir = toolbox.dirs('twiss')
+
+local function chkTwissMADX (seq, file, alfa, gammatr)
+  seq:select(observed)
+  local bm   = beam { particle='proton', energy=450 }
+  local mtbl = twiss { sequence=seq, beam=bm, cofind=true, observe=1 }
+  local ref  = mtable:read(refdir(file))
+
+  local idx = {}
+  for i=1,#mtbl do idx[mtbl[i].name:upper()] = i end
+
+  -- column of MAD-NG, column of MAD-X, tolerance (relative to the value for the betas)
+  local cols = { {'s','S',1e-5}, {'mu1','MUX',1e-5}, {'mu2','MUY',1e-5}, {'x','X',5e-7}, {'y','Y',5e-7},
+                 {'dx','DX',2e-4}, {'dy','DY',2e-4}, {'beta11','BETX',-1e-5}, {'beta22','BETY',-1e-5} }
+  for i=1,#ref do
+    local r = ref[i]
+    local j = assert(idx[r.NAME:upper()], "element not found: "..r.NAME)
+    for _,c in ipairs(cols) do
+      local tol = c[3] > 0 and c[3] or -c[3]*math.abs(r[c[2]])
+      assertAlmostEquals(mtbl[j][c[1]], r[c[2]], tol, c[1]..' at '..r.NAME)
+    end
+  end
+
+  assertAlmostEquals(mtbl.q1, 64.28, 1e-5)
+  assertAlmostEquals(mtbl.q2, 59.31, 1e-5)
+  -- chromaticities: not precise in MAD-X (matched to 3), 1e-2 relative
+  assertAlmostEquals(mtbl.dq1, ref.DQ1, 1e-2*math.abs(ref.DQ1))
+  assertAlmostEquals(mtbl.dq2, ref.DQ2, 1e-2*math.abs(ref.DQ2))
+  -- ALFA of MAD-X integrates D*h without the slope of the orbit: 1.4e-5 relative
+  assertAlmostEquals(mtbl.alfap  , alfa    , 5e-5*alfa    )
+  assertAlmostEquals(mtbl.gammatr, gammatr , 5e-5*gammatr )
+end
+
+function TestLHC:testTwissBeam1MADX ()
+  local lhcb1 = loadLHC()
+  chkTwissMADX(lhcb1, 'lhc_b1_twiss.tfs', 3.218204492e-4, 55.74336499)
+end
+
+function TestLHC:testTwissBeam2MADX ()
+  local _, lhcb2 = loadLHC()
+  chkTwissMADX(lhcb2, 'lhc_b2_twiss.tfs', 3.205682706e-4, 55.85212906)
+end
+
+-- end ------------------------------------------------------------------------o

@@ -1,0 +1,58 @@
+local C=require 'common'
+local norm=MAD.gmath.norm
+return function ()
+  for _,angle in ipairs{-math.pi/4,-.1,-1e-4,0,1e-4,.1,math.pi/4} do
+    local opt={qerr=.18*(math.cos(2*angle)-1),skew=-.18*math.sin(2*angle)}
+    local _,a=C.track({qtilt=angle},{X0=MAD.damap{nv=6,mo=3}})
+    local _,b=C.track(opt,{X0=MAD.damap{nv=6,mo=3}})
+    for _,coord in ipairs{'x','px','y','py','t','pt'} do
+      C.near(norm(a[1][coord]-b[1][coord])/math.max(1,norm(b[1][coord])),0,3e-12,'Eq. 6/7 tilt-field equivalence '..coord)
+    end
+  end
+  local optfun,sqrt=MAD.gphys.optfun,MAD.gmath.sqrt
+  local tw=C.twiss({skew=.002},{coupling=true});local matrix=tw.rows.b0.a:get1()
+  local beta=C.beam.beta
+  local nominal=MAD.damap{nv=6,mo=3}:set1(matrix);nominal.status='Aset'
+  for _,momentum in ipairs{.9,1,1.1} do
+    local pt=math.sqrt(momentum^2+1/beta^2-1)-1/beta
+    local a=MAD.damap{nv=6,mo=3}:set1(matrix);a.pt=a.pt+pt;a.status='Aset'
+    local b=MAD.damap{nv=6,mo=3}:set1(matrix);local scale=math.sqrt(momentum)
+    b.x=b.x*scale;b.px=b.px/scale;b.y=b.y*scale;b.py=b.py/scale;b.status='Aset'
+    local ma,mb,m0={beta=beta},{beta=beta},{beta=beta}
+    C.near(optfun(a,'betx_',ma),optfun(b,'betx_',mb),2e-12,'momentum convention beta x')
+    C.near(optfun(a,'bety_',ma),optfun(b,'bety_',mb),2e-12,'momentum convention beta y')
+    C.near(optfun(b,'r12_',mb),momentum*optfun(nominal,'r12_',m0),2e-12,'slope R12 conversion')
+    C.near(optfun(b,'r21_',mb),optfun(nominal,'r21_',m0)/momentum,2e-12,'slope R21 conversion')
+    for _,f in ipairs{'f1001','f1010'} do
+      C.near(optfun(a,f..'_',ma),optfun(b,f..'_',mb),2e-13,'coupling RDT coordinate covariance '..f)
+    end
+    local drift=MAD.damap{nv=6,mo=1};drift.pt=drift.pt+pt
+    C.calls.track=C.calls.track+1
+    local _,flow=MAD.track{sequence=MAD.sequence{l=1,MAD.element.drift 'd' {l=1}},
+      beam=C.beam,X0=drift,save=false,cmap=C.cmap}
+    C.near(flow[1].x:get('010000'),1/momentum,2e-13,'public drift momentum convention')
+  end
+
+  -- Literal Calaga Eq. 5 and 9/10, in slopes, applied to the full TPSA map.
+  local X=C.knobs({'k'},2,2)
+  tw=C.twiss({bend=.02,vbend=.003,sext=.8,sskew=.4,skew=.002+X.k},{X0=X,coupling=true})
+  local a=tw.rows.b0.a;local mt={beta=beta}
+  local function of(name) return optfun(a,name..'!',mt) end
+  local momentum=sqrt(1+2/beta*a.pt+a.pt^2);local kpa=of('kpa')
+  local bx,by=sqrt(momentum*of('beta11')/kpa),sqrt(momentum*of('beta22')/kpa)
+  local ax,ay=of('alfa11')/kpa,of('alfa22')/kpa
+  local r11,r12,r21,r22=of('r11'),momentum*of('r12'),of('r21')/momentum,of('r22')
+  local c11=(r22*by+r12*ay/by)/bx
+  local c12=-r12/(bx*by)
+  local c21=ax*c11-bx*(r21*by+r11*ay/by)
+  local c22=-ax*r12/(bx*by)+bx*r11/by
+  local reference={(c12-c21+1i*(c11+c22))/4,(-c12-c21+1i*(c11-c22))/4}
+  for i,f in ipairs{'f1001','f1010'} do
+    local actual=of(f);local expected=reference[i]
+    C.near(norm(actual-expected)/math.max(1,norm(expected)),0,2e-12,'full-map slope/canonical RDT covariance')
+    for _,mono in ipairs{'0000000','0000010','0000011'} do
+      C.near(actual:get(mono),expected:get(mono),2e-11,'full-map value/pt/pt-knob convention '..f)
+    end
+  end
+
+end

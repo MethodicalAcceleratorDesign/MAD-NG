@@ -40,10 +40,23 @@ mad_pol_inside(num_t px, num_t py, ssz_t n, const num_t vx[n], const num_t vy[n]
   int wn = 0; // the winding number counter
 
   for (ssz_t i=0; i < n-1; i++) {
-    if (vy[i  ] <= py && vy[i+1] > py && is_left(px, py, vx, vy, i) > 0) ++wn;
-    else
-    if (vy[i+1] <= py &&                 is_left(px, py, vx, vy, i) < 0) --wn;
+    if (vy[i] == py && (vx[i] == px || (vy[i+1] == py &&
+        MIN(vx[i],vx[i+1]) <= px && px <= MAX(vx[i],vx[i+1])))) return TRUE;
+
+    if (vy[i] <= py) { // upward crossing with p on the left
+      if (vy[i+1] > py) {
+        num_t d = is_left(px, py, vx, vy, i);
+        if (d == 0) return TRUE;
+        if (d > 0) ++wn;
+      }
+    } else {          // downward crossing with p on the right
+      if (vy[i+1] <= py) {
+        num_t d = is_left(px, py, vx, vy, i);
+        if (d == 0) return TRUE;
+        if (d < 0) --wn;
+      }
+    }
   }
 
-  return !wn;
+  return wn != 0;
 }

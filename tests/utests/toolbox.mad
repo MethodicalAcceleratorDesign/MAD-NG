@@ -16,7 +16,16 @@
  o-----------------------------------------------------------------------------o
 
   Purpose:
-  - Provide common tools for test suites of the MAD application
+  - Provide common tools for test suites of the MAD application, shared by the
+    test modules through require (never through all.mad, so that every module
+    stays runnable alone):
+    + dirs        : reference and run directories of a module
+    + fixture     : standard setUp/tearDown (numfmt, options, run directory)
+    + filechecker : comparison of generated files with reference files
+    + assertRep   : check a list of n copies of a value
+    + madexe      : MAD executable for the subprocesses
+    + runscript   : run a script in a subprocess and return its output (errors and warnings of the C layer)
+    + loadLHC, loadFiveCell : lattices of ../share, fodoCell : cell of the MAD-X references
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -24,11 +33,153 @@
 -- load utest module (not implicit)
 MAD:import( 'utest' )
 
-local is_sequence                                                  in MAD.typeid
-local assertEquals, assertNil                                      in MAD.utest
+local is_sequence, is_number                                       in MAD.typeid
+local assertEquals, assertNil, assertAlmostEquals, assertTrue      in MAD.utest
+local strsplitall                                                  in MAD.utility
+local option, filesys                                              in MAD
+local abs, min                                                     in math
+local eps                                                          in MAD.constant
 local seqdir = \s -> '../share/'..s
 
 local toolbox = {}
+
+-- generation of the reference files instead of comparison: false (default), true,
+-- or a mode ('pdf', 'qt' for the plot tests); set by all.mad (--generate[=mode])
+toolbox.generate = false
+
+-- MAD executable for the subprocesses: lowest index of arg (arg[-1] is the last option, e.g. -joff)
+do local i = -1 ; while arg[i-1] do i = i-1 end ; toolbox.madexe = arg[i] end
+
+-- inputs ---------------------------------------------------------------------o
+
+-- path of a file shared by the test suites (lattices, optics): tests/share
+function toolbox.share (path)
+  return '../share/'..(path or '')
+end
+
+-- load a data file of tests/utests/data (a lua chunk returning a table)
+function toolbox.data (name)
+  return assert(loadfile('data/'..name), "unable to load the data file "..name)()
+end
+
+-- directories ----------------------------------------------------------------o
+
+-- return refdir and rundir of a module: refdir'file' -> '<name>_ref/file',
+-- rundir'file' -> '<name>_run/file' (directory names may be given explicitly)
+function toolbox.dirs (name, ref, run)
+  ref, run = ref or name..'_ref', run or name..'_run'
+  return \s -> ref..'/'..(s or ''), \s -> run..'/'..(s or '')
+end
+
+-- remove the files written by a test in its run directory, then the directory
+-- (flat directory, errors ignored)
+function toolbox.rmrun (dir)
+  local ok, iter, state = pcall(filesys.dir, dir)
+  if not ok then return end
+  local files = {}
+  for name in iter, state do
+    if name ~= '.' and name ~= '..' then files[#files+1] = name end
+  end
+  for _,name in ipairs(files) do os.remove(dir..name) end
+  filesys.rmdir(dir)
+end
+
+-- fixtures -------------------------------------------------------------------o
+
+-- Install a standard setUp/tearDown on the test class cls (call it after the
+-- definition of the class; its own setUp/tearDown, if any, are called inside):
+--   opt.numfmt : value of option.numfmt during the tests
+--   opt.option : table of MAD.option values set during the tests (restored)
+--   opt.rundir : function returning the run directory, created before each test
+--                and removed after it when the test passed (kept to inspect a
+--                failure, or to be copied to the references with --generate)
+function toolbox.fixture (cls, opt)
+  local setUp, tearDown = cls.setUp, cls.tearDown
+  local opts = {numfmt=opt.numfmt}
+  for k,v in pairs(opt.option or {}) do opts[k] = v end
+
+  function cls:setUp ()
+    if opt.rundir then filesys.mkdir(opt.rundir()) end
+    self.fixture = {}
+    for k,v in pairs(opts) do
+      self.fixture[k] = option[k]
+      option[k] = v
+    end
+    if setUp then setUp(self) end
+  end
+
+  function cls:tearDown ()
+    if tearDown then tearDown(self) end
+    for k in pairs(opts) do option[k] = self.fixture[k] end
+    if opt.rundir and self.testPassed and not toolbox.generate then
+      toolbox.rmrun(opt.rundir())
+    end
+  end
+end
+
+-- files ----------------------------------------------------------------------o
+
+-- Return assertFiles(name) comparing rundir(name) with refdir(name) token by
+-- token (separators: space newline , : ; [ ]): numbers within abs (reference
+-- zero) or rel (otherwise), anything else equal. The run file and directory are
+-- removed after the comparison (opt.generate: do nothing, the run files are
+-- the new references, see --generate in all.mad).
+function toolbox.filechecker (refdir, rundir, opt)
+  opt = opt or {}
+  local tabs, trel = opt.abs or 1.1e-5, opt.rel or 1.1e-6
+  return function (name)
+    if opt.generate then return end
+    local ref = assert(io.open(refdir(name), "r"))
+    local run = assert(io.open(rundir(name), "r"))
+    local reftbl, sref = strsplitall(ref:read("*all"), " \n,:;[]")
+    local runtbl, srun = strsplitall(run:read("*all"), " \n,:;[]")
+    ref:close(); run:close()
+    assertEquals(srun, sref)
+    for i=1,sref do
+      reftbl[i] = tonumber(reftbl[i]) or reftbl[i]
+      runtbl[i] = tonumber(runtbl[i]) or runtbl[i]
+      if is_number(reftbl[i]) then
+        local dif = abs(runtbl[i]-reftbl[i])
+        if 14*eps < dif then
+          local div = min(runtbl[i], reftbl[i])
+          if div == 0 then assertAlmostEquals(dif, 0, tabs)
+          else             assertAlmostEquals(dif/div, 0, trel) end
+        end
+      else
+        assertEquals(runtbl[i], reftbl[i])
+      end
+    end
+    os.remove(rundir(name))
+  end
+end
+
+-- tables ---------------------------------------------------------------------o
+
+-- run the code in a subprocess, return its output (stdout and stderr)
+function toolbox.runscript (rundir, name, code)
+  local fn, out = rundir(name), rundir(name..'.out')
+  local f = assert(io.open(fn, 'w')) ; f:write(code) ; f:close()
+  local st = os.execute(toolbox.madexe..' '..fn..' > '..out..' 2>&1')
+  assertTrue(st == 0 or st == true, 'status '..tostring(st))
+  local o = assert(io.open(out)) ; local txt = o:read('*a') ; o:close()
+  return txt
+end
+
+function toolbox.assertRep (actual, x, n)
+  local bad, cnt = {}, 0
+  for k,v in pairs(actual) do
+    cnt = cnt + 1
+    if not (type(k) == 'number' and k >= 1 and k <= n and v == x) then
+      bad[#bad+1] = tostring(k)..'='..tostring(v)
+    end
+  end
+  if #bad > 0 or cnt ~= n or #actual ~= n then
+    error(string.format("list of %d copies of %s expected, got %d entries (#=%d), unexpected: %s",
+          n, tostring(x), cnt, #actual, table.concat(bad, ",")), 2)
+  end
+end
+
+-- lattices -------------------------------------------------------------------o
 
 function toolbox.loadLHC ()
   if not is_sequence(MADX:var_get'lhcb1') then -- avoid MAD-X warning
@@ -45,6 +196,11 @@ function toolbox.loadLHC ()
   return MADX.lhcb1, MADX.lhcb2
 end
 
+-- load the injection optics (strengths, tunes 64.28/59.31) of the LHC
+function toolbox.loadOptics ()
+  MADX:load(seqdir('LHC/opt_inj.mad'))
+end
+
 function toolbox.loadFiveCell()
 
   if not is_sequence(MADX:var_get'fivecell') then -- avoid MAD-X warning
@@ -58,6 +214,22 @@ function toolbox.loadFiveCell()
   end
 
   return MADX.fivecell
+end
+
+-- FODO cell of 10 m with two dipoles, 90 degrees per cell, the lattice of the MAD-X
+-- references twiss_ref/simplering.madx and twiss_ref/ring_kicks.madx (25 cells make
+-- a ring of 250 m). opt.fringe: fringe flag of the quadrupoles, nil by default.
+-- The strengths of MAD-X do not depend on the charge: set option.nocharge for electrons.
+function toolbox.fodoCell (opt)
+  local element = MAD.element
+  local ang = 2*MAD.constant.pi/50
+  local mb = element.sbend      { l=2, k0=\s s.angle/s.l }
+  local mq = element.quadrupole { l=1, fringe=opt and opt.fringe }
+  return MAD.sequence 'cell' { l=10, refer='entry',
+    mq 'mf'  { at=0, k1= 0.2959998954 },
+    mb 'mb1' { at=2, angle=ang        },
+    mq 'md'  { at=5, k1=-0.3024197136 },
+    mb 'mb2' { at=7, angle=ang        } }
 end
 
 function toolbox.check_kpairs(tbl, print_)

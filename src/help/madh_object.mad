@@ -34,9 +34,9 @@ DESCRIPTION
   The object module implements the necessary machinery to support prototype-
   based programming with value semantic for functions and further extensions:
   - On read, the lookup of object members follows the inheritance down to
-    object. If the retrieved value is a function and the key is a string, it is
-    called with the object (i.e. self) passed as argument #1 (can be ignored)
-    and the result is returned (i.e. function with value semantic).
+    object. If the retrieved value is a function, it is called with the object
+    (i.e. self) passed as argument #1 (can be ignored), and the result is
+    returned (i.e. function with value semantic).
   - On write, the value is simply stored in the current object (no lookup)
     unless it is set as readonly (error).
   - On build, the new instance is connected to its parent (inheritance). If the
@@ -49,18 +49,18 @@ DESCRIPTION
     + a list of variables, use set_variables.
     + a list of functions (n-arity with call semantic), use set_methods.
     + a list of metamethods (inherited), use set_metamethods.
-    + set is an alias for set_variables.
+    + setvar is an alias for set_variables.
   - To get:
     + a variable use var = obj.key
     + a list of variables (inherited), use get_variables.
     + the list of all variables keys, including inherited ones, use get_varkeys.
-    + get is an aliases for get_variables.
+    + getvar is an alias for get_variables.
   - To change behaviors:
-    + to add new behaviors, use set_metamethods.
-    + to change default behaviors, use set_metamethods with override=true (use
-      with care).
+    + to add or change behaviors, use set_metamethods (override=false forbids
+      to change the existing ones).
     + behaviors must be changed before object become a class.
   - Root 'object' defines the following variables:
+    + 'self'   points to 'self' unless overridden
     + 'name'   points to 'self' name unless overridden (alias to __id)
     + 'parent' points to 'self' parent unless overridden
     + '__id'  holds 'self' name (provided or inherited)
@@ -68,20 +68,21 @@ DESCRIPTION
 
 RETURN VALUE
   object, the root constructor of objects. This module also extends the typeid
-  with the helper functions is_object, is_class, is_instanceOf and is_readonly.
+  with is_object.
 
 ERRORS
   Objects constructors trigger an error if the argument #1 is not a string
-  (name) or a raw table (variables). Using an object incompletely initialized
-  (e.g. with a name but no value) triggers also an error.
+  (name) or a raw table (variables), or if the parent is final. Using an object
+  incompletely initialized (e.g. with a name but no value) triggers also an
+  error.
 
 EXAMPLES
-  Point = MAD.object {}          -- point is an instance of object
-  p1 = Point { x=2, y=2 }        -- p1 is an instance of Point
-  p2 = p1 { x=3 }                -- p2 is an instance of p1 and inherits p1.y
+  local Point = MAD.object {}    -- point is an instance of object
+  local p1 = Point { x=2, y=2 }  -- p1 is an instance of Point
+  local p2 = p1 { x=3 }          -- p2 is an instance of p1 and inherits p1.y
   p1.x, p1.z = 1, 3              -- set p1.x, p1.z
   print(p1.x, p1.y, p1.z)        -- print 1 2 3
-  print(p2.x, p2.y, p2.z)        -- print 3 1 3
+  print(p2.x, p2.y, p2.z)        -- print 3 2 3
 
 SEE ALSO
   None.
@@ -91,154 +92,79 @@ __help.object = __help.object
 -- documentation --------------------------------------------------------------o
 
 __help['object: model scheme'] = [=[
+NAME
+  object model -- inheritance and deferred values
 
-Schematic object-model representation:
---------------------------------------
+DESCRIPTION
+  Calling an object creates a child. A child inherits variables and methods
+  from its parent. Assigning a variable in the child overrides the inherited
+  value without changing the parent. Later changes to the parent remain visible
+  in children that have not overridden that variable.
 
-  Object are linked to parent by __index for fast inheritance.
-  Metamethods are shared by children and cloned on write.
+  A function stored as a variable is evaluated with the receiving object when
+  read. Use var_get to retrieve the function itself, or raw_get to read only a
+  variable defined in that object. Methods installed with set_methods are called
+  explicitly with the colon syntax.
 
-  o0 = MAD.object
-  o1 = o0 'obj1' {*o1-var*}
-  o2 = o1 'obj2' {*o2-var*}
-  o3 = o1 'obj3' {*o3-var*}
+EXAMPLES
+  local object in MAD
+  local parent = object 'parent' {x=2, twice=\s -> 2*s.x}
+  local child = parent 'child' {x=3}
+  print(parent.x, child.x, child.twice) -- 2 3 6
+  parent.x = 4
+  print(parent.x, child.x)              -- 4 3
 
-+---------+            +---------+            +---------+
-|  *o2*   |            |  *o1*   |            |  *o0*   |
-|  [meta] |-->(**)     |  [meta] |-->(**)     |  [meta] |-->(**)
-| __index |---------+  | __index |---------+  | __index |-->(.)
-|   __flg |<-----+  |  |   __flg |<-----+  |  |   __flg |<-----+
-|   __var |--+   |  |  |   __var |--+   |  |  |   __var |--+   |
-|    __id |  |   |  |  |    __id |  |   |  |  |    __id |  |   |
-+---------+  v   |  |  +---------+  v   |  |  +---------+  v   |
-    +----------+ |  |      +----------+ |  |      +----------+ |
-    | *o2-var* | |  +----->| *o1-var* | |  +----->| *o0-var* | |
-    |   [meta] |-+  |      |   [meta] |-+         |   [meta] |-+
-    |     vars |    |      |     vars |           |     vars |
-    +----------+    |      +----------+           +----------+
-                    |
-+---------+         |
-|  *o3*   |         |                ! shared table !
-|  [meta] |-->(**)  |                +--------------+
-| __index |---------+         (**)-->|  *meta-tbl*  |
-|   __flg |<-----+                   |  metamethods |
-|   __var |--+   |                   +--------------+
-|    __id |  |   |
-+---------+  v   |
-    +----------+ |
-    | *o3-var* | |
-    |   [meta] |-+
-    |     vars |
-    +----------+
-]=]
-
-__help['object: alternate model scheme'] = [=[
-
-Schematic alternate object-model representation: (not implemented)
-------------------------------------------------------------------
-
-  Object are not linked to parent, but deferred expressions should do the job.
-  Variables are not copied by default, but copy_variables should do the job.
-  Methods and metamethods are shared by children and cloned on write.
-
-  o0 = MAD.object
-  o1 = o0 'obj1' {*o1-var*}
-  o2 = o1 'obj2' {*o2-var*}
-  o3 = o1 'obj3' {*o3-var*}
-
-+---------+         +---------+         +---------+         +---------+
-|  *o3*   |         |  *o2*   |         |  *o1*   |         |  *o0*   |
-|  [meta] |-->(**)  |  [meta] |-->(**)  |  [meta] |-->(**)  |  [meta] |-->(**)
-| __index |-->(*)   | __index |-->(*)   | __index |-->(*)   | __index |-->(*)
-|   __flg |<-----+  |   __flg |<-----+  |   __flg |<-----+  |   __flg |<-----+
-|   __var |--+   |  |   __var |--+   |  |   __var |--+   |  |   __var |--+   |
-|    __id |  |   |  |    __id |  |   |  |    __id |  |   |  |    __id |  |   |
-+---------+  v   |  +---------+  v   |  +---------+  v   |  +---------+  v   |
-    +----------+ |      +----------+ |      +----------+ |      +----------+ |
-    | *o3-var* | |      | *o2-var* | |      | *o1-var* | |      | *o0-var* | |
-    |   [meta] |-+      |   [meta] |-+      |   [meta] |-+      |   [meta] |-+
-    |     vars |        |     vars |        |     vars |        |     vars |
-    +----------+        +----------+        +----------+        +----------+
-
-                  ! shared table !              ! shared table !
-                  +--------------+              +--------------+
-            (*)-->|  *meth-tbl*  |        (**)->|  *meta-tbl*  |
-                  |   methods    |              |  metamethods |
-                  +--------------+              +--------------+
+SEE ALSO
+  object: example of variables usage, object:set_methods.
 ]=]
 
 -- examples -------------------------------------------------------------------o
 
 __help['object: model examples'] = [=[
+NAME
+  object methods -- define and inherit callable behaviour
 
-Catching creation:
-------------------
-  Example how to count the number of objects created
+EXAMPLES
+  local object in MAD
+  local parent = object 'parent' {x=2}
+  parent:set_methods {double=\s -> 2*s.x}
+  local child = parent 'child' {x=3}
+  print(parent:double(), child:double()) -- 4 6
 
-  local count = 0
-  local set_counter = \s s:set_metamethods { __init =\=> count=count+1 end }
-  set_counter(MAD.object) -- count children creation
-
-Catching writes:
-----------------
-  Example how to set a notification-on-write with logging
-
-  local function set_notification (self)
-    local nwidx = getmetatable(self).__newindex
-    local mm = \s,k,v =>
-      trace(s,k,v) -- logging
-      nwidx(s,k,v) -- forward, mandatory!
-    end
-    self:set_metamethods({__newindex = mm}, true) -- override!
-  end
-  set_notification(MAD.object) -- notify writes to any children
-
-Forwarding to parent:
----------------------
-  Example how to forbid status change through set_readonly
-
-  local ro_obj = object {} :set_readonly(true) -- set status
-  local parent = ro_obj.parent
-  ro_obj:set_methods {
-    set_readonly = \s,f =>                     -- block any changes for ro_obj
-      assert(s ~= ro_obj, "invalid argument #1 (forbidden access to 'ro_obj')")
-      return parent.set_readonly(s,f)          -- forward to parent for children
-    end
-  }
-
-Copying status to children:
----------------------------
-  Example how to make children of ro_obj readonly by default (but modifiable)
-
-  ro_obj:set_metamethods {__init = \s -> s:set_readonly() }
+SEE ALSO
+  object:set_methods, object: model scheme.
 ]=]
 
 __help['object: example of variables usage'] = [=[
+NAME
+  object variables -- evaluated, inherited and local access
 
-Running through variables:
---------------------------
-  local keys = { 'foo', 'bar' }
-  for _,k in ipairs(keys) do dosomething(obj[k]) end
+DESCRIPTION
+  obj[k] evaluates a function stored as a variable with obj as its argument.
+  obj:var_get(k) retrieves the stored value through inheritance without
+  evaluating it. obj:raw_get(k) retrieves only a locally defined value,
+  without evaluating it.
 
-  local keys = elem:get_varkeys(Element)
-  for _,k in ipairs(keys) do dosomething(elem[k]) end
+EXAMPLES
+  local object in MAD
+  local parent = object 'parent' {x=2, twice=\s -> 2*s.x}
+  local child = parent 'child' {x=3}
+  print(child.twice)                    -- 6
+  local f = child:var_get'twice'
+  print(f(child))                       -- 6
+  print(child:raw_get'twice')            -- nil
+  print(child:raw_get'x')                -- 3
 
-Semantic of variables access:
------------------------------
-  self.var          ->    inheritence +    function as value.
-  self:var_raw'var' ->    inheritence + NO function as value.
-  self:raw_get'var' -> NO inheritence + NO function as value.
-
-  obj1.var = obj2.var          -- copy values, i.e. keep functor as functor
-  obj1.var = obj2:var_raw'var' -- true copy,   i.e. keep function as function
+SEE ALSO
+  object:var_get, object:raw_get.
 ]=]
 
 -- object methods
 
 __help['typeid.is_object'] = [=[
 NAME
-  is_object, is_instanceOf,            -- identify object class
-  is_class, is_readonly.               -- check object status
+  typeid.is_object -- identify objects
+  object:is_instanceOf, object:is_class, object:is_readonly -- inspect objects
 
 SYNOPSIS
   is_object(obj)
@@ -249,27 +175,33 @@ SYNOPSIS
 DESCRIPTION
   The is_instanceOf method follows and check the objects hierarchy from obj down
   to class or object if class is not in the hierarchy of obj. The is_object
-  function is equivalent to is_instanceOf(obj, object) but faster.
-  The functions is_class and is_readonly check the status of the object, where a
+  function also recognises the root object itself.
+  The methods is_class and is_readonly check the status of the object, where a
   class is an object already used as a constructor.
+  E.g. with strengths: k1 := v.kf follows the knob in twiss without
+  rebuilding the sequence; a child keeps its own k1; qf.k1 = 0.28 (a
+  number) replaces the expression of the family, the children no longer
+  follow the knob; a lambda \s -> 0.1/s.l is evaluated with the reader.
 
 RETURN VALUES
-  is_object and is_instanceOf return true if obj inherits from object or class
-  respectively. is_readonly and is_class return true if obj is read only or was
+  is_object returns true for the root object and its descendants.
+  obj:is_instanceOf(class) returns true for descendants of class, excluding
+  class itself, and false if class is not an object already used as a
+  constructor. is_readonly and is_class return true if obj is read only or was
   already used as a constructor respectively.
 
 ERRORS
-  is_instanceOf triggers an error if the argument #2 (class) is not a valid
-  object.
+  The methods trigger an error if obj is not an object.
 
 EXAMPLES
-  local is_object, is_instanceOf, is_readonly, object in MAD
+  local object in MAD
+  local is_object in MAD.typeid
   print( is_object 'yes' )                    -- false
   print( is_object(object) )                  -- true
   print( is_object(object {}) )               -- true
   print( object:is_class() )                  -- true
   print( object {} :is_class() )              -- false
-  print( object:is_instanceOf(object) )       -- true
+  print( object:is_instanceOf(object) )       -- false
   print( object {} :is_instanceOf(object) )   -- true
   print( object:is_readonly() )               -- true
 
@@ -281,85 +213,73 @@ SEE ALSO
 
 __help['object:set_readonly' ] = [=[
 NAME
-  set_readonly, set_parent
+  set_readonly
 
 SYNOPSIS
-  obj:set_readonly(boolean or nil)
-  obj:set_parent(p)
+  obj:set_readonly([boolean])
 
 DESCRIPTION
-  The method set_readonly protects or unprotects against write access
-  (weak protection). The default value is true. set_parent change the parent of
-  the object.
+  The method set_readonly protects (default true) or unprotects the object
+  against write access (weak protection, the variables of the parents are not
+  protected). The reference objects of MAD (e.g. the commands and the classes
+  of elements) are read only.
 
 RETURN VALUES
-  they return the object itself.
+  The object itself.
 
 ERRORS
-  set_readonly triggers an error if the argument #1 is not a boolean or nil or
-  if obj is object itself. set_parent triggers an error if argument #1 is not an
-  object and if obj is readonly.
+  set_readonly triggers an error if obj is not an object. Writing a read only
+  object triggers an error.
 
 EXAMPLES
-  object {} :set_readonly(true).a = 2         -- error
-  object {} :set_readonly().a = 2             -- error
-  object {} :set_readonly(false).a = 2        -- ok
-  obj1 = object {} :set_parent(object {a = 2})
-  print(obj1.a)                               -- 2
+  local object in MAD
+  local ro = object {} :set_readonly()
+  print(pcall(function() ro.a = 2 end))       -- false ... forbidden write
+  local rw = object {} :set_readonly(false)
+  rw.a = 2
+  print(rw.a, ro:is_readonly())               -- 2 true
 
 SEE ALSO
-  None.
+  object:is_readonly.
 ]=]
 
-__help['object:set_flag' ] = [=[
+__help['object:set_flags' ] = [=[
 NAME
-  set_flag, clear_flag, test_flag
-  set_flags, get_flags, test_flags
-  first_free_flag
+  set_flags, clear_flags, test_flags, get_flags
 
 SYNOPSIS
-  obj:set_flag     (n)
-  obj:clear_flag   (n)
-  obj:test_flag    (n)
-  obj:set_flags    (flags)
-  obj:get_flags    (flags)
-  obj:test_flags   (flags)
-
-  obj.first_free_flag
+  obj:set_flags  (flags)
+  obj:clear_flags(flags)
+  obj:test_flags (flags)
+  obj:get_flags  ()
 
 DESCRIPTION
-  The methods set_flag, clear_flag and test_flag allow respectively to set,
-  clear and test a specific bit in a 32-bit pattern. Be aware that object
-  reserve a few of them (currently 2). set_flags, get_flags and test_flags act
-  on the entire pattern at once. first_free_flag is the first available index.
+  The methods set_flags, clear_flags and test_flags set, clear and test the
+  bits of flags (a 32-bit pattern, e.g. built with gfunc fbit and fset) in the
+  flags of the object, get_flags returns the flags. The bits 29 to 31 are
+  reserved by object (class, final, readonly) and cannot be changed, the
+  elements use the bits 0 to 5 (see element flags).
 
 RETURN VALUES
-  set_flag, clear_flag, set_flags return the object itself. get_flags returns
-  the 32-bit pattern. test_flag and test_flags return a boolean. first_free_flag
-  returns a number.
+  set_flags and clear_flags return the object itself, test_flags returns true
+  if all the bits are set, get_flags returns the 32-bit pattern.
 
 ERRORS
-  None.
+  The methods trigger an error if flags is not a number.
 
 EXAMPLES
+  local object in MAD
   local obj1 = object {}
-  print(obj1.first_free_flag)   -- 2
-  obj1:set_flag(2)
-  print(obj1:test_flag(2))      -- true
-  obj1:clear_flag(2)
-  print(obj1:test_flag(2))      -- false
   obj1:set_flags(12)
-  print(obj1:get_flags())       -- 12
+  print(obj1:get_flags(), obj1:test_flags(4))   -- 12 true
+  print(obj1:clear_flags(4):get_flags())        -- 8
 
 SEE ALSO
-  None.
+  element flags, gfunc.
 ]=]
-__help['object:clear_flag'     ] = __help['object:set_flag']
-__help['object:test_flag'      ] = __help['object:set_flag']
-__help['object:set_flags'      ] = __help['object:set_flag']
-__help['object:get_flags'      ] = __help['object:set_flag']
-__help['object:test_flags'     ] = __help['object:set_flag']
-__help['object.first_free_flag'] = __help['object:set_flag']
+__help['object:clear_flags'    ] = __help['object:set_flags']
+__help['object:get_flags'      ] = __help['object:set_flags']
+__help['object:test_flags'     ] = __help['object:set_flags']
 
 __help['object.iterator'] = [=[
 NAME
@@ -374,9 +294,9 @@ DESCRIPTION
   The length operator is equivalent to the table length operator applied to the
   object variables but taking care of inheritance (i.e. returns first non-zero
   length). The pairs and ipairs functions return iterators that run respectively
-  over all the keys (and indexes) and over all the indexes of the object
-  variables, but not over the inherited variables. The function value semantic
-  is _not_ preserved to ease object copy.
+  over the string and number keys and over the indexes of the object variables,
+  but not over the inherited variables. The function value semantic is _not_
+  preserved to ease object copy.
 
 RETURN VALUES
   The length operator returns the number of items in the object or the first
@@ -387,40 +307,12 @@ RETURN VALUES
 EXAMPLES
   local p0 = MAD.object 'p0' { 2, 3, 4, x=1, y=2, z=\s s.y*3 }
   local p1 = p0 'p1' { 7, 8, x=-1, y={} }
+  for i=1,#p0 do print(i, p0[i]) end           -- 1 2, 2 3, 3 4
+  for i=1,#p1 do print(i, p1[i]) end           -- 1 7, 2 8
+  for k,v in pairs(p0) do print(k, v, p0[k]) end -- (any order) 1 2 2, 2 3 3,
+                                  -- 3 4 4, x 1 1, y 2 2, z function: 0x... 6
+  for i,v in ipairs(p1) do print(i, v, p1[i]) end -- 1 7 7, 2 8 8
 
-  for i=1,#p0           do print(i,    p0[i]) end
-    1     2
-    2     3
-    3     4
-
-  for i=1,#p1           do print(i,    p1[i]) end
-    1     7
-    2     8
-
-  for k,v in  pairs(p0) do print(k, v, p0[k]) end
-    1     2                     2
-    2     3                     3
-    3     4                     4
-    y     2                     2
-    x     1                     1
-    z     function: 0x07594a78  6
-    __id  p0                    p0
-
-  for k,v in  pairs(p1) do print(k, v, p1[k]) end
-    1     7                     7
-    2     8                     8
-    y     table: 0x07516540     table: 0x07516540
-    x     -1                    -1
-    __id  p1                    p1
-
-  for i,v in ipairs(p0) do print(i, v, p0[i]) end
-    1     2                     2
-    2     3                     3
-    3     4                     4
-
-  for i,v in ipairs(p1) do print(i, v, p1[i]) end
-    1     7                     7
-    2     8                     8
 SEE ALSO
   None.
 ]=]
@@ -431,50 +323,52 @@ __help['object.ipairs'] = __help['object.iterator']
 __help['object:get'] = [=[
 NAME
   get_variables, get_varkeys, set_variables
-  get, set.
+  getvar, setvar.
 
 SYNOPSIS
-  obj:get_variables  (lst [, noeval])
-  obj:get_varkeys    ([class])
+  obj:get_variables  (lst [, set] [, noeval])
+  obj:get_varkeys    ([class] [, nofun])
   obj:set_variables  (tbl [, override])
 
 DESCRIPTION
   The get_variables method gets values from a list of strings used as keys,
-  following the value semantic of functions unless noeval is 'true'. The
-  get_varkeys method collects all the variables names of an object iterating
-  through inheritance up to class (excluded). The set_variables method sets or
-  updates values from a mappable. The methods get and set are aliases for
-  get_variables and set_variables respectively. The default values are 'true'
-  for override, 'false' for noeval and object for class.
+  following the value semantic of functions unless noeval is 'true', and stores
+  them in set if provided. The get_varkeys method collects the variables names
+  of an object (string keys not starting by '__') iterating through inheritance
+  up to class (included), excluding the methods (functors) unless nofun is
+  'false'. The set_variables method sets or updates values from a mappable. The
+  methods getvar and setvar are aliases for get_variables and set_variables
+  respectively. The default values are 'false' for override and noeval, and obj
+  for class.
 
 RETURN VALUES
   A table containing the key-value pairs for the specified keys for the method
-  get_variables, a table containing all the variables names with inheritance up
-  to class for the method get_varkeys, and the object itself for the other
-  methods.
+  get_variables, the list of the variables names and the set of their keys
+  (pairs key-key) for the method get_varkeys, and the object itself for
+  set_variables.
 
 ERRORS
   Errors are triggered if lst is not iterable, tbl not mappable and class not an
   object. get_varkeys triggers an error if class is not a parent of obj.
-  set_variables triggers an error if keys in tbl already exist and overriding is
-  not allowed by argument #2.
+  set_variables triggers an error if obj is read only or if keys of tbl
+  starting by '__' already exist in obj and override is not 'true'.
 
 EXAMPLES
-  Point = object {}                    -- point is an instance of object
-  p1 = Point { x=2, y=2 }              -- p1 is an instance of Point
-  p1:set { x=1, z=3 }                  -- update p1.x and set p1.z
-  p1:set { z2=\s 2*s.z }               -- set p1.z2 = 2*p1.z
+  local object in MAD
+  local Point = object {}              -- point is an instance of object
+  local p1 = Point { x=2, y=2 }        -- p1 is an instance of Point
+  p1:setvar { x=1, z=3 }                -- update p1.x and set p1.z
+  p1:setvar { z2=\s 2*s.z }             -- set p1.z2 = 2*p1.z
   p1.z3=\s 3*s.z                       -- set p1.z3 = 3*p1.z
-  print(p1.x, p1.y, p1.z, p1.z2, p1.z3)
-    1       2       3       6       9
-  t = p1:get(p1:get_varkeys(Point))    -- get variables values of all keys
-  print(t.x, t.y, t.z, t.z2, t.z3)
-    1       2       3       6       9
+  print(p1.x, p1.y, p1.z, p1.z2, p1.z3) -- 1 2 3 6 9
+  local t = p1:getvar(p1:get_varkeys(Point)) -- values of all keys
+  print(t.x, t.y, t.z, t.z2, t.z3)     -- 1 2 3 6 9
 
 SEE ALSO
   None.
 ]=]
-__help['object:set'            ] = __help['object:get']
+__help['object:setvar'         ] = __help['object:get']
+__help['object:getvar'         ] = __help['object:get']
 __help['object:get_varkeys'    ] = __help['object:get']
 __help['object:get_variables'  ] = __help['object:get']
 __help['object:set_variables'  ] = __help['object:get']
@@ -484,31 +378,32 @@ NAME
   wrap_variables
 
 SYNOPSIS
-  obj:wrap_variables (tbl)
+  obj:wrap_variables (tbl [, override])
 
 DESCRIPTION
-  wrap_variables encapsulate values from obj with functions from tbl matching
-  the same keys. It allows to compose the previous function with the one
-  given in argument, encapsulating the expression.
+  wrap_variables replaces the values of obj (with inheritance) by the results
+  of the callables of tbl with the same keys, called with the value (as a
+  function if it is not callable). It allows to compose the previous function
+  with the one given in argument, encapsulating the expression. A functor stays
+  a functor. The default value for override is 'false'.
 
 RETURN VALUES
   It returns the object itself.
 
 ERRORS
-  Errors are triggered if tbl is not a mappable, if values in tbl are not
-  callable and if no values in obj match a key of tbl. obj must not be readonly.
+  Errors are triggered if obj is read only, if tbl is not a mappable, if values
+  in tbl are not callable, if a key of tbl has no value in obj, and if a key of
+  tbl starts by '__' and override is not 'true'.
 
 EXAMPLES
-  -- concrete example: change angle
   local rbend in MAD.element
   local sinc in MAD.gmath
   local ksb = 0.85
-  local r1 = rbend 'r1' { angle := ksb, h=3, length=\s 2*s.h }
-
-  r1:wrap_variables { length = \l\s l(s)/sinc(s.angle) }
-
-  -- Here the new expression of length will be of the from:
-  --           \s (2*s.h)/sinc(s.angle)
+  local r1 = rbend 'r1' { angle := ksb, h=3, l=\s 2*s.h }
+  r1:wrap_variables { l = \l -> \s -> l(s)/sinc(s.angle) }
+  print(r1.l, 6/sinc(0.85))           -- 6.7884107785929 (twice)
+  ksb = 0.5
+  print(r1.l, 6/sinc(0.5))            -- 6.2574889288005 (twice)
 
 SEE ALSO
   None.
@@ -519,35 +414,29 @@ NAME
   set_methods
 
 SYNOPSIS
-  obj:set_methods  (tbl [, override [, strict]])
+  obj:set_methods  (tbl [, override])
 
 DESCRIPTION
   The set_methods method sets or updates functions from a mappable (tbl) in a
   special way that bypasses the value semantic of functions in the object model
-  and enforces the call semantic. The default value for override and strict is
-  'true'.
+  and enforces the call semantic (functions are stored as functors). The
+  default value for override is 'false'.
 
 RETURN VALUES
   It returns the object itself.
 
 ERRORS
-  set_methods triggers an error, if argument #1 is not a mappable, if tbl
-  contains an array part or if keys of tbl already exist in obj and overriding
-  is not allowed by argument #2. The values in tbl must be callable, unless
-  strict is 'false'. obj must not be readonly.
+  set_methods triggers an error, if obj is read only, if tbl is not a mappable,
+  if a key of tbl is not a string (e.g. tbl contains an array part), if a value
+  of tbl is not callable, or if keys of tbl starting by '__' already exist in
+  obj and override is not 'true'.
 
 EXAMPLES
-  obj1 = object {}
-  obj1:set_methods { x=\n n*2, y=\ 3 }
-  obj1.z =\ 3
-  print(obj1.x(4))
-    8
-  print(obj1.y())
-    3
-  print(obj1.y)                             -- call semantic enforced
-    <functor> 0x[...]
-  print(obj1.z)                             -- value semantic
-    3
+  local object in MAD
+  local obj1 = object {}
+  obj1:set_methods { x=\s,n -> n*2, y=\ 3 }  -- methods receive the object
+  obj1.z =\ 3                                 -- variable (value semantic)
+  print(obj1:x(4), obj1:y(), obj1.z)          -- 8 3 3
 
 SEE ALSO
   None.
@@ -558,31 +447,30 @@ NAME
   set_metamethods
 
 SYNOPSIS
-  obj:set_metamethods(tbl [, override [, strict]])
+  obj:set_metamethods(tbl [, override])
 
 DESCRIPTION
-  The set_metamethods method sets metamethods from a mappable (tbl). Those new
+  The set_metamethods method sets metamethods from a mappable (tbl) in the
+  metatable of obj, copied from its parent on the first call. Those new
   metamethods will be shared with children (see the object model scheme).
-  The default values are 'false' for override and 'true' for strict.
+  The default value for override is 'true'.
 
 RETURN VALUES
   It returns the object itself.
 
 ERRORS
-  set_metamethods triggers an error, if argument #1 is not a mappable, if obj
-  already has children (is a class) or if keys of tbl already exist in the
-  metatable of obj and overriding is not allowed by argument #2. The metamethods
-  names must be one of the supported ones (i.e. is_metaname returns
-  true) unless strict is 'false'. obj must not be readonly.
+  set_metamethods triggers an error, if obj is read only, if tbl is not a
+  mappable, if obj already has children (is a class), if a key of tbl is not a
+  string starting by '__', or if keys of tbl already exist in the metatable of
+  obj and override is 'false'.
 
 EXAMPLES
-  obj1 = object 'obj1' { e = 3 }
+  local object in MAD
+  local obj1 = object 'obj1' { e = 3 }
   obj1:set_metamethods({ __pow = \s,p s.e^p })
-  print(obj1^3)
-    27
+  print(obj1^3)                        -- 27
   obj1:set_metamethods({ __tostring =\s s.name .. " has e = " .. s.e }, true)
-  print(obj1)
-    obj1 has e = 3
+  print(obj1)                          -- obj1 has e = 3
 
 SEE ALSO
   None.
@@ -594,8 +482,8 @@ NAME
   clear_array, clear_variables, clear_all.
 
 SYNOPSIS
-  obj:insert          (pos, val)
-  obj:remove          (pos)
+  obj:insert          ([pos,] val)
+  obj:remove          ([pos])
   obj:move            (pos1, pos2, tpos [, obj2])
   obj:sort            ([cmp_])
   obj:bsearch         (val [, cmp_ [, low_ [, high_]]])
@@ -605,13 +493,17 @@ SYNOPSIS
   obj:clear_all       ()
 
 DESCRIPTION
-  insert method inserts the value 'val' at the position 'pos' of obj. remove
-  method removes the value at the position 'pos' of obj. bsearch method does a
-  binary search of 'val' in the (supposedly sorted) array part of obj using a
-  default '<' or 'cmp_' if provided. sort method sorts the array part of obj
-  using a default '<' or 'cmp_' if provided. clear_array and clear_variables
-  methods remove all values from the array and dictionary parts respectively,
-  but it does not affect its parent variables nor its metamethods.
+  These methods apply to the variables of obj only, not to its parents nor to
+  its metamethods. insert and remove insert and remove the value at the
+  position 'pos' of the array part of obj (default: at the end) as table.insert
+  and table.remove. move moves the values at positions pos1..pos2 to the
+  positions tpos.. of obj2 (default obj) as table.move. sort sorts the array
+  part of obj using '<' or 'cmp_' if provided (a callable or the name of an
+  operator or a gfunc function). bsearch does a binary search of 'val' in the
+  (supposedly sorted) array part of obj, and lsearch a linear search, see
+  utility.bsearch and utility.lsearch. clear_array removes the values of the
+  array part, clear_variables the variables with string and non-index number
+  keys not starting by '__', and clear_all both.
 
 RETURN VALUES
   They all return the object itself except remove, move, bsearch and lsearch
@@ -619,9 +511,9 @@ RETURN VALUES
   and the index found.
 
 ERRORS
-  sort, bsearch and lsearch return an error if cmp_ is not callable.
-  insert, remove and move return an error if pos is not a number.
-  obj must not be readonly.
+  sort triggers an error if cmp_ is not callable. move triggers an error if
+  obj2 is not an object. All the methods except bsearch and lsearch trigger an
+  error if obj (or obj2) is read only.
 
 SEE ALSO
   None.
@@ -655,91 +547,87 @@ DESCRIPTION
   with caution, for experts only!
 
 RETURN VALUE
-  Same as standard rawlen, rawget and rawset.
+  raw_len returns the local array length, raw_get the local value (or nil),
+  and raw_set returns no value.
 
 ERROR
   None.
 
 SEE ALSO
-  get_variables, set_variables.
+  object get_variables, object set_variables.
 ]=]
 __help['object:raw_get'] = __help['object:raw_len']
 __help['object:raw_set'] = __help['object:raw_len']
 
 
-__help['object:var_raw'] = [=[
+__help['object:var_get'] = [=[
 NAME
-  var_raw, var_val, var_get.
+  var_get, var_val, var_set.
 
 SYNOPSIS
-  obj:var_raw (key)
-  obj:var_val (key, value)
   obj:var_get (key)
+  obj:var_val (key, value)
+  obj:var_set (key, value)
 
 DESCRIPTION
-  var_raw allows to get the key's matching value with inheritance but without
-  evaluation (value semantic). var_val evaluate and return 'value' with obj has
-  argument if value is a function and 'key' is a string, otherwise it just
-  returns it. var_get implement the value semantic of functions (equivalent to
-  'obj.key'), meaning that if the value is a function, it is evaluated and it's
-  returned value is returned.
+  var_get returns the value of key with inheritance but without evaluation,
+  i.e. a deferred expression or a function is returned as is (obj.key would
+  evaluate it). var_val returns value evaluated with obj as argument if value
+  is a function, otherwise it returns value. var_set sets the variable key of
+  obj to value as obj.key = value, also for the keys starting by '__' already
+  set (an error is raised if obj is readonly).
 
 RETURN VALUE
-  var_raw and var_get return the value matching the key in obj.
-  var_val returns 'value' or the evaluation of it, if it is a function.
+  var_get returns the value matching the key in obj, var_val returns value or
+  its evaluation. var_set returns no value.
 
 ERROR
-  None.
+  var_set triggers an error if obj is read only.
 
 SEE ALSO
   None.
 ]=]
-__help['object:var_val'] = __help['object:var_raw']
-__help['object:var_get'] = __help['object:var_raw']
+__help['object:var_val'] = __help['object:var_get']
+__help['object:var_set'] = __help['object:var_get']
 
 __help['object:open_env'] = [=[
 NAME
-  open_env, is_open_env, reset_env, close_env.
+  open_env, is_open_env, close_env.
 
 SYNOPSIS
   obj:open_env    ([ctx])
   obj:is_open_env ()
-  obj:reset_env   ()
   obj:close_env   ()
 
 DESCRIPTION
   open_env and close_env create and close respectively an environment attached
-  to obj. is_open_env test if an open environment is attached to obj. reset_env
-  is to be used if we recover from an error (i.e pcall) inside an open
-  environment. It does some cleanup without recovering the context from before
-  open_env was called. ctx could be the function to change the context of or a
-  number giving the context level. Its default value is 2 (calling context).
+  to obj. is_open_env test if an open environment is attached to obj. ctx
+  could be the function to change the context of or a number giving the call
+  level as for setfenv. Its default value is 1 (the function calling open_env).
+  While the environment is open, obj holds a reference to itself under its
+  name.
 
 RETURN VALUE
   They all return the object itself except is_open_env which returns a boolean.
 
 ERROR
-  open_env triggers an error if ctx is not a function or a number greater than
-  one. It also fails if an environment is already open. close_env triggers an
-  error if no environment is open.
+  open_env triggers an error if ctx is not a function or a number greater or
+  equal to one. It also fails if an environment is already open. Closing an
+  environment that is not open does nothing.
 
 EXAMPLES
-  obj1 = object 'obj1' { }
+  local object in MAD
+  local obj1 = object 'obj1' { }
   obj1:open_env()
-    a = 3                                -- attached to obj1
+    a = 3                              -- attached to obj1
     b = "strings"
   obj1:close_env()
-  c = 4
-  print(obj1.a, obj1.b, obj1.c)
-    3       "strings"       nil
-  print(a, b, c)
-    nil       nil       4
+  print(obj1.a, obj1.b, obj1.c)        -- 3 strings nil
 
 SEE ALSO
   None.
 ]=]
 __help['object:is_open_env'] = __help['object:open_env']
-__help['object:reset_env']   = __help['object:open_env']
 __help['object:close_env']   = __help['object:open_env']
 -- members
 
@@ -769,6 +657,117 @@ SEE ALSO
   None.
 ]=]
 __help['object:parent'] = __help['object:name']
+
+__help['object:copy'] = [=[
+NAME
+  same, copy, copy_variables (cpyvar)
+
+SYNOPSIS
+  obj:same([name])
+  obj:copy([name])
+  obj:copy_variables(set [,keys] [,override])
+
+DESCRIPTION
+  same returns a new object with the same parent (and metamethods) as obj and
+  no variables, copy returns the same with a copy of the variables of obj
+  (deferred expressions and functions copied as is, private variables starting
+  by '__' and flags not copied). copy_variables (alias cpyvar) copies into obj
+  the values of the keys (default obj.__attr, the list of attributes of the
+  commands) read from set with inheritance and evaluation; if set is an object,
+  the keys listed in keys.noeval are also copied but without evaluation.
+  override=true allows to override the private variables.
+
+RETURN VALUES
+  The new object, or obj itself for copy_variables.
+
+ERRORS
+  copy_variables triggers an error if obj is read only, if set is not mappable,
+  if keys is not iterable, or if a key starting by '__' already exists in obj
+  and override is not 'true'.
+
+EXAMPLES
+  local object in MAD
+  local o = object 'o' { a=1, b=\s -> s.a*2 }
+  local c = o:copy 'c'
+  print(c.name, c.a, c.b)                       -- c 1 2
+  local q = object 'q' {} :copy_variables(o, {'a', 'b'})
+  print(q.a, q.b)                               -- 1 2 (b evaluated)
+
+SEE ALSO
+  object:get, command.
+]=]
+__help['object:same'          ] = __help['object:copy']
+__help['object:copy_variables'] = __help['object:copy']
+__help['object:cpyvar'        ] = __help['object:copy']
+
+__help['object:set_final'] = [=[
+NAME
+  set_final, is_final, is_class, is_readonly, is_instanceOf
+
+SYNOPSIS
+  obj:set_final([boolean]), obj:is_final(), obj:is_class(),
+  obj:is_readonly(), obj:is_instanceOf(class)
+
+DESCRIPTION
+  set_final marks obj as final (default true): it cannot be used as a class,
+  i.e. to create children. is_final, is_class (obj was used as a class) and
+  is_readonly test the status of obj, is_instanceOf(class) returns true if
+  class is a parent (or ancestor) of obj.
+
+RETURN VALUES
+  set_final returns obj, the others a boolean.
+
+EXAMPLES
+  local object in MAD
+  local o = object 'o' {}
+  local p = o 'p' {}
+  print(o:is_class(), p:is_instanceOf(o), o:is_instanceOf(p)) -- true true false
+  print(p:set_final():is_final())                           -- true
+
+SEE ALSO
+  object:set_readonly, typeid.is_object.
+]=]
+__help['object:is_final'     ] = __help['object:set_final']
+__help['object:is_class'     ] = __help['object:set_final']
+__help['object:is_readonly'  ] = __help['object:set_final']
+__help['object:is_instanceOf'] = __help['object:set_final']
+
+__help['object:load_env'] = [=[
+NAME
+  load_env, dumpobj
+
+SYNOPSIS
+  obj:load_env(file|func)
+  obj:dumpobj([file] [,class] [,pattern] [,noeval])
+
+DESCRIPTION
+  load_env runs the file (or the function) with obj as environment, i.e. the
+  global variables defined by the file become variables of obj (see
+  open_env). dumpobj writes to file (default stdout) the variables of obj and
+  of its parents up to class (default obj) matching pattern, with deferred
+  expressions evaluated (:=) unless noeval is true; the overridden variables
+  are marked by as many '*' as overrides. If file is '-', the dump is returned
+  as a string.
+
+RETURN VALUES
+  obj itself, or the dump as a string for dumpobj('-').
+
+ERRORS
+  load_env triggers an error if the file cannot be loaded, if func is not
+  callable, or if an error occurs while running it (the environment is closed
+  first). dumpobj triggers an error if class is not a parent of obj.
+
+EXAMPLES
+  local object in MAD
+  local env = object 'env' {}
+  env:load_env(\ -> do kqf = 0.3 end)            -- or a file name
+  print(env.kqf)                               -- 0.3
+  object 'o' { a=1, b=\s -> s.a*2 } :dumpobj() -- variables a and b := 2
+
+SEE ALSO
+  object:open_env, MADX.
+]=]
+__help['object:dumpobj'] = __help['object:load_env']
 
 -- end ------------------------------------------------------------------------o
 return __help

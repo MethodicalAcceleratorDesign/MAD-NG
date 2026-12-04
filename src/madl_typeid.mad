@@ -32,12 +32,11 @@ require 'table.clear'
 
 local table, io, ffi in _G
 local type, getmetatable, setmetatable, assert, error     in _G
-local ipairs, pairs, rawget, rawequal, tostring, tonumber in _G
+local ipairs, pairs, rawget, rawequal, tostring           in _G
 
 local abs, huge in math  -- math.huge is infinity
 
 local band, rol in bit
-local typeof    in ffi
 
 -- implementation -------------------------------------------------------------o
 
@@ -71,19 +70,43 @@ end
 
 local function get_metamethod (a, f)
   local mt = get_metatable(a)
-  return mt and rawget(mt,f)
+  return mt and type(mt) == 'table' and rawget(mt,f)
 end
 
 local function has_metamethod (a, f)
   local mt = get_metatable(a)
-  local mm = mt and rawget(mt,f)
+  local mm = type(mt) == 'table' and rawget(mt,f)
   return not not mm and mm ~= invalid_use
+end
+
+-- empty file, keep the position
+local function is_emptyfile (f)
+  local pos = f:seek()
+  if not pos then return false end
+  local siz = f:seek('end')
+  f:seek('set', pos)
+  return siz == 0
+end
+
+-- first key of a generic for (f, s, k)
+local function first_key (f, s, k)
+  return (f(s, k))
+end
+
+local function is_empty (a)
+  local mt = get_metatable(a)
+  local f = type(mt) == 'table' and rawget(mt,'__pairs')
+  if type(a) == 'table' and f ~= invalid_use then
+    return rawequal(first_key(pairs(a)),nil)
+  end
+  if f and f ~= invalid_use then return rawequal(first_key(f(a)),nil) end
+  return type(a) == 'table' and rawequal(next(a),nil)
 end
 
 -- can be used for events defined after newindex in concept list
 local function has_metamethod_ (a, f)
   local mt = get_metatable(a)
-  local mm = mt and rawget(mt,f)
+  local mm = type(mt) == 'table' and rawget(mt,f)
   return not not mm -- false or nil -> false
 end
 
@@ -208,14 +231,14 @@ local typeid = {
 
   is_emptystring = \a -> type(a) == 'string' and a == '',
   -- superseded by gutil C version (~10x faster)
-! is_identifier  = \a -> type(a) == 'string' and a == a:match("%s*[_%a][_%w]*%s*"),
+-- is_identifier  = \a -> type(a) == 'string' and a == a:match("%s*[_%a][_%w]*%s*"),
 
   is_rawtable    = \a -> type(a) == 'table'  and rawequal(getmetatable(a),nil),
   is_emptytable  = \a -> type(a) == 'table'  and rawequal(next        (a),nil),
 
   is_file        = \a -> io.type(a) ~= nil,
   is_openfile    = \a -> io.type(a) == 'file',
-  is_emptyfile   = \a -> io.type(a) == 'file' and a:seek('end') == 0,
+  is_emptyfile   = \a -> io.type(a) == 'file' and is_emptyfile(a),
   is_closedfile  = \a -> io.type(a) == 'closed file',
 
   -- metamethods
@@ -263,9 +286,7 @@ local typeid = {
   is_powerable    = \a -> type(a) == 'number'   or has_metamethod_(a,'__pow'),
 
   -- concepts for containers
-  is_empty        = \a -> type(a) == 'table' and (rawequal(next(a),nil) or false)
-                          or       has_metamethod(a,'__pairs') and
-                          rawequal(get_metamethod(a,'__pairs')(a),nil),
+  is_empty        = is_empty,
 
   -- comparison of types
   is_same = \a,b -> type(a) == type(b) and get_metatable(a) == get_metatable(b),
@@ -296,9 +317,9 @@ local mm_defer = {
   __pairs     = \s -> pairs(s.__var),
   __ipairs    = \s -> ipairs(s.__var),
   __tostring  = \s -> tostring(s.__var),
-  __newindex  = \s,k,v => s.__var[k] = v end,
+  __newindex  = \s,k,v -> do s.__var[k] = v end,
 
-  __index = \s,k =>
+  __index = \s,k -> do
     local v = s.__var[k]
     if type(v) == 'function' then return v(s) else return v end
   end,
@@ -335,7 +356,7 @@ local mm_fun = { -- default for concepts up to newindex
   __len      = \s -> \_ -> #s,
   __ipairs   = \s -> \_ -> ipairs(s),
   __pairs    = \s -> \_ ->  pairs(s),
-  __newindex = \s -> \_,k,v =>
+  __newindex = \s -> \_,k,v -> do
       if rawequal(s[k],nil) then s[k] = v else mm_err(s) end
     end
 }
@@ -378,12 +399,12 @@ end
 
 local function is_restricted (a)
   local mt = getmetatable(a)
-  return mt and type(mt[mm_obj]) == 'function' and mt.__newindex ~= mm_erp
+  return mt and type(mt) == 'table' and type(mt[mm_obj]) == 'function' and mt.__newindex ~= mm_erp
 end
 
 local function is_protected (a)
   local mt = getmetatable(a)
-  return mt and type(mt[mm_obj]) == 'function' and mt.__newindex ~= mm_erp
+  return mt and type(mt) == 'table' and type(mt[mm_obj]) == 'function' and mt.__newindex == mm_erp
 end
 
 -- env ------------------------------------------------------------------------o

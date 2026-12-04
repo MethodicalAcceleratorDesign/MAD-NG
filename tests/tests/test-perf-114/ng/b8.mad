@@ -1,0 +1,39 @@
+local beam, twiss, track, sequence, damap, option in MAD
+local L, M, T = os.getenv("L"), tonumber(os.getenv("M")), os.getenv("T") or "twiss"
+local seq
+if L == 'lhc' then
+  MADX:load("lhcb1.seq", "lhcb1.mad") ; MADX:load("lhc_var0.mad")
+  seq = MADX.lhcb1 ; seq.beam = beam { particle="proton", energy=6800 }
+elseif L == 'lcc' then
+  if os.getenv("RBARC") == "1" then MADX:load("LCC92a107_z.seq", "LCC_rbarc.mad", {rbarc=true}) else MADX:load("LCC92a107_z.seq", "LCC92a107_z.mad") end
+  MADX.cs_frac, MADX.cs_comp, MADX.rf_on, MADX.sxt_on, MADX.dogleg_on = 0, 0, tonumber(os.getenv("RF") or 1), 1, 0
+  seq = MADX.fccee_p_ring
+  if seq.kind == 'bline' then seq = sequence('fccee_p_ring', {seq, rbarc=os.getenv("RBARC") == "1" or nil}) end
+  seq.beam = beam { particle="positron", energy=45.6 }
+  for _,lr in ipairs{"L","R"} do for _,ab in ipairs{"A","B"} do for _,fd in ipairs{"QD0","QF1"} do
+    for _,m in ipairs(seq[fd..ab..lr]) do m.nslice = 3 end end end end
+else
+  MADX:load("fccee_t.seq", "fccee_t.mad")
+  seq = MADX.fccee_p_ring ; option.nocharge = true
+  seq.beam = beam { particle="positron", pc=182.5 }
+  seq:cycle"SP.8" ; MADX.lagca1, MADX.lagca2 = 0.5, 0.5
+  if tonumber(os.getenv("RF") or 1) == 0 then MADX.voltca1, MADX.voltca2 = 0, 0 end
+end
+local t, res = math.huge
+local OUT = os.getenv("OUT")
+if T == 'twiss' then
+  local NOCAV = os.getenv("NOCAV") == "1"
+  local NS = tonumber(os.getenv("NS") or 1)
+  local tw = twiss { sequence=seq, method=M, nslice=NS, info=0, nocavity=NOCAV }
+  t = 0 ; if OUT then tw:write(OUT, {"name","kind","s","beta11","beta22","dx","mu1","mu2"}) end
+  local m = tw.__map and tw.__map[#tw] -- not used
+  res = string.format("q1=%.10f q2=%.10f q3=%.8f dq1=%.6f dq2=%.6f", tw.q1, tw.q2, tw.q3, tw.dq1, tw.dq2)
+else
+  local X0 = {}
+  for i=1,100 do X0[i] = {x=1e-5*i, px=0, y=-1e-5*i, py=0, t=0, pt=1e-5*i} end
+  local _, mf
+  for r=1,2 do local t0 = os.clock() ; _, mf = track { sequence=seq, X0=X0, method=M, nturn=2, save=false } ; t = math.min(t, os.clock()-t0) end
+  local p = mf[100]
+  res = string.format("lost=%d x100=%.12e px100=%.12e t100=%.12e", 100-mf.npar, p.x, p.px, p.t)
+end
+io.write(string.format("%s %s m=%d %s time=%.3f\n", L, T, M, res, t))

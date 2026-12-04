@@ -1,0 +1,42 @@
+-- Compare B2 residual derivatives with native quadrupole/octupole probes.
+local dispatch
+for i=1,30 do local k,v=debug.getupvalue(require'madl_lsopt',i);if k=='dispatch' then dispatch=v;break end end
+assert(dispatch)
+for id in pairs(dispatch) do dispatch[id]=function(env)
+ local v=env.__var
+ assert(v.n==32 and v.m==16 and env.jacobian)
+ assert(env.variables[1].name:sub(-2)=='b2','select the B2-only example')
+ local a=v.x:copy()
+ local function evaluate(x)
+  x:copy(v.x);v.funf,v.grdf=true,false;v.fun()
+  assert(math.abs(v.fval)<math.huge,'invalid physical point')
+  return v.c:copy()
+ end
+ evaluate(a)
+ v.funf,v.grdf=false,true;v.fun()
+ local J=v.cjac:copy()
+ for _,kind in ipairs{'kq','ko'} do
+  local s=a:same():fill(0)
+  for i=1,v.n do if env.variables[i].name:sub(1,2)==kind then s[i]=math.sin(i) end end
+  local exact=J*s
+  local h=kind=='kq' and 1e-6 or .1
+  local coarse=(evaluate(a+h*s)-evaluate(a-h*s))/(2*h)
+  local refined=coarse
+  if kind=='kq' then
+   local fine=(evaluate(a+.5*h*s)-evaluate(a-.5*h*s))/h
+   refined=(4*fine-coarse)/3
+  end
+  local worst=0
+  for i=1,v.m do
+   local err=math.abs(exact[i]-refined[i])/math.max(1,math.abs(exact[i]),math.abs(refined[i]))
+   worst=math.max(worst,err)
+   print('B2 JAC ROW',kind,i,exact[i],refined[i],err)
+  end
+  print('B2 JAC CHECK',kind,worst)
+  assert(worst<1e-5,'B2 analytic/native derivative mismatch')
+ end
+ print('B2 JAC PASS',env.ncall)
+ os.exit(0)
+end end
+local target=assert(arg[1]);arg[0]=target;arg[1]=nil
+io.stdout:setvbuf('line');dofile(target)

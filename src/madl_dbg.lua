@@ -9,7 +9,7 @@ local function pretty(obj, max_depth)
 	-- Returns true if a table has a __tostring metamethod.
 	local function coerceable(tbl)
 		local meta = getmetatable(tbl)
-		return (meta and meta.__tostring)
+		return (type(meta) == "table" and meta.__tostring)
 	end
 
 	local function recurse(obj, depth)
@@ -593,7 +593,7 @@ function dbg.dbgfun (fun, env, f_)
   local f = assert(env[fun], "invalid function name or environment")
   env[fun] = f_ or function(...)
     dbg()
-    f(...)
+    return f(...)
   end
   return f
 end

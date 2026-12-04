@@ -22,8 +22,20 @@
 #include "mad_log.h"
 #include "mad_nlopt.h"
 
-#define CHK_(  c) ensure((c) == 1, "NLOPT config error '%s': %s.",\
-                                   nlopt_result_to_string(c), nlopt_get_errmsg(opt))
+static void
+check_config (nlopt_args_t *a, nlopt_opt sopt, nlopt_result ret)
+{
+  if (ret == NLOPT_SUCCESS) return;
+  char msg[512];
+  const char *err = nlopt_get_errmsg(a->opt);
+  snprintf(msg, sizeof msg, "NLOPT config error '%s': %s.",
+           nlopt_result_to_string(ret), err ? err : "");
+  if (sopt) nlopt_destroy(sopt);
+  nlopt_destroy(a->opt); a->opt = NULL;
+  ensure(0, "%s", msg);
+}
+
+#define CHK_(  c) check_config(a, sopt, (c))
 #define CHK( s,c) do { CHK_(c); if (a->debug) printf("nlopt: %s set.\n",#s); } while(0)
 #define CHKS(s,c) do { CHK_(c); if (a->debug) printf("nlopt: %s set to '%s'.\n"  ,#s,a->s); } while(0)
 #define CHKI(s,c) do { CHK_(c); if (a->debug) printf("nlopt: %s set to %d.\n"    ,#s,a->s); } while(0)
@@ -56,7 +68,7 @@ dbg_args (nlopt_args_t *a)
 #pragma GCC diagnostic ignored "-Wpedantic"
   printf("** algorithm **\n");
   printf("algo        = %d\n"   , a->algo);
-  printf("subalgo     = %d\n"   , a->algo);
+  printf("subalgo     = %d\n"   , a->subalgo);
 
   printf("** objective function **\n");
   printf("fun         = %p\n"   , (void*)a->fun);
@@ -99,12 +111,17 @@ void mad_nlopt (nlopt_args_t *a)
 
   if (a->debug >= 4) dbg_args(a);
 
-  // create optimizer, set algorithm and problem dimension
-  nlopt_opt opt = nlopt_create(a->algo, a->n); a->opt = opt;
-
-  // retrieve algorithm full name (and sanity check)
+  // check algorithms before allocating optimizers
+  a->opt = NULL;
   a->algonam = nlopt_algorithm_name(a->algo);
   ensure(a->algonam, "invalid nlopt algorithm id=%d.", a->algo);
+  if (a->algo >= NLOPT_AUGLAG && a->algo <= NLOPT_G_MLSL_LDS) {
+    a->subalgonam = nlopt_algorithm_name(a->subalgo);
+    ensure(a->subalgonam, "invalid nlopt local algorithm id=%d", a->subalgo);
+  }
+
+  // create optimizer, set algorithm and problem dimension
+  nlopt_opt opt = nlopt_create(a->algo, a->n), sopt = NULL; a->opt = opt;
   CHKS(algonam, 1);
 
   // set objective function to minimize
@@ -122,8 +139,8 @@ void mad_nlopt (nlopt_args_t *a)
   // set variables relative tolerance (same for all)
   if (a->xrtol > 0  ) CHKN(xrtol, nlopt_set_xtol_rel(opt, a->xrtol));
 
-  // set variables tolerances
-  if (a->xtol && max(a->n,a->xtol) > 0) CHK(xtol, nlopt_set_xtol_abs(opt, a->xtol));
+  // set variables tolerances (always, copied unchecked to default local optimizers)
+  if (a->xtol) CHK(xtol, nlopt_set_xtol_abs(opt, a->xtol));
 
   // set variables initial step size
   if (a->xstp && max(a->n,a->xstp) > 0) CHK(xstp, nlopt_set_initial_step(opt, a->xstp));
@@ -146,12 +163,8 @@ void mad_nlopt (nlopt_args_t *a)
 
   // local optimiser
   if (a->algo >= NLOPT_AUGLAG && a->algo <= NLOPT_G_MLSL_LDS) {
-    // retrieve sub algorithm full name (and sanity check)
-    a->subalgonam = nlopt_algorithm_name(a->subalgo);
-    ensure(a->subalgonam, "invalid nlopt local algorithm id=%d", a->subalgo);
-
     // create local optimizer, set algorithm and problem dimension
-    nlopt_opt sopt = nlopt_create(a->subalgo, a->n);
+    sopt = nlopt_create(a->subalgo, a->n);
 
     // set objective function stop value
     if (a->fmin > -INF) CHKN(fmin, nlopt_set_stopval(sopt, a->fmin));
@@ -166,7 +179,7 @@ void mad_nlopt (nlopt_args_t *a)
     if (a->xrtol > 0  ) CHKN(xrtol, nlopt_set_xtol_rel(sopt, a->xrtol));
 
     // set variables tolerances
-    if (a->xtol && max(a->n,a->xtol) > 0) CHK(xtol, nlopt_set_xtol_abs(sopt, a->xtol));
+    if (a->xtol) CHK(xtol, nlopt_set_xtol_abs(sopt, a->xtol));
 
     // set variables initial step size
     if (a->xstp && max(a->n,a->xstp) > 0) CHK(xstp, nlopt_set_initial_step(sopt, a->xstp));
@@ -179,7 +192,7 @@ void mad_nlopt (nlopt_args_t *a)
     CHK(subalgo, nlopt_set_local_optimizer(opt, sopt));
 
     // destroy local optimizer
-    nlopt_destroy(sopt);
+    nlopt_destroy(sopt); sopt = NULL;
   }
 
   // seach for minimum

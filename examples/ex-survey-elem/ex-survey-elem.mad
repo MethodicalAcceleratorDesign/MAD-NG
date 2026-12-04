@@ -1,0 +1,271 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment tutorial and regression suite: single elements
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  What this suite is about
+  -------------------------
+  Survey computes the ideal geometric layout of a sequence: the position V
+  and orientation W of every element's frame, from $start to $end. A
+  "misalignment" perturbs one element's own frame locally -- as if that one
+  magnet had been bolted down slightly off its design position -- WITHOUT
+  moving anything downstream: the misalignment's closing transform (Rbar,
+  Tbar, computed by mad_mat_rtbar and applied by misalignexi in
+  madl_geomap.mad) exactly undoes the perturbation by the time survey
+  reaches the next element.
+
+  Two independent properties are checked for every case in this whole
+  suite (see common.mad):
+    1. Round-trip: tracking forward then backward retraces the exact same
+       frame at every point. Catches anything that breaks forward/backward
+       symmetry.
+    2. Downstream invariance: $end with the misalignment must be IDENTICAL
+       to $end without it. This is the stronger check -- a bug in the
+       closing formula, applied the same wrong way at entry and exit, can
+       be perfectly self-consistent under round-trip while still being
+       physically wrong. Both checks are mandatory.
+
+  The direction conventions (madl_geomap.mad header), exercised throughout:
+    element direction   edir: affects curvatures (edir = seq.dir)
+    track direction (s) sdir: affects lengths    (sdir = cmd.dir)
+    time direction  (t) tdir: affects angles     (tdir = edir x sdir)
+  Every section below sweeps edir=+-1 (a sequence built backwards) and
+  sdir=+-1 (via the round-trip check itself), and (except test_align)
+  tilt=0..90deg by 15deg too (the element's own frame rotation, a third,
+  independent sign convention in mistilt/srotation).
+
+  Every section sweeps all 63 non-empty subsets of the 6 misalignment
+  quantities (dx, dy, dz, dtheta, dphi, dpsi), at a small (survey-error,
+  sub-mm/sub-mrad) and a large (dm-scale, ~17deg) magnitude -- 126 cases --
+  so a sign or scale bug in any one quantity, or in a combination, cannot
+  hide behind the others.
+
+  Sections, one element kind (or concern) each
+  -----------------------------------------------
+    drift      -- straight, track_drift
+    multipoles -- straight thick multipoles (quadrupole/sextupole/
+                  octupole): survey only sees length/angle, but each is
+                  still its own track_thick code path
+    sbend      -- curved thick body (curex_thick)
+    thin       -- zero-length bend kick (curex_thin), both bend signs
+    rbend      -- true rbend: a STRAIGHT physical body between two
+                  pole-face patches that carry all the curvature, in all
+                  4 e1/e2 configurations (symmetric, e1-only, e2-only,
+                  both asymmetric) -- see the header comments in
+                  madl_esurv.mad's fng_e/fng_e1/fng_e2 for why the
+                  symmetric and patched cases need genuinely different
+                  closed-form references (Ve,We)
+    align      -- misalignment can also be supplied as sequence-local
+                  data (seq:align/seq:ealign) instead of on the element
+                  itself (elm.misalign); checks the two are equivalent,
+                  including when combined
+
+  Known, intentional limitation (not a bug): mixing a straight sub-element
+  inside a curved parent, or a curved sub-element inside a straight-bodied
+  true_rbend parent, changes the total bend angle (dilutes or adds to it)
+  -- see ex-survey-subelem for the matched-curvature construction that IS
+  supported and tested.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence in MAD
+local drift, quadrupole, sextupole, octupole, sbend, multipole, rbend in MAD.element
+
+local common = dofile('common.mad')
+common.place = true
+local cases = common.all_cases()
+local rad in math
+local edirs = {1, -1}
+local tilts = {}
+for deg = 0, 90, 15 do tilts[#tilts+1] = rad(deg) end
+
+-- drift -----------------------------------------------------------------------o
+
+local function build_drift (misalign, edir, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    drift 'd1' { l=1, tilt=tilt, at=0.5, misalign=misalign } }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("drift %-40s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   build_drift, c.mis, edir, tilt)
+    end
+  end
+end
+
+-- straight thick multipoles: quadrupole, sextupole, octupole -----------------o
+-- (sextupole/octupole are not expected to reveal anything quadrupole
+-- doesn't -- survey only sees length/angle, not k2/k3 -- but are included
+-- for completeness rather than assumed equivalent)
+
+local multipoles = {
+  {label="quadrupole", build=quadrupole, attr="k1", val=0.2},
+  {label="sextupole",  build=sextupole,  attr="k2", val=0.3},
+  {label="octupole",   build=octupole,   attr="k3", val=0.4},
+}
+
+for _, mp in ipairs(multipoles) do
+  local function build_mp (misalign, edir, tilt)
+    return sequence 'SEQ' { l=1, dir=edir,
+      mp.build 'e1' { l=1, [mp.attr]=mp.val, tilt=tilt, at=0.5, misalign=misalign } }
+  end
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("%s %-40s edir=%+d tilt=%s"):format(mp.label, c.label, edir, tilt),
+                     build_mp, c.mis, edir, tilt)
+      end
+    end
+  end
+end
+
+-- sbend: curved thick body ----------------------------------------------------o
+-- (misalignexi's mang, and curex_thick's own edir handling -- rho=el/ang is
+-- a derived relation and must be computed from the edir-flipped angle, not
+-- the raw one)
+
+local function build_sbend (misalign, edir, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    sbend 'b1' { l=1, angle=0.3, tilt=tilt, at=0.5, misalign=misalign } }
+end
+
+for _, tilt in ipairs(tilts) do
+  for _, edir in ipairs(edirs) do
+    for _, c in ipairs(cases) do
+      common.check(("sbend %-40s edir=%+d tilt=%s"):format(c.label, edir, tilt),
+                   build_sbend, c.mis, edir, tilt)
+    end
+  end
+end
+
+-- thin: zero-length bend kick, both bend directions --------------------------o
+
+local function build_thin (misalign, edir, angle, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    multipole 'k1' { angle=angle, tilt=tilt, at=0.5, misalign=misalign } }
+end
+
+for _, angle in ipairs{0.3, -0.3} do
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("thin(angle=%+.1f) %-30s edir=%+d tilt=%s"):format(angle, c.label, edir, tilt),
+                     build_thin, c.mis, edir, angle, tilt)
+      end
+    end
+  end
+end
+
+-- rbend: true rbend, all 4 e1/e2 configurations -------------------------------o
+
+local function build_rbend (misalign, edir, e1, e2, tilt)
+  return sequence 'SEQ' { l=1, dir=edir,
+    rbend 'r1' { l=1, angle=0.3, tilt=tilt, at=0.5, misalign=misalign,
+                 true_rbend=true, e1=e1, e2=e2 } }
+end
+
+local rbend_variants = {
+  {label="symmetric",  e1=0.15, e2=0.15},
+  {label="e1-only",    e1=0.10, e2=false},
+  {label="e2-only",    e1=false, e2=0.08},
+  {label="e1&e2 asym", e1=0.10, e2=0.05},
+}
+
+for _, v in ipairs(rbend_variants) do
+  for _, tilt in ipairs(tilts) do
+    for _, edir in ipairs(edirs) do
+      for _, c in ipairs(cases) do
+        common.check(("rbend[%s] %-30s edir=%+d tilt=%s"):format(v.label, c.label, edir, tilt),
+                     build_rbend, c.mis, edir, v.e1, v.e2, tilt)
+      end
+    end
+  end
+end
+
+-- align: elm.misalign vs the sequence's own align/ealign API -----------------o
+-- (see the tutorial header above; one representative curved element, sbend,
+-- is enough here -- the closing algebra itself is already exhaustively
+-- checked above, this is only about the alternate *sources* of dx,dy,dz,
+-- dtheta,dphi,dpsi reaching that algebra unchanged)
+
+local function build_align_place (misalign, edir)
+  local b1 = sbend 'b1' { l=1, angle=0.3, at=0.5 }
+  local seq = sequence 'SEQ' { l=1, dir=edir, b1 }
+  if misalign then seq:misalign('place', misalign, b1) end
+  return seq
+end
+
+local function build_align_error (misalign, edir)
+  local b1 = sbend 'b1' { l=1, angle=0.3, at=0.5 }
+  local seq = sequence 'SEQ' { l=1, dir=edir, b1 }
+  if misalign then seq:misalign('error', misalign, b1) end
+  return seq
+end
+
+local function build_align_split (misalign, edir)
+  local b1 = sbend 'b1' { l=1, angle=0.3, at=0.5 }
+  local seq = sequence 'SEQ' { l=1, dir=edir, b1 }
+  if misalign then
+    local half, other = {}, {}
+    for k, v in pairs(misalign) do half[k], other[k] = 0.5*v, 0.5*v end
+    seq:misalign('place', half , b1)
+    seq:misalign('error', other, b1)
+  end
+  return seq
+end
+
+for _, edir in ipairs(edirs) do
+  for _, c in ipairs(cases) do
+    common.check(("sbend seq:align  %-32s edir=%+d"):format(c.label, edir),
+                 build_align_place, c.mis, edir)
+    common.check(("sbend seq:ealign %-32s edir=%+d"):format(c.label, edir),
+                 build_align_error, c.mis, edir)
+    common.check(("sbend align+ealign split %-24s edir=%+d"):format(c.label, edir),
+                 build_align_split, c.mis, edir)
+  end
+end
+
+-- nominal geometry: the exit of every bend model is the end of its chord ------o
+-- (the exit frame of a bend of angle a and arc length l, whatever the way its
+-- pole faces are defined, is at LC*(-sin(a/2), cos(a/2)) rotated by -a, with
+-- LC = 2*l*sin(a/2)/a, signs flipped by edir)
+
+local survey, sequence in MAD
+local sin, cos, abs, max in math
+
+for _, a in ipairs{0.2618, -0.2618, 0.05, -0.4} do
+  local lc = 2*1.5*sin(a/2)/a
+  local variants = {
+    {"sbend",       sbend, {}},
+    {"rbend LD",    rbend, {true_rbend=false}},
+    {"rbend LC",    rbend, {true_rbend=true, e1=0, e2=0}},
+    {"rbend e1=0",  rbend, {true_rbend=true, e1=0, e2=false}},
+    {"rbend e2=0",  rbend, {true_rbend=true, e1=false, e2=0}},
+    {"rbend e1=a/3",rbend, {true_rbend=true, e1=a/3, e2=false}},
+    {"rbend e2=a/3",rbend, {true_rbend=true, e1=false, e2=a/3}},
+    {"rbend e1&e2", rbend, {true_rbend=true, e1=a/4, e2=a/8}},
+  }
+  for _, edir in ipairs(edirs) do
+    for _, v in ipairs(variants) do
+      local attr = {l=1.5, angle=a, at=0.75}
+      for k, x in pairs(v[3]) do attr[k] = x end
+      local seq = sequence 'SEQ' { l=1.5, dir=edir, v[2] 'r' (attr) }
+      local t = survey { sequence=seq, save="atall" }
+      local i
+      for j=1,#t do if t.ename[j] == 'r' and t.slc[j] == -2 then i = j end end
+      common.expect(("chord %-14s angle=%+.4f edir=%+d"):format(v[1], a, edir),
+                    max(abs(t.x[i] + edir*lc*sin(a/2)), abs(t.z[i] - lc*cos(a/2)),
+                        abs(t.theta[i] + edir*a)))
+    end
+  end
+end
+
+os.exit(common.summary("EX-SURVEY-ELEM") > 0 and 1 or 0)

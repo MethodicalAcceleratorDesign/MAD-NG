@@ -20,20 +20,53 @@ Sync LuaJIT fork:
   git merge upstream/v2.1
 
 Build: retrieve | prepare | update
-  [macosx] export MACOSX_DEPLOYMENT_TARGET=14
+  [macos*] export MACOSX_DEPLOYMENT_TARGET=15.0
   make clean
   make amalg PREFIX=`pwd`
   make install PREFIX=`pwd`
-  [macosx] cp src/libluajit.a ../../bin/macosx
+  [macosi] cp src/libluajit.a ../../bin/macosi   (Intel x86_64, gcc of /usr/local)
+  [macos]  cp src/libluajit.a ../../bin/macos    (Apple silicon arm64, native: add
+           CC=/opt/homebrew/bin/gcc-16 to the two make lines above)
   [linux]  cp src/libluajit.a ../../bin/linux
   [msys64] mkdir -p bin/lua
      "     cp -a src/lua51.dll bin/
      "     cp -a share/luajit-2.1.Rolling/jit bin/lua/
      "     cd src ; make libluajit.a ; cp libluajit.a ../../../bin/windows
 
-Line for macosx (example):
+Line for macosi (Intel, example):
 make clean ; make -j amalg PREFIX=`pwd` ; make install PREFIX=`pwd` ; \
-cp src/libluajit.a ../../bin/macosx
+cp src/libluajit.a ../../bin/macosi
+
+Line for macos (Apple silicon, native, example):
+G=/opt/homebrew/bin/gcc-16 ; make clean ; make -j amalg CC=$G PREFIX=`pwd` ; \
+make install CC=$G PREFIX=`pwd` ; cp src/libluajit.a ../../bin/macos
+
+PREFIX is compiled into the library (default package.path and cpath of Lua): it must be the
+lib/luajit directory of the repository for every build, also when the sources are built from a
+copy elsewhere (make amalg PREFIX=<repository>/lib/luajit).
+
+Native and Intel builds share the sources: build one, copy its library, make clean, build
+the other (the installed bin/luajit is the one of the last build). Without .git the version
+comes from .relver (seconds of the last commit: git show -s --format=%ct).
+src/jit/vmdef.lua is the same for x64 and arm64; the disassembler of the native JIT is
+src/jit/dis_arm64.lua (MAD: src/ljit_dis_arm64.lua).
+
+MAD patches for Apple silicon (branch mad-patch, no effect on x64):
+  src/lj_err.c       mcode areas declared to the unwinder of macOS with a Mach-O header
+                     (an error raised by C code called from a compiled trace crashed in
+                     _Unwind_SetIP), utest TestTPSA.testErrorFromCompiledCode
+  src/lj_ffrecord.c  compiled math.floor, math.ceil keep the sign of zero (dual number
+                     mode of arm64), utest TestLuaGmath.testFloorCeilSignOfZero
+
+MAD patch for all platforms (branch mad-patch):
+  src/lj_trace.c     a loop left while recording (low trip count now) keeps the maximum
+                     penalty and is never blacklisted: it stays compilable when the trip
+                     count grows and unrollable in the traces that reach it (one particle
+                     then many: the loops of the maps over the particles stayed interpreted
+                     for ever), utest TestLuaCore.testLoopLeftNotBlacklisted
+
+Version kept by an in-place build (same src/ljit_vmdef.lua for all the libraries): add
+GIT_RELVER='echo <seconds> >luajit_relver.txt' to the make lines above.
 
 Update of lua modules in MAD src/:
 rm -f diff.out ; \

@@ -1,0 +1,225 @@
+-- MAD and MADX are global by default
+local beam, track, taper, cofind, twiss, match, damap, option, plot, tostring in MAD
+local third in MAD.gfunc
+local is_nil, is_natural, is_nonzero in MAD.typeid
+local printf in MAD.utility
+local par2vec in MAD.gphys
+
+MADX:load("fccee_t.seq", "fccee_t.mad") -- convert on need
+
+local fcc = MADX.fccee_p_ring
+
+option.nocharge = true -- IMPORTANT for electron in MADX lattices
+-- option.dontsymp = true -- IMPORTANT for radiation (for now)
+
+fcc.beam = beam { particle="positron", pc=182.5, ex=1.46e-9, ey=2.9e-12 }
+
+-- cycle in the middle of the RF section
+fcc:cycle"SP.8"
+
+-- phase lag from SAD to MAD-NG
+MADX:open_env()
+lagca1 = lagca1 + 0.5
+lagca2 = lagca2 + 0.5
+MADX:close_env()
+
+local tkcols = {"name","kind","s","l","x","px","y","py","t","pt","ktap","slc"}
+
+local dotrack  = true
+local dotaper  = false
+local docofind = true
+local dotwiss  = true
+local domatch  = false
+local doclear  = true
+
+local title, tap
+
+if dotrack then
+
+title = "track with radiate" ; io.write(title, "\n")
+
+local tk, m = track { sequence=fcc, radiate=true, info=2, observe=0 }
+
+tk:write("tk.tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tack.pdf"
+}
+
+end -- dotrack
+
+if dotaper then
+
+title = "track with radiate+taper+reset" ; io.write(title, "\n")
+tap   = 0
+
+taper { sequence=fcc, taper=true, info=1 }
+
+else -- no dotaper
+
+title = "track with radiate+taper" ; io.write(title, "\n")
+tap   = 1
+
+track { sequence=fcc, radiate=true, taper=true, save=false, info=2 }
+
+end
+
+local tk = track { sequence=fcc, radiate=true, observe=0, info=2 }
+
+tk:write("tk_taper"..tap..".tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_taper"..tap..".pdf"
+}
+
+if docofind then
+
+title = "cofind"..tap.." with radiate" ; io.write(title, "\n")
+
+local _, m = cofind { sequence=fcc, radiate=true, info=2 }
+
+local tk = track { sequence=fcc, X0=m[1]:get0(), radiate=true, observe=0, info=2 }
+
+tk:write("tk_cofind"..tap..".tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_cofind"..tap..".pdf"
+}
+
+title = "cofind"..tap.." with radiate+taper" ; io.write(title, "\n")
+
+local _, m = cofind { sequence=fcc, radiate=true, taper=true, info=2 }
+
+local tk = track { sequence=fcc, X0=m[1]:get0(), radiate=true, observe=0, info=2 }
+
+tk:write("tk_cofind"..tap.."_taper.tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_cofind"..tap.."_taper.pdf"
+}
+
+end  -- docofind
+
+if dotwiss then
+
+title = "twiss with radiate" ; io.write(title, "\n")
+
+local tw, m = twiss { sequence=fcc, radiate=true, observe=0, info=2 }
+
+tw:write("tw_taper"..tap..".tfs")
+
+plot {
+  title=title,
+  data=tw,
+  x1y1={s={"beta11","beta22"}},
+  x1y2={s={"x","pt"}},
+  styles="lines",
+  output="madplot_twiss"..tap..".pdf"
+}
+
+end -- dotwiss
+
+if domatch then
+
+title = "match with radiate" ; io.write(title, "\n")
+
+io.write("lagca1=", MADX.lagca1, "\n")
+io.write("lagca2=", MADX.lagca2, "\n")
+
+local second in MAD.gfunc
+local fac = 1.3
+
+match {
+  command := track { sequence=fcc, radiate=true, info=2 },
+  variables = {
+    rtol=1e-8,
+    { name="lagca1", var="MADX.lagca1", min=MADX.lagca1/fac, max=MADX.lagca1*fac },
+    { name="lagca2", var="MADX.lagca2", min=MADX.lagca2/fac, max=MADX.lagca2*fac },
+  },
+  equalities = {
+    { name="x" , expr=\t -> t.x [#t] - 0, tol = 1e-6 },
+    { name="px", expr=\t -> t.px[#t] - 0, tol = 1e-6 },
+    { name="y" , expr=\t -> t.y [#t] - 0, tol = 1e-6 },
+    { name="py", expr=\t -> t.py[#t] - 0, tol = 1e-6 },
+    { name="pt", expr=\t -> t.pt[#t] - 0, tol = 1e-5 },
+  },
+  info=2 --, debug=2
+}
+
+io.write("matched lagca1=", MADX.lagca1, "\n")
+io.write("matched lagca2=", MADX.lagca2, "\n")
+
+local tk = track { sequence=fcc, radiate=true, observe=0, info=2 }
+
+tk:write("tk_matched"..tap..".tfs")
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_matched"..tap..".pdf"
+}
+
+end -- domatch
+
+if doclear then
+
+title = "clear tapering" ; io.write(title, "\n")
+
+taper { sequence=fcc, save="geotaper.tfs", compact=true }
+taper { sequence=fcc, clear=true }
+taper { sequence=fcc, save="geotaper2.tfs" }
+
+title = "track with radiate" ; io.write(title, "\n")
+
+local tk, m = track { sequence=fcc, radiate=true, info=2, observe=0 }
+
+tk:write("tkclr.tfs",tkcols)
+
+plot {
+  title=title,
+  data=tk,
+  x1y1={s={"x","pt"}},
+  styles="lines",
+  output="madplot_tack_clear.pdf"
+}
+
+end -- doclear
+
+os.exit()
+
+--------------------------------------------------------------------------------
+
+-- fcc:foreach \e,ei -> do if not is_nil(e.ktap) then e.ktap = 0 end end
+
+local tw = twiss { sequence=fcc, radiate=true, observe=0, info=2 }
+
+tw:write("tw_matched.tfs")
+
+io.write("matched lagca1=", MADX.lagca1, "\n")
+io.write("matched lagca2=", MADX.lagca2, "\n")
+
+plot {
+  data=tw,
+  x1y1={s={"beta11","beta22"}},
+  x1y2={s={"x","pt"}},
+  styles="lines",
+  output="madplot_taper_matched.pdf"
+}

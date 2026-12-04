@@ -27,6 +27,10 @@ Notes about directions and quantities:
   track direction (s) sdir: affects lengths    (sdir = cmd.dir).
   time direction  (t) tdir: affects angles     (tdir = edir x sdir).
   beam direction      bdir: affects strengths  (bdir = edir x sdir x chg).
+  misalignments (dx, dy, dz, dtheta, dphi, dpsi) are not sensitive to edir (physical placement
+  in the common frame, also for an assembly and its named lines); sdir inverts them (traversal
+  order); x-y quantities (tilt, srotation, translate dx dy dz, changeref dx dy dz dpsi) are not
+  sensitive to edir either (as MAD-X bv=-1), xrotation, yrotation, changeref dphi dthe are.
 ]=]
 
 -- locals ---------------------------------------------------------------------o
@@ -38,13 +42,14 @@ local min, max in math
 local vector, matrix, mtable, command, element, show            in MAD
 
 local is_sequence, is_boolean, is_number, is_integer, is_natural,
-      is_nznatural, is_callable, is_mappable, is_matrix         in MAD.typeid
-local fnil, ffalse, chain, achain, swapv                        in MAD.gfunc
+      is_nznatural, is_callable, is_mappable, is_matrix,
+      is_iterable                                               in MAD.typeid
+local fnil, ffalse, chain, achain                               in MAD.gfunc
 local rangle                                                    in MAD.gmath
-local slcsel, slcbit, action, actionat, getslcbit               in MAD.symint
+local slcsel, slcbit, actionat, getslcbit                       in MAD.symint
 local printf                                                    in MAD.utility
 local twopi                                                     in MAD.constant
-local tobit, band                                               in MAD.gfunc
+local band                                                         in MAD.gfunc
 local is_implicit                                               in element.drift
 
 -- load survey methods into elements ------------------------------------------o
@@ -90,10 +95,11 @@ local function save_dat (elm, mflw, lw, islc)
   end
 
   local name, kind in elm
-  local A, V, W, ds, ang, eidx, clw, tlt, sdir, tdir, spos, turn, sdir,
+  local A, V, W, ds, ang, eidx, sidx, clw, tlt, sdir, tdir, spos, turn, sdir,
         mtbl, savemap in mflw
 
   local lw  = (islc<0 and 0.5*(1+sdir)-islc%2 or clw)*sdir
+  local spw = spos+ds*lw      -- s of the row
   local dsw = ds*lw
 
   local x, y, z = V[1], V[2], V[3]
@@ -105,8 +111,8 @@ local function save_dat (elm, mflw, lw, islc)
   eidx = is_implicit(elm) and eidx+0.5*sdir or eidx
 
   -- keep order!
-  mtbl = mtbl + { name, kind, spos+dsw, dsw, ang*lw, tlt,
-                  x, y, z, the, phi, psi, islc, turn, tdir, eidx, W }
+  mtbl = mtbl + { name, kind, spw, dsw, ang*lw, tlt,
+                  x, y, z, the, phi, psi, islc, turn, tdir, eidx, sidx, W }
   return true
 end
 
@@ -122,9 +128,10 @@ local header = {
 }
 
 local function make_mtable (self, range)
-  local range, nturn, dir, observe, implicit, misalign, savemap in self
+  local range, nturn, dir, observe, reserve, implicit, misalign, savemap in self
   local sequ = self.sequence
-  local nrow = min(1e5, max(1e2, sequ:length_of(range, nturn, dir)))
+  local nrow = reserve > 0 and reserve or
+               min(1e5, max(1e2, sequ:length_of(range, nturn, dir)))
 
   -- keep order!
   local mtbl = mtable(sequ.name, {
@@ -135,6 +142,7 @@ local function make_mtable (self, range)
     'x', 'y', 'z', 'theta', 'phi', 'psi',
     'slc', 'turn','tdir',       -- t-direction of the tracking: sdir * seq.dir
     'eidx',                     -- index of element in the sequence
+    'sidx',                     -- index of subelement in the element (0: element)
     savemap and '__map' or nil, -- optional column to save the orientation matrix
   })
   -- add ename for direct access to column 'name'
@@ -163,6 +171,9 @@ local function reset_si (mflw)
   m.s0=s0
   m.eidx=eidx
   m.turn=0
+  m.sdir=state and state.dir or sdir or 1
+  m.edir=sequ.dir
+  m.tdir=m.sdir*m.edir
 
   m.__sitr.iter=iter
   m.__sitr.state=state
@@ -180,6 +191,9 @@ local function change_si (mflw, sequ, range_, nturn_, dir_)
   m.s0=m.spos
   m.eidx=eidx
   m.turn=0
+  m.sdir=state and state.dir or dir_ or 1
+  m.edir=sequ.dir
+  m.tdir=m.sdir*m.edir
 
   m.__sitr.iter=iter
   m.__sitr.state=state
@@ -264,6 +278,17 @@ local function make_mflow (self)
       end
 
       if savebit > 0 then
+        -- a marker has one output (its exit), saved if the selector accepts the element at
+        -- any place (exit, entry, slices 0, 1, begin, end), whatever the atxxx
+        local sel = savesel
+        savesel = function (e,m,w,i)
+          if m.mrk ~= true then return sel(e,m,w,i) end
+          return sel(e,m,w,-2) or sel(e,m,w,-1) or sel(e,m,w,0) or sel(e,m,w,1) or
+                 sel(e,m,w,-3) or sel(e,m,w,-4)
+        end
+        if band(savebit, slcbit.atexit) == 0 then
+          atexit = chain(atexit, \e,m,w,i -> m.mrk == true and m.atsave(e,m,w,i))
+        end
         local saveact = actionat('atsave', savesel)
         if band(savebit, slcbit.atentry) ~= 0 then
           atentry = chain(atentry, saveact)
@@ -286,11 +311,16 @@ local function make_mflow (self)
   end
 
   -- retrieve initial conditions
-  local s0, X0, A0, savemap in self
+  local s0, X0, A0, W0, savemap in self
+  if W0 then -- alias of A0 as an orientation matrix (precedence)
+    assert(is_matrix(W0) and W0:size() == 9, "invalid W0 (3x3 matrix expected)")
+    A0 = W0
+  end
   if rawequal(X0,0) then X0 = {0,0,0} end
   if rawequal(A0,0) then A0 = {0,0,0}
   elseif is_matrix(A0) and A0:size() == 9 then
-    A0 = { swapv( A0:torotzxy() ) }
+    local ax, ay, az = A0:torotzxy() -- W = rotzxy(-phi, theta, psi)
+    A0 = { ay, -ax, az }
   end
   assert(is_number  (s0)    , "invalid s0 (number expected)")
   assert(is_mappable(X0)    , "invalid X0 (mappable expected)")
@@ -320,6 +350,7 @@ local function make_mflow (self)
   mflw.ds=0                  -- current element s-length (signed)
   mflw.spos=0                -- current element s-position (signed)
   mflw.eidx=eidx             -- current element index
+  mflw.sidx=0                -- current subelement index (0: element)
   mflw.turn=0                -- current turn index
   mflw.nstep=nstep           -- current number of remaining steps
 
@@ -353,6 +384,17 @@ local function make_mflow (self)
   mflw.W=matrix(3):rotzxy(-phi,the,psi) -- orientation matrix (rotations)
   mflw.A=vector(3):fill{the,phi,psi}    -- oriented angles
 
+  -- global frame (non exposed)
+  mflw._Ve=vector(3)                    -- element displacement vector
+  mflw._We=matrix(3)                    -- element orientation matrix (rotations)
+  mflw._U =vector(3)                    -- W*Ve/W*T/W*Tb scratch product
+
+  -- frame transformations (non exposed)
+  mflw._T =vector(3)                    -- entry translations
+  mflw._R =matrix(3)                    -- entry rotations
+  mflw._Tb=vector(3)                    -- exit  translations
+  mflw._Rb=matrix(3)                    -- exit  rotations
+
   -- methods to reset/change tracking
   mflw.reset_si=reset_si     -- reset  sequence iterator
   mflw.change_si=change_si   -- change sequence iterator
@@ -372,11 +414,21 @@ local function make_mflow (self)
 
   -- for processing subelements (pre-alloc to avoid rehash)
   mflw.__sdat = setmetatable({
+    sidx=0,                  -- current subelement index in the element
     el=0,                    -- current subelement length
     tlt=0,                   -- current subelement tilt angle
     ang=0,                   -- current subelement angle
     clw=0,                   -- current subelement cumulated length weights
     algn=nil,
+    elc=0, eld=false,        -- rbend chord and arc length (false: not inherited from the element)
+    e1=false, e2=false,      -- rbend patches
+    ex=false, ez=false,
+
+    -- frame transformations
+    _T =vector(3),           -- entry translations
+    _R =matrix(3),           -- entry rotations
+    _Tb=vector(3),           -- exit  translations
+    _Rb=matrix(3),           -- exit  rotations
   }, {__index=mflw})
 
   return mflw
@@ -414,14 +466,16 @@ local function exec (self)
   local ie, el
   repeat
     -- retrieve information
-    local s0, eidx, sequ, __sitr in mflw
+    local s0, eidx, sequ, sdir, __sitr in mflw
     local iter, state in __sitr
-    local ti, ret = sequ.__cycle and sequ:index_of(sequ.__cycle) or 1, nil
+    local ti, ret = sequ.__cycle and sequ:index_of(sequ.__cycle) or sequ:index(sdir), nil
     ie = nil
 
     -- geometric tracking
     for ei,elm,spos,ds in iter, state, eidx do
-      if ei == ti then mflw.turn = mflw.turn+1 end
+      if ei == ti and not is_implicit(elm) and state.cycle ~= false then -- skip cycle closing
+        mflw.turn = mflw.turn+1
+      end
 
       mflw.eidx, mflw.spos, mflw.ds, mflw.clw = ei, s0+spos, ds, 0
       ret = elm:survey(mflw)
@@ -445,6 +499,7 @@ local survey = command 'survey' {
   s0=0,             -- initial s-position offset [m]                      (mflw)
   X0=0,             -- initial coordinates x, y, z [m]                    (mflw)
   A0=0,             -- initial angles theta, phi, psi [rad] or matrix W0  (mflw)
+  W0=nil,           -- initial orientation matrix (alias of A0, precedence) (mflw)
 
   nturn=1,          -- number of turns to track                           (iter)
   nstep=-1,         -- number of elements to track                        (iter)
@@ -475,7 +530,7 @@ local survey = command 'survey' {
   __attr = {        -- list of all setup attributes
     'sequence', 'range', 'dir', 's0', 'X0', 'A0', 'W0',
     'nturn', 'nstep', 'implicit', 'misalign',
-    'save', 'observe', 'reserve', 'savemap', 'info', 'debug', 'usrdef',
+    'save', 'observe', 'reserve', 'savemap', 'ccs', 'info', 'debug', 'usrdef',
     noeval = {'nslice', 'savesel',
               'atentry', 'atslice', 'atexit', 'atsave', 'atdebug'},
   }

@@ -24,31 +24,28 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, table, type in _G
+local assert, table in _G
 
-local min, max in math
+local min, max, floor in math
 
-local vector, cvector, matrix, monomial, damap, cdamap,
+local vector, matrix, tpsa, monomial,
       trace, warn, option, typeid, range                         in MAD
-local assertf, errorf, printf, num2str, tbl2str, setkeys, tblcat,
-      mockfile, openfile                                         in MAD.utility
-local lbool                                                      in MAD.gfunc
-local pi, twopi, rad2deg                                         in MAD.constant
-local abs, cabs, sqrt, exp, log, sin, cos, tan, atan2, tgamma, lgamma,
-      sinh, cosh, real, imag, cplx, fact, rangle, hypot, sign, conj,
-      norm, fabs, fval                                           in MAD.gmath
+local assertf, errorf, printf, num2str, tblcat                   in MAD.utility
+local twopi, eps                                                 in MAD.constant
+local abs, cabs, sqrt, sin, cos, tan, atan2,
+      real, imag, cplx, rangle, hypot, conj, asin, exp,
+      norm, fval                                                 in MAD.gmath
     
-local is_nil, is_boolean, is_number, is_positive, is_nonzero, is_integer,
+local is_nil, is_number, is_positive, is_nonzero, is_integer,
       is_natural, is_nznatural, is_string, is_table,
       is_mappable, is_indexable, is_monomial, is_rawtable,
-      is_matrix, is_cmatrix, isa_matrix, is_vector, is_cvector,
-      is_tpsa, is_damap, is_cdamap, isa_damap, wrestrict         in MAD.typeid
+      is_matrix, is_vector, is_cvector,
+      is_tpsa, is_damap, wrestrict                               in MAD.typeid
 
 local r4  = range(1,4)
 local r6  = range(1,6)
 local I4  = matrix(4):eye()
 local I6  = matrix(6):eye()
-local I56 = matrix(6):set(5,5,1):set(6,6,1)
 local S4  = matrix(4):symp() -- [4x4] symplectic matrix S
 local S6  = matrix(6):symp() -- [6x6] symplectic matrix S
 
@@ -70,6 +67,7 @@ local gphys = {
     cplg_tol = 1e-14,
     ofun_tol = 1e-14,
     stab_tol = 1e-16, -- below eps!
+    degn_tol = 1e-12, -- degenerate eigenvalues
   },
 
   -- optical functions names (index -> name)
@@ -133,6 +131,7 @@ end
  -- TODO: move to mtable or track or (new) lost
 
 function gphys.mchklost (mtbl, ...)
+  if is_nil(mtbl) then return nil, ... end -- command not completed (e.g. unstable twiss)
   assert(typeid.is_mtable(mtbl), "invalid argument #1 (mtable expected)")
   return mtbl.lost == 0 and mtbl or nil, ...
 end
@@ -151,28 +150,34 @@ function gphys.melmcol (mtbl, cols)
   assert(is_table(mtbl.eidx ) or is_vector(mtbl.eidx),
                 "invalid index column 'eidx', (table or vector expected)")
 
+  -- element of the row, nil for implicit drift
+  local function elmrow (ir)
+    local idx, sidx = mtbl.eidx[ir], mtbl.sidx
+    if not is_integer(idx) then return nil end
+    local elm, si = mtbl.__seq[idx], sidx and sidx[ir] or 0
+    return si > 0 and elm[si] or elm
+  end
+
   for k, v in pairs(cols) do
     if is_integer(k) then k = v end
     if not kil[v] then -- standard attribute
-      mtbl:addcol(k, \ir =>
-        local idx = mtbl.eidx[ir]
-        return is_integer(idx) and mtbl.__seq[idx][v] or 0 end)
+      mtbl:addcol(k, \ir -> do
+        local elm = elmrow(ir)
+        return elm and elm[v] or 0 end)
 
     elseif kil[v] > 0 then -- add local and integrated strengths
       local knol, kidx = string.sub(v,1,-2), kil[v]
       local knsl = string.sub(knol, -1) ~= 's' and 'knl' or 'ksl'
-      mtbl:addcol(k, \ir =>
-        local idx = mtbl.eidx[ir]
-        if not is_integer(idx) then return 0 end -- implicit drift
-        local elm = mtbl.__seq[idx]
+      mtbl:addcol(k, \ir -> do
+        local elm = elmrow(ir)
+        if not elm then return 0 end -- implicit drift
         return (elm[knol] or 0) * elm.l + ((elm[knsl] or {})[kidx] or 0) end)
     elseif kil[v] < 0 then -- add special strengths (e.g. solenoid)
-      mtbl:addcol(k, \ir =>
-        local idx = mtbl.eidx[ir]
-        if not is_integer(idx) then return 0 end -- implicit drift
-        local elm = mtbl.__seq[idx]
+      mtbl:addcol(k, \ir -> do
+        local elm = elmrow(ir)
+        if not elm then return 0 end -- implicit drift
         return (elm.ks or 0) * elm.l + (elm.ksi or 0) end)
-    else errorf("unkown element to column generator for '%s'", tostring(v))
+    else errorf("unknown element to column generator for '%s'", tostring(v))
     end
   end
 
@@ -187,7 +192,7 @@ gphys.mrnk = mrnk
 
 -- compare particles/damaps by rank then id
 function gphys.mcmp (ma, mb)
-  local ra, rb = mrnk[ma.status], mrnk[ma.status]
+  local ra, rb = mrnk[ma.status], mrnk[mb.status]
   assert(ra and rb, "unknown status detected")
   return ra == rb and ma.id < mb.id or ra < rb
 end
@@ -271,7 +276,7 @@ local function has_dpt (m, dptol_)
   assert(is_positive(tol), "invalid argument #2 (positive number expected)")
 
   if is_damap(m) then
-    if #m < 6 then return false end
+    assert(#m >= 6, "invalid argument #1 (damap of at least 6 variables expected)")
     local i, pt = 2, m.pt
     if abs(pt:get(7) - 1) <= tol then
       while i < 7 and abs(pt:get(i)) <= tol do i = i+1 end
@@ -316,21 +321,22 @@ gphys.has_cpl = \M,tol -> has_cpl(chksysiz(M), tol)
 -- (1+dp)^2 = 1 + 2pt/beta + pt^2
 
 local function dp2pt (dp, beta0)
-  local _beta0 = 1/beta0
-  return dp ~= 0 and sqrt((1+dp)^2 + (_beta0^2-1)) - _beta0 or 0
+  local d = dp*(2+dp)
+  return beta0*d/(1 + sqrt(1 + (beta0*beta0)*d))
 end
 
 gphys.dp2pt = dp2pt
 
 local function pt2dp (pt, beta0)
-  return pt ~= 0 and sqrt(1 + 2*pt/beta0 + pt^2) - 1 or 0
+  local d = pt*(2/beta0+pt)
+  return d/(1 + sqrt(1+d))
 end
 
 gphys.pt2dp = pt2dp
 
 local function pt2beta (pt, beta0)
   if pt == 0 then return beta0 end
-  return (1 + (2/beta0)*pt + pt^2) / (1/beta0 + pt)
+  return sqrt(1 + (2/beta0)*pt + pt^2) / (1/beta0 + pt) -- P/E: (1+dp)/(E/P0c)
 end
 
 gphys.pt2beta = pt2beta
@@ -340,11 +346,16 @@ gphys.pt2beta = pt2beta
 -- retrieve eigenvalues from pairs of eigenvectors
 
 local function get_eigval (M, V, W)
-  -- get eigenvalues Wi from eigenvectors Vi: M*Vi = Wi*Vi
+  -- Use the largest component of each eigenvector to avoid a small divisor.
   for i=2,V.nrow,2 do
     local v = cplx(V:getcol(i-1), V:getcol(i))
-    W[i-1] = M:get(i-1,i-1) + M:get(i-1,i)*v:get(i,i-1)/v:get(i-1,i-1)
-    W[i  ] = W[i-1]:conj()
+    local k = 1
+    for j=2,V.nrow do if cabs(v[j]) > cabs(v[k]) then k = j end end
+    assert(cabs(v[k]) > 0, "invalid eigenvector (nonzero expected)")
+    local u = 0i
+    for j=1,V.nrow do u = u + M:get(k,j)*v[j] end
+    W[i-1] = u/v[k]
+    W[i] = conj(W[i-1])
   end
   return W
 end
@@ -358,12 +369,6 @@ gphys.get_eigval = \M,V,W -> get_eigval(chksysiz(M), chksysiz(V,W))
 local stab_tol in phystol
 
 local function make_stable (M)
-  -- check trace stability
-  for i=2,M.nrow,2 do
-    local tr = abs(M:get(i-1,i-1)+M:get(i,i))
-    if tr > 2 then warn("Tr(M)>2 for plane %d, unstable motion!", i/2) end
-  end
-
   if option.dontstab then return end
 
   -- stabilize the one-turn-map M to avoid unstable eigenvectors in case of
@@ -425,11 +430,79 @@ gphys.make_symp = \M -> make_symp(chksysiz(M))
 
 -- closed form, eigen systems -------------------------------------------------o
 
-  -- order in place eigenvectors/values by planes (x,px), (y,py) and (t,pt).
+-- choose in place the eigenvectors of degenerate eigenvalues (any combination is an eigenvector):
+-- the pair is replaced by the modes of minimal/maximal content in the last of the two planes of
+-- largest content, orthogonal for h(a,b) = -i [a, conj(b)] (generalized 2x2 hermitian eigenproblem)
+
+local degn_tol in phystol
+
+local function degen_eigen (V, W)
+  local n = min(6,V:sizes())
+
+  local function bkt (a, b) -- -i [a, conj(b)]
+    local s = 0
+    for i=1,n-1,2 do s = s + a[i]*conj(b[i+1]) - a[i+1]*conj(b[i]) end
+    return -1i*s
+  end
+
+  for p=1,n-3,2 do
+    for q=p+2,n-1,2 do
+      local cq = cabs(W[p]-W[q]) >= degn_tol
+      if not (cq and cabs(W[p]-conj(W[q])) >= degn_tol) then
+        local v = {{}, {}}
+        for i=1,n do
+          v[1][i] = cplx(V:get(i,p), V:get(i,p+1))
+          v[2][i] = cplx(V:get(i,q), V:get(i,q+1))
+          if cq then v[2][i] = conj(v[2][i]) end
+        end
+
+        local k1, k2, c1, c2 = 0, 0, -1, -1 -- planes of largest contents
+        for k=1,n-1,2 do
+          local c = 0
+          for j=1,2 do c = c + cabs(v[j][k])^2 + cabs(v[j][k+1])^2 end
+          if c > c1 then k2, c2, k1, c1 = k1, c1, k, c
+          elseif c > c2 then k2, c2 = k, c end
+        end
+        k2 = max(k1, k2) -- deterministic: the last of the two planes (e.g. y for x-y)
+
+        local H, G = {{}, {}}, {{}, {}}
+        for i=1,2 do for j=1,2 do
+          H[i][j] = bkt(v[j], v[i])
+          G[i][j] = v[j][k2]*conj(v[i][k2]) + v[j][k2+1]*conj(v[i][k2+1])
+        end end
+
+        local a = H[1][1]*H[2][2] - H[1][2]*H[2][1] -- det(G - mu H) = a mu^2 + b mu + c
+        local b = H[1][2]*G[2][1] + H[2][1]*G[1][2] - H[1][1]*G[2][2] - H[2][2]*G[1][1]
+        local c = G[1][1]*G[2][2] - G[1][2]*G[2][1]
+        if cabs(a) > 0 then
+          local d = sqrt(b^2 - 4*a*c)
+          local m1, m2 = (-b-d)/(2*a), (-b+d)/(2*a)
+          if abs(real(m1)) > abs(real(m2)) then m1, m2 = m2, m1 end
+          for j,mu in ipairs{m1, m2} do -- minimal content first (|mu| = content/h)
+            local x, y = mu*H[1][2] - G[1][2], G[1][1] - mu*H[1][1] -- null vector of the row
+            local z, t = G[2][2] - mu*H[2][2], mu*H[2][1] - G[2][1] -- of largest norm
+            if cabs(z)+cabs(t) > cabs(x)+cabs(y) then x, y = z, t end
+            local col = j == 1 and p or q
+            for i=1,n do
+              local u = x*v[1][i] + y*v[2][i]
+              V:set(i,col, real(u)) ; V:set(i,col+1, imag(u))
+            end
+          end
+          if cq then W[q], W[q+1] = W[q+1], W[q] end
+        end
+      end
+    end
+  end
+end
+
+gphys.degen_eigen = \V,W -> degen_eigen(chksysiz(V,W))
+
+-- order in place eigenvectors/values by planes (x,px), (y,py) and (t,pt): each
+-- plane takes, among the pairs not yet taken, the pair with the largest content
+-- in its rows, scanning the planes by 2nd, 1st, 3rd order (or 1st, 2nd, 3rd).
 
 local function order_eigen (V, W)
   local n = min(6,V:sizes())
-  local f = {false,false}
   local p
 
   if option.eigen123
@@ -437,22 +510,28 @@ local function order_eigen (V, W)
   else p = n > 4 and {3,1,5} or {3,1}  -- search by 2nd, 1st, 3rd order.
   end
 
-  for _,i in ipairs(p) do -- scan planes
-    local mv, k = 0, i
+  local f, used, mv_all = {}, {}, 0    -- f[plane] = pair
+  for _,i in ipairs(p) do              -- scan planes
+    local mv, k = -1, 0
     for j=1,n-1,2 do
       local pv = V:get(i,j  )^2 + V:get(i+1,j  )^2 + -- real part
                  V:get(i,j+1)^2 + V:get(i+1,j+1)^2   -- imag part
-      if pv > mv then mv, k = pv, j end
+      mv_all = max(mv_all, pv)
+      if not used[(j+1)/2] and pv > mv then mv, k = pv, j end
     end
-    assert(mv > 0, "invalid sub-rank eigenvectors (zero-row pair found)")
-    if not f[(k+1)/2] then f[(i+1)/2] = (k+1)/2 end
+    assert(mv_all > 0, "invalid sub-rank eigenvectors (zero-row pair found)")
+    f[(i+1)/2], used[(k+1)/2] = (k+1)/2, true
   end
 
-  for ii,kk in ipairs(f) do
-    if ii ~= kk then
-      local i, k = ii*2-1, kk*2-1
-      V:swpcol({i,i+1}, {k,k+1})   -- swap eigenvectors/eigenvalues pairs
+  local cur = {}                       -- pair currently in each slot
+  for s=1,n/2 do cur[s] = s end
+  for s=1,n/2 do                       -- permute pairs (and eigenvalues)
+    local t = s ; while cur[t] ~= f[s] do t = t+1 end
+    if t ~= s then
+      local i, k = s*2-1, t*2-1
+      V:swpcol({i,i+1}, {k,k+1})       -- swap eigenvectors/eigenvalues pairs
       W[i], W[i+1], W[k], W[k+1] = W[k], W[k+1], W[i], W[i+1]
+      cur[s], cur[t] = cur[t], cur[s]
     end
   end
 
@@ -580,27 +659,37 @@ local function nf_ms (nf, ms, ki_, ko_)
   return ms
 end
 
+-- term ms of the table tbl (anh, gnf, ham, hnf), ms as a string or as the monomial of the
+-- variables x..pt (others zero) followed by ks_: a term absent within the orders of the map
+-- is zero, a term beyond the orders of the map is unknown (warning, zero returned)
+local function nf_get (nf, tbl, ms, zero, ks_)
+  if ks_ then ms = table.concat(ms, '', 1, 6) .. ("0"):rep(nf.nv-6) .. ks_ end
+  local v = tbl and tbl[ms]
+  if v then return v end
+  if not nf.m0.__td:isvalid(ms) then
+    warn("normal form: term %s is beyond the orders of the map, 0 returned", ms)
+  elseif not tbl then
+    warn("normal form: term %s is not computed (linear normal form), 0 returned", ms)
+  end
+  return zero
+end
+
 local function nf_q (nf, ord, x, y, t)
-  local ms = table.concat{x, 0, y, 0, t, 0}
-  local ks = nf_pms(nf, ord[2])
-  local rv = nf.anh[ms..ks] or 0
+  local rv = nf_get(nf, nf.anh, {x, 0, y, 0, t, 0}, 0, nf_pms(nf, ord[2]))
 --print("nf_q"..(x==1 and '1' or y==1 and '2' or t==1 and '3' or '0'), ms..ks, rv, nf.anh[ms..ks] and '' or nil)
   return rv
 end
 
 local function nf_dq (nf, ord, x, y, t)
-  local ms = table.concat{x, 0, y, 0, t, ord[1]}
-  local ks = nf_pms(nf, ord[2])
-  local rv = nf.anh[ms..ks] or 0
+  local rv = nf_get(nf, nf.anh, {x, 0, y, 0, t, ord[1]}, 0, nf_pms(nf, ord[2]))
 --print("nf_dq"..(x==1 and '1' or y==1 and '2' or t==1 and '3' or '0'), ms..ks, rv, nf.anh[ms..ks] and '' or nil)
   return rv
 end
 
 local function nf_anh (nf, ord, x, y, t)
-  local mn = {ord[1]+x, ord[1], ord[2]+y, ord[2], nf.ipt==0 and ord[3]+t or 0, ord[3] or 0}
-  local ms = table.concat(mn)
-  local ks = nf_pms(nf, ord[4])
-  local rv = nf.anh[ms..ks] or 0
+  local o3 = ord[3] or 0
+  local mn = {ord[1]+x, ord[1], ord[2]+y, ord[2], nf.rk == 6 and o3+t or 0, o3}
+  local rv = nf_get(nf, nf.anh, mn, 0, nf_pms(nf, ord[4]))
 --print("nf_anh"..(x==1 and 'x' or y==1 and 'y' or t==1 and 't' or '?'), ms..ks, rv, nf.anh[ms..ks] and '' or nil)
   return rv
 end
@@ -681,14 +770,14 @@ end
 
 local function nf_gnfu (nf, ms, ki_, ko_)
   local ms = nf_ms(nf, ms, ki_, ko_)
-  return nf.gnf[ms] or 0i
+  return nf_get(nf, nf.gnf, ms, 0i)
 end
 
 -- hamiltonian terms --
 
 local function nf_haml (nf, ms, ki_, ko_)
-  local ms = nf_ms(nf, ms, ki_, ko_)
-  return nf.ham[ms] or 0i
+  local ms, hnf, ham = nf_ms(nf, ms, ki_, ko_), nf.hnf, nf.ham
+  return hnf and hnf[ms] or nf_get(nf, ham or hnf, ms, 0i)
 end
 
 --[[
@@ -709,7 +798,76 @@ local cplg_tol_chk = \ option.debug >= 1 and
                        io.write("min coupling encountered: ", cplg_tol_min, "\n")
 if cplg_tol_chk then MAD.utility.atexit(cplg_tol_chk) end
 
-local function nf_cplg (a, mt_)
+-- exchange of the planes (mode flip) -----------------------------------------o
+--
+-- Strongly coupled modes (kpa = 1-det(C) <= qrt.tol, as MAD-X) are read in the planes rotated by nq
+-- quarters of turn, (x,y) -> (y,-x), i.e. the rows of A permuted; nq%2 is the flip. get(a,i,j) is the
+-- element i,j of A (matrix, damap or function of a damap).
+
+local qrt = {
+  tol = 0.1,
+  ij  = { ["11"]="21", ["12"]="22", ["21"]="11", ["22"]="12" }, -- beta and alfa of the flipped planes
+  id  = { ["11"]="11", ["12"]="12", ["21"]="21", ["22"]="22" },
+  row = { 3, 4, 1, 2 },                                         -- rows of A of the flipped planes
+}
+
+-- kpa of Edwards-Teng from the 2x2 blocks of A
+function qrt.kpa (get, a)
+  return 0.5*((get(a,1,1)*get(a,2,2) - get(a,1,2)*get(a,2,1)) +
+              (get(a,3,3)*get(a,4,4) - get(a,3,4)*get(a,4,3)))
+end
+
+-- phase (turn, in ]-1/2,1/2]) of the mode m read in its plane after nq quarters of turn
+function qrt.angle (get, a, m, nq)
+  local r, c = (m == 1) == (nq % 2 == 0) and 1 or 3, 2*m-1
+  local pha = atan2(get(a,r,c+1), get(a,r,c))/twopi
+  if nq == 2 or nq == c then pha = fval(pha) > 0 and pha-0.5 or pha+0.5 end
+  return pha
+end
+
+-- element i,j of A in the planes of the labelling (rows 1,2 <-> 3,4, with a sign)
+function qrt.elem (flip, get, a, i, j)
+  if not flip then return get(a, i, j) end
+  return (i > 2 and -1 or 1) * get(a, qrt.row[i], j)
+end
+
+-- step of a phase between two rows: nearest turn
+function qrt.unwrap (d)
+  return d - floor(d+0.5)
+end
+
+-- cumulated step of the phase of the mode k: exact half turns (A -> -A, patch of pi = patch of -pi)
+-- alternate -1/2, +1/2 so that a patch of pi and its inverse add no turn
+
+local pha_tol in phystol
+
+function qrt.step (d, bb0, k)
+  d = qrt.unwrap(d)
+  if abs(abs(d)-0.5) < pha_tol then
+    local s = bb0[k] or 1 ; bb0[k], d = -s, -0.5*s
+  end
+  return d
+end
+
+-- nq+1 or nq-1, whichever keeps mu1_, mu2_ continuous; returns nq and the new phases
+function qrt.turn (get, a, nq, mu1_, mu2_)
+  local best
+  for _,d in ipairs{1, -1} do
+    local n = (nq+d) % 4
+    local m1, m2 = qrt.angle(get, a, 1, n), qrt.angle(get, a, 2, n)
+    local cost = abs(qrt.unwrap(m1-mu1_)) + abs(qrt.unwrap(m2-mu2_))
+    if not best or cost < best[1] then best = {cost, n, m1, m2} end
+  end
+  return best[2], best[3], best[4]
+end
+
+local function dmpsq (get, A, j) -- (A^T S A)_{2j-1,2j}: squared damping of mode j (1 if symplectic)
+  local a, b, s = 2*j-1, 2*j, 0
+  for k=1,5,2 do s = s + get(A,k,a)*get(A,k+1,b) - get(A,k+1,a)*get(A,k,b) end
+  return abs(s)
+end
+
+local function nf_cplg (a, mt_, flip_)
   local fun = is_damap(a) -- either damap (functions) or beta0 block (scalars)
   local res = fun and mt_ or a -- mt is required for functions calculation
 
@@ -719,15 +877,28 @@ local function nf_cplg (a, mt_)
 
   if fun and mt_.betx then return end -- memoization already done
 
+  flip_ = flip_ or fun and (mt_.nq or 0) % 2 == 1 -- functions: planes of the scalars of the same row
+
   local bet0 = assert(a.beta or mt_.beta, "unable to retrieve beta0")
   local dpp1 = sqrt(1 + 2/bet0*a.pt + a.pt^2)
 
-  local beta11 = fun and nf_bet(a, "11", nil, mt_) or a.beta11
-  local beta12 = fun and nf_bet(a, "12", nil, mt_) or a.beta12
-  local beta21 = fun and nf_bet(a, "21", nil, mt_) or a.beta21
-  local beta22 = fun and nf_bet(a, "22", nil, mt_) or a.beta22
-  local alfa11 = fun and nf_alf(a, "11", nil, mt_) or a.alfa11
-  local alfa22 = fun and nf_alf(a, "22", nil, mt_) or a.alfa22
+  -- beta, alfa and A in the planes of the row (exchanged if flip_)
+  local sw  = flip_ and qrt.ij or qrt.id
+  local get = \a,i,j -> fun and nf_A(a, i..j, mt_) or a.A:get(i, j)
+  if not fun then -- damping per mode removed as in map2bet (in nf_A for functions)
+    local raw, wd = get, {1/sqrt(dmpsq(get, a, 1)), 1/sqrt(dmpsq(get, a, 2))}
+    get = \a,i,j -> raw(a, i, j)*wd[floor((j+1)/2)]
+  end
+  local bet = \ij -> fun and nf_bet(a, sw[ij], nil, mt_) or a["beta"..sw[ij]]
+  local alf = \ij -> fun and nf_alf(a, sw[ij], nil, mt_) or a["alfa"..sw[ij]]
+  local Aij = \i,j -> qrt.elem(flip_, get, a, i, j)
+
+  local beta11 = bet("11")
+  local beta12 = bet("12")
+  local beta21 = bet("21")
+  local beta22 = bet("22")
+  local alfa11 = alf("11")
+  local alfa22 = alf("22")
 
   res.betx  = beta11*dpp1
   res.bety  = beta22*dpp1
@@ -736,21 +907,23 @@ local function nf_cplg (a, mt_)
 
   local kx2 = beta12/beta11                                          -- eq. 4.7
   local ky2 = beta21/beta22
-  local kxy = kx2*ky2
-  local cpl = min(abs(fval(kx2)-fval(ky2)), abs(1-fval(kxy)))
+  local cpl = max(abs(fval(kx2)), abs(fval(ky2))) -- 0 if uncoupled
+  if not fun then
+    cpl = max(cpl, abs(a["gama"..sw["12"]]/a["gama"..sw["11"]]),
+                   abs(a["gama"..sw["21"]]/a["gama"..sw["22"]]))
+  end
 
   if cplg_tol_chk and cplg_tol_min > cpl then cplg_tol_min = cpl end
 
-  if cpl >= cplg_tol then                                       -- eq. 4.8 & 4.9
-    local alfa12 = fun and nf_alf(a, "12", nil, mt_) or a.alfa12
-    local alfa21 = fun and nf_alf(a, "21", nil, mt_) or a.alfa21
-    local kx, ky = sqrt(kx2), sqrt(ky2)
-    local ax = alfa11*kx - alfa12/kx                                  -- eq. 4.7
-    local ay = alfa22*ky - alfa21/ky
+  if fun or cpl >= cplg_tol then                                -- eq. 4.8 & 4.9
     local u
 
     if false then
       -- Lebedev quadratic roots (kept for debug/comparison).
+      local alfa12, alfa21 = alf("12"), alf("21")
+      local kxy, kx, ky = kx2*ky2, sqrt(kx2), sqrt(ky2)
+      local ax = alfa11*kx - alfa12/kx                                -- eq. 4.7
+      local ay = alfa22*ky - alfa21/ky
       local q  = (ax+ay)/(kx-ky) * (ax-ay)/(kx+ky)
       local ku = kxy*(1 + q*(1-kxy))                                  -- eq. 4.8
       local sd = 0
@@ -762,22 +935,22 @@ local function nf_cplg (a, mt_)
       u = (sd-kxy)/(1-kxy)
     else
       -- Edwards-Teng invariants.
-      local a11 = fun and nf_A(a, "11", mt_) or a.A:get(1,1)
-      local a12 = fun and nf_A(a, "12", mt_) or a.A:get(1,2)
-      local a21 = fun and nf_A(a, "21", mt_) or a.A:get(2,1)
-      local a22 = fun and nf_A(a, "22", mt_) or a.A:get(2,2)
-      local a13 = fun and nf_A(a, "13", mt_) or a.A:get(1,3)
-      local a14 = fun and nf_A(a, "14", mt_) or a.A:get(1,4)
-      local a23 = fun and nf_A(a, "23", mt_) or a.A:get(2,3)
-      local a24 = fun and nf_A(a, "24", mt_) or a.A:get(2,4)
-      local a31 = fun and nf_A(a, "31", mt_) or a.A:get(3,1)
-      local a32 = fun and nf_A(a, "32", mt_) or a.A:get(3,2)
-      local a41 = fun and nf_A(a, "41", mt_) or a.A:get(4,1)
-      local a42 = fun and nf_A(a, "42", mt_) or a.A:get(4,2)
-      local a33 = fun and nf_A(a, "33", mt_) or a.A:get(3,3)
-      local a34 = fun and nf_A(a, "34", mt_) or a.A:get(3,4)
-      local a43 = fun and nf_A(a, "43", mt_) or a.A:get(4,3)
-      local a44 = fun and nf_A(a, "44", mt_) or a.A:get(4,4)
+      local a11 = Aij(1,1)
+      local a12 = Aij(1,2)
+      local a21 = Aij(2,1)
+      local a22 = Aij(2,2)
+      local a13 = Aij(1,3)
+      local a14 = Aij(1,4)
+      local a23 = Aij(2,3)
+      local a24 = Aij(2,4)
+      local a31 = Aij(3,1)
+      local a32 = Aij(3,2)
+      local a41 = Aij(4,1)
+      local a42 = Aij(4,2)
+      local a33 = Aij(3,3)
+      local a34 = Aij(3,4)
+      local a43 = Aij(4,3)
+      local a44 = Aij(4,4)
 
       -- block determinants
       local X1d = a11*a22 - a12*a21
@@ -808,61 +981,30 @@ local function nf_cplg (a, mt_)
     res.alfy = res.alfy/kpa
     res.kpa  = kpa
 
-    local bx  = kx*kpa + u/kx                                        -- eq. 4.10
-    local by  = ky*kpa + u/ky
-    local cx  = kx*kpa - u/kx
-    local cy  = ky*kpa - u/ky
-    local evp = (ax + 1i*bx) / (ay - 1i*by)
-    local evm = (ax + 1i*cx) / (ay + 1i*cy)
-    local ev1 = sqrt(evp*evm)                                        -- eq. 4.11
-    local ev2 = sqrt(evp/evm)
+    local a11, a12, a21, a22 = Aij(1,1), Aij(1,2), Aij(2,1), Aij(2,2)
+    local a31, a32, a41, a42 = Aij(3,1), Aij(3,2), Aij(4,1), Aij(4,2)
+    local a13, a14, a33, a34 = Aij(1,3), Aij(1,4), Aij(3,3), Aij(3,4)
 
-    local ev1_re, ev1_im = real(ev1), imag(ev1)                      -- C & CTPSA
-    local ev2_re, ev2_im = real(ev2), imag(ev2)
-
-    if sign(fval(ev1_im)) ~= sign(fval(ev2_im)) then                 -- eq. 7.12
-      ev2_re, ev2_im = -ev2_re, -ev2_im
+    -- Eigenmode phases are undefined when the spatial projection vanishes.
+    res.ev1 = fun and beta11:same(0i) or 0i
+    res.ev2 = fun and beta11:same(0i) or 0i
+    if fval(beta21) > 0 then
+      local sq1 = sqrt(beta11*beta21)
+      res.ev1 = (a31*a11 + a32*a12 + 1i*(a31*a12 - a32*a11))/sq1
+    end
+    if fval(beta12) > 0 then
+      local sq2 = sqrt(beta12*beta22)
+      res.ev2 = (a13*a33 + a14*a34 + 1i*(a13*a34 - a14*a33))/sq2
     end
 
-    do -- Disambiguate branch of eq. 4.11 using A (align with phase_eigen)
-      local A = fun and a:get1() or a.A
-
-      -- mode 1: rotate columns (1,2) so x block becomes (sb11,0)
-      local sb11, a31 = sqrt(fval(beta11)), A:get(3,1)
-      local sb21, a32 = sqrt(fval(beta21)), A:get(3,2)
-      local    c1, s1 = A:get(1,1)/sb11, A:get(1,2)/sb11
-      local   ev1a_re = (a31*c1 + a32*s1) / sb21
-      local   ev1a_im = (a31*s1 - a32*c1) / sb21
-
-      -- mode 2: rotate columns (3,4) so y block becomes (sb22,0)
-      local sb22, a13 = sqrt(fval(beta22)), A:get(1,3)
-      local sb12, a14 = sqrt(fval(beta12)), A:get(1,4)
-      local    c2, s2 = A:get(3,3)/sb22, A:get(3,4)/sb22
-      local   ev2a_re = (a13*c2 + a14*s2) / sb12
-      local   ev2a_im = (a13*s2 - a14*c2) / sb12
-
-      -- fix only the remaining common sign (scalar product)
-      local sign = fval(ev1_re)*ev1a_re + fval(ev1_im)*ev1a_im +
-                   fval(ev2_re)*ev2a_re + fval(ev2_im)*ev2a_im
-      if sign < 0 then
-        ev1_re, ev1_im = -ev1_re, -ev1_im
-        ev2_re, ev2_im = -ev2_re, -ev2_im
-      end
-    end
-
-    -- eigen modes
-    res.ev1 = ev1_re + 1i*ev1_im
-    res.ev2 = ev2_re + 1i*ev2_im
-
-    -- Coupling 2x2 matrix of real or tpsa (eq. 7.13, R = D tan(phi))
-    res.r11 =  sqrt(beta22/beta12) * (u*ev2_re + alfa12*ev2_im)/kpa  -- eq. 7.11
-    res.r22 = -sqrt(beta11/beta21) * (u*ev1_re + alfa21*ev1_im)/kpa
-    res.r12 =  sqrt(beta11*beta21) * ev1_im/kpa
-    res.r21 =  (ev2_re*(alfa12*kpa - alfa22*u) -
-                ev2_im*(alfa12*alfa22 + kpa*u)) / (kpa*sqrt(beta12*beta22))
+    -- R = -A21*A11^-1, regular also at zero coupling.
+    res.r11 = (a32*a21 - a31*a22)/kpa
+    res.r12 = (a31*a12 - a32*a11)/kpa
+    res.r21 = (a42*a21 - a41*a22)/kpa
+    res.r22 = (a41*a12 - a42*a11)/kpa
 
     -- Linear RDTs of complex or ctpsa (r = C/gamma = D^-1 tan(phi) = -S*R^t*S)
-    local sbetx, sbety = sqrt(res.betx), sqrt(res.bety)        -- eq. 5
+    local sbetx, sbety = sqrt(beta11/kpa), sqrt(beta22/kpa)   -- canonical R, eq. 5
     local   ga = {1/sbetx, 0,  res.alfx/sbetx,   sbetx}        -- ga
     local  _gb = {  sbety, 0, -res.alfy/sbety, 1/sbety}        -- gb^-1
     local    r = {res.r22, -res.r12, -res.r21, res.r11}        -- -S*R^t*S
@@ -871,6 +1013,17 @@ local function nf_cplg (a, mt_)
 
     res.f1001 =  cb[2]-cb[3] + 1i*(cb[1]+cb[4])                -- eq. 9
     res.f1010 = -cb[2]-cb[3] + 1i*(cb[1]-cb[4])                -- eq. 10
+
+    local w = 1-kpa -- det(cbar): exact generator of the coupling, -conj: phasors convention
+    local sc = 1
+    if fun and abs(fval(w)) < 1e-2 then -- asin(sqrt w)/sqrt w as a series (w0^(mo+11) < 1e-22)
+      local an, wn = 1, w:same():set0(1) ; sc = 0
+      for n=0,w.mo+10 do sc, wn, an = sc + an*wn, wn*w, an*(2*n+1)^2/((2*n+2)*(2*n+3)) end
+    elseif fval(w) > 0 then sc = asin(sqrt(w))/sqrt(w)
+    elseif fval(w) < 0 then sc = MAD.gmath.asinh(sqrt(-w))/sqrt(-w)
+    end
+    sc = sc*sqrt(kpa)
+    res.c1001, res.c1010 = -conj(res.f1001)*sc, -conj(res.f1010)*sc
   else
     res.kpa   = fun and beta11:same():set0(1) or 1
     res.ev1   = fun and beta11:same()         or 0
@@ -881,6 +1034,8 @@ local function nf_cplg (a, mt_)
     res.r21   = fun and beta11:same()         or 0
     res.f1010 = fun and beta11:same(0i)       or 0i
     res.f1001 = fun and beta11:same(0i)       or 0i
+    res.c1010 = fun and beta11:same(0i)       or 0i
+    res.c1001 = fun and beta11:same(0i)       or 0i
   end
 end
 
@@ -897,16 +1052,40 @@ local s2e = { ["1"]="1", ["2"]="2" }
 function nf_A (a, ij, mt)
   local i = assert(s2i[ij:sub(1,1)], "invalid map/matrix row index")
   local j = assert(s2i[ij:sub(2,2)], "invalid map/matrix column index")
-  local aij = mt[ij] or a[i]:deriv(j) ; mt[ij] = aij
+  local aij = mt[ij]
+  if not aij then
+    local wd = mt.__wd
+    if not wd then -- damping per mode removed as in map2bet (1 if symplectic)
+      local get = \a,r,c -> a[r]:deriv(c)
+      wd = {1/sqrt(dmpsq(get, a, 1)), 1/sqrt(dmpsq(get, a, 2)), 1/sqrt(dmpsq(get, a, 3))}
+      mt.__wd = wd
+    end
+    aij = a[i]:deriv(j)*wd[floor((j+1)/2)] ; mt[ij] = aij
+  end
   return aij
+end
+
+local function nf_rk3 (a, p1, p2, v, mt) -- rank 4: plane 3 not computed, as map2bet
+  if p1 ~= 3 and p2 ~= 3 then return nil end
+  local rk = mt.rank
+  if not rk then rk = has_dpt(a) and 6 or 4 ; mt.rank = rk end
+  if rk >= 6 then return nil end
+  return a[1]:same():set0(p1 == p2 and v or 0) -- upright unit ellipse, no coupling
+end
+
+local function chk_vo (a, n, mon, nam) -- orders of a cover n + orders of mon (vars, total)
+  local td = a.__td
+  local vo, mo = td.vo, n+mon:ord(td.nv)
+  assertf(vo >= mo, "%s: damap order is too low %d < %d", nam, vo, mo)
+  local to, mt = td.mo, n+mon:ord()
+  assertf(to >= mt, "%s: damap total order is too low %d < %d", nam, to, mt)
 end
 
 local function nf_kpa (a, _, mon_, mt)
   nf_cplg(a, mt)
   local kpa = mt.kpa
   if is_nil(mon_) then return kpa end
-  assert(a:maxord() >= 1+mon_:ord(),
-    "rmatrix: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "rmatrix")
   return kpa:get(mon_) * mon_:ordpf()
 end
 
@@ -915,9 +1094,17 @@ local function nf_evc (a, e, mon_, mt)
   nf_cplg(a, mt)
   local evc = mt["ev"..e]
   if is_nil(mon_) then return evc end
-  assert(a:maxord() >= 1+mon_:ord(),
-    "eigenmode: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "eigenmode")
   return evc:get(mon_) * mon_:ordpf()
+end
+
+local function nf_clc (a, f, mon_, mt)
+  assert(s2f[f], "invalid linear coupling function")
+  nf_cplg(a, mt)
+  local clc = mt["c"..f]
+  if is_nil(mon_) then return clc end
+  chk_vo(a, 1, mon_, "coupling")
+  return clc:get(mon_) * mon_:ordpf()
 end
 
 local function nf_flc (a, f, mon_, mt)
@@ -925,8 +1112,7 @@ local function nf_flc (a, f, mon_, mt)
   nf_cplg(a, mt)
   local flc = mt["f"..f]
   if is_nil(mon_) then return flc end
-  assert(a:maxord() >= 1+mon_:ord(),
-    "coupling: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "coupling")
   return flc:get(mon_) * mon_:ordpf()
 end
 
@@ -935,8 +1121,7 @@ local function nf_rlc (a, r, mon_, mt)
   nf_cplg(a, mt)
   local rlc = mt["r"..r]
   if is_nil(mon_) then return rlc end
-  assert(a:maxord() >= 1+mon_:ord(),
-    "rmatrix: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "rmatrix")
   return rlc:get(mon_) * mon_:ordpf()
 end
 
@@ -948,7 +1133,7 @@ function nf_bet (a, p, mon_, mt)
     local p1 = assertf(s2p[p:sub(1,1)], "invalid plane '%s'", p)
     local p2 = assertf(s2p[p:sub(2,2)] or p1, "invalid plane '%s'", p)
     local v1, v2 = 2*(p1-1)+1, 2*(p2-1)+1
-    bet = mt["bet"..p1..p2] --; io.write("bet"..p1..p2, "\n")
+    bet = mt["bet"..p1..p2] or nf_rk3(a, p1, p2, 1, mt) --; io.write("bet"..p1..p2, "\n")
     if not bet then
       local a11 = nf_A(a, v1..v2  , mt)
       local a12 = nf_A(a, v1..v2+1, mt)
@@ -956,8 +1141,7 @@ function nf_bet (a, p, mon_, mt)
     end
   end
   if is_nil(mon_) then return bet end
-  assert(a:maxord() >= 1+mon_:ord(),
-    "beta: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "beta")
   return bet:get(mon_) * mon_:ordpf()
 end
 
@@ -969,7 +1153,7 @@ function nf_alf (a, p, mon_, mt)
     local p1 = assertf(s2p[p:sub(1,1)], "invalid plane '%s'", p)
     local p2 = assertf(s2p[p:sub(2,2)] or p1, "invalid plane '%s'", p)
     local v1, v2 = 2*(p1-1)+1, 2*(p2-1)+1
-    alf = mt["alf"..p1..p2] --; io.write("alf"..p1..p2, "\n")
+    alf = mt["alf"..p1..p2] or nf_rk3(a, p1, p2, 0, mt) --; io.write("alf"..p1..p2, "\n")
     if not alf then
       local a11 = nf_A(a, v1  ..v2  , mt)
       local a12 = nf_A(a, v1  ..v2+1, mt)
@@ -979,8 +1163,7 @@ function nf_alf (a, p, mon_, mt)
     end
   end
   if is_nil(mon_) then return alf end
-  assert(a:maxord() >= 1+mon_:ord(),
-    "alfa: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "alfa")
   return alf:get(mon_) * mon_:ordpf()
 end
 
@@ -988,26 +1171,27 @@ local function nf_gam (a, p, mon_, mt)
   local p1 = assertf(s2p[p:sub(1,1)], "invalid plane '%s'", p)
   local p2 = assertf(s2p[p:sub(2,2)] or p1, "invalid plane '%s'", p)
   local v1, v2 = 2*(p1-1)+1, 2*(p2-1)+1
-  local gam = mt["gam"..p1..p2] --; io.write("gam"..p1..p2, "\n")
+  local gam = mt["gam"..p1..p2] or nf_rk3(a, p1, p2, 1, mt) --; io.write("gam"..p1..p2, "\n")
   if not gam then
     local a21 = nf_A(a, v1+1..v2  , mt)
     local a22 = nf_A(a, v1+1..v2+1, mt)
           gam = a21^2+a22^2 ; mt["gam"..p1..p2] = gam
   end
   if is_nil(mon_) then return gam end
-  assertf(a:maxord() >= 1+mon_:ord(),
-    "gama: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "gama")
   return gam:get(mon_) * mon_:ordpf()
 end
 
 local function nf_pha (a, p, mt)
   local p = assertf(s2p[p], "invalid plane '%s'", p)
-  local v = 2*(p-1)+1
   local pha = mt["pha"..p] --; io.write("pha"..p, "\n")
   if not pha then
-    local a11 = nf_A(a, v..v  , mt)
-    local a12 = nf_A(a, v..v+1, mt)
-    pha = atan2(a12, a11)/twopi ; mt["pha"..p] = pha
+    if p == 3 then
+      pha = nf_rk3(a, 3, 3, 0, mt) or -atan2(nf_A(a, "56", mt), nf_A(a, "55", mt))/twopi -- signed as PTC
+    else
+      pha = qrt.angle(\a,i,j -> nf_A(a, i..j, mt), a, p, mt.nq or 0) -- planes of the row
+    end
+    mt["pha"..p] = pha
   end
   return pha
 end
@@ -1016,54 +1200,57 @@ local function nf_mu (a, p, mon_, mt, a0_, mt0_)
   local pha = nf_pha(a, p, mt)
   if a0_ then pha = pha - nf_pha(a0_, p, mt0_) end
   if is_nil(mon_) then return pha end
-  assertf(a:maxord() >= 1+mon_:ord(),
-    "mu: damap order is too low %d < %d", a:maxord(), 1+mon_:ord())
+  chk_vo(a, 1, mon_, "mu")
   return pha:get(mon_) * mon_:ordpf()
 end
 
-local function nf_dmu (a, p, mon_, mt, a0_, mt0_)
-  if is_nil(mon_) then
-    local dmu = mt["dmu"..p] --; io.write("dmu"..p, "\n")
-    if not dmu then
-      dmu = nf_mu(a, p, mon_, mt, a0_, mt0_):deriv(6) ; mt["dmu"..p] = dmu
-    end
-    return dmu
+local function nf_dpt (a, f, mt) -- d/dpt along column 6 of H = A*I56*A:sympconj() as map2bet
+  local a55, a56, h66 = mt.__a55, mt.__a56, mt.__h66 -- (d/dz6 in 4D/5D)
+  if not h66 then
+    a55, a56 = a[5]:deriv(5), a[5]:deriv(6)
+    h66 = -a[6]:deriv(5)*a56 + a[6]:deriv(6)*a55
+    mt.__a55, mt.__a56, mt.__h66 = a55, a56, h66
   end
-  assertf(a:maxord() >= 2+mon_:ord(),
-    "dmu: damap order is too low %d < %d", a:maxord() , 2+mon_:ord())
-  mon_[6] = mon_[6]+1
-  return nf_mu(a, p, mon_, mt, a0_, mt0_)
+  return (-f:deriv(5)*a56 + f:deriv(6)*a55) / h66
+end
+
+local function nf_dmu (a, p, mon_, mt, a0_, mt0_)
+  local dmu = mt["dmu"..p] --; io.write("dmu"..p, "\n")
+  if not dmu then
+    dmu = nf_dpt(a, nf_mu(a, p, nil, mt, a0_, mt0_), mt) ; mt["dmu"..p] = dmu
+  end
+  if is_nil(mon_) then return dmu end
+  chk_vo(a, 2, mon_, "dmu")
+  return dmu:get(mon_) * mon_:ordpf()
 end
 
 local function nf_dsp (a, v, mon_, mt)
   local v = assertf(s2v[v], "invalid variable '%s'", v)
-  if is_nil(mon_) then
-    local dsp = mt["dsp"..v] --; io.write("dsp"..v, "\n")
-    if not dsp then dsp = a[v]:deriv(6) ; mt["dsp"..v] = dsp end
-    return dsp
-  end
-  assertf(a:maxord() >= 1+mon_:ord(),
-    "disp: damap order is too low %d < %d", a:maxord() , 1+mon_:ord())
-  mon_[6] = mon_[6]+1
-  return a[v]:get(mon_) * mon_:ordpf()
+  local dsp = mt["dsp"..v] --; io.write("dsp"..v, "\n")
+  if not dsp then dsp = nf_dpt(a, a[v], mt) ; mt["dsp"..v] = dsp end
+  if is_nil(mon_) then return dsp end
+  chk_vo(a, 1, mon_, "disp")
+  return dsp:get(mon_) * mon_:ordpf()
 end
 
 local function nf_wf (a, p, mt)
   local p = assertf(s2p[p], "invalid plane '%s'", p)
   local v = 2*(p-1)+1
-  local bet, alf = mt["bet"..p..p], mt["alf"..p..p]
+  local r = (mt.nq or 0) % 2 == 1 and 4-v or v
+  local ij = (r+1)/2 .. p
+  local bet, alf = mt["bet"..ij], mt["alf"..ij]
   if not (bet and alf) then
-    local a11 = nf_A(a, v  ..v  , mt)
-    local a12 = nf_A(a, v  ..v+1, mt)
-    local a21 = nf_A(a, v+1..v  , mt)
-    local a22 = nf_A(a, v+1..v+1, mt)
-          bet =   a11^2 + a12^2    ; mt["bet"..p..p] = bet
-          alf = -(a11*a21+a12*a22) ; mt["alf"..p..p] = alf
+    local a11 = nf_A(a, r  ..v  , mt)
+    local a12 = nf_A(a, r  ..v+1, mt)
+    local a21 = nf_A(a, r+1..v  , mt)
+    local a22 = nf_A(a, r+1..v+1, mt)
+          bet =   a11^2 + a12^2    ; mt["bet"..ij] = bet
+          alf = -(a11*a21+a12*a22) ; mt["alf"..ij] = alf
   end
   local bx, ax = mt["bx"..p], mt["ax"..p]
   if not (bx and ax) then
-    bx = bet:deriv(6) / bet    ; mt["bx"..p] = bx
-    ax = alf:deriv(6) - alf*bx ; mt["ax"..p] = ax
+    bx = nf_dpt(a, bet, mt) / bet    ; mt["bx"..p] = bx
+    ax = nf_dpt(a, alf, mt) - alf*bx ; mt["ax"..p] = ax
   end
   return bx, ax
 end
@@ -1075,8 +1262,7 @@ local function nf_wrf (a, p, mon_, mt)
     wrf = sqrt(bx^2 + ax^2) ; mt["wrf"..p] = wrf
   end
   if is_nil(mon_) then return wrf end
-  assertf(a:maxord() >= 2+mon_:ord(),
-    "wf: damap order is too low %d < %d", a:maxord(), 2+mon_:ord())
+  chk_vo(a, 2, mon_, "wf")
   return wrf:get(mon_) * mon_:ordpf()
 end
 
@@ -1087,27 +1273,38 @@ local function nf_wpf (a, p, mon_, mt)
     wpf = atan2(ax, bx) ; mt["wpf"..p] = wpf
   end
   if is_nil(mon_) then return wpf/twopi end
-  assertf(a:maxord() >= 2+mon_:ord(),
-    "wfp: damap order is too low %d < %d", a:maxord(), 2+mon_:ord())
+  chk_vo(a, 2, mon_, "wfp")
   return wpf:get(mon_) * mon_:ordpf()/twopi
 end
 
 -- interface to optfun
 
 local optfct = { alfa=nf_alf, beta=nf_bet, gama=nf_gam, disp=nf_dsp,  mu=nf_mu, dmu=nf_dmu,
-                 alfx=nf_alf, betx=nf_bet, alfy=nf_alf, bety=nf_bet,   f=nf_flc,  r=nf_rlc,
+                 alfx=nf_alf, betx=nf_bet, alfy=nf_alf, bety=nf_bet,   f=nf_flc,  r=nf_rlc, c=nf_clc,
                    dx=nf_dsp,   dy=nf_dsp,  dpx=nf_dsp,  dpy=nf_dsp, kpa=nf_kpa, ev=nf_evc,
                    wx=nf_wrf,   wy=nf_wrf,  wxp=nf_wpf,  wyp=nf_wpf, }
+do -- orbit (coordinate p of the map), no local left (main chunk has 200 max)
+  local function nf_orb (a, p, mon_)
+    local z = a[tonumber(p)]
+    if is_nil(mon_) then return z:get0() end
+    chk_vo(a, 0, mon_, "orbit")
+    return z:get(mon_) * mon_:ordpf()
+  end
+  for _,k in ipairs{'x', 'px', 'y', 'py', 't', 'pt'} do optfct[k] = nf_orb end
+end
 local optlst = { alfa="alfa", beta="beta", gama="gama", disp="disp", mu="mu", dmu="dmu",
                  alfx="alfx", betx="betx", alfy="alfy", bety="bety",
-                 f="f", r="r", kpa="kpa", ev="ev",
+                 f="f", c="c", r="r", kpa="kpa", ev="ev",
                  dx="dx", dy="dy", dpx="dpx", dpy="dpy",
-                 wx="wx", wy="wy", wxp="wxp", wyp="wyp" }
+                 wx="wx", wy="wy", wxp="wxp", wyp="wyp",
+                 x="x", px="px", y="y", py="py", t="t", pt="pt" }
 local optlen = { alfa=2, beta=2, gama=2, disp=1, mu=1, dmu=1,
-                 alfx=0, betx=0, alfy=0, bety=0, f=4, r=2, ev=1, kpa=0,
-                 dx=0, dy=0, dpx=0, dpy=0, wx=0, wy=0, wxp=0, wyp=0 }
+                 alfx=0, betx=0, alfy=0, bety=0, f=4, c=4, r=2, ev=1, kpa=0,
+                 dx=0, dy=0, dpx=0, dpy=0, wx=0, wy=0, wxp=0, wyp=0,
+                 x=0, px=0, y=0, py=0, t=0, pt=0 }
 local optvar = { alfx="x", betx="x", alfy="y", bety="y", kpa="",
-                 dx="1", dpx="2", dy="3", dpy="4", wx="1", wy="2", wxp="1", wyp="2" }
+                 dx="1", dpx="2", dy="3", dpy="4", wx="1", wy="2", wxp="1", wyp="2",
+                 x="1", px="2", y="3", py="4", t="5", pt="6" }
 local optsep = { [("_"):byte()] = "000000", [("-"):byte()] = "",
                  [("v"):byte()] = ""      , [("!"):byte()] = "!" }
 
@@ -1115,7 +1312,7 @@ local function nf_pk (of)
   local f = assertf(optlst[of:match("%l+")], "invalid function '%s'", of)
   local n = optlen[f]
   local p, k = optvar[f] or of:sub(#f+1,#f+n), of:sub(#f+1+n) or "_"
-  local m = assertf(optsep[k:byte()], "invalid separateur '%s'", of)
+  local m = assertf(optsep[k:byte()], "invalid separator in '%s' ('_' or '-' expected)", of)
   return f, p, m ~= "!" and m..k:sub(2) or nil
 end
 
@@ -1134,7 +1331,7 @@ local function nfopt (nf, of, ki_, ko_, mt_, a0_, mt0_)
   if ki_ then ks = nf_pms(nf, ki_, ko_) end
 
   -- extract damap from nf
-  if is_nf(nf) then ar = nf.ar or nf.a:real() end
+  if is_nf(nf) then ar = nf.ar or nf.a:real() ; ar.status = 'Aset' end
 
   assert(is_damap(ar) and  ar.status == "Aset",
     "invalid argument #1 (Aset damap or normal form expected)")
@@ -1148,6 +1345,159 @@ local function nfopt (nf, of, ki_, ko_, mt_, a0_, mt0_)
 end
 
 gphys.optfun = nfopt
+
+-- twiss mtable from d/dpt to d/ddelta (twiss dpder) --
+
+local dpd1 = { 'dx', 'dpx', 'dy', 'dpy', 'dmu1', 'dmu2', 'dmu3', 'Dx', 'Dpx', 'Dy', 'Dpy',
+               'wx', 'wy', 'sigt' }                          -- columns d/dpt: times dpt/ddelta
+local dpd2 = { ddx='dx', ddpx='dpx', ddy='dy', ddpy='dpy' } -- columns 1/2 d^2/dpt^2
+local dpdf = { disp=true, dx=true, dpx=true, dy=true, dpy=true, -- OPTs d/dpt (others invariant,
+               dmu=true, wx=true, wy=true }                     -- except planes 3j in 6D)
+
+local function binom (n, k)
+  local r = 1
+  for i=1,k do r = r*(n-k+i)/i end
+  return r
+end
+
+function gphys.tw2dp (tbl)
+  assert(typeid.is_mtable(tbl) and tbl.type == 'twiss',
+         "invalid argument #1 (twiss mtable expected)")
+  assert(not tbl.dpder, "invalid argument #1 (twiss mtable already converted to d/ddelta)")
+  assert(not (tbl.trkrdt or tbl.__nf or tbl.__map),
+         "invalid argument #1 (trkrdt, saveanf and savemap are not convertible to d/ddelta)")
+  local bm = tbl.__beam
+  assert(bm and bm.particle == tbl.particle and bm.energy == tbl.energy,
+         "invalid argument #1 (beam of the twiss mtable missing or changed)")
+
+  local n, b0, pt, id, q3 = #tbl, bm.beta, tbl.pt, tbl.id, tbl.q3
+  assert(n > 0, "invalid argument #1 (empty twiss mtable, no row to convert to d/ddelta)")
+
+  -- columns of numbers: vectors, or tables in a mtable of one row (not yet specialized)
+  local col  = \k -> do local c = tbl:getcol(k)
+                 return (is_vector(c) or is_table(c) and is_number(c[1])) and c or nil end
+  local cmul = \c,v -> do for i=1,n do c[i] = c[i]*v[i] end end
+  local cdiv = \c,v -> do for i=1,n do c[i] = c[i]/v[i] end end
+
+  -- p[k] = d^k pt/ddelta^k of the rows from E*E' = 1+delta, E = 1/beta0+pt; rows of rank 6
+  local E, p, r6 = vector(n), { vector(n), vector(n) }, {}
+  for i=1,n do
+    local b, e = pt2beta(pt[i], b0), 1/b0+pt[i]
+    E[i], p[1][i], p[2][i] = e, b, (1-b^2)/e
+    r6[i] = (is_number(q3) and q3 or q3[id[i]]) ~= 0 -- longitudinal mode
+  end
+  local function pk (k)
+    for m=#p+1,k do
+      local v = vector(n)
+      for j=1,m-1 do v = v + binom(m-1,j)*p[j]:emul(p[m-j]) end
+      p[m] = -v:ediv(E)
+    end
+    return p[k]
+  end
+
+  -- Bell polynomials B(m,k) of p (Faa di Bruno)
+  local B = {}
+  local function bell (m, k)
+    B[m] = B[m] or {}
+    local b = B[m][k]
+    if not b then
+      b = vector(n)
+      if m == 0 and k == 0 then b:fill(1)
+      elseif m > 0 and k > 0 then
+        for i=1,m-k+1 do b = b + binom(m-1,i-1)*pk(i):emul(bell(m-i,k-1)) end
+      end
+      B[m][k] = b
+    end
+    return b
+  end
+
+  -- header: chromaticities of each damap at its initial pt
+  local pt0 = {}
+  for i=n,1,-1 do pt0[id[i]] = pt[i] end
+  for _,k in ipairs{'dq1', 'dq2', 'dq3'} do
+    local v = tbl[k]
+    if is_number(v) then tbl[k] = v*pt2beta(pt[1] or 0, b0)
+    elseif is_table(v) then for i=1,#v do v[i] = v[i]*pt2beta(pt0[i] or 0, b0) end
+    end
+  end
+
+  -- OPTs (from the original columns): d^o/ddelta^o of f(pt) or of p1*f(pt) (d/dpt), 4D/5D
+  local opt, new = tbl.trkopt, {}
+  if is_table(opt) then
+    local key = {}
+    local function okey (k) -- function, plane, key without the order in pt, order, exponents
+      local f, pl, ms = nf_pk(k)
+      assertf(ms, "invalid optical function '%s' for d/ddelta (monomial expected)", k)
+      local m = monomial(ms)
+      local s = tostring(m) ; s = s .. string.rep('0', 6-#s)
+      return f, pl, f..pl..'|'..s:sub(1,5)..'*'..s:sub(7), m[6] or 0, s
+    end
+    for _,k in ipairs(opt) do
+      local _,_,ky,o = okey(k) ; key[ky] = key[ky] or {} ; key[ky][o] = k
+    end
+    for _,k in ipairs(opt) do
+      local f, pl, ky, o, s = okey(k)
+      local fd, p3 = dpdf[f], (f == 'beta' or f == 'gama') and s2p[pl:sub(1,1)] == 3
+      local function V (j)
+        local c = key[ky][j]
+        assertf(c, "missing optical function of order %d in pt for '%s' (d/ddelta)", j, k)
+        return tbl[c]
+      end
+      local c = tbl[k]
+      local v = is_table(c) and {} or c:same()
+      for i=1,n do
+        if not (fd or p3 or o > 0) then v[i] = c[i] -- invariant
+        elseif r6[i] then -- rows 5,6 of A or d/dpt with exponents: composition required
+          assertf(not ((fd or p3) and s:find('[^0]')),
+                  "optical function '%s' of a 6D map not convertible to d/ddelta", k)
+          v[i] = fd and c[i]*p[1][i] or p3 and (f == 'beta' and c[i]*p[1][i]^2
+                                                  or c[i]/p[1][i]^2) or c[i]
+        elseif o == 0 then
+          v[i] = fd and c[i]*p[1][i] or c[i]
+        else
+          local function W (m) -- d^m/ddelta^m f(pt(delta))
+            if m == 0 then return V(0)[i] end
+            local w = 0
+            for j=1,m do w = w + V(j)[i]*bell(m,j)[i] end
+            return w
+          end
+          if fd then -- Leibniz on p1*f(pt(delta)), d^j p1/ddelta^j = p[1+j]
+            local w = 0
+            for j=0,o do w = w + binom(o,j)*pk(1+j)[i]*W(o-j) end
+            v[i] = w
+          else
+            v[i] = W(o)
+          end
+        end
+      end
+      new[k] = v
+    end
+  end
+
+  -- columns: 1/2 d^2/ddelta^2 = p1^2 dd + 1/2 p2 d (before d), d/ddelta = p1 d/dpt
+  for k,d in pairs(dpd2) do
+    local c, v = col(k), col(d)
+    if c then for i=1,n do c[i] = p[1][i]^2*c[i] + 0.5*p[2][i]*v[i] end end
+  end
+  for _,k in ipairs(dpd1) do local c = col(k) ; if c then cmul(c, p[1]) end end
+  local c = col('sigpt') ; if c then cdiv(c, p[1]) end -- sigma of delta
+
+  -- planes 3j of rank 6 (rows 5,6 of A times p1, 1/p1): beta*p1^2, gama/p1^2
+  local b2 = vector(n)
+  for i=1,n do b2[i] = r6[i] and p[1][i]^2 or 1 end
+  for j=1,3 do
+    local c = col('beta3'..j) ; if c then cmul(c, b2) end
+          c = col('gama3'..j) ; if c then cdiv(c, b2) end
+  end
+
+  -- OPTs columns
+  for k,v in pairs(new) do local c = tbl[k] ; for i=1,n do c[i] = v[i] end end
+
+  -- mark the conversion
+  tbl.dpder  = true
+  tbl.header = tblcat(tbl.header, {'dpder'})
+  return tbl
+end
 
 -- analyse anh, gnf, ham --
 
@@ -1165,7 +1515,7 @@ local function nfana_timing ()
 end
 
 -- uncomment to print the timings at exit
-!MAD.utility.atexit(nfana_timing)
+--MAD.utility.atexit(nfana_timing)
 
 --[[
 FCC-ee full RDT calculation
@@ -1182,10 +1532,190 @@ local normal -- forward local decl
 
 local nf_knd = {anh=1, gnf=2, ham=3, all=3}
 
-local function nfana (nf, k_, a_)
-  if is_damap(k_) and is_nil(a_) then a_, k_ = k_ end -- right shift
+-- element i,j of the first order of a damap
+local damget = \a,i,j -> a[i]:get(j+1)
 
-  local kind = nf_knd[k_]
+
+-- phase advances of the planes at the parameters minus at zero (kernel terms of anh)
+local function nfdmu (nf)
+  local rk, anh, dmu = nf.rk, nf.anh, {}
+  for m=1,rk/2 do
+    local e, r = ('0'):rep(2*m-2)..'1'..('0'):rep(rk-2*m+1), nf.m0.x:same()
+    for _,ms in ipairs(anh) do
+      if ms:sub(1,rk) == e and ms:find('[1-9]', rk+1) then
+        r:set(('0'):rep(rk)..ms:sub(rk+1), 0, anh[ms])
+      end
+    end
+    dmu[m] = (m < 3 and twopi or -twopi)*r -- plane 3 signed as q3
+  end
+  return dmu
+end
+
+-- kernel (non-resonant terms) of the field f of order o_ (all orders if nil),
+-- cleared in f and returned as a field (nil if none), monomials sorted by order
+local function nfkern (f, rk, mono, o_)
+  local k
+  for i=1,rk do
+    for _,v in f[i]:iter(mono) do
+      local o = mono:ord()
+      if o_ and o > o_ then break end
+      if not o_ or o == o_ then
+        local s = 0
+        for p=2,rk,2 do -- resonance of the field component i (mono - e_i)
+          local d = mono[p]-mono[p-1]
+          if i == p then d = d-1 elseif i == p-1 then d = d+1 end
+          s = s + abs(d)
+        end
+        if s == 0 then k = k or f:same() ; k[i]:set(mono, 0, v) end
+      end
+    end
+  end
+  if k then for i=1,rk do f[i]:__sub(k[i], f[i]) end end -- f = f - k
+  return k
+end
+
+-- linear part of the map x with its parameters dependence (phase order 1)
+local function nflin (x, nv, mono, rk)
+  local l = x:same()
+  for i=1,#x do
+    local n = i <= rk and rk or nv
+    for _,v in x[i]:iter(mono) do
+      if mono:ord(n) == 1 and (i <= rk or mono:ord() == 1) then l[i]:set(mono, 0, v) end
+    end
+  end
+  return l
+end
+
+-- linear map l (phase order 1) as rk x rk matrices of tpsa of the parameters only (small
+-- descriptor with the orders of l): M = M0 (I + N), N nilpotent in the parameters
+local function nfmat (l, rk, mono)
+  local nn, nv, po, mo = l.__td.nn, l.__td.nv, l.__td.po, l:mord()
+  local np, vo = nn-nv, max(min(l.__td.vo, mo)-1, 1) -- t,pt (if constant) and knobs are..
+  local no = monomial(nn) ; l.__td:maxord(no) -- ..parameters of the rk phase vars, orders of l kept
+  local dno = {} for k=rk+1,nn do dno[k-rk] = max(1, min(no[k], k > nv and min(po, mo-1) or vo)) end
+  local ds = nv > rk and MAD.gtpsad{nv=nv-rk, mo=vo, np=np, po=min(po, mo-1), ko=l.__td.ko, no=dno}
+                      or MAD.gtpsad(np, min(po, mo-1), 0, 0, nn > rk and dno or nil)
+  local M, N = {}, {}
+  for i=1,rk do M[i] = {} for j=1,rk do M[i][j] = MAD.ctpsa(ds) end end
+  for i=1,rk do
+    for _,v in l[i]:iter(mono) do
+      if mono:ord(rk) == 1 then
+        local mt, j = mono:totable(), 1
+        while mt[j] == 0 do j = j+1 end
+        M[i][j]:set(table.concat(mt, '', rk+1, nn), 0, v)
+      end
+    end
+  end
+  local Mi = MAD.cmatrix(rk)
+  for i=1,rk do for j=1,rk do Mi:set(i, j, M[i][j]:get(1)) end end
+  Mi = Mi:inv()
+  for i=1,rk do N[i] = {}
+    for j=1,rk do
+      local r = MAD.ctpsa(ds)
+      for k=1,rk do r = r + Mi:get(i,k)*M[k][j] end
+      r:set(1, 0) ; N[i][j] = r
+    end
+  end
+  return N, Mi, mo, ds
+end
+
+local function nfmul (A, B, rk, ds) -- product of matrices of tpsa
+  local C = {}
+  for i=1,rk do C[i] = {}
+    for j=1,rk do
+      local r = MAD.ctpsa(ds)
+      for k=1,rk do r = r + A[i][k]*B[k][j] end
+      C[i][j] = r
+    end
+  end
+  return C
+end
+
+local function nffull (x, s, rk, j) -- tpsa x of the map set to s (of the parameters) * var j
+  local nn, ns = x.d.nn, s.d.nn
+  local ms, e = monomial(ns), {}
+  for k=1,nn do e[k] = 0 end
+  if j then e[j] = 1 end
+  for _,v in s:iter(ms) do
+    local u = ms:totable()
+    for k=1,ns do e[rk+k] = u[k] end
+    local m = table.concat(e)
+    if x.d:isvalid(m) then x:set(m, 0, v) end -- s may be larger than the ideal of x
+  end
+  return x
+end
+
+-- log of the linear map l relative to l at zero parameters: linear field K(p) z, exp(K) = I+N
+local function nflog (l, rk, mono)
+  local N, _, mo, ds = nfmat(l, rk, mono)
+  local P, K = N, {}
+  for i=1,rk do K[i] = {} for j=1,rk do K[i][j] = N[i][j]:copy() end end
+  for n=2,mo-1 do
+    P = nfmul(P, N, rk, ds)
+    local c = (n % 2 == 0 and -1 or 1)/n
+    for i=1,rk do for j=1,rk do K[i][j] = K[i][j] + c*P[i][j] end end
+  end
+  local f = l:same()
+  for i=1,rk do for j=1,rk do nffull(f[i], K[i][j], rk, j) end end
+  return f
+end
+
+-- t = l^-1 o x for the rk phase rows (linear combination, l^-1 = (I+N)^-1 M0^-1), identity
+-- for the other rows (not coupled to the phase rows in the log)
+local function nfdiv (x, l, rk, mono)
+  local N, Mi, mo, ds = nfmat(l, rk, mono)
+  local P, S = N, {}
+  for i=1,rk do S[i] = {}
+    for j=1,rk do S[i][j] = MAD.ctpsa(ds):set(1, i == j and 1 or 0) - N[i][j] end
+  end
+  for n=2,mo-1 do
+    P = nfmul(P, N, rk, ds)
+    local c = n % 2 == 0 and 1 or -1
+    for i=1,rk do for j=1,rk do S[i][j] = S[i][j] + c*P[i][j] end end
+  end
+  local t, u = x:same():eye(), x[1]:same()
+  for i=1,rk do
+    t[i]:clear()
+    for j=1,rk do
+      local c = MAD.ctpsa(ds)
+      for k=1,rk do c = c + S[i][k]*Mi:get(k,j) end
+      t[i] = t[i] + nffull(u:clear(), c, rk)*x[j]
+    end
+  end
+  return t
+end
+
+-- Courant-Snyder phases and normalization of A as functions of the parameters (scalars kept)
+local function nfgauge (nf, a, nq)
+  local nv, rk, it = nf.nv, nf.rk, nf.it ; nv = rk
+  local ar, mono = a:real(), monomial(nf.nn)
+  local get = \a,i,j -> do -- coefficient of the variable j in a[i] (parameters only)
+    local d, r = a[i]:deriv(j), a[i]:same()
+    for _,v in d:iter(mono) do
+      if mono:ord(nv) == 0 then r:set(mono, 0, v) end
+    end
+    return r
+  end
+  local x, ri = ar:same():eye(), ar:same():eye()
+  for m=1,rk >= 6 and it == 0 and 3 or 2 do
+    local i  = 2*m-1
+    local th = m < 3 and twopi*qrt.angle(get, ar, m, nq) or atan2(get(ar,5,6), get(ar,5,5))
+    th:set(1, 0)
+    local pb = 0 -- poisson bracket of the mode (damping: not kept by the parameters)
+    for k=1,rk,2 do pb = pb + get(ar,k,i)*get(ar,k+1,i+1) - get(ar,k+1,i)*get(ar,k,i+1) end
+    local sc = pb^-0.5 ; sc:set(1, 1)
+    local cs, sn = sc*cos(th), sc*sin(th)
+    local r1, r2 = cs*x[i] - sn*x[i+1], sn*x[i] + cs*x[i+1]
+    r1:copy(ri[i]) ; r2:copy(ri[i+1])
+  end
+  return (ar*ri):cplx()
+end
+
+-- analysis of the normal form of the damap a_; nq_ quarters of turn of the planes (see qrt)
+local function nfana (nf, k_, a_, nq_)
+  if is_damap(k_) then k_, a_, nq_ = nil, k_, a_ end -- right shift
+
+  local kind = nf_knd[k_ or 'all'] -- complete analysis by default
   assert(is_nf (nf), "invalid argument #1 (normal form expected)")
   assert(is_nil(k_) or kind, "invalid argument #2 (kind expected)" )
   assert(is_nil(a_) or is_damap(a_), "invalid argument #3 (A-damap expected)")
@@ -1195,18 +1725,24 @@ local function nfana (nf, k_, a_)
   -- propagated normalizing form, clone current nf with new map, apply rotations
   if a_ then                             -- normal(nfa, "close").a
     local nfa = nf:copy(a_) ; a_, nfa.m_n = nfa.m_n:set0(0), nil
-    local mu1 =                atan2(a_.x:get(3), a_.x:get(2))
-    local mu2 =                atan2(a_.y:get(5), a_.y:get(4))
+    local nq  = nq_ or 0
+    local mu1 = twopi*qrt.angle(damget, a_, 1, nq)
+    local mu2 = twopi*qrt.angle(damget, a_, 2, nq)
     local mu3 = nf.rk >= 6 and atan2(a_.t:get(7), a_.t:get(6)) or 0
+    -- damping per mode removed as in map2bet
+    local d1, d2 = 1/sqrt(dmpsq(damget, a_, 1)), 1/sqrt(dmpsq(damget, a_, 2))
+    local d3 = nf.rk >= 6 and 1/sqrt(dmpsq(damget, a_, 3)) or 1
 
-    if abs(mu1)+abs(mu2)+abs(mu3) > 0 then
+    if abs(mu1)+abs(mu2)+abs(mu3) > 0 or d1 ~= 1 or d2 ~= 1 or d3 ~= 1 then
       local ri = a_:same():eye()
-      ri. x:set(2, cos(mu1)) ; ri. x:set(3,-sin(mu1))
-      ri.px:set(2, sin(mu1)) ; ri.px:set(3, cos(mu1))
-      ri. y:set(4, cos(mu2)) ; ri. y:set(5,-sin(mu2))
-      ri.py:set(4, sin(mu2)) ; ri.py:set(5, cos(mu2))
-      ri. t:set(6, cos(mu3)) ; ri. t:set(7,-sin(mu3))
-      ri.pt:set(6, sin(mu3)) ; ri.pt:set(7, cos(mu3))
+      local c1, s1, c2, s2 = d1*cos(mu1), d1*sin(mu1), d2*cos(mu2), d2*sin(mu2)
+      local c3, s3 = d3*cos(mu3), d3*sin(mu3)
+      ri. x:set(2, c1) ; ri. x:set(3,-s1)
+      ri.px:set(2, s1) ; ri.px:set(3, c1)
+      ri. y:set(4, c2) ; ri. y:set(5,-s2)
+      ri.py:set(4, s2) ; ri.py:set(5, c2)
+      ri. t:set(6, c3) ; ri. t:set(7,-s3)
+      ri.pt:set(6, s3) ; ri.pt:set(7, c3)
       a_ = a_*ri
     end
     nf, nfa.a = nfa, a_:cplx()
@@ -1216,25 +1752,105 @@ local function nfana (nf, k_, a_)
   local t21, t22, t23 = t1, t1, t1
 
   -- GNF and HAM
-  if is_nil(nf.gnf) and kind >= 2 then
-    local a, c, ci, rk, nn, it, lam in nf
-    local gnf, ham = table.new(32,32), table.new(32,32)
+  if kind >= 2 and (is_nil(nf.gnf) or kind >= 3 and is_nil(nf.ham)) then
+    local a, c, ci, rk, nn, nv, it, lam in nf
+    local gnf, ham = table.new(32,32), kind >= 3 and table.new(32,32) or nil
     local ng, nh, mono = 1, 1, monomial(nn)
-    local g, l = ci*a*c
+    local lp, lu -- parameters: linear part and phases of A depend on them (d/dk of RDTs)
+    local par = (nn > nv or rk < nv) and not nf.frame0 -- parameters: knobs, pt if constant
+    if par then -- linear part before the gauge (no phase terms) for the linear terms
+      lu = ci*nflin(a, nv, mono, rk)*c -- c, ci linear: = nflin(ci*a*c)
+      a  = nfgauge(nf, a, nq_ or 0)
+    end
+    local G = ci*a*c
+    if par then -- orbit of the parameters removed (frame at the parameters)
+      for i=1,rk do local z = {}
+        for _,v in G[i]:iter(mono) do
+          if mono:ord(rk) == 0 and mono:ord() > 0 then z[#z+1] = mono:copy() end
+        end
+        for _,m in ipairs(z) do G[i]:set(m, 0, 0) end
+      end
+      lp = nflin(G, nv, mono, rk)
+    end
+    local l0 -- frozen frame with parameters: linear part at zero, orbit of p in the generator
+    if nf.frame0 and (nn > nv or rk < nv) then
+      l0 = G:getord(1)
+      for i=1,rk do local z = {}
+        for _,v in l0[i]:iter(mono) do
+          if mono:ord(rk) == 0 then z[#z+1] = mono:copy() end
+        end
+        for _,m in ipairs(z) do l0[i]:set(m, 0, 0) end
+      end
+    end
     t21 = os.clock()
-    g, l = g:factor_map(-1)
+    local g = lp and nfdiv(G, lp, rk, mono):logpb() or G:factor_map(l0, -1) -- lp^-1 o G
+    -- nonlinear phase removed (kernel of A) order by order: A*exp(-k) by BCH
+    -- (or composition if mo-o > 3), then zeroing exact at mo
+    local mo = G:mord()
+    for o=2,mo-1 do
+      local k = nfkern(g, rk, mono, o)
+      if k then
+        if mo-o <= 3 and not l0 then -- BCH with mo-o brackets exact below mo (+1 order each)
+          for i=1,#g do g[i]:axpbypc(k[i], 1, 1, 0, g[i]) end -- kernel restored
+          (-k):bchpb(g, mo-o, g) -- log(exp(-k) exp(g)): A*exp(-k) as A*ri
+        else -- composition (orbit terms of degree 1: brackets do not raise the order)
+          G = G*G:same():eye():exppb(-k) -- A*exp(-k) as A*ri
+          g = lp and nfdiv(G, lp, rk, mono):logpb() or G:factor_map(l0, -1)
+        end
+      end
+    end
+    if lu then -- linear terms of the parameters restored (e.g. f1001 dk), exact
+      local f = nflog(lu, rk, mono)
+      for i=1,#g do g[i]:axpbypc(f[i], 1, 1, 0, g[i]) end
+    end
+    nfkern(g, rk, mono)
     t22 = os.clock()
-    g = g:fld2vec(true):cutord(-2) -- keep only orders 3..
+    if it ~= 0 then -- integrate only the transverse coasting field
+      g[it  ]:clear()
+      g[it+1]:clear()
+    end
+    local h -- ham field: g*(1-p) per component (damped: p depends on the plane)
+    if kind >= 3 then
+      local r1d = table.new(rk,0) -- diagonal of r1i (see normal)
+      for j=1,rk do r1d[j] = lam[j]/cabs(lam[j])^2 end
+      local dmu = par and nfdmu(nf) -- parameters: phases at p for the frame at p (degree > 2)
+      local t, fp = g[1]:same(), {}
+      h = g:copy()
+      for k=1,rk do
+        local ts = {} -- terms of g[k] grouped per phase monomial (one product per group)
+        if dmu then h[k]:clear() end
+        for _,v in g[k]:iter(mono) do
+          local mt, p = mono:totable(), 1
+          mt[k] = mt[k]-1
+          for j=1,rk do p = p * r1d[j]^mt[j] end
+          if not dmu or mono:ord(rk) < 2 then h[k]:set(mono, 0, v*(1-p)) -- lambda: phases at 0
+          else -- 1-p e^{i nu.dmu(p)}, cached per phase monomial
+            local ms = table.concat(mt, '', 1, rk)
+            if not fp[ms] then
+              local e = 0
+              for j=1,rk,2 do e = e + (mt[j]-mt[j+1])*dmu[(j+1)/2] end
+              fp[ms] = 1-p*exp(1i*e)
+            end
+            if not ts[ms] then ts[ms], ts[#ts+1] = g[k]:same(), ms end
+            ts[ms]:set(mono, 0, v)
+          end
+        end
+        for _,ms in ipairs(ts) do -- h[k] += ts*fp in place
+          ts[ms]:__mul(fp[ms], t) ; h[k]:__add(t, h[k])
+        end
+      end
+      h = h:fld2vec(true):cutord(-2)
+    end
+    g = g:fld2vec(true):cutord(l0 and -1 or -2) -- keep only orders 3.. (2.. orbit terms)
     t23 = os.clock()
 
     for i,v in g:iter(mono) do
       local ms = mono:tostring()
-      gnf[ng], gnf[ms], ng = ms, v, ng+1                            -- gnf terms
+      local sc = rk < nf.nv and mono:ord(nf.nv)/mono:ord(rk) or 1 -- pt in the variables (56D)
+      gnf[ng], gnf[ms], ng = ms, v*sc, ng+1                         -- gnf terms
 
       if kind >= 3 then
-        local p = 1
-        for j=2,rk,2 do p = p*lam[j-1]^(mono[j-1]-mono[j]) end
-        ham[nh], ham[ms], nh = ms, v*(1-p), nh+1                    -- ham terms
+        ham[nh], ham[ms], nh = ms, h:get(mono)*sc, nh+1             -- ham terms
       end
     end
     nf.gnf, nf.ham = gnf, ham
@@ -1249,6 +1865,12 @@ local function nfana (nf, k_, a_)
   T21, T22, T23, T24 = T21+t21-t1, T22+t22-t21, T23+t23-t22, T24+t2-t23
 
   return nf
+end
+
+-- analysis in the frame frozen at zero parameters (orbit and linear part in the generator)
+local function nf_frozen (nf, k_)
+  local f = nf:copy() ; f.gnf, f.ham, f.frame0 = nil, nil, true
+  return nfana(f, k_)
 end
 
 -- normal form init & copy ----------------------------------------------------o
@@ -1274,7 +1896,7 @@ local function nfcpy (nf, a_)
     urdt    = nf.urdt,                   -- user defined rdt (optional) (shared)
     x0      = na and nf.x0  or a_:get0(),-- backup initial orbit        (shared)
     m0      = na and nf.m0  or a_:copy(),-- backup initial one-turn map (shared)
-    m_n     = na and nf.m_n or a_:copy(),-- working map                 (shared)
+    m_n     = na and nf.m_n or not na and a_:copy() or nil, -- working map (shared)
     a       = na and nf.a   or nil,      -- normalizing map (output)    (shared)
     a_0     = na and nf.a_0 or nil,      -- map to PI basis             (shared)
     a_1     = na and nf.a_1 or nil,      -- map to CS basis             (shared)
@@ -1286,6 +1908,7 @@ local function nfcpy (nf, a_)
     q3_     = nf.q3_,                    -- tunes                       (values)
     lam     = nf.lam,                    -- eigentunes                  (shared)
     anh     = nf.anh,                    -- anharmonicities             (shared)
+    hnf     = nf.hnf,                    -- hamiltonian of normal form  (shared)
     gnf     = na and nf.gnf or nil,      -- generating functions RDTs   (shared)
     ham     = na and nf.ham or nil,      -- hamiltonian terms           (shared)
 
@@ -1306,6 +1929,7 @@ local function nfcpy (nf, a_)
     copy    = nf.copy,
     optfun  = nf.optfun,
     analyse = nf.analyse,
+    frozen  = nf.frozen,
   }
 
   return cpy
@@ -1316,15 +1940,13 @@ local function normal_init (m, urdt_)
   assert(mrnk[m.status] == 1 and m.status ~= 'Aset',
                       "invalid argument #1 (Xset or Mset damap expected)")
   assert(is_nil(urdt_) or is_table(urdt_), "invalid argument #2 (table expected)")
+  assert(m.__td.nv >= 6, "invalid argument #1 (damap of at least 6 variables expected)")
 
   local ndpt = not has_dpt(m)
-  local ndt  = ndpt and m.t ~= nil
 
   -- 0 1 2  3 4    5  6  nv       nn
-  -- | x px y py | t  pt | params |  6D  (nv==6 and ndpt==false -> it=0, ipt=0)
-  -- | x px y py | t  pt | params |  56D (nv==6 and ndpt==true  -> it=5, ipt=6)
-  -- | x px y py | pt    | params |  5D  (nv==5 and ndpt==true  -> it=0, ipt=5)
-  -- | x px y py |       | params |  4D  (nv==4 and ndpt==true  -> it=0, ipt=0)
+  -- | x px y py | t  pt | params |  6D  (ndpt==false -> it=0, ipt=0)
+  -- | x px y py | t  pt | params |  56D (ndpt==true  -> it=5, ipt=6)
 
   local nf = {
     __id = nf_id,                          -- is_nf
@@ -1332,9 +1954,9 @@ local function normal_init (m, urdt_)
     -- data
     nn   = m.__td.nn,                      -- #variables + #parameters
     nv   = m.__td.nv,                      -- #variables
-    rk   = ndt and 4 or 6,                 -- rank of variables
-    it   = ndt and 5 or 0,                 -- index of t  when coasting
-    ipt  = ndt and 6 or ndpt and 5 or 0,   -- index of pt when constant
+    rk   = ndpt and 4 or 6,                -- rank of variables
+    it   = ndpt and 5 or 0,                -- index of t  when coasting
+    ipt  = ndpt and 6 or 0,                -- index of pt when constant
     urdt = urdt_,                          -- user defined rdt (optional)
     x0   = m:get0(),                       -- backup orbit
     m0   = m:copy(),                       -- backup original one-turn map
@@ -1357,6 +1979,7 @@ local function normal_init (m, urdt_)
     -- q3_     = nf.q3_,      -- set by normal_qs
     -- lam     = nf.lam,      -- set by normal[_a1]
     -- anh     = nf.anh,      -- set by normal
+    -- hnf     = nf.hnf,      -- set by normal
     -- gnf     = nf.gnf,      -- set by analyse
     -- ham     = nf.ham,      -- set by analyse
 
@@ -1383,6 +2006,30 @@ end
 
 -- closed form (fix point) = a0^-1 * m * a0 -----------------------------------o
 
+-- fix point a0 with parameters only terms in variable i: a0^-1 * m * a0 moves the
+-- orders from variables to parameters, exact up to total order min(no[i]) only
+-- (terms below 1e3*eps are noise: roundoff of the fix point amplified by the map)
+local function chk_a0 (a0, rk)
+  local td = a0.__td
+  if td.np == 0 then return end
+  local nv, po, to, n, vm = td.nv, td.po, td.mo, td.mo, 0
+  local mono = monomial(td.nn)
+  for i=1,rk do
+    if td.no[i-1] < to then
+      for _,v in a0[i]:iter(mono, 1) do
+        if mono:ord() > po then break end
+        if abs(v) > 1e3*eps and mono:ord(nv) == 0 then
+          n, vm = min(n, td.no[i-1]), max(vm, abs(v))
+        end
+      end
+    end
+  end
+  if n < to then
+    warn("closed orbit depends on parameters (max |dz/dp| = %.2e): coefficients \z
+          of total order > %d are inexact (total order %d)", vm, n, to)
+  end
+end
+
 local function normal_a0 (nf)
   assert(is_nf(nf), "invalid argument #1 (normal form expected)")
 
@@ -1403,27 +2050,18 @@ local function normal_a0 (nf)
   local a0 = v^-1 * x                               -- closing form (all orders)
 
   if it ~= 0 then                                   -- 56D coasting beam
-    if (a0.pt - x.pt:setvar(0,ipt)):isnul() then
-      a0.t:setvar(0,it)
-    else
-      local t1, m1 = v.x:same(), v.x:same()
-      for i=2,nv,2 do                               -- make t symplectic
-        x[i], x[i-1] = -a0[i-1], a0[i]              -- swap
-        v[i], v[i-1] = x[i]:deriv(ipt), x[i-1]:deriv(ipt)
-        t1 = t1 - m1:setvar(0,i  ) * v[i  ]         -- 1st order
-                - m1:setvar(0,i-1) * v[i-1]         --  "
-                - 0.5*(x[i-1]*v[i] - x[i]*v[i-1])   -- 2nd order
-      end
-      a0.t = t1                                     -- will make t symplectic
-      if a0.t:isnul() then a0.t:setvar(0,it) end
+    local t1, m1 = v.x:same(), v.x:same()
+    for i=2,nv,2 do                                 -- canonical time completion
+      local q, p = a0[i-1], a0[i]
+      local dq, dp = q:deriv(ipt), p:deriv(ipt)
+      t1 = t1 + m1:setvar(0,i  )*dq - m1:setvar(0,i-1)*dp
+              + 0.5*(p*dq - q*dp)
     end
-  end
-
-  if ipt ~= 0 and m_n.pt:isnul() then               -- 5D coasting beam
-    m_n.pt:setvar(0,ipt)                            --    with implicit pt (!)
+    a0.t = t1:set(it+1,0,1)                          -- retain t identity
   end
 
   for i=1,nv do a0[i]:set(i+1,1,1) end              -- add id to vars
+  chk_a0(a0, nv)                                    -- exact orders
 
   m_n:set0(0)                                       -- clear orbit
 
@@ -1435,11 +2073,20 @@ end
 
 -- linear normal form = a1^-1 * a0^-1 * m * a0 * a1 ---------------------------o
 
-local function normal_qs (nf, lam)
-  local q1 = lam[1]:carg()/twopi ; if q1 < 0 then q1 = q1+1 end
-  local q2 = lam[3]:carg()/twopi ; if q2 < 0 then q2 = q2+1 end
-  local q3 = 0 ; if #lam > 4 then
-        q3 = lam[5]:carg()/twopi ; if q3 < 0 then q3 = q3+1 end end
+-- tune of the eigenvalues pair i,i+1, 0 if hyperbolic (moduli differ), (anti)damping allowed
+-- 0 if hyperbolic (moduli differ), or if |lambda| > 1 for a symplectic map (e.g. coupled
+-- instability: [v,v*] = 0), (anti)damped maps (radiation) keep the phases of the eigenvalues
+local function eigtune (lam, i, symp)
+  local a, b = cabs(lam[i]), cabs(lam[i+1])
+  if abs(a-b) > damp_tol*max(a,b) or symp and max(a,b) > 1+damp_tol then return 0 end
+  return lam[i]:carg()/twopi
+end
+
+local function normal_qs (nf, lam, symp)
+  local q1 = eigtune(lam,1,symp) ; if q1 < 0 then q1 = q1+1 end
+  local q2 = eigtune(lam,3,symp) ; if q2 < 0 then q2 = q2+1 end
+  local q3 = 0 ; if #lam > 4 then     -- signed as PTC (q3 > 0 above transition)
+        q3 = -eigtune(lam,5,symp) end -- in [-0.5,0.5)
 
   -- hook data/ add methods
   nf.lam, nf.q1_, nf.q2_, nf.q3_, nf.q1, nf.q2, nf.q3 =
@@ -1460,16 +2107,30 @@ local function normal_a1 (nf)
   local rg = rk == 4 and r4 or r6
   M = M:getsub(rg,rg)             -- reduce M to rank
 
+  -- overflow of the tracking: no eigensystem (LAPACK stops the process on NaN)
+  assert(M:norm() < math.huge, "invalid one-turn map (non finite values)")
+
   make_stable(M)                  -- stabilise    M if needed
   make_symp  (M)                  -- symplectifiy M if needed
+  local symp = M:symperr() <= damp_tol -- no radiation (damping)
                                   -- eigenvalues (W) and right eigenvectors (A)
   local W, info, A = M:eigen(M:same())
 
+  degen_eigen(A, W)               -- choose eigvec of degenerate eigval
   norml_eigen(A, W)               -- normalize eigen system
   order_eigen(A, W)               -- order eigval and eigvec by planes
+
+  local msg = {}                  -- stability: |lambda| <= 1 (damping allowed)
+  for i=1,#W,2 do
+    local l = max(cabs(W[i]), cabs(W[i+1]))
+    if l > 1+damp_tol then msg[#msg+1] = ("%d (|lambda| = %.10g)"):format((i+1)/2, l) end
+  end
+  if #msg > 0 then -- one message per call
+    warn("unstable motion in plane %s", table.concat(msg, ", "))
+  end
   phase_eigen(A)                  -- rephase eigen vectors to CS form
 
-  normal_qs(nf, W)                -- add tunes
+  normal_qs(nf, W, symp)          -- add tunes
 
   local a1 = m_n:same():eye():set1(A)
 
@@ -1529,6 +2190,8 @@ function normal (m, urdt_)
   -- initialization -----------------------------
 
   local nf = is_nf(m) and m or normal_init(m, urdt_)
+  if not nf.m_n then return nf end                  -- already processed
+  local mo = nf.m0:mord()
 
   -- closed form --------------------------------
 
@@ -1543,8 +2206,8 @@ function normal (m, urdt_)
 
   normal_a1(nf)                    -- linear normal form (Courant-Snyder basis)
 
-  if ustop == "linear" or m:mord() == 1 then
-    if m:mord() == 1 then nf.m_n = nil end
+  if ustop == "linear" or mo == 1 then
+    if mo == 1 then nf.m_n = nil end
     nf.a = nf.a_0 * nf.a_1
     return nf
   end
@@ -1556,7 +2219,8 @@ function normal (m, urdt_)
   local r1i = nf.m_n:getord(1)^-1  -- linear map (only) in phasors basis
 
   for i=1,nf.rk do                 -- crosscheck eigentunes (set in normal_a1)
-    local ok = r1i[i]:get(i+1):eq(nf.lam[i],100*eig_tol)
+    local a, b = r1i[i]:get(i+1), nf.lam[i]
+    local ok = (a/cabs(a)):eq(b/cabs(b),100*eig_tol) -- phases only (damping)
     if not ok then
       local tostring in MAD
       local a,b,c = r1i[i]:get(i+1), nf.lam[i], r1i[i]:get(i+1)-nf.lam[i]
@@ -1570,6 +2234,8 @@ function normal (m, urdt_)
   -- prepare factored Lie representation of A and N
   local nn, nv, rk, urdt, lam, m_n in nf
   local f_op, t_op = {m_n:same()}, {m_n:same()}
+  local r1d = table.new(rk,0) -- diagonal of r1i: denominators (= lam only without damping)
+  for i=1,rk do r1d[i] = r1i[i]:get(i+1) end
   local id, mono = m_n:same():eye(), monomial(nn)
   local anh, ai = table.new(32,32), 1
 
@@ -1606,15 +2272,16 @@ function normal (m, urdt_)
         -- print("ms=", ms, "k=", k, "s=", s, "v=", v)
         if s ~= 0 then
           local p = 1
-          for j=1,rk do p = p * lam[j]^mt[j] end
+          for j=1,rk do p = p * r1d[j]^mt[j] end
           v = v / (1-p)
           if cabs(1-p) < stab_tol then
-            io.stderr:write("Warn: trying to kill ", ms, " with p = ", p:tostring(), "\n")
+            warn("trying to kill %s with p = %s", ms, p:tostring())
           end
           f_n[k]:set(mono, 1, v)
         else
           t_n[k]:set(mono, 1, v)
-          anh[ai], anh[ms], ai = ms, -v:imag()/twopi * mono:ordpf(nv,1,2), ai+1
+          local sgn = rk == 6 and k > 4 and -1 or 1 -- plane 3 signed as q3
+          anh[ai], anh[ms], ai = ms, -sgn*v:imag()/twopi * mono:ordpf(nv,1,2), ai+1
         end
       end -- iter
     end -- for k
@@ -1629,14 +2296,24 @@ function normal (m, urdt_)
   -- the normalizing map A (nonlinear part)
   nf.a_2 = nf.c * id:lieexppb(f_op) * nf.ci
 
+  -- hamiltonian of the normal form (non-resonant terms, e.g. detuning h2200)
+  local t, it, hnf = t_op[1], nf.it, table.new(0,32)
+  for n=2,#t_op do t = t + t_op[n] end -- fields of actions commute: exp(sum)
+  if it ~= 0 then t[it]:clear() ; t[it+1]:clear() end -- as in nfana
+  for _,v in t:fld2vec(true):cutord(-2):iter(mono) do
+    local sc = rk < nv and mono:ord(nv)/mono:ord(rk) or 1 -- pt in the variables (56D)
+    hnf[mono:tostring()] = v*sc
+  end
+
   -- the normalizing map A (full reconstruction)
   nf.a   = nf.a_0 * nf.a_1 * nf.a_2
 
   -- hook/clear results
-  nf.m_n, nf.anh =
-     nil,    anh
+  nf.m_n, nf.anh, nf.hnf =
+     nil,    anh,    hnf
 
   -- add methods
+  nf.frozen = nf_frozen
   nf.dq1, nf.dq2, nf.dq3, nf.anhx, nf.anhy, nf.anht, nf.optfun, nf.analyse =
   nf_dq1, nf_dq2, nf_dq3, nf_anhx, nf_anhy, nf_anht,     nfopt,      nfana
 
@@ -1674,35 +2351,88 @@ function gphys.bet2map (bb0, map, sav_) -- TODO: move to beta0
   if bb0.t  then set(X,5,1, bb0.t ) end
   if bb0.pt then set(X,6,1, bb0.pt) end
 
-  -- x plane
+  -- x-y planes of the labelling, exchanged (mode flip as the twiss rows) for strongly coupled modes:
+  -- beta, alfa, gama of the exchanged planes, kpa, ev1, ev2 as given, rows of A permuted back at the end
 
-  local beta11 = bb0.beta11
-  local alfa11 = bb0.alfa11
-  local gama11 = bb0.gama11 or (1+alfa11^2)/beta11
+  local kpm = bb0.gama11 and sqrt(bb0.beta11*bb0.gama11 - bb0.alfa11^2) -- kpa of the modes
 
-  assertf(beta11 > 0, "invalid beta11=%.3fm (>0 expected)", beta11)
+  local function setA4 (flip)
+    local opt = \k,i,j -> bb0[k..(flip and 3-i or i)..j]
+    for i=1,4 do for j=1,4 do set(A,i,j, 0) end end
 
-  local A11 = sqrt(beta11)
-  local A21 = -alfa11/A11
-  local A22 = sqrt(gama11 - A21^2) -- 1/A11
+    -- x plane
 
-  set(A,1,1, A11) ; set(A,1,2,  0 ) -- Courant-Snyder form
-  set(A,2,1, A21) ; set(A,2,2, A22)
+    local beta11 = opt('beta',1,1)
+    local alfa11 = opt('alfa',1,1)
+    local gama11 = opt('gama',1,1) or (1+alfa11^2)/beta11
 
-  -- y plane
+    assertf(beta11 > 0, "invalid beta11=%.3fm (>0 expected)", beta11)
 
-  local beta22 = bb0.beta22
-  local alfa22 = bb0.alfa22
-  local gama22 = bb0.gama22 or (1+alfa22^2)/beta22
+    local A11 = sqrt(beta11)
+    local A21 = -alfa11/A11
+    local A22 = sqrt(gama11 - A21^2) -- 1/A11
 
-  assertf(beta22 > 0, "invalid beta22=%.3fm (>0 expected)", beta22)
+    set(A,1,1, A11) ; set(A,1,2,  0 ) -- Courant-Snyder form
+    set(A,2,1, A21) ; set(A,2,2, A22)
 
-  local A33 = sqrt(beta22)
-  local A43 = -alfa22/A33
-  local A44 = sqrt(gama22 - A43^2) -- 1/A33
+    -- y plane
 
-  set(A,3,3, A33) ; set(A,3,4,  0 ) -- Courant-Snyder form
-  set(A,4,3, A43) ; set(A,4,4, A44)
+    local beta22 = opt('beta',2,2)
+    local alfa22 = opt('alfa',2,2)
+    local gama22 = opt('gama',2,2) or (1+alfa22^2)/beta22
+
+    assertf(beta22 > 0, "invalid beta22=%.3fm (>0 expected)", beta22)
+
+    local A33 = sqrt(beta22)
+    local A43 = -alfa22/A33
+    local A44 = sqrt(gama22 - A43^2) -- 1/A33
+
+    set(A,3,3, A33) ; set(A,3,4,  0 ) -- Courant-Snyder form
+    set(A,4,3, A43) ; set(A,4,4, A44)
+
+    -- x-y coupling (Lebedev-Bogacz 2010, A12 = A34 = 0), phases of the modes from ev1, ev2
+
+    local beta12, beta21 = opt('beta',1,2), opt('beta',2,1)
+
+    if beta12 ~= 0 or beta21 ~= 0 then
+      local ev1, ev2 in bb0
+      assert(ev1 and ev2, "invalid coupled beta0 block (ev1 and ev2 expected)")
+      assert(bb0.kpa or bb0.gama11, -- beta11*gama11 - alfa11^2 = kpa^2 ~= 1 for a coupled mode
+             "invalid coupled beta0 block (kpa or gama11 expected)")
+      local kpa = bb0.kpa or flip and kpm and 1-kpm or sqrt(beta11*gama11 - alfa11^2) -- 1-u
+      local u, alfa12, alfa21 = 1-kpa, opt('alfa',1,2), opt('alfa',2,1)
+      local c1, s1, c2, s2 = real(ev1), imag(ev1), real(ev2), imag(ev2)
+      local p , q = sqrt(beta21), sqrt(beta12)
+
+      set(A,2,2, kpa/A11) ; set(A,4,4, kpa/A33)
+      if p > 0 then
+        set(A,3,1,  p*c1) ; set(A,4,1, (u*s1 - alfa21*c1)/p)
+        set(A,3,2, -p*s1) ; set(A,4,2, (u*c1 + alfa21*s1)/p)
+      end
+      if q > 0 then
+        set(A,1,3,  q*c2) ; set(A,2,3, (u*s2 - alfa12*c2)/q)
+        set(A,1,4, -q*s2) ; set(A,2,4, (u*c2 + alfa12*s2)/q)
+      end
+    end
+
+    if flip then -- rows of the exchanged planes back to x, y (inverse of qrt.elem)
+      for j=1,4 do
+        local a1, a2, a3, a4 = get(A,1,j), get(A,2,j), get(A,3,j), get(A,4,j)
+        set(A,1,j, -a3) ; set(A,2,j, -a4) ; set(A,3,j, a1) ; set(A,4,j, a2)
+      end
+    end
+  end
+
+  local cpl = bb0.beta12 ~= 0 or bb0.beta21 ~= 0
+  if not cpl then setA4(false)
+  elseif bb0.beta11 == 0 then setA4(true)
+  elseif kpm then setA4(kpm <= qrt.tol and (not bb0.kpa or abs(bb0.kpa-(1-kpm)) < abs(bb0.kpa-kpm)))
+  elseif bb0.kpa and bb0.kpa >= 1-qrt.tol then -- without gama11: the symplectic one
+    setA4(true) ; local A4 = A:getsub(r4,r4)
+    setA4(false)
+    if A4:symperr() < A:getsub(r4,r4):symperr() then setA4(true) end
+  else setA4(false)
+  end
 
   -- t plane
 
@@ -1719,17 +2449,15 @@ function gphys.bet2map (bb0, map, sav_) -- TODO: move to beta0
   set(A,5,5, A55) ; set(A,5,6,  0 ) -- Courant-Snyder form
   set(A,6,5, A65) ; set(A,6,6, A66)
 
-  -- set dispersion
-
-  if bb0.dx  then set(A,1,6, bb0.dx ) end
-  if bb0.dpx then set(A,2,6, bb0.dpx) end
-  if bb0.dy  then set(A,3,6, bb0.dy ) end
-  if bb0.dpy then set(A,4,6, bb0.dpy) end
-
-  -- backup rank
-
+  -- dispersion shear times the uncoupled transverse and longitudinal blocks
   local rnk = bb0.rank or has_dpt(A) and 6 or 4
   if sav_ then bb0.rank = rnk end
+  local D = {bb0.dx or 0, bb0.dpx or 0, bb0.dy or 0, bb0.dpy or 0}
+  if rnk < 6 then for i=1,4 do D[i] = D[i]/A66 end end -- raw column 6 in rank 4
+  for j=1,4 do
+    set(A,5,j, D[1]*get(A,2,j)-D[2]*get(A,1,j)+D[3]*get(A,4,j)-D[4]*get(A,3,j))
+  end
+  for i=1,4 do set(A,i,5,D[i]*A65) ; set(A,i,6,D[i]*A66) end
 
   -- sanity checks
   local serr, merr = (rnk >= 6 and A or A:getsub(r4,r4)):symperr(matrix(rnk))
@@ -1748,14 +2476,34 @@ end
 
 -- fill beta0 block (optical functions) from A (normalising form) and W (tunes)
 
-local pha_tol in phystol
+-- rotation by roll of the pairs (x,y), (px,py) of the rows of M
+local function rotxy (M, roll)
+  local c, s = cos(roll), sin(roll)
+  for _,i in ipairs{1,2} do
+    local j = i+2
+    for l=1,M.ncol do
+      local mi, mj = M:get(i,l), M:get(j,l)
+      M:set(i,l, c*mi - s*mj) ; M:set(j,l, s*mi + c*mj)
+    end
+  end
+end
+
+-- damap in the lab frame from the damap of an element frame rolled by the angle
+-- roll (tilt): rotation of the outputs (x,y) and (px,py), the inputs are lab
+function gphys.unroll (map, roll, r_)
+  local c, s = cos(roll), sin(roll)
+  local r = map:copy(r_)
+  r.x , r.y  = c*map.x  - s*map.y , s*map.x  + c*map.y
+  r.px, r.py = c*map.px - s*map.py, s*map.px + c*map.py
+  return r
+end
 
 function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
   assert(is_damap(map), "invalid argument #1 (damap expected)")
 
   local bb0, ini
   if is_table(rnk_) then -- rnk_ is bb0
-    ini = false
+    ini = rnk_.nq == nil -- bb0 not yet created from damap
     bb0 = rnk_
     assert(typeid.is_beta0(bb0), "invalid beta0 block (not created from damap)")
   else
@@ -1767,6 +2515,10 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
   bb0.A = map:get1(bb0.A)
   local X, A in bb0
   assert(A.nrow >= 6 and A.ncol >= 6, "invalid damap size (6D+ expected)")
+
+  -- element frame rolled by tilt: rotate the orbit and A back to the lab frame
+  local roll = bb0.roll and fval(bb0.roll) -- values (A and X are numbers)
+  if roll and roll ~= 0 then rotxy(X, roll) ; rotxy(A, roll) end
 
   local get = A.get
   local rnk = bb0.rank or has_dpt(A) and 6 or 4
@@ -1783,52 +2535,57 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
   bb0.t  = get(X,5,1)
   bb0.pt = get(X,6,1)
 
+  -- damping per mode removed: A_j/d_j, d_j^2 = (A^T S A)_{2j-1,2j}
+
+  local _d1, _d2 = 1/dmpsq(get, A, 1), 1/dmpsq(get, A, 2)
+  local _d3 = rnk >= 6 and 1/dmpsq(get, A, 3) or 1
+
   -- diagonal terms
 
-  bb0.alfa11 = oval( -(get(A,1,1) * get(A,2,1) + get(A,1,2) * get(A,2,2)) )
-  bb0.beta11 = oval(   get(A,1,1)^2            + get(A,1,2)^2             )
-  bb0.gama11 = oval(   get(A,2,1)^2            + get(A,2,2)^2             )
+  bb0.alfa11 = oval( -(get(A,1,1) * get(A,2,1) + get(A,1,2) * get(A,2,2))*_d1 )
+  bb0.beta11 = oval( (get(A,1,1)^2            + get(A,1,2)^2)*_d1 )
+  bb0.gama11 = oval( (get(A,2,1)^2            + get(A,2,2)^2)*_d1 )
 
-  bb0.alfa22 = oval( -(get(A,3,3) * get(A,4,3) + get(A,3,4) * get(A,4,4)) )
-  bb0.beta22 = oval(   get(A,3,3)^2            + get(A,3,4)^2             )
-  bb0.gama22 = oval(   get(A,4,3)^2            + get(A,4,4)^2             )
+  bb0.alfa22 = oval( -(get(A,3,3) * get(A,4,3) + get(A,3,4) * get(A,4,4))*_d2 )
+  bb0.beta22 = oval( (get(A,3,3)^2            + get(A,3,4)^2)*_d2 )
+  bb0.gama22 = oval( (get(A,4,3)^2            + get(A,4,4)^2)*_d2 )
 
 
   if rnk >= 6 then
-    bb0.alfa33 = oval( -(get(A,5,5) * get(A,6,5) + get(A,5,6) * get(A,6,6)) )
-    bb0.beta33 = oval(   get(A,5,5)^2            + get(A,5,6)^2             )
-    bb0.gama33 = oval(   get(A,6,5)^2            + get(A,6,6)^2             )
+    bb0.alfa33 = oval( -(get(A,5,5) * get(A,6,5) + get(A,5,6) * get(A,6,6))*_d3 )
+    bb0.beta33 = oval( (get(A,5,5)^2            + get(A,5,6)^2)*_d3 )
+    bb0.gama33 = oval( (get(A,6,5)^2            + get(A,6,6)^2)*_d3 )
   else
-    bb0.alfa33, bb0.beta33, bb0.gama33 = 0, 1, 0
+    bb0.alfa33, bb0.beta33, bb0.gama33 = 0, 1, 1 -- upright unit ellipse (gama = (1+alfa^2)/beta)
   end
 
   -- coupling terms
 
   if bb0.cplg then
-    bb0.alfa12 = oval( -(get(A,1,3) * get(A,2,3) + get(A,1,4) * get(A,2,4)) )
-    bb0.beta12 = oval(   get(A,1,3)^2            + get(A,1,4)^2             )
-    bb0.gama12 = oval(   get(A,2,3)^2            + get(A,2,4)^2             )
+    bb0.alfa12 = oval( -(get(A,1,3) * get(A,2,3) + get(A,1,4) * get(A,2,4))*_d2 )
+    bb0.beta12 = oval( (get(A,1,3)^2            + get(A,1,4)^2)*_d2 )
+    bb0.gama12 = oval( (get(A,2,3)^2            + get(A,2,4)^2)*_d2 )
 
-    bb0.alfa21 = oval( -(get(A,3,1) * get(A,4,1) + get(A,3,2) * get(A,4,2)) )
-    bb0.beta21 = oval(   get(A,3,1)^2            + get(A,3,2)^2             )
-    bb0.gama21 = oval(   get(A,4,1)^2            + get(A,4,2)^2             )
+    bb0.alfa21 = oval( -(get(A,3,1) * get(A,4,1) + get(A,3,2) * get(A,4,2))*_d1 )
+    bb0.beta21 = oval( (get(A,3,1)^2            + get(A,3,2)^2)*_d1 )
+    bb0.gama21 = oval( (get(A,4,1)^2            + get(A,4,2)^2)*_d1 )
 
     if rnk >= 6 then
-      bb0.alfa13 = oval( -(get(A,1,5) * get(A,2,5) + get(A,1,6) * get(A,2,6)) )
-      bb0.beta13 = oval(   get(A,1,5)^2            + get(A,1,6)^2             )
-      bb0.gama13 = oval(   get(A,2,5)^2            + get(A,2,6)^2             )
+      bb0.alfa13 = oval( -(get(A,1,5) * get(A,2,5) + get(A,1,6) * get(A,2,6))*_d3 )
+      bb0.beta13 = oval( (get(A,1,5)^2            + get(A,1,6)^2)*_d3 )
+      bb0.gama13 = oval( (get(A,2,5)^2            + get(A,2,6)^2)*_d3 )
 
-      bb0.alfa31 = oval( -(get(A,5,1) * get(A,6,1) + get(A,5,2) * get(A,6,2)) )
-      bb0.beta31 = oval(   get(A,5,1)^2            + get(A,5,2)^2             )
-      bb0.gama31 = oval(   get(A,6,1)^2            + get(A,6,2)^2             )
+      bb0.alfa31 = oval( -(get(A,5,1) * get(A,6,1) + get(A,5,2) * get(A,6,2))*_d1 )
+      bb0.beta31 = oval( (get(A,5,1)^2            + get(A,5,2)^2)*_d1 )
+      bb0.gama31 = oval( (get(A,6,1)^2            + get(A,6,2)^2)*_d1 )
 
-      bb0.alfa23 = oval( -(get(A,3,5) * get(A,4,5) + get(A,3,6) * get(A,4,6)) )
-      bb0.beta23 = oval(   get(A,3,5)^2            + get(A,3,6)^2             )
-      bb0.gama23 = oval(   get(A,4,5)^2            + get(A,4,6)^2             )
+      bb0.alfa23 = oval( -(get(A,3,5) * get(A,4,5) + get(A,3,6) * get(A,4,6))*_d3 )
+      bb0.beta23 = oval( (get(A,3,5)^2            + get(A,3,6)^2)*_d3 )
+      bb0.gama23 = oval( (get(A,4,5)^2            + get(A,4,6)^2)*_d3 )
 
-      bb0.alfa32 = oval( -(get(A,5,3) * get(A,6,3) + get(A,5,4) * get(A,6,4)) )
-      bb0.beta32 = oval(   get(A,5,3)^2            + get(A,5,4)^2             )
-      bb0.gama32 = oval(   get(A,6,3)^2            + get(A,6,4)^2             )
+      bb0.alfa32 = oval( -(get(A,5,3) * get(A,6,3) + get(A,5,4) * get(A,6,4))*_d2 )
+      bb0.beta32 = oval( (get(A,5,3)^2            + get(A,5,4)^2)*_d2 )
+      bb0.gama32 = oval( (get(A,6,3)^2            + get(A,6,4)^2)*_d2 )
     else
       bb0.alfa13, bb0.beta13, bb0.gama13 = 0, 0, 0
       bb0.alfa31, bb0.beta31, bb0.gama31 = 0, 0, 0
@@ -1839,51 +2596,59 @@ function gphys.map2bet (map, rnk_, cpl_, bet_, dir_) -- TODO: move to beta0
 
   -- dispersions
 
-  if rnk >= 6 then
-    local H = A*I56*A:sympconj()
-    local _h66 = 1/get(H,6,6)
+  if rnk >= 6 then -- column 6 of H = A*I56*A:sympconj() (same rounding, no matrix)
+    local a55, a56 = get(A,5,5), get(A,5,6)
+    local _h66 = 1/(-get(A,6,5)*a56 + get(A,6,6)*a55)
 
-    bb0.dx, bb0.dpx = oval( get(H,1,6)*_h66 ), oval( get(H,2,6)*_h66 )
-    bb0.dy, bb0.dpy = oval( get(H,3,6)*_h66 ), oval( get(H,4,6)*_h66 )
+    bb0.dx  = oval( (-get(A,1,5)*a56 + get(A,1,6)*a55)*_h66 )
+    bb0.dpx = oval( (-get(A,2,5)*a56 + get(A,2,6)*a55)*_h66 )
+    bb0.dy  = oval( (-get(A,3,5)*a56 + get(A,3,6)*a55)*_h66 )
+    bb0.dpy = oval( (-get(A,4,5)*a56 + get(A,4,6)*a55)*_h66 )
   else
     bb0.dx, bb0.dpx = oval( get(A,1,6) ), oval( get(A,2,6) )
     bb0.dy, bb0.dpy = oval( get(A,3,6) ), oval( get(A,4,6) )
   end
 
-  -- ongoing (cumulated calculation)
+  -- ongoing (cumulated calculation), planes exchanged if the coupling is too strong
+
+  local flip = qrt.kpa(get, A) <= qrt.tol
 
   if ini then
-    bb0.mu1, bb0.mu1_, bb0.dmu1, bb0.dmu1_ = 0, 0, 0, 0
-    bb0.mu2, bb0.mu2_, bb0.dmu2, bb0.dmu2_ = 0, 0, 0, 0
-    bb0.mu3, bb0.mu3_, bb0.dmu3, bb0.dmu3_ = 0, 0, 0, 0
+    local nq = flip and 1 or 0
+    bb0.nq = nq
+    bb0.mu1, bb0.mu1_, bb0.dmu1, bb0.dmu1_ = 0, qrt.angle(get, A, 1, nq), 0, 0
+    bb0.mu2, bb0.mu2_, bb0.dmu2, bb0.dmu2_ = 0, qrt.angle(get, A, 2, nq), 0, 0
+    bb0.mu3, bb0.mu3_, bb0.dmu3, bb0.dmu3_ = 0, rnk >= 6 and oval(-atan2(get(A,5,6), get(A,5,5)) / twopi) or 0, 0, 0
   else
-    local sdir in bb0
+    local nq, mu1_, mu2_ = bb0.nq
+    if flip == (nq % 2 == 1) then
+      mu1_, mu2_ = qrt.angle(get, A, 1, nq), qrt.angle(get, A, 2, nq)
+    else
+      nq, mu1_, mu2_ = qrt.turn(get, A, nq, bb0.mu1_, bb0.mu2_)
+    end
+    local mu3_ = rnk >= 6 and oval(-atan2(get(A,5,6), get(A,5,5)) / twopi ) or 0
 
-    -- phase advances (local)
-    local mu1_ =              oval( atan2(get(A,1,2), get(A,1,1)) / twopi )
-    local mu2_ =              oval( atan2(get(A,3,4), get(A,3,3)) / twopi )
-    local mu3_ = rnk >= 6 and oval( atan2(get(A,5,6), get(A,5,5)) / twopi ) or 0
-
-    if sdir*mu1_ < 0 and abs(mu1_) > pha_tol then mu1_ = sdir+mu1_ end
-    if sdir*mu2_ < 0 and abs(mu2_) > pha_tol then mu2_ = sdir+mu2_ end
-    if sdir*mu3_ < 0 and abs(mu3_) > pha_tol then mu3_ =     -mu3_ end
-
-    local dmu1_, dmu2_, dmu3_ = mu1_-bb0.mu1_, mu2_-bb0.mu2_, mu3_-bb0.mu3_
-
-    if sdir*dmu1_ < 0 and abs(dmu1_) > pha_tol then dmu1_ = sdir+dmu1_ end
-    if sdir*dmu2_ < 0 and abs(dmu2_) > pha_tol then dmu2_ = sdir+dmu2_ end
-    if sdir*dmu3_ < 0 and abs(dmu3_) > pha_tol then dmu3_ =     -dmu3_ end
+    local dmu1_ = qrt.step(mu1_-bb0.mu1_, bb0, 'hlf1')
+    local dmu2_ = qrt.step(mu2_-bb0.mu2_, bb0, 'hlf2')
+    local dmu3_ = qrt.unwrap(mu3_-bb0.mu3_) -- signed as PTC
 
     -- phase advances (cumulated, backup local)
+    bb0.nq = nq
     bb0.mu1, bb0.mu1_, bb0.dmu1_  = bb0.mu1+dmu1_, mu1_, dmu1_
     bb0.mu2, bb0.mu2_, bb0.dmu2_  = bb0.mu2+dmu2_, mu2_, dmu2_
     bb0.mu3, bb0.mu3_, bb0.dmu3_  = bb0.mu3+dmu3_, mu3_, dmu3_
   end
 
   -- Edwards-Teng coupling formalism (Lebedev & Bogacz 2010)
-  if bb0.cplg then nf_cplg(bb0) end
+  if bb0.cplg then nf_cplg(bb0, nil, bb0.nq % 2 == 1) end
 
   return bb0
+end
+
+local function chr_opt (A, r, c)
+  local get = A.get
+  local a, b = get(A,r,c), get(A,r,c+1)
+  return a*a+b*b, -(a*get(A,r+1,c)+b*get(A,r+1,c+1))
 end
 
 function gphys.chr2bet (bb0, fdp, dpt) -- TODO: move to beta0?
@@ -1917,13 +2682,20 @@ function gphys.chr2bet (bb0, fdp, dpt) -- TODO: move to beta0?
 
   -- chromatic functions
 
-  if bb0.beta11 then
-    assertf(bb0.beta11 > 0, "invalid beta11=%.3fm (>0 expected)", bb0.beta11)
+  local flip = (bb0.nq or 0) % 2 == 1
+  local bet, alf, fbet, falf = bb0.beta11, bb0.alfa11, fdp.beta11, fdp.alfa11
+  if flip then
+    bet, alf = chr_opt(bb0.A,3,1)
+    fbet, falf = chr_opt(fdp.A,3,1)
+  end
 
-    local dbetx = (fdp.beta11 - bb0.beta11) / dpt
-    local dalfx = (fdp.alfa11 - bb0.alfa11) / dpt
-    local bx = dbetx / bb0.beta11
-    local ax = dalfx - bb0.alfa11*bx
+  if bet then
+    assertf(bet > 0, "invalid beta11=%.3fm (>0 expected)", bet)
+
+    local dbetx = (fbet - bet) / dpt
+    local dalfx = (falf - alf) / dpt
+    local bx = dbetx / bet
+    local ax = dalfx - alf*bx
 
     bb0.wx = sqrt(ax^2 + bx^2)
     if bb0.wx > 1e-12 then
@@ -1933,13 +2705,19 @@ function gphys.chr2bet (bb0, fdp, dpt) -- TODO: move to beta0?
     end
   end
 
-  if bb0.beta22 then
-    assertf(bb0.beta22 > 0, "invalid beta22=%.3fm (>0 expected)", bb0.beta22)
+  bet, alf, fbet, falf = bb0.beta22, bb0.alfa22, fdp.beta22, fdp.alfa22
+  if flip then
+    bet, alf = chr_opt(bb0.A,1,3)
+    fbet, falf = chr_opt(fdp.A,1,3)
+  end
 
-    local dbety = (fdp.beta22 - bb0.beta22) / dpt
-    local dalfy = (fdp.alfa22 - bb0.alfa22) / dpt
-    local by = dbety / bb0.beta22
-    local ay = dalfy - bb0.alfa22*by
+  if bet then
+    assertf(bet > 0, "invalid beta22=%.3fm (>0 expected)", bet)
+
+    local dbety = (fbet - bet) / dpt
+    local dalfy = (falf - alf) / dpt
+    local by = dbety / bet
+    local ay = dalfy - alf*by
 
     bb0.wy = sqrt(ay^2 + by^2)
     if bb0.wy > 1e-12 then
@@ -1953,9 +2731,27 @@ end
 -- Method is implemented from SLAC-Pub-1193 where integration is
 -- done explicitly and includes effect of poleface rotations
 
+-- s = sinc(sqrt(z)), c = (1-cos(sqrt(z)))/z, d = (1-s)/z.
+-- e = (3-4*s+s*cos(sqrt(z)))/(2*z^2), g = (1-s*cos(sqrt(z)))/(2*z).
+local function synint (z)
+  local s = 1+z*(-1/6+z*(1/120+z*(-1/5040+z*(1/362880+z*(-1/39916800+z*(1/6227020800+
+              z*(-1/1307674368000+z*(1/355687428096000+z*(-1/121645100408832000)))))))))
+  local c = 1/2+z*(-1/24+z*(1/720+z*(-1/40320+z*(1/3628800+z*(-1/479001600+z*(1/87178291200+
+              z*(-1/20922789888000+z*(1/6402373705728000+z*(-1/2432902008176640000)))))))))
+  local d = 1/6+z*(-1/120+z*(1/5040+z*(-1/362880+z*(1/39916800+z*(-1/6227020800+
+              z*(1/1307674368000+z*(-1/355687428096000+z*(1/121645100408832000+
+              z*(-1/51090942171709440000)))))))))
+  local e = 1/20+z*(-1/168+z*(1/2880+z*(-17/1330560+z*(31/94348800+z*(-1/159667200+
+              z*(5461/59281238016000+z*(-257/238519804723200+z*(73/7113748561920000+
+              z*(-1271/15667888932657561600)))))))))
+  local g = 1/3+z*(-1/15+z*(2/315+z*(-1/2835+z*(2/155925+z*(-2/6081075+z*(4/638512875+
+              z*(-1/10854718875+z*(2/1856156927625+z*(-2/194896477400625)))))))))
+  return s,c,d,e,g
+end
+
 function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
   assert(typeid.is_beta0(bb0), "invalid argument #1 (beta0 block expected)")
-  local el, eh, e1, e2, nmul, knl, tdir, beam in mflw
+  local el, eh, e1, e2, nmul, knl, edir, beam in mflw
 
   -- A straight-body rbend (true_rbend) has no *frame* curvature, so `eh` is zero
   -- and every integral below would vanish -- yet the trajectory is still bent by
@@ -1975,11 +2771,33 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
     bb0.synch_5, bb0.synch_6, bb0.synch_8 = 0, 0, 0, 0, 0, 0, 0
   end
 
-  local k1   = knl[2]/el*tdir
-  local te1  = tan(e1 or 0)
+  -- physical quantities in the forward frame at the physical entry (twiss calls it there)
+  -- values of the parameters (tpsa knobs): the integrals are scalars of the summary
+  local el   = fval(el)
+  local eh   = fval(eh)*edir
+  local k1   = fval(knl[2])/el*edir*beam.charge
+  local te1  = tan(fval(e1 or 0)*edir)
+  local te2  = tan(fval(e2 or 0)*edir)
   local beta = beam.beta
-  local dx   = bb0.dx *beta
-  local dpx  = bb0.dpx*beta + dx*eh*te1
+
+  -- roll of the element frame (tilt and dpsi, no edir): bend plane = x of the element frame
+  local tlt, algn in mflw
+  local rol = fval(tlt or 0) + fval(algn and algn.dpsi or 0)
+  local cr, sr = cos(rol), sin(rol)
+
+  -- dispersion of the lab frame projected on the bend plane
+  local Dx, Dpx, Dy, Dpy = bb0.dx*beta, bb0.dpx*beta, bb0.dy*beta, bb0.dpy*beta
+  local dx   = cr*Dx  + sr*Dy
+  local dpx  = cr*Dpx + sr*Dpy + dx*eh*te1
+
+  -- rows 1,2 of A^-1 (symplectic): normalized coordinates of mode 1, d1^2 the
+  -- squared damping of mode 1 (radiation) removed from the invariants as in map2bet
+  local A, get = bb0.A, bb0.A.get
+  local w1 = 1/dmpsq(get, A, 1)
+  local p1, p2, p3, p4 =  get(A,2,2), -get(A,1,2),  get(A,4,2), -get(A,3,2)
+  local q1, q2, q3, q4 = -get(A,2,1),  get(A,1,1), -get(A,4,1),  get(A,3,1)
+  local b11, b21 = cr*p1+sr*p3, cr*q1+sr*q3 -- columns x, px of the bend plane in B
+  local b12, b22 = cr*p2+sr*p4, cr*q2+sr*q4
 
   -- global gradient combining weak focusing and dipole gradient
   -- k2 can be positive or negative and k can be real or imaginary
@@ -1992,9 +2810,12 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
 
   -- propagation of dispersion at exit
   if eh ~= 0 then -- bend contribution
-    local betx = bb0.beta11
-    local alfx = bb0.alfa11 - betx*eh*te1
-    local gamx = (1 + alfx^2) / betx
+    -- mode 1 invariant H = |a + B c|^2 of the dispersion (c generated in the bend plane)
+    local a1, a2 = p1*Dx+p2*Dpx+p3*Dy+p4*Dpy, q1*Dx+q2*Dpx+q3*Dy+q4*Dpy
+    local b11, b21 = b11 - eh*te1*b12, b21 - eh*te1*b22 -- column x after the edge
+    local hx0      = a1^2 + a2^2
+    local gamx, alfx, betx = b11^2+b21^2, b11*b12+b21*b22, b12^2+b22^2
+    local ux, upx  = b11*a1+b21*a2, b12*a1+b22*a2 -- gamx*dx+alfx*dpx, alfx*dx+betx*dpx
 
     local k2 = eh^2 + k1
     local k  = sqrt(k2+0i)
@@ -2002,20 +2823,29 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
     local ckl, skl = cos(kl), sin(kl)
     local eh2, eh3 = eh^2, eh^3
     local kl2, kl3 = kl^2, kl^3
-    local dx2      = real(dx*ckl + dpx*skl/k + eh*(1-ckl)/k2)
-    local dispavg  = real(dx*skl/kl + dpx*(1-ckl)/(k*kl) + eh*(kl-skl)/(k2*kl))
-    local curlyavg = real( gamx*dx^2 + 2*alfx*dx*dpx + betx*dpx^2
-              + 2*eh*el*(-(gamx*dx + alfx*dpx)*(kl-skl)/(kl2*k)
-                         +(alfx*dx + betx*dpx)*(1 -ckl)/(kl2))
-            + (eh*el)^2*(  gamx*(3*kl - 4*skl + skl*ckl)/(2*k2*kl3)
-                         - alfx*(1 -ckl)^2  /(k*kl3)
-                         + betx*(kl-ckl*skl)/(2*kl3)) )
+    local dx2, dispavg, curlyavg
+    local z = k2*el^2
+    if abs(z) <= .5 then
+      local s,c,d,e,g = synint(z)
+      dx2 = dx*(1-z*c) + dpx*el*s + eh*el^2*c
+      dispavg = dx*s + dpx*el*c + eh*el^2*d
+      curlyavg = hx0 + 2*eh*el*(-ux*el*d + upx*c)
+               + (eh*el)^2*(gamx*el^2*e - alfx*el*c^2 + betx*g)
+    else
+      dx2      = real(dx*ckl + dpx*skl/k + eh*(1-ckl)/k2)
+      dispavg  = real(dx*skl/kl + dpx*(1-ckl)/(k*kl) + eh*(kl-skl)/(k2*kl))
+      curlyavg = real( hx0
+                + 2*eh*el*(-ux*(kl-skl)/(kl2*k) + upx*(1 -ckl)/(kl2))
+              + (eh*el)^2*(  gamx*(3*kl - 4*skl + skl*ckl)/(2*k2*kl3)
+                           - alfx*(1 -ckl)^2  /(k*kl3)
+                           + betx*(kl-ckl*skl)/(2*kl3)) )
+    end
 
     synch_1 = dispavg*eh*el
     synch_2 = eh2*el
     synch_3 = abs(eh3)*el
-    synch_4 = dispavg*eh*(eh2 + 2*k1)*el - eh2*(dx*te1 + dx2*tan(e2 or 0))
-    synch_5 = curlyavg*abs(eh3)*el
+    synch_4 = dispavg*eh*(eh2 + 2*k1)*el - eh2*(dx*te1 + dx2*te2)
+    synch_5 = curlyavg*w1*abs(eh3)*el
 
     bb0.synch_1 = bb0.synch_1 + synch_1
     bb0.synch_2 = bb0.synch_2 + synch_2
@@ -2038,9 +2868,9 @@ function gphys.syn2bet(bb0, mflw, elm) -- TODO: move to beta0?
     local u1x = real(sin(sk1*el)^2)/(k1*el)
     local dx2 = real(cos(sk1*el)*dx + dpx/sk1*sin(sk1*el))
     local dispavg = (dx^2+dx2^2)/2
-    local betxavg = bb0.beta11*u0x - bb0.alfa11*u1x + bb0.gama11*u2x
+    local betxavg = (b12^2+b22^2)*u0x - (b11*b12+b21*b22)*u1x + (b11^2+b21^2)*u2x
 
-    synch_6 =  k1^2*betxavg*el
+    synch_6 =  k1^2*betxavg*w1*el
     synch_8 =  k1^2*dispavg*el
 
     bb0.synch_6 = bb0.synch_6 + synch_6
@@ -2063,98 +2893,146 @@ end
 -- beam size extraction -------------------------------------------------------o
 
 --[[
-  Compute Eq. 7 from paper
-  R. Tomas, "Nonlinear optimization of beam lines", PhysRev. Accel&Beams, 2006
+  Rms beam size of a map to all orders, Eq. 7 of R. Tomas, "Nonlinear
+  optimization of beam lines", Phys. Rev. ST Accel. Beams 9, 081001 (2006):
+  sqrt(<x^2>) for a coordinate x given as a TPSA of the initial coordinates, for
+  a centered bunch, gaussian in x, px, y, py (sigmas sig[1..4]) and rectangular
+  in pt (full width sig[5]). The variable t is not part of the bunch (t = 0).
+  The orbit (constant term of x) is not part of the beam size and is ignored.
+  Either x is the transfer map from a location with zero alfax, alfay, Dx, Dpx,
+  Dy, Dpy (upright initial ellipse, as in the paper) and sig = { sqrt(emitx *
+  betx), sqrt(emitx / betx), sqrt(emity * bety), sqrt(emity / bety), width of
+  pt }; or x is a coordinate of the normalizing map A of twiss (any location,
+  the Twiss functions are in A) as a function of the normalized coordinates and
+  sig[k] = sqrt(emittance) (sig[5] = width of pt), hence the first order is
+  sqrt(beta*emittance). x is truncated at the order mo in its variables.
 
-  Eq. 7 assumes centered Gaussians distributions in all dimensions but in z,
-  where it needs to be centered rectangular. The twiss parameters at the start
-  must satisfy zero alfax, alfay, Dx, Dpx, Dy, Dpy. This yields the typical
-  mistake to apply Eq. 7 without satisfying this...
+  Eq. 7 is the quadratic form of the moments (Eqs. 5 and 6) of the pairs of
+  monomials of x. It is diagonal in the basis of the Hermite monomials :u^j: of
+  the gaussian variables u (orthogonal, <:u^j: :u^k:> = j! sig^2j delta_jk),
+  hence <x^2> = sum_j j! sig^2j <a_j^2> where a_j is the coefficient of :u^j:
+  and <.> the average over pt with the moments of Eq. 6: no pairs of monomials.
+  For a TPSA with parameters p, a_j are series in pt and p, and so are the
+  results, of the order of the parameters (computed in place with TPSAs of that
+  order, cheap to allocate unlike TPSAs of the order of x).
 --]]
 
-local function is_ord_even (m)
-  for k=1,#m do if m[k]%2 ~= 0 then return false end end
-  return true
+-- x without t and orbit, truncated at the order mo of its variables, in the
+-- basis of the Hermite monomials of the gaussian variables u (x px y py):
+-- a = exp(D) x with D = 1/2 sum_k sig_k^2 d2/du_k^2, i.e. x + Dx + D^2 x/2 +...
+local function hermite (x, sig, mo)
+  local a, m = x:same(), monomial(x:nv()+x:np())
+  for _,c in x:iter(m) do
+    local o = m[1]+m[2]+m[3]+m[4]+m[6]
+    if m[5] == 0 and o > 0 and o <= mo then a:set(m, c) end
+  end
+
+  local t, d, u, v = a:copy(), x:same(), x:same(), x:same()
+  for n=1,mo/2 do
+    d:clear()
+    for k=1,4 do t:deriv(k, u) ; u:deriv(k, v) ; v:acc(sig[k]^2/2, d) end
+    d:mul(1/n, t) -- t = D^n x / n!
+    t:acc(a)
+  end
+  return a
 end
 
-local function beamsize_der(x, sig, mo)
-  local nv, xs_4, xs_5 = x:nv(), 0, 0
-  local mi, mm = monomial(nv), monomial(nv)
-  local dsc = damap{ nv=x:nv(), mo=x.mo }[1]:desc()
+-- coefficients of a grouped by the Hermite monomial of the gaussian variables:
+-- hm[key] = { w = j! sig^2j, c = { [k] = coefficient of pt^k } }, the
+-- coefficients being numbers or, with parameters, TPSAs of the parameters only
+local function coefficients (a, x, sig, mo)
+  local nv = x:nv()
+  local np, po = x:np()
+  local fac = {{}, {}, {}, {}} -- j! sig_k^2j
+  for k=1,4 do
+    fac[k][0] = 1
+    for j=1,mo do fac[k][j] = fac[k][j-1] * j * sig[k]^2 end
+  end
 
-  local i, j = 0, 0
-  repeat i, mi = dsc:nxtbyord(mi); if i < 0 then break end
-    local xi = x:deriv(mi) / mi:ordpf()
-
-  local mj = monomial(nv)
-  repeat j, mj = dsc:nxtbyord(mj); if j < 0 then break end
-    local xj = x:deriv(mj) / mj:ordpf()
-
-    if mj >= mi and is_ord_even(mi:add(mj,mm)) and
-       mj:ord() <= mo and mi:ord() <= mo then
-
-      local sk, xx = 0, (i == j and 1 or 2)*xi*xj
-      for k=1,4 do
-        xx = xx * sig[k]^mm[k] * tgamma((1+mm[k])/2)
-        sk = sk + mm[k]
-      end
-      xx = xx * sig[5]^mm[6] * 2^(sk/2-mm[6]) / ((1+mm[6])*pi^2)
-
-      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
-      xs_5 = xs_5 + xx
+  local m, mp, hm = monomial(nv+np), monomial(nv+np), {}
+  local radix = mo+1
+  for _,c in a:iter(m) do
+    local key = ((m[1]*radix+m[2])*radix+m[3])*radix+m[4]
+    local h = hm[key]
+    if not h then
+      h = { w = fac[1][m[1]] * fac[2][m[2]] * fac[3][m[3]] * fac[4][m[4]],
+            c = {} }
+      hm[key] = h
     end
-  until false until false 
-  return sqrt(xs_4), sqrt(xs_5)
-end
-
-local function beamsize(x, sig, mo)
-  local nv, xs_4, xs_5 = x:nv(), 0, 0
-  local mi, mj, mm = monomial(nv), monomial(nv), monomial(nv)
-
-  for i,xi in x:iter(mi)   do
-  for j,xj in x:iter(mj,i) do
-    if mj >= mi and is_ord_even(mi:add(mj,mm)) and
-       mj:ord() <= mo and mi:ord() <= mo then
-
-      local sk, xx = 0, (i == j and 1 or 2)*xi*xj
-      for k=1,4 do
-        xx = xx * sig[k]^mm[k] * tgamma((1+mm[k])/2)
-        sk = sk + mm[k]
-      end
-      xx = xx * sig[5]^mm[6] * 2^(sk/2-mm[6]) / ((1+mm[6])*pi^2)
-
-      xs_4 = xs_4 + (mm[6] == 0 and xx or 0)
-      xs_5 = xs_5 + xx
+    local k = m[6]
+    if np == 0 then
+      h.c[k] = c
+    else -- the part of the term in the parameters
+      h.c[k] = h.c[k] or tpsa(x, po)
+      for i=nv+1,nv+np do mp[i] = m[i] end
+      h.c[k]:set(mp, c)
     end
-  end end
-  return sqrt(xs_4), sqrt(xs_5)
+  end
+  return hm
 end
 
+-- sums over the pairs of coefficients in pt of the same Hermite monomial, the
+-- odd moments of pt vanish and mu[n] is the moment n of the rectangular pt,
+-- the monochromatic size (pt = 0) is the term of order 0 in pt
+local function sum_numbers (hm, mu)
+  local s4, s5 = 0, 0
+  for _,h in pairs(hm) do
+    for k,ck in pairs(h.c) do
+      for l,cl in pairs(h.c) do
+        if (k+l) % 2 == 0 then
+          local p = h.w * ck * cl
+          s5 = s5 + p * mu[k+l]
+          if k+l == 0 then s4 = s4 + p end
+        end
+      end
+    end
+  end
+  return sqrt(s4), sqrt(s5)
+end
 
-function gphys.beamsize(x, sig, mo_, tpsa_)
+local function sum_series (hm, mu, x) -- in place, no temporary TPSA
+  local _, po = x:np()
+  local x4, x5, r = tpsa(x, po), tpsa(x, po), tpsa(x, po)
+  for _,h in pairs(hm) do
+    for k,ck in pairs(h.c) do
+      for l,cl in pairs(h.c) do
+        if (k+l) % 2 == 0 then
+          ck:mul(cl, r)
+          r:acc(h.w * mu[k+l], x5)
+          if k+l == 0 then r:acc(h.w, x4) end
+        end
+      end
+    end
+  end
+  return sqrt(x4), sqrt(x5)
+end
+
+local function beamsize (x, sig, mo)
+  local mu = {} -- moments of the rectangular distribution of pt
+  for n=0,2*mo,2 do mu[n] = (sig[5]/2)^n/(n+1) end
+
+  local hm = coefficients(hermite(x, sig, mo), x, sig, mo)
+  return (x:np() == 0 and sum_numbers or sum_series)(hm, mu, x)
+end
+
+function gphys.beamsize (x, sig, mo_)
   assert(is_tpsa(x), "invalid argument #1 (real TPSA expected)")
   assert(is_indexable(sig) and #sig >= 5,
                      "invalid argument #2 (iterable with 5+ values expected)")
-
-  local bmsz = beamsize
-  if tpsa_ then
-    bmsz = beamsize_der
-  end
 
   local mo = mo_ or x.mo
   if mo_ then -- order is specified, could be x.mo itself
     assert(is_number(mo) and mo <= x.mo,
                      "invalid argument #3 (order must not exceed TPSA order)")
-    return bmsz(x, sig, mo)
+    return beamsize(x, sig, mo)
   end
 
   local sg, st = table.new(mo,0), table.new(mo,0)
   for i=1,mo do -- run all orders
-    sg[i], st[i] = bmsz(x, sig, i)
+    sg[i], st[i] = beamsize(x, sig, i)
   end
   return sg, st
 end
-
 
 function gphys.beamsize_tbl(m, sig, p_)
   assert(is_damap(m), "invalid argument #1 (damap expected)")

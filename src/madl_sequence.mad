@@ -29,26 +29,28 @@ local string, table, io in _G
 local ipairs, pairs, tostring, tonumber in _G
 local type, getmetatable, setmetatable, assert, error, rawequal in _G
 
-local abs, min, max, modf in math
+local abs, min, max in math
 
-local option, warn, trace, gfunc                                 in MAD
-local ident, second, bind1st, bind2nd, bind2st, ltrue, lfalse,
-      sub, opstr, btst                                           in MAD.gfunc
+local option, warn, gfunc                                        in MAD
+local bind1st, bind2nd, bind2st, ltrue, lfalse,
+      opstr, btst                                                in MAD.gfunc
 local sequence, marker, drift, drift_element, flags,
       changedir, changeref                                       in MAD.element
-local minlen, eps                                                in MAD.constant
+local minlen                                                     in MAD.constant
 local strtrim, strsplit, strbracket, bsearch, openfile,
       printf, assertf, errorf, lst2tbl                           in MAD.utility
 local is_nil, is_boolean, is_logical, is_number, is_integer,
       is_nznatural, is_index, is_string, is_table, is_rawtable,
       is_iterable, is_mappable, is_callable, is_range, is_element,
-      is_object, set_concept, concept                            in MAD.typeid
+      is_object, is_functor, set_concept, concept                in MAD.typeid
 local not_mappable, not_extendable, not_mutable                  in concept
+local check_subelem in MAD.element
+local fval in MAD.gmath
 local implicit, observed                                         in flags
 
 -- backup original methods and metamethods
 local sequence_mt = getmetatable(sequence)
-local var_get, var_val, is_instanceOf in sequence
+local var_get, var_val, is_instanceOf, clear_array in sequence
 local seq_cpy, var_set = sequence.copy, sequence_mt.__newindex
 
 -- root object ----------------------------------------------------------------o
@@ -67,7 +69,7 @@ local _id = {} -- identity
 
 local function is_sequence (a)
   local mt = getmetatable(a)
-  return mt ~= nil and mt.__sequ == _id
+  return type(mt) == 'table' and mt.__sequ == _id
 end
 
 -- definitions ----------------------------------------------------------------o
@@ -277,13 +279,15 @@ local function index_of_cnam (seq, nam, cnt)
 end
 
 -- get index from name [with relative count] (linear)
+-- {1} is the first at or after ref, {-1} the first strictly before ref: one relative name
+-- per element, name_of_idx is the inverse
 local function index_of_rnam (seq, nam, cnt, ref)
   local ei = seq.__dat.eidx[nam]
   if is_nil(ei) then return nil end
   local idx = index_of_ref(seq, ref)
   if is_number(ei) then
     return (cnt ==  1 and ei >= idx and ei) or
-           (cnt == -1 and ei <= idx and ei) or nil
+           (cnt == -1 and ei <  idx and ei) or nil
   end
   if cnt > 0 then
     for i=1,ei.n do
@@ -291,7 +295,7 @@ local function index_of_rnam (seq, nam, cnt, ref)
     end
   elseif cnt < 0 then
     for i=ei.n,1,-1 do
-      if ei[i] <= idx then return ei[i+cnt+1] end
+      if ei[i] <  idx then return ei[i+cnt+1] end
     end
   end
 end
@@ -322,22 +326,23 @@ local function index_of_str (seq, str, ref_, dir_)
   cnt = is_nil(cnt) and 1 or tonumber(cnt)
   assert(is_index(abs(cnt)), "invalid argument #2 (non-zero count expected)")
   if is_nil(ref_) or bra == 1 then
-    return index_of_cnam(seq, nam, cnt      )
+    return index_of_cnam(seq, nam, cnt) or index_of_cnam(seq, str, 1)
   else
-    return index_of_rnam(seq, nam, cnt, ref_)
+    return index_of_rnam(seq, nam, cnt, ref_) or index_of_rnam(seq, str, 1, ref_)
   end
 end
 
 -- get index from 'from' [mangled] name (direct or linear)
 function index_of_fnam (seq, nam, ref_) -- already declared local
   assert(is_string(nam), "invalid argument #2 (string expected)")
+  local raw = nam
   local nam, cnt, _, bra = strbracket(nam)
   cnt = is_nil(cnt) and 1 or tonumber(cnt)
   assert(is_index(abs(cnt)), "invalid argument #2 (non-zero count expected)")
   if is_nil(ref_) or bra ~= 2 then -- need both for relative from
-    return index_of_cnam(seq, nam, cnt      ), bra
+    return index_of_cnam(seq, nam, cnt) or index_of_cnam(seq, raw, 1), bra
   else
-    return index_of_rnam(seq, nam, cnt, ref_), bra
+    return index_of_rnam(seq, nam, cnt, ref_) or index_of_rnam(seq, raw, 1, ref_), bra
   end
 end
 
@@ -347,11 +352,11 @@ local function index_of_elm (seq, elm, ref_, dir_)
   local ei = data.eidx[nam]
   if is_nil(ei) then return nil end
   local idx = ref_ and index_of_ref(seq, ref_) or 1
-  if is_number(ei) then
-    return ei >= idx and data[ei] == elm and ei or nil
-  end
   local dir = dir_ or 1
   assert(dir == 1 or dir == -1, "invalid direction (1 or -1 expected)")
+  if is_number(ei) then
+    return (dir == 1 and ei >= idx or dir == -1 and ei <= idx) and data[ei] == elm and ei or nil
+  end
   if dir == 1 then
     for i=1,ei.n do
       if ei[i] >= idx and data[ei[i]] == elm then return ei[i] end
@@ -372,6 +377,7 @@ local function name_of_idx (seq, idx, ref_)
   local ei = data.eidx[nam]
   if is_number(ei) then
     assert(ei == idx, "unexpected corrupted dictionnary")
+    if ref_ and ei < index_of_ref(seq, ref_) then return tostring(nam).."{-1}" end -- before ref
     return tostring(nam)
   end
 
@@ -400,19 +406,24 @@ end
 -- forward declaration
 local elem_pos
 
--- return user-defined position of 'from'
+-- return position of the centre of the element at idx (reference of 'from' as MAD-X)
+local function ctr_pos (seq, idx)
+  return elem_pos(seq, idx) + seq.__dat.ds[idx]/2
+end
+
+-- return position of 'from' (centre of the element, whatever refer)
 local function from_upos (seq, from, idx)
   local data = seq.__dat
   if data.last_from ~= from then                     -- memoized?
-    local idx, bra
+    local fidx, bra
     if is_element(from)
-    then idx      = index_of_elm (seq, from, idx)
-    else idx, bra = index_of_fnam(seq, from, idx)
+    then fidx      = index_of_elm (seq, from)        -- an element is not relative
+    else fidx, bra = index_of_fnam(seq, from, idx)   -- idx is the reference of relative from
     end
-    if is_nil(idx) then                              -- not found
-      seq_error("invalid from of '" .. from .. "'", seq, idx)
+    if is_nil(fidx) then                             -- not found
+      seq_error("invalid from of '" .. tostring(from) .. "'", seq, idx)
     end
-    data.last_frompos = second(elem_pos(seq, idx))
+    data.last_frompos = ctr_pos(seq, fidx)
     data.last_from = bra ~= 2 and from or nil        -- memoize if not relative
   end
   return data.last_frompos                           -- upos
@@ -463,7 +474,7 @@ local function from_pos (seq, elm, idx)
   elseif from == 'prev'     then upos = upos + elem_pos(seq,idx-1        ) + seq[idx-1].l -- + fpos(at, seq[idx-1].l, elem_pos(seq,idx-1        ))
   elseif from == 'next'     then upos = upos + elem_pos(seq,idx+fidx(elm))                -- + fpos(at,       -elm.l, elem_pos(seq,idx+fidx(elm)))
   elseif from == 'end'      then upos = upos + seq.l
-  elseif from == 'selected' then upos = upos + seq:upos(idx)
+  elseif from == 'selected' then upos = upos + ctr_pos(seq, idx)
   elseif is_number(from)    then upos = upos + from
   else                           upos = upos + from_upos(seq,from,idx)
   end
@@ -505,14 +516,14 @@ local function sequ_pos (seq, sseq, idx, dir)
   local pos = elem_pos(seq, idx, sseq)    -- shift by subsequence refpos
   local data, sdata = seq.__dat, sseq.__dat
 
-!  if seq.dir ~= sseq.dir then -- changedir patch
-!    data.spos[idx] = sdata.spos[1] + pos
-!    data.upos[idx] = sdata.upos[1] + pos
-!    data.ds  [idx] = sdata.ds  [1]
-!    data.algn[idx] = sdata.algn[1]
-!    data.elgn[idx] = sdata.elgn[1]
-!    idx = idx + 1
-!  end
+--  if seq.dir ~= sseq.dir then -- changedir patch
+--    data.spos[idx] = sdata.spos[1] + pos
+--    data.upos[idx] = sdata.upos[1] + pos
+--    data.ds  [idx] = sdata.ds  [1]
+--    data.algn[idx] = sdata.algn[1]
+--    data.elgn[idx] = sdata.elgn[1]
+--    idx = idx + 1
+--  end
 
   local n = sdata.ne
   if dir > 0 then
@@ -541,14 +552,14 @@ local function sequ_pos (seq, sseq, idx, dir)
     error("invalid direction (1 or -1 expected)")
   end
 
-!  if seq.dir ~= sseq.dir then -- changedir patch
-!    data.spos[idx+n] = sdata.spos[n] + pos
-!    data.upos[idx+n] = sdata.upos[n] + pos
-!    data.ds  [idx+n] = sdata.ds  [n]
-!    data.algn[idx+n] = sdata.algn[n]
-!    data.elgn[idx+n] = sdata.elgn[n]
-!    idx = idx + 1
-!  end
+--  if seq.dir ~= sseq.dir then -- changedir patch
+--    data.spos[idx+n] = sdata.spos[n] + pos
+--    data.upos[idx+n] = sdata.upos[n] + pos
+--    data.ds  [idx+n] = sdata.ds  [n]
+--    data.algn[idx+n] = sdata.algn[n]
+--    data.elgn[idx+n] = sdata.elgn[n]
+--    idx = idx + 1
+--  end
 
   return idx+n
 end
@@ -606,9 +617,9 @@ local function copy_ssequ (seq, flat, sref, idx, dir)
 
   sref[idx], sref.sdir[idx] = seq, dir -- link subsequence
 
-!  if sref.dir ~= seq.dir then -- insert changedir patch
-!    idx, flat[idx] = idx+1, changedir(seq.name.."_chdir", {})
-!  end
+--  if sref.dir ~= seq.dir then -- insert changedir patch
+--    idx, flat[idx] = idx+1, changedir(seq.name.."_chdir", {})
+--  end
 
       if dir ==  1 then
     for i=1,n do flat[idx-1+i] = data[i    ] end
@@ -618,12 +629,14 @@ local function copy_ssequ (seq, flat, sref, idx, dir)
     error("invalid direction (1 or -1 expected)")
   end
 
-!  if sref.dir ~= seq.dir then
-!    idx, flat[idx+n] = idx+1, flat[idx-1] -- share patch
-!  end
+--  if sref.dir ~= seq.dir then
+--    idx, flat[idx+n] = idx+1, flat[idx-1] -- share patch
+--  end
 
   return idx+n
 end
+
+local flatten_asm -- forward declaration
 
 -- flatten lines and subsequence
 local function flatten_line (line, flat, sref, idx, dir)
@@ -645,7 +658,7 @@ local function flatten_line (line, flat, sref, idx, dir)
       -- TODO: keep track of l, dir, refpos and refer like for sequence...
       idx = flatten_line(elm, flat, sref, idx, step)
     elseif elm.kind == 'assembly' then
-      idx = flatten_line(elm, flat, sref, idx, step)
+      idx = flatten_asm (elm, flat, sref, idx, step)
     elseif not is_nil(sref) and is_sequence(elm) then
       idx = copy_ssequ  (elm, flat, sref, idx, step)
     else -- other elements
@@ -655,8 +668,8 @@ local function flatten_line (line, flat, sref, idx, dir)
   return idx
 end
 
--- flatter assembly
-local function flatten_asm (elm, flat, sref, idx, dir)
+-- flatten assembly
+function flatten_asm (elm, flat, sref, idx, dir)
   local ent = elm { entexi= 1, l=0, lrad := elm.l, [1]=false, lnk_=nil }
   local exi = elm { entexi=-1, l=0, lrad := elm.l, [1]=false, lnk_=ent }
   ent.lnk_ = exi
@@ -676,8 +689,12 @@ local function flatten_asm (elm, flat, sref, idx, dir)
   else
     idx = flatten_line(elst, flat, sref, idx, dir)
   end
-  if is_rawtable(cref) then
-    elm[snam] = changeref(elm.name, cref)
+  if cref and cref.misalign then
+    local mis = cref.misalign
+    if is_rawtable(mis) then
+      mis = changeref(elm.name, mis)
+      cref.misalign = mis
+    end
   end
 
   idx, flat[idx] = idx+1, exi
@@ -770,23 +787,30 @@ local function clear_sub (seq, sref)
   build_idx(data)
 end
 
--- replace "shared" element by parent
-local function clear_shr (seq)
+-- replace "shared" element at idx by its parent
+local function check_shr (seq, idx)
   local data = seq.__dat
-  for idx=2,data.ne-1 do
-    local elm = data[idx]
-    if elm.shared == true then
-      if elm:raw_get'l' then
-        seq_error("invalid shared element (l defined)", seq, idx, elm)
-      end
-      data[idx] = elm.parent
+  local elm = data[idx]
+  if elm.shared == true then
+    if elm:raw_get'l' then
+      seq_error("invalid shared element (l defined)", seq, idx, elm)
     end
+    data[idx] = elm.parent
   end
 end
 
+-- replace all "shared" elements by their parent
+local function clear_shr (seq)
+  for idx=2,seq.__dat.ne-1 do check_shr(seq, idx) end
+end
+
 -- finalize sequence
-local function fini_sequ (seq)
+local function fini_sequ (seq, idx_, n_)
   local data = seq.__dat
+  for i=1,n_ or data.ne do
+    local e = data[idx_ and idx_[i] or i]
+    if e[1] ~= nil and e.kind ~= "assembly" then check_subelem(e) end
+  end
 
   -- clear memoization
   data.last_from    = nil
@@ -806,15 +830,16 @@ end
 local function init_mm (seq)
   local n = seq:raw_len()
 
-  -- check if sequence needs __dat
-  -- if n == 0 and is_nil(seq:raw_get'l') then return seq end
+  -- check if sequence needs __dat: an instance of a built sequence (no element,
+  -- no length) shares the data of its parent, e.g. shared sequence 'ins { at=... }'
+  if n == 0 and is_nil(seq:raw_get'l') and seq.__dat.ne > 2 then return seq end
 
   local sref = { seq=seq, dir=seq.dir, sdir={} }
   local data = table.new(n+2,8)
 
   -- flatten subsequences
   flatten_sequ(seq, data, sref)
-  seq:clear_array()
+  clear_array(seq)
 
   local ne  = #data
   data.eidx = table.new(0,ne)
@@ -844,7 +869,13 @@ local function init_mm (seq)
       seq.nopub = env.option.nopub == true or nil
     end
 
-    seq:publish{keep_pos=true} -- publish elements, must be before rbend_wrp
+    local skip = {} -- indexes of the elements of the sub-sequences
+    for idx,sseq in pairs(sref) do
+      if is_number(idx) then
+        for i=idx,idx+sseq.__dat.ne-1 do skip[i] = true end
+      end
+    end
+    seq:publish{keep_pos=true, skip=skip} -- publish elements, must be before rbend_wrp
 
     if is_nil(seq.rbarc) then
       seq.rbarc = env.option.rbarc == true or nil
@@ -877,10 +908,13 @@ local function copy_mm (seq, name_)
   cdat.algn  = table.new(ne,0)
   cdat.elgn  = table.new(ne,0)
   cdat.ne    = ne
-  cpy.__dat  = cdat
+  rawset(cpy, '__dat', cdat)  -- __dat is readonly
 
+  local cpe = {} -- an element shared by several positions is copied once
   for i=1,ne do
-    cdat[i] = data[i]:copy()
+    local e = data[i]
+    cpe[e]  = cpe[e] or e:copy()
+    cdat[i] = cpe[e]
     cdat.spos[i], cdat.upos[i], cdat.ds[i], cdat.algn[i], cdat.elgn[i] =
     data.spos[i], data.upos[i], data.ds[i], data.algn[i], data.elgn[i]
   end
@@ -898,9 +932,35 @@ local function cnt_iter (s, i)
   if ei then return i, s.__dat[ei] end
 end
 
+-- count proxy: index -> element, key -> common value (read) or all elements (write)
+local function cnt_get (s, k)
+  local idx, data = s.__idx, s.__dat
+  if is_integer(k) then return data[idx[ireflect(k, idx.n)]] end
+  local e = data[idx[1]]
+  local v = e[k]
+  if type(v) == 'function' or is_functor(v) then
+    errorf("invalid method '%s.%s' on %d elements (use %s[i])", e.name, k, idx.n, e.name)
+  end
+  for i=2,idx.n do
+    if data[idx[i]][k] ~= v then
+      errorf("'%s.%s' differs between the %d elements (use %s[i])", e.name, k, idx.n, e.name)
+    end
+  end
+  return v
+end
+
+local function cnt_set (s, k, v)
+  local idx, data = s.__idx, s.__dat
+  if is_integer(k) then
+    error("invalid sequence write access (use replace method)", 2)
+  end
+  for i=1,idx.n do data[idx[i]][k] = v end
+end
+
 local cnt_mt = set_concept({
   __len       =\s   -> s.__idx.n,
-  __index     =\s,i -> s.__dat[s.__idx[i]],
+  __index     = cnt_get,
+  __newindex  = cnt_set,
   __ipairs    =\s   -> (cnt_iter, s, 0),
   __tostring  =\s   -> string.format("sequence count: %p", s),
 }, not_mappable + not_extendable + not_mutable)
@@ -1032,6 +1092,10 @@ local pfalse = \p,_ ,e,i -> p(e,i) or false
 
 local l2t = \l -> not is_table(l) and {[l]=true} or is_nil(l[1]) and l or lst2tbl(l)
 
+local isattr = \s -> is_rawtable(s) and is_nil(s[1]) and
+  (next(s) == nil   or s.select ~= nil or s.pattern ~= nil or s.list   ~= nil or s.table   ~= nil or s.class ~= nil or
+   s.flag   ~= nil or s.subelem ~= nil or s.action ~= nil or s.range   ~= nil or s.default ~= nil)
+
 local function foreach (seq, act, rng_, sel_, not_) -- action, range, selection, default
   if is_nil(sel_) and (is_callable(rng_) or is_rawtable(rng_) and is_nil(rng_[1])) then
     sel_, rng_ = rng_, nil -- right shift [rng_: number, string, list or range]
@@ -1080,7 +1144,7 @@ local function foreach (seq, act, rng_, sel_, not_) -- action, range, selection,
         is_callable(sel_) and sel_                or nil end
   end
   if is_nil(p) then
-    if is_mappable(sel_) -- remaining case
+    if is_mappable(sel_) and not isattr(sel_) -- remaining case (a set of attributes is not a list)
     then p = bind1st(ptbl, l2t(sel_))
     else p = (not_ ~= true or rng_) and ltrue or lfalse
     end
@@ -1094,7 +1158,7 @@ local function foreach (seq, act, rng_, sel_, not_) -- action, range, selection,
     if not subelm
     then for ei,elm in seq:iter(rng_) do if p(elm,ei) then act(elm,ei) end end
     else for ei,elm in seq:iter(rng_) do if p(elm,ei) then act(elm,ei) end
-      if #elm > 0 then
+      if elm[1] then
         for si=1,#elm do if p(elm[si],si,ei) then act(elm[si],si,ei) end end
       end
     end end
@@ -1118,30 +1182,49 @@ local function deselect (seq, flg_, rng_, sel_, not_)
   return seq:foreach(act, rng_, sel_, not_)
 end
 
-local do_filter = \ei,el,i,mi =>
-  local n=ei.n+1 ; ei[n], ei.n = mi and mi+el.sat or i, n end
+local do_filter = \ei,si,el,i,mi -> do
+  local n=ei.n+1 ; ei[n], si[n], ei.n = mi or i, mi and i or 0, n end
 
--- return the list of indexes of selected elements
--- fractional part is the "sat" of sub-elements.
+-- return the list of indexes of selected elements, its size and the list of
+-- indexes of sub-elements in their parent (0 for elements).
 local function filter (seq, rng_, sel_, not_)
-  local ei = table.new(8,1)
-  local act = bind1st(do_filter, ei)
+  local ei, si = table.new(8,1), table.new(8,0)
+  local act = bind2st(do_filter, ei, si)
   ei.n = 0
   seq:foreach(act, rng_, sel_, not_)
   local n = ei.n ; ei.n = nil
-  return ei, n
+  return ei, n, si
 end
 
- -- local helper to remove sub-elements from ei returned by filter
-local function rmsubelm (ei, ne)
+ -- local helper to remove sub-elements from ei and si returned by filter
+local function rmsubelm (ei, ne, si)
   local n = 0
-  for i=1,ne do
-    if not is_index(ei[i]) then table.remove(ei, i) ; n = n+1 end
+  for i=ne,1,-1 do -- backward: remove while iterating
+    if si[i] > 0 then table.remove(ei, i) ; table.remove(si, i) ; n = n+1 end
   end
   return ne-n
 end
 
+ -- local helper to check that (ei,si) returned by filter are increasing
+local function chkinc (ei, ne, si)
+  for i=2,ne do
+    if ei[i] < ei[i-1] or ei[i] == ei[i-1] and si[i] <= si[i-1] then
+      error("invalid range, indexes must be increasing")
+    end
+  end
+end
+
 -- methods (R/W), no dict change ----------------------------------------------o
+
+-- 'ds' is the MAD-X name of the longitudinal displacement, the attribute is 'dz'
+local ds_warned = false
+local function mkalgn (a)
+  if a.ds ~= nil and not ds_warned then
+    ds_warned = true
+    warn("'ds' is not a misalignment attribute and is ignored, use 'dz'")
+  end
+  return { dx=a.dx, dy=a.dy, dz=a.dz, dtheta=a.dtheta, dphi=a.dphi, dpsi=a.dpsi }
+end
 
 local function misalign (seq, knd_, mis, rng_, sel_)
   assert(is_sequence(seq), "invalid argument #1 (sequence expected)")
@@ -1158,17 +1241,16 @@ local function misalign (seq, knd_, mis, rng_, sel_)
     local idx = assert(seq:index_of(rng_), "invalid argument #4, unknown element")
 
     local algn
-    if is_callable(mis) then
+    if is_nil(mis) then
+      data[idx] = nil -- clear the misalignment
+    elseif is_callable(mis) then
       algn = mis()
     elseif is_mappable(mis) then
       algn = mis
     else error("invalid argument #3 (iterable or callable expected)")
     end
     if algn then
-      data[idx] = {
-        dx    =algn.dx    , dy  =algn.dy  , ds  =algn.ds  ,
-        dtheta=algn.dtheta, dphi=algn.dphi, dpsi=algn.dpsi,
-      }
+      data[idx] = mkalgn(algn)
     end
 
     if rng_.kind == 'assembly' then
@@ -1180,8 +1262,8 @@ local function misalign (seq, knd_, mis, rng_, sel_)
   end
 
   -- collect indexes of elements to misalign
-  local idx_m, ne = filter(seq, rng_, sel_)
-  ne = rmsubelm(idx_m, ne) -- sub-elements cannot be misaligned vs sequence
+  local idx_m, ne, sdx_m = filter(seq, rng_, sel_)
+  ne = rmsubelm(idx_m, ne, sdx_m) -- sub-elements cannot be misaligned vs sequence
   if ne == 0 then return seq end
 
   -- basic check...
@@ -1192,32 +1274,25 @@ local function misalign (seq, knd_, mis, rng_, sel_)
   if idx_m[1 ] == 1    then table.remove(idx_m, 1) ; ne = ne-1 end
 
   -- set/update elements misalignment
-  if is_callable(mis) then     -- specific (functional) misalignment for all
+  if is_nil(mis) then
+    for i=1,ne do data[idx_m[i]] = nil end
+  elseif is_callable(mis) then     -- specific (functional) misalignment for all
     for i=1,ne do
       local algn = mis(idx_m[i])
       if algn then
-        data[idx_m[i]] = {
-          dx    =algn.dx    , dy  =algn.dy  , ds  =algn.ds  ,
-          dtheta=algn.dtheta, dphi=algn.dphi, dpsi=algn.dpsi,
-        }
+        data[idx_m[i]] = mkalgn(algn)
       end
     end
   elseif is_mappable(mis) then
     if #mis == 0 then              -- same (random) misalignment for all
       for i=1,ne do
-        data[idx_m[i]] = {
-          dx    =mis.dx    , dy  =mis.dy  , ds  =mis.ds  ,
-          dtheta=mis.dtheta, dphi=mis.dphi, dpsi=mis.dpsi,
-        }
+        data[idx_m[i]] = mkalgn(mis)
       end
     else                           -- specific (random) misalignment for each
       for i=1,ne do
         local algn = mis[idx_m[i]]
         if algn then
-          data[idx_m[i]] = {
-            dx    =algn.dx    , dy  =algn.dy  , ds  =algn.ds  ,
-            dtheta=algn.dtheta, dphi=algn.dphi, dpsi=algn.dpsi,
-          }
+          data[idx_m[i]] = mkalgn(algn)
         end
       end
     end
@@ -1240,9 +1315,9 @@ local function move (seq, rng_, sel_)
   local data = seq.__dat
 
   -- collect indexes of elements to move
-  local idx_m, ne = filter(seq, rng_, sel_, true)
-  ne = rmsubelm(idx_m, ne) -- sub-elements cannot be moved inside sequence
-  if ne == 0 then return end
+  local idx_m, ne, sdx_m = filter(seq, rng_, sel_, true)
+  ne = rmsubelm(idx_m, ne, sdx_m) -- sub-elements cannot be moved inside sequence
+  if ne == 0 then return seq end
 
   -- basic check...
   assert(idx_m[ne]-idx_m[1] >= ne-1, "invalid range, indexes must be increasing")
@@ -1256,6 +1331,7 @@ local function move (seq, rng_, sel_)
   for i=1,ne do elem_pos(seq   , idx_m[i])          end
   for i=1,ne do check_drift(seq, idx_m[i])          end
 
+  fini_sequ(seq, idx_m, ne)
   return seq
 end
 
@@ -1274,7 +1350,7 @@ local function update (seq)
   local data = seq.__dat
   if seq.rbarc == true then rbend_wrp(data) end -- process MADX-like rbends
   build_pos(seq, {}) -- update elem positions (some "l", "at" or "from" changed)
-  if option.debug >= 2 then check_sequ(seq) end -- sanity checks
+  fini_sequ(seq)
   return seq
 end
 
@@ -1283,22 +1359,22 @@ local function remove (seq, rng_, sel_)
   local data = seq.__dat
 
   -- collect indexes of elements to remove
-  local idx_r, nr = filter(seq, rng_, sel_, true)
-  if nr == 0 then return end
+  local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
+  if nr == 0 then return {}, idx_r, sdx_r end
 
   -- basic check...
-  assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
+  chkinc(idx_r, nr, sdx_r)
 
   -- remove $start/$stop markers from the list of elements to remove
-  if idx_r[nr] == #seq then table.remove(idx_r)     ; nr = nr-1 end
-  if idx_r[ 1] == 1    then table.remove(idx_r, 1 ) ; nr = nr-1 end
+  if idx_r[nr] == #seq then table.remove(idx_r)    ; table.remove(sdx_r)    ; nr = nr-1 end
+  if idx_r[ 1] == 1    then table.remove(idx_r, 1) ; table.remove(sdx_r, 1) ; nr = nr-1 end
 
   -- remove elements by decreasing indexes -- to optimize to avoid O(N^2) removal
   local dbg, ne = option.debug > 1, 0
   local elm_r = table.new(nr,0)
   for i=nr,1,-1 do
-    if is_index(idx_r[i]) then
-      local ii = idx_r[i]
+    if sdx_r[i] == 0 then
+      local ii, n = idx_r[i], data.ne-ne
       if dbg then
         io.write("seq: removing element '", data[ii].name, "'\n")
       end
@@ -1307,19 +1383,19 @@ local function remove (seq, rng_, sel_)
       table.remove(data.spos, ii)
       table.remove(data.upos, ii)
       table.remove(data.ds  , ii)
-      table.remove(data.algn, ii)
-      table.remove(data.elgn, ii)
+      table.move(data.algn, ii+1, n, ii)[n] = nil -- sparse
+      table.move(data.elgn, ii+1, n, ii)[n] = nil
     else
-      local ii, sat = modf(idx_r[i])
+      local ii, si = idx_r[i], sdx_r[i]
       if dbg then
-        io.write("seq: removing sub-element in '", data[ii].name, "' at '", sat, "'\n")
+        io.write("seq: removing sub-element '", data[ii][si].name, "' in '", data[ii].name, "'\n")
       end
-      elm_r[i] = data[ii]:remove_sat(sat)
+      elm_r[i] = data[ii]:remove(si)
     end
   end
   data.ne = data.ne - ne
   build_index(seq)
-  return elm_r, idx_r
+  return elm_r, idx_r, sdx_r
 end
 
 local function replace (seq, elm, rng_, sel_)
@@ -1327,13 +1403,13 @@ local function replace (seq, elm, rng_, sel_)
   local data = seq.__dat
 
   if is_rawtable(elm) and is_nil(rng_) and is_nil(sel_) and elm.elements then
-    rng_, elm = elm, elm.elements -- extract elements + right shift
+    rng_, sel_, elm = elm.range, elm, elm.elements -- packed form: extract elements, range, selector
   end
 
   if is_element(elm) then elm = {elm} end
   assert(is_rawtable(elm), "invalid argument #2 (elements list expected)")
   local ne = #elm
-  if ne == 0 then return end
+  if ne == 0 then return {}, {}, {} end
 
   -- check for elements only
   for i=1,ne do
@@ -1353,47 +1429,57 @@ local function replace (seq, elm, rng_, sel_)
   if seq.rbarc == true then rbend_wrp(elm) end
 
   -- collect indexes of elements to replace
-  local idx_r, nr = filter(seq, rng_, sel_, true)
-  if nr == 0 then return end
-  assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
+  local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
+  if nr == 0 then return {}, idx_r, sdx_r end
+  chkinc(idx_r, nr, sdx_r)
   assert(idx_r[ 1] > 1             , "invalid range, $start marker selected")
   assert(idx_r[nr] < #seq          , "invalid range, $end marker selected")
   local dbg = option.debug > 1
   local elm_r = table.new(nr,0)
   for i=1,nr do                                -- replace elements
     local ie = (i-1)%ne+1                      -- recycle list of elements
-    if is_index(idx_r[i]) then
+    if sdx_r[i] == 0 then
       local ii = idx_r[i]
       if dbg then
         io.write("seq: relacing element '", data[ii].name, "'\n")
       end
       elm_r[i], data[ii], data.spos[ii] = data[ii], elm[ie], uninitialized
     else
-      local ii, sat = modf(idx_r[i])
+      local ii, si = idx_r[i], sdx_r[i]
       if dbg then
-        io.write("seq: relacing sub-element in '", data[ii].name, "' at '", sat, "'\n")
+        io.write("seq: relacing sub-element '", data[ii][si].name, "' in '", data[ii].name, "'\n")
       end
-      elm[ie].sat = sat ; elm_r[i] = data[ii]:replace_at(elm[ie])
+      elm_r[i] = data[ii][si]
+      local e = elm[ie](nil, {sat=elm_r[i].sat})
+      local list = {} ; for j=1,#data[ii] do list[j] = data[ii][j] end
+      list[si] = e ; check_subelem(data[ii], list)
+      data[ii][si] = e
     end
   end
-  nr = rmsubelm(idx_r, nr)                     -- remove the sub-elements
-  for i=1,nr do elem_pos   (seq, idx_r[i]) end -- recompute the positions
-  for i=1,nr do check_drift(seq, idx_r[i]) end -- check surrounding drifts
+  local idx_m = table.move(idx_r, 1, nr, 1, table.new(nr,0)) -- keep idx_r
+  local sdx_m = table.move(sdx_r, 1, nr, 1, table.new(nr,0)) -- keep sdx_r
+  nr = rmsubelm(idx_m, nr, sdx_m)              -- remove the sub-elements
+  for i=1,nr do elem_pos   (seq, idx_m[i]) end -- recompute the positions
+  for i=1,nr do check_shr  (seq, idx_m[i]) end -- shared elements by their parent
+  for i=1,nr do check_drift(seq, idx_m[i]) end -- check surrounding drifts
   build_index(seq)
-  return elm_r, idx_r
+  return elm_r, idx_r, sdx_r
 end
 
-local function in_elem (seq, idx, spos)
+local function in_elem (seq, idx, spos, len)
   local data = seq.__dat
-  return spos > data.spos[idx] and spos < data.spos[idx]+data.ds[idx]
+  local tol = seq.minlen or minlen
+  return data.ds[idx] > 0 and spos >= data.spos[idx]-tol and
+         spos+fval(len) <= data.spos[idx]+data.ds[idx]+tol
 end
 
 local function install (seq, elm, rng_, sel_, cmp_)
   assert(is_sequence(seq), "invalid argument #1 (sequence expected)")
-  local data = seq.__dat
+  local data, subelm = seq.__dat
 
   if is_rawtable(elm) and is_nil(rng_) and is_nil(sel_) and elm.elements then
-    rng_, elm = elm, elm.elements -- extract elements + right shift
+    subelm = elm.subelem
+    rng_, sel_, elm = elm.range, elm, elm.elements -- packed form: extract elements, range, selector
   end
 
   if is_element(elm) then elm = {elm} end
@@ -1402,11 +1488,12 @@ local function install (seq, elm, rng_, sel_, cmp_)
   if ne == 0 then return seq end
 
   -- inject subelements
-  local subelm = elm.subelem
+  if is_nil(subelm) then subelm = elm.subelem end
+  assert(is_nil(subelm) or is_boolean(subelm), "invalid subelem (boolean expected)")
 
   -- collect indexes of reference where to insert
-  local idx_r, nr = filter(seq, rng_, sel_, true)
-  nr = rmsubelm(idx_r, nr) -- sub-elements cannot be selected
+  local idx_r, nr, sdx_r = filter(seq, rng_, sel_, true)
+  nr = rmsubelm(idx_r, nr, sdx_r) -- sub-elements cannot be selected
   if nr > 0 then
     assert(idx_r[nr]-idx_r[1] >= nr-1, "invalid range, indexes must be increasing")
   end
@@ -1437,6 +1524,7 @@ local function install (seq, elm, rng_, sel_, cmp_)
   local ins, spos, upos = table.new(ni,0), table.new(ni,0), table.new(ni,0)
   for ie=1,ne do
     local e = elm[ie]
+    assert(not (subelm and is_sequence(e)), "invalid subelement (nested sequence)")
     if e.from ~= 'selected' then
       i = i + 1
       ins[i], spos[i], upos[i] = e, elem_pos(seq, 2        , e)
@@ -1449,12 +1537,21 @@ local function install (seq, elm, rng_, sel_, cmp_)
   -- insert elements -- need to be optimized to avoid O(N^2) insertion
   -- WARNING: elements at exact same positions must be inserted in user-order.
   local dbg, shf = option.debug > 1, 0
-  local cmp = is_string(cmp_) and opstr[cmp_] or cmp_ or gfunc.lt
+  local cmp = is_string(cmp_) and (opstr[cmp_] or gfunc[cmp_]) or cmp_ or gfunc.lt
   assert(is_callable(cmp), "invalid argument #5 (callable expected)")
   if cmp(0,0) then shf = 1 end
 
+  local mlen = seq.minlen or minlen
   for ie=1,i do
-    local idx = bsearch(data.spos, spos[ie], cmp, 1+shf, data.ne-1+shf)
+    if is_sequence(ins[ie]) and #ins[ie] == 2 then goto continue end
+    local idx, len = bsearch(data.spos, spos[ie], cmp, 1+shf, data.ne-1+shf), ins[ie].l
+    -- same entry: order by length (i.e. centre as MAD-X), thin before thick
+    while idx > 2 and data.ds[idx-1] > len and abs(data.spos[idx-1]-spos[ie]) <= mlen do
+      idx = idx-1
+    end
+    while idx < data.ne and data.ds[idx] < len and abs(data.spos[idx]-spos[ie]) <= mlen do
+      idx = idx+1
+    end
     local prv = max(1,idx-1)
     if is_sequence(ins[ie]) and #ins[ie] > 2 then      -- insert sub-sequence
       local sdata = ins[ie].__dat
@@ -1477,13 +1574,16 @@ local function install (seq, elm, rng_, sel_, cmp_)
       end
       data.ne = data.ne + sdata.ne - 2
       check_drift(seq, idx+sdata.ne - 3) -- check surrounding drifts of lst
-    elseif subelm and in_elem(seq, prv, spos[ie]) then -- insert sub-element
-      local elm, sat = data[prv], 0
+    elseif subelm then -- insert a contained sub-element, including at the entry
+      local pi = in_elem(seq, idx, spos[ie], len) and idx or
+                 in_elem(seq, prv, spos[ie], len) and prv
+      if not pi then errorf("invalid subelement '%s' (no containing parent)", ins[ie].name) end
+      local elm, sat = data[pi], 0
       if dbg then
         io.write("seq: installing sub-element '",ins[ie].name," in '",elm.name,"'\n")
       end
-      if data.ds[prv] > 0 then sat = (spos[ie]-data.spos[prv])/data.ds[prv] end
-      ins[ie].sat = sat ; elm:insert_sat(ins[ie]) -- check neg. dft or overlap ok?
+      if data.ds[pi] > 0 then sat = (spos[ie]-data.spos[pi])/data.ds[pi] end
+      elm:insert_sat(ins[ie](nil, {sat=sat}))
     else                                               -- insert element
       if dbg then
         io.write("seq: installing element '", ins[ie].name, "'\n")
@@ -1492,11 +1592,13 @@ local function install (seq, elm, rng_, sel_, cmp_)
       table.insert(data.spos, idx, spos[ie])
       table.insert(data.upos, idx, upos[ie])
       table.insert(data.ds  , idx, ins [ie].l)
-      table.insert(data.algn, idx, nil)
-      table.insert(data.elgn, idx, nil)
+      table.move(data.algn, idx, data.ne, idx+1)[idx] = nil -- sparse
+      table.move(data.elgn, idx, data.ne, idx+1)[idx] = nil
       data.ne = data.ne + 1
+      check_shr  (seq, idx)              -- shared element by its parent
       check_drift(seq, idx)              -- check surrounding drifts
     end
+    ::continue::
   end
 
   build_index(seq)
@@ -1518,13 +1620,15 @@ local function publish (seq, opt_)
   end
 
   local keep_pos = opt_ and opt_.keep_pos or nil
+  local skip     = opt_ and opt_.skip     or {}
 
   for idx,elm in ipairs(data) do
     local nam = elm.name
     if nam:sub(1,1) ~= "$" then
       if is_element(env[nam]) then
-        -- already published, put original back in sequence
-        if keep_pos and elm.shared ~= true then
+        -- already published, put original back in sequence (the elements of a
+        -- sub-sequence are already the published ones, see sequ_pos)
+        if keep_pos and elm.shared ~= true and not skip[idx] then
           data[idx] = env[nam] (nil, {at=elm.at, from=elm.from, shared=true})
         end
         if dbg >= 2 then
@@ -1598,34 +1702,36 @@ local function unique (seq, fmt_)
   assert(is_sequence(seq), "invalid argument #1 (sequence expected)")
   if is_string(fmt_) then fmt_ = bind1st(string.format, fmt_) end
   assert(is_nil(fmt_) or is_callable(fmt_), "invalid argument #2 (callable expected)")
-  local data, lst = seq.__dat, table.new(0,100)
+  local data, lst, dup = seq.__dat, table.new(0,100), {}
 
-  for en,ei in pairs(data.eidx) do
-    if is_table(ei) then
-      table.clear(lst)
-      for i=1,ei.n do
-        local idx = ei[i]
-        local elm = data[idx]
-        lst[elm] = (lst[elm] or 0)+1
-      end
-      for i=1,ei.n do
-        local idx, nam = ei[i]
-        local elm = data[idx]
-        if fmt_ then
-          nam = fmt_(elm.name, i, idx)
-          if data.eidx[nam] ~= nil then
-            error("cannot rename uniquely element '"..nam.."' (already in use)")
-          end
-          data.eidx[nam] = idx
-        end
-        if lst[elm] > 1 then
-          data[idx] = elm(nam,{})    -- replaced by unique child
-        elseif fmt_ then
-          elm.name = nam             -- override with unique name
-        end
-      end
-      if fmt_ then data.eidx[en] = nil end
+  for en,ei in pairs(data.eidx) do -- snapshot, eidx is modified below
+    if is_table(ei) then dup[#dup+1] = en end
+  end
+  for _,en in ipairs(dup) do
+    local ei = data.eidx[en]
+    table.clear(lst)
+    for i=1,ei.n do
+      local idx = ei[i]
+      local elm = data[idx]
+      lst[elm] = (lst[elm] or 0)+1
     end
+    for i=1,ei.n do
+      local idx, nam = ei[i]
+      local elm = data[idx]
+      if fmt_ then
+        nam = fmt_(en, i, idx)
+        if data.eidx[nam] ~= nil then
+          error("cannot rename uniquely element '"..nam.."' (already in use)")
+        end
+        data.eidx[nam] = idx
+      end
+      if lst[elm] > 1 then
+        data[idx] = elm(nam,{})    -- replaced by unique child
+      elseif fmt_ then
+        elm.name = nam             -- override with unique name
+      end
+    end
+    if fmt_ then data.eidx[en] = nil end
   end
   fini_sequ(seq)
   return seq
@@ -1641,12 +1747,8 @@ local function fwditer (state, i)
   local soff in state
 
   if i == state.stop then
-    if state.turn == 0 then
-      if not state.cycle then return nil end
-      state.cycle = false
-    else
-      state.turn = state.turn-1
-    end
+    if state.turn == 0 then return nil end
+    state.turn = state.turn-1
   end
 
   if i < state.ne then
@@ -1663,12 +1765,8 @@ local function bwditer (state, i)
   local soff in state
 
   if i == state.stop then
-    if state.turn == 0 then
-      if not state.cycle then return nil end
-      state.cycle = false
-    else
-      state.turn = state.turn-1
-    end
+    if state.turn == 0 then return nil end
+    state.turn = state.turn-1
   end
 
   if i > 1 then
@@ -1750,7 +1848,7 @@ end
 
 ---
 
-local function iter (seq, rng_, ntrn_, dir_)
+local function mkiter (seq, rng_, ntrn_, dir_, cyc)
   local nturn, dir = ntrn_ or 1
   assert(is_sequence(seq)   , "invalid argument #1 (sequence expected)")
   assert(is_nznatural(nturn), "invalid argument #3 (natural > 0 expected)")
@@ -1762,7 +1860,7 @@ local function iter (seq, rng_, ntrn_, dir_)
     local idx1, idxn = 1, data.ne
     dir = dir_ or 1
     if dir < 0 then idx1, idxn = idxn, idx1 end
-    if is_nil(seq.__cycle) then
+    if not cyc or is_nil(seq.__cycle) then
       start, stop = idx1, idxn
     else
       start = assert(index_of(seq, seq.__cycle), "invalid cycle reference")
@@ -1783,8 +1881,12 @@ local function iter (seq, rng_, ntrn_, dir_)
     seq=seq, seq_l=seq.l, stop=stop, cycle=cycle, turn=nturn-1}, start-dir
 end
 
+local function iter (seq, rng_, ntrn_, dir_) -- cycle ignored
+  return mkiter(seq, rng_, ntrn_, dir_, false)
+end
+
 local function siter (seq, rng_, ntrn_, dir_)
-  local iter, state, start = iter(seq, rng_, ntrn_, dir_)
+  local iter, state, start = mkiter(seq, rng_, ntrn_, dir_, true)
   if iter == niliter then return iter end
   -- implicit drift (reused)
   state.minlen = seq.minlen or minlen
@@ -1829,12 +1931,12 @@ local function dumpseq (seq, filnam_, info_)
   res[2] = 'idx  kind           flg name                    l           dl      \z
             spos       upos    uds'
   if info_ > 0 then
-    res[2] = res[2] .. '       dx         dy         ds         \z
+    res[2] = res[2] .. '       dx         dy         dz         \z
                                dtheta     dphi       dpsi'
   end
 
   -- elements
-  seq:foreach \e,i =>
+  seq:foreach \e,i -> do
     local ds, up, sp = seq:ds(i), seq:upos(i), seq:spos(i)
     local dl, uds = ds-e.l, up-sp
     res[#res+1] = string.format('%04d %-14s %-3d %-20s%9.3f%9.3g%11.3f%11.3f%8.3f%s',
@@ -1845,8 +1947,8 @@ local function dumpseq (seq, filnam_, info_)
       local al  = btst(info_, 1) and seq: align(i) or {}
       res[#res] = res[#res] ..
         string.format('%11.4f%11.4f%11.4f%11.4f%11.4f%11.4f',
-          (al.dx   or 0)+(eal.dx   or 0),(al.dy   or 0)+(eal.dy   or 0),(al.ds   or 0)+(eal.ds   or 0),
-          (al.dthe or 0)+(eal.dthe or 0),(al.dphi or 0)+(eal.dphi or 0),(al.dpsi or 0)+(eal.dpsi or 0))
+          (al.dx   or 0)+(eal.dx   or 0),(al.dy   or 0)+(eal.dy   or 0),(al.dz   or 0)+(eal.dz   or 0),
+          (al.dtheta or 0)+(eal.dtheta or 0),(al.dphi or 0)+(eal.dphi or 0),(al.dpsi or 0)+(eal.dpsi or 0))
     end
     if e[1] then
       for is=1,#e do
@@ -1913,6 +2015,9 @@ sequence :set_methods {
   share         = share,
   unique        = unique,
 
+  -- make dict (e.g. after renaming elements)
+  make_dict     = build_index,
+
   iter          = iter,
   siter         = siter,
 
@@ -1934,8 +2039,13 @@ sequence :set_methods {
   -- for debugging
   check_sequ    = check_sequ,
 
-  -- disabled method
+  -- disabled methods (object array)
   is_selected  := error("invalid sequence operation", 2),
+  insert       := error("invalid sequence operation", 2),
+  sort         := error("invalid sequence operation", 2),
+  bsearch      := error("invalid sequence operation", 2),
+  lsearch      := error("invalid sequence operation", 2),
+  clear_array  := error("invalid sequence operation", 2),
 
 } :set_metamethods {
   __sequ        = _id,

@@ -201,7 +201,7 @@ struct nlopt_args {
 };
 
 /* NLOPT API - to check after nlopt upgrade */
-nlopt_result nlopt_force_stop (nlopt_opt, int val);
+nlopt_result nlopt_force_stop (nlopt_opt);
 ]]
 
 -- NLOPT lib wrapper ----------------------------------------------------------o
@@ -209,7 +209,7 @@ nlopt_result nlopt_force_stop (nlopt_opt, int val);
 local function nlopt_final (env)
   local var = env.__var
   if env.info >= 3 then io.write("nlopt: forced to stop\n") end
-  _C.nlopt_force_stop(var.__arg[0].opt, var.status)
+  _C.nlopt_force_stop(var.__arg[0].opt)
 end
 
 local function nlopt_fwrap (env)
@@ -227,13 +227,29 @@ local function nlopt_fwrap (env)
       for i=1,n do printf("x[%d]=%.16e\n", i, x_[i-1]) end
     end
 
+    -- stop requested, nlopt may still call: no more command calls
+    if var.__err or var.status == _C.NLOPT_FORCED_STOP or var.status == _C.NLOPT_MAXEVAL_REACHED then
+      if df_ ~= nil then for i=1,n do df_[i-1] = 0 end end
+      return var.__err and math.huge or var.fval
+    end
+
     for i=1,n do x[i], h[i] = x_[i-1], x_[i-1]-x[i] end
 
-    var.grdf = df_ ~= nil
-    local fval = fun()
+    var.grdf = grdf and df_ ~= nil
+    local ok, fval = xpcall(fun, debug.traceback)
     var.grdf = grdf
+    if not ok then
+      var.__err, var.status = fval, _C.NLOPT_FAILURE
+      nlopt_final(env)
+      if df_ ~= nil then for i=1,n do df_[i-1] = 0 end end
+      return math.huge
+    end
     if df_ ~= nil then for i=1,n do df_[i-1] = fgrd[i] end end
-    if env.stop then nlopt_final(env) end
+    if env.stop == true then
+      var.status = _C.NLOPT_FORCED_STOP ; nlopt_final(env)
+    elseif var.maxcall > 0 and env.ncall >= var.maxcall then -- calls of command
+      var.status = _C.NLOPT_MAXEVAL_REACHED ; nlopt_final(env)
+    end
     return fval
   end or nil
 
@@ -290,6 +306,9 @@ local function nloptrun (env)
   -- nlopt use x to keep the best solution found so far, make a copy.
   local x = var.x:copy()
   local n, p, q in var
+  local xstp = var.xstp
+  -- NLopt initial steps must all be nonzero.
+  for i=1,n do if xstp[i] == 0 then xstp = nil ; break end end
 
   arg[0].algo    = var.method.id
   arg[0].subalgo = var.submthd and var.submthd.id or -1
@@ -302,7 +321,7 @@ local function nloptrun (env)
 
   arg[0].n       = n
   arg[0].x       = x._dat
-  arg[0].xstp    = var.xstp._dat
+  arg[0].xstp    = xstp and xstp._dat or nil
   arg[0].xmin    = var.xmin._dat
   arg[0].xmax    = var.xmax._dat
   arg[0].xtol    = var.xtol._dat
@@ -318,14 +337,11 @@ local function nloptrun (env)
   arg[0].ltol    = q>0 and var.ctol._dat+p or nil
   arg[0].ldat    = nil
 
-  arg[0].maxcall = var.maxcall
+  arg[0].maxcall = 0 -- maxcall counts the calls of command, see funw
   arg[0].maxtime = var.maxtime
 
   arg[0].debug   = env.debug
   arg[0].status  = var.status
-
-  -- nlopt uses _C API, i.e. JIT must be flushed after updating local/upvalues.
-  var.jitf = true
 
   -- attach arg to var
   var.__arg = arg
@@ -338,13 +354,15 @@ local function nloptrun (env)
   if efun then efun_cb:free() end
   if lfun then lfun_cb:free() end
 
-  -- not a forced stop, copy status back
-  if arg[0].status ~= _C.NLOPT_FORCED_STOP then
+  -- not a forced stop (nlopt may return another status after it), copy status back
+  if var.status ~= _C.NLOPT_FORCED_STOP and var.status ~= _C.NLOPT_MAXEVAL_REACHED and
+     arg[0].status ~= _C.NLOPT_FORCED_STOP then
     var.status = arg[0].status
   end
 
   -- detach arg from var
   var.__arg = nil
+  if var.__err then status, errmsg, var.__err = false, var.__err, nil end
 
   return status, errmsg
 end

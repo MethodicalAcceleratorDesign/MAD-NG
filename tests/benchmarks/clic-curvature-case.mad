@@ -1,0 +1,140 @@
+-- Shared CLIC FFS reference for the curvature benchmarks; run from
+-- examples/ex-clic-ffs-match, using the lattice of ex-clic-ffs-match.mad.
+local beam, beta0, twiss, damap, matrix in MAD
+local abs in math
+local optics = dofile((arg[0]:match('^.*/') or '')..'mflow-optics.mad')
+
+return function (order)
+  local compact = order == 'compact'
+  local reserved = order == 'reserved' or compact
+  MAD.option.nocharge = true
+  MADX:load('clic_bds_ffs.seq', 'clic_bds_ffs.mad')
+  MADX.boctf, MADX.boctd, MADX.koct0, MADX.kod1 = 0, 0, 0, 0
+  MADX.knewoct1, MADX.knewoct2, MADX.knewdec1, MADX.knewdec2 = 0, 0, 0, 0
+
+  local c = { sequence=MADX.sequencetouse,
+              beam=beam {particle='electron',energy=3500},
+              X0=beta0 {beta11=104.3174308,beta22=28.88802903} }
+  c.knobs = {'bqmd11','bqmd12','bqmd13','bqmd14','kqf8','kqd7','kqd6c',
+             'kqd6b','kqf5b','kqf5a','kqd4b','kqd4a','kqf3b','kqf3a','kqd2','kqf1','kqd0'}
+  c.cols = {'beta11','beta22','alfa11','alfa22','dx'}
+  c.target = {9e-3,1.6e-4,0,0,0}
+  c.initial, c.pn, c.mons, c.hmons, c.opts, c.variables, c.equalities = {}, {}, {}, {}, {}, {}, {}
+  c.np = #c.knobs
+  for j,k in ipairs(c.knobs) do
+    c.initial[j], c.pn[j] = MADX[k], 'k'..j
+    c.mons[j] = string.rep('0',j-1)..'1'
+    c.variables[j] = {name=k,get := MADX[k]:get0(),set=\x -> MADX[k]:set0(x)}
+  end
+  if reserved then
+    c.curvature_name = os.getenv('CURV_KNOB') or 'curve'
+    for _,k in ipairs(c.pn) do assert(k ~= c.curvature_name, 'curvature name already used') end
+    c.pn[#c.pn+1] = c.curvature_name
+    c.umon = string.rep('0',6+c.np)..'1'
+    c.u2mon = string.rep('0',6+c.np)..'2'
+  end
+  c.mdef = {nv=6,mo=1,np=#c.pn,po=reserved and 2 or order,
+            ko=reserved and 1 or order,pn=c.pn}
+  if compact then
+    c.mdef.no = {}
+    for i=1,6+#c.pn do c.mdef.no[i] = 1 end
+    c.mdef.no[#c.mdef.no] = 2
+  end
+  c.D = damap(c.mdef)
+  if order == 2 then
+    for j=1,c.np do
+      c.hmons[j] = {}
+      for l=j,c.np do
+        local p = {}
+        for k=1,c.np do p[k] = (k == j and 1 or 0)+(k == l and 1 or 0) end
+        c.hmons[j][l] = table.concat(p)
+      end
+    end
+  end
+  for i,k in ipairs(c.cols) do
+    c.equalities[i] = {name=k,expr=\t -> t.IP[k]-c.target[i]}
+    for j=1,c.np do c.opts[#c.opts+1] = k..'_'..c.mons[j] end
+    if order == 2 then for j=1,c.np do for l=j,c.np do
+      c.opts[#c.opts+1] = k..'_'..c.hmons[j][l]
+    end end end
+  end
+
+  function c.install (x)
+    for j,k in ipairs(c.knobs) do
+      local v = x[j]+c.D[c.pn[j]]
+      if compact then v = v+0*c.D[c.curvature_name] end -- field buffer must carry u^2
+      MADX[k] = v
+    end
+  end
+
+  function c.set_direction (v)
+    assert(reserved, 'no reserved curvature parameter')
+    for j,k in ipairs(c.knobs) do MADX[k]:set(c.umon,v[j]) end
+  end
+
+  function c.evaluate (x)
+    if x then c.install(x) end
+    return twiss {sequence=c.sequence,beam=c.beam,X0=c.X0,method=6,
+                  mapdef=c.mdef,trkopt=c.opts}
+  end
+
+  function c.evaluate_direct (x)
+    if x then c.install(x) end
+    local result
+    local _, flow = twiss {sequence=c.sequence,beam=c.beam,X0=c.X0,method=6,
+      mapdef=c.mdef,save=false,
+      atexit=function(elm,mflw)
+        if elm.name ~= 'IP' or not mflw.__twdat then return end
+        result = {IP=optics(mflw,c.cols)}
+      end,
+    }
+    assert(flow and flow.npar == 1 and result, 'CLIC optics at IP not available')
+    return result
+  end
+
+  function c.jacobian (t, _, J)
+    for i,k in ipairs(c.cols) do for j=1,c.np do
+      J:set(i,j,t.IP[k..'_'..c.mons[j]])
+    end end
+    if order == 2 then
+      local hs = {}
+      for i,k in ipairs(c.cols) do
+        local H = matrix(c.np,c.np) ; hs[i] = H
+        for j=1,c.np do for l=j,c.np do
+          local v = t.IP[k..'_'..c.hmons[j][l]] -- trkopt includes factorials
+          H:set(j,l,v):set(l,j,v)
+        end end
+      end
+      return {hessian=hs}
+    end
+  end
+
+  local D1, def1, opts1
+  function c.directional (x, v)
+    if not D1 then
+      def1 = {nv=6,mo=1,np=1,po=2,pn={'u'}}
+      D1, opts1 = damap(def1), {}
+      for i,k in ipairs(c.cols) do opts1[i] = k..'_2' end
+    end
+    local saved = {}
+    for j,k in ipairs(c.knobs) do saved[j], MADX[k] = MADX[k], x[j]+v[j]*D1.u end
+    local ok, t = pcall(twiss, {sequence=c.sequence,beam=c.beam,X0=c.X0,method=6,
+                               mapdef=def1,trkopt=opts1})
+    for j,k in ipairs(c.knobs) do MADX[k] = saved[j] end
+    assert(ok, t)
+    local dd = MAD.vector(#c.cols)
+    for i,k in ipairs(c.cols) do dd[i] = t.IP[k..'_2'] end
+    return dd
+  end
+
+  function c.validate ()
+    for _,k in ipairs(c.knobs) do MADX[k] = MADX[k]:get0() end
+    local t = twiss {sequence=c.sequence,beam=c.beam,X0=c.X0,method=6}
+    for i,k in ipairs(c.cols) do
+      local tol = i <= 2 and 1e-10 or 1e-9
+      assert(abs(t.IP[k]-c.target[i]) < tol, 'CLIC scalar check: '..k)
+    end
+    return t
+  end
+  return c
+end

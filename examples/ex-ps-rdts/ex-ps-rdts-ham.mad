@@ -1,0 +1,222 @@
+local status, fmin, ncall
+local beam, track, twiss, damap, match, mtable in MAD
+local marker                                   in MAD.element
+local printf,tblcat, fprintf                   in MAD.utility
+local mchklost, normal   					   in MAD.gphys
+local sin, cos, abs,  conj                     in MAD.gmath
+local function dump(o)
+   if type(o) == 'table' then
+      local s = '{ '
+      for k,v in pairs(o) do
+         if type(k) ~= 'number' then k = '"'..k..'"' end
+         s = s .. '['..k..'] = ' .. dump(v) .. ','
+      end
+      return s .. '} '
+   else
+      return tostring(o)
+   end
+end
+---------------------------------------------------------------------------------------------------------
+--- load sequences
+---------------------------------------------------------------------------------------------------------
+-- Load PS Bare Machine Model at Flat Bottom
+-- Note: If there are any active longitudinal elements (i.e. cavities), they will interfere with chromaticty calculations.
+MADX:load("ps_2023.seq")
+MADX:load("ps_pro_bare_machine.str")
+local ps_beam = beam {particle="proton", pc = 2.794987}
+local ps in MADX
+ps.beam = ps_beam
+
+
+------------------
+-- Input Arguments
+------------------
+print('Arguments', dump(arg))
+-- First argument is the output directory for the table with RDTs, that already needs to exist
+local output_dir = arg[1]  or "./"
+
+-- Next 2 arguments are the tunes at which to evaluate the RDT. Assumes an integer tune of 6.
+local qx0 = tonumber(arg[2]) or 6.29
+local qy0 = tonumber(arg[3]) or 6.128
+
+---
+local qx00 = 6
+local qy00 = 6
+local Qx_frac = qx0 - qx00
+local Qy_frac = qy0 - qy00
+
+
+-- Normal Quadrupoles to set tunes
+MADX.kf = 0.00
+MADX.kd =  0.00
+
+-- Skew Quadrupoles
+MADX.kfs = 0
+MADX.kds = 0
+
+-- Normal Sextupole Gradients for to drive the (1, -2) RDT (amongst others)
+MADX.kprxno = -1.29248337
+MADX.kprxno39 = 0.4735727915
+MADX.kprxno55 = -1.396799701
+
+-- Skew Sextupoles
+MADX.kprxsk10 = 0
+MADX.kprxsk14 = 0
+MADX.kprxsk52 = 0
+MADX.kprxsk58 = 0
+
+-- Normal Octupoles 
+MADX.kprodn = 0
+MADX.kprono39 = 0
+MADX.kprono55 = 0
+
+
+--------------------
+-- Tune Matching
+---------------------
+-- Match Tunes to input arguments
+ status, fmin, ncall = match {
+	  -- Command executes a function and inputs its return value into all constraints
+	  -- Mchklost is just to check if the table has lost particles. If yes, will return nil and hence stop the matching
+      command := mchklost(twiss {sequence=ps, method=8, observe=1}),
+      variables = { rtol=1e-10, --1 ppm
+        { var = "MADX.kf" , name="kf"  },
+        { var = "MADX.kd" , name="kd"  },
+      },
+	  -- Contraints
+      equalities = {
+        { expr = \t -> t.q1-qx0, name='Qx' }, -- Functions that are to be set to = 0(these are lambda functions taking the input from command and outputting a value)
+		{ expr = \t -> t.q2-qy0, name='Qy' }, -- Here command computes the twiss table, reading the tunes, etc. 
+											  -- Matches the output value to 0, i.e. sets the tune from the twiss tables (t.q1, t.q2) to the input tunes qx0, qy0
+											
+      },
+      objective = { fmin=2e-3 },
+      maxcall=100, info= 1, -- debug=2,
+      }
+	  
+--------------------
+-- RDT Calculation
+---------------------
+print("Calculating Starting RDTs via Twiss \n")
+-- Create a DAMAP  with 6 variables, i.e. a full 3D distribution, and up to order 3. The allows to make use of automatic differentiation
+-- If calculating higher order RDTs, need to use higher order maps, i.e. increase mo to higher values
+local X0 = damap {nv=6, mo=3}  
+		
+
+local rdts = {"f3000", "f2100", "f2010", "f2001", "f1110", "f1020", "f1011", "f1002", "f0030", "f0021",} -- 3rd order RDTS
+
+-- Formatting the output table
+local headers = {"name", "type", "origin", "date", "q1", "q2", "dq1", "dq2"}
+local cols = {"name", "kind", "s", "l"}
+cols = tblcat(cols, rdts)
+-- Twiss and track the RDTs through the ring with the highest accuracy (method = 8)
+local tw = twiss {sequence=ps, X0=X0,  method=8, trkrdt=rdts}
+-- Write the twiss table
+tw:write(string.format(output_dir ..  "/twiss_table_qx_%.4f_qy_%.4f.tfs", qx0,qy0), cols, headers)
+
+-- Create and Write the RDT Table
+local RDT_table = mtable 'RDTs_twiss' {
+		{'name'}, 'value'	} 
+	  + { 'f3000',  (tw:get(1,"f3000"))}   -- Gets the RDT from row 1 of the table, i.e. at the start. Changing the row index allows access to RDT at all possible positions.
+	  + { 'f2100',  (tw:get(1,"f2100"))}
+	  + { 'f2010',  (tw:get(1,"f2010"))}
+	  + { 'f2001',  (tw:get(1,"f2001"))}
+	  + { 'f1200',  conj(tw:get(1,"f2100"))}  -- f1200 = complex conjugate of f2100
+	  + { 'f1110',  (tw:get(1,"f1110"))}
+	  + { 'f1101',  conj(tw:get(1,"f1110"))}
+	  + { 'f1020',  (tw:get(1,"f1020"))}
+	  + { 'f1011',  (tw:get(1,"f1011"))}
+	  + { 'f1002',  (tw:get(1,"f1002"))}
+	  + { 'f0300',  conj(tw:get(1,"f3000"))}
+	  + { 'f0210',  conj(tw:get(1,"f2001"))}
+	  + { 'f0201',  conj(tw:get(1,"f2010"))}
+	  + { 'f0120',  conj(tw:get(1,"f1002"))}
+	  + { 'f0111',  conj(tw:get(1,"f1011"))}
+	  + { 'f0102',  conj(tw:get(1,"f1020"))}
+	  + { 'f0030',  (tw:get(1,"f0030"))}
+	  + { 'f0021',  (tw:get(1,"f0021"))}
+	  + { 'f0012',  conj(tw:get(1,"f0021"))}
+	  + { 'f0003',  conj(tw:get(1,"f0030"))}
+RDT_table:write(string.format(output_dir ..  "/RDTs_qx_%.4f_qy_%.4f.tfs", qx0,qy0))  
+
+
+
+
+print('Qx', tw.q1)
+print('Qy', tw.q2)
+print('dQx', tw.dq1)
+print('dQy', tw.dq2)
+print('kprxno39',  MADX.kprxno39)
+print('kprxno55',  MADX.kprxno55)
+print('kprxno',  MADX.kprxno)
+print('kprono55',  MADX.kprono55)
+print('|f1002| at sequence start via twiss', abs(tw:get(1,"f1002")))
+
+
+--------------------
+-- Hamiltonian Term calculation via Normal Forms
+---------------------
+print("Calculating Starting Hamiltonian Terms via Normal Forms (usually the faster method) \n")
+
+local function get_nf()
+    local _, mflw = track {sequence=ps, X0=damap{nv = 6, mo = 3}, method =8, save=false}
+	local nf = normal(mflw[1])
+	nf:analyse("all")
+    return nf
+  end
+  
+  
+  
+local nf = get_nf()
+print("NF Qx", nf:q1{1})
+print("NF Qy", nf:q2{1})
+print("|f1002| at sequence start via NF", abs(nf:gnfu{"1002"}))  -- gnfu = Generating Function
+print("|h1002| at sequence start via NF", abs(nf:haml{"1002"}))  -- haml = Hamiltonian Terms
+
+local RDT_table_nf = mtable 'ham_NF' {
+		{'name'}, 'value'	} 
+	  + { 'h3000',  (nf:haml{"3000"})}   -- Gets the Hamiltonian Term from row 1 of the table, i.e. at the start. Changing the row index allows access to RDT at all possible positions.
+	  + { 'h2100',  (nf:haml{"2100"})}
+	  + { 'h2010',  (nf:haml{"2010"})}
+	  + { 'h2001',  (nf:haml{"2001"})}
+	  + { 'h1200',  conj(nf:haml{"2100"})}  -- h1200 = complex conjugate of h2100
+	  + { 'h1110',  (nf:haml{"1110"})}
+	  + { 'h1101',  conj(nf:haml{"1110"})}
+	  + { 'h1020',  (nf:haml{"1020"})}
+	  + { 'h1011',  (nf:haml{"1011"})}
+	  + { 'h1002',  (nf:haml{"1002"})}
+	  + { 'h0300',  conj(nf:haml{"3000"})}
+	  + { 'h0210',  conj(nf:haml{"2001"})}
+	  + { 'h0201',  conj(nf:haml{"2010"})}
+	  + { 'h0120',  conj(nf:haml{"1002"})}
+	  + { 'h0111',  conj(nf:haml{"1011"})}
+	  + { 'h0102',  conj(nf:haml{"1020"})}
+	  + { 'h0030',  (nf:haml{"0030"})}
+	  + { 'h0021',  (nf:haml{"0021"})}
+	  + { 'h0012',  conj(nf:haml{"0021"})}
+	  + { 'h0003',  conj(nf:haml{"0030"})}
+RDT_table_nf:write(string.format(output_dir ..  "/ham_nf_qx_%.4f_qy_%.4f.tfs", qx0,qy0))  
+
+---------------------
+-- Table of Magnet Gradients
+---------------------
+
+local ktable = mtable 'magnet_gradients' {
+		{'name'}, 'value'	}
+	  + { 'kf', MADX.kf }
+	  + { 'kd', MADX.kd }
+	  + { 'kfs', MADX.kfs }
+	  + { 'kds', MADX.kds }
+	  + { 'kprxno39', MADX.kprxno39 }
+	  + { 'kprxno55', MADX.kprxno55 }
+	  + { 'kprxno', MADX.kprxno }
+	  + { 'kprxse', MADX.kprxse }
+	  + { 'kprxsk10', MADX.kprxsk10 }
+	  + { 'kprxsk14', MADX.kprxsk14 }
+	  + { 'kprxsk52', MADX.kprxsk52 }
+	  + { 'kprxsk58', MADX.kprxsk58 }
+	  + { 'kprodn', MADX.kprodn }
+	  + { 'kprono39', MADX.kprono39 }
+	  + { 'kprono55', MADX.kprono55 }
+ktable:write(string.format(output_dir ..  "/knob_values_qx_%.4f_qy_%.4f.tfs", qx0,qy0)) 	
+

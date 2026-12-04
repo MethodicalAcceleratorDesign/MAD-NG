@@ -23,17 +23,18 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, error, table in _G
+local assert, table in _G
 local max in math
 
-local command, mtable, warn, tostring                           in MAD
-local printf, tblncat                                           in MAD.utility
+local command, mtable, warn                                     in MAD
+local tblncat, strbracket                                       in MAD.utility
 local is_string, is_function, is_sequence, is_table,
       is_deferred, deferred                                     in MAD.typeid
 
 -- error command --------------------------------------------------------------o
 
 local algn_col  = {"dx", "dy", "ds", "dphi", "dtheta", "dpsi"}
+local algn_key  = {"dx", "dy", "dz", "dphi", "dtheta", "dpsi"}
 local merr_col  = {"mredx", "mredy", "mresx" , "mresy"}
 local merr_colx = {"mrex" , "mrey" , "mscalx", "mscaly"}
 local fcmp_col  = {}
@@ -53,11 +54,21 @@ local function mtbl_errors (self, sequ, mtbl)
   local cn = mtbl:colnames()
   for i,v in ipairs(cn) do cn[v:lower()] = i end
   assert(cn.name, "invalid mtable of errors, missing column 'name'")
+  cn.ds = cn.dz or cn.ds -- dz takes precedence over the MAD-X name ds
 
-  mtbl:foreach(\r,ri =>
+  local names = mtbl
+  if mtbl.refcol ~= cn[cn.name] then
+    names = mtable {{'name'}}
+    for i=1,#mtbl do names = names+{mtbl[i][cn.name]} end
+  end
+
+  mtbl:foreach(\r,ri -> do
     local dknl, dksl, algn, merr = {}, {}, {}, {}
     local nn  , ns  , na  , nm,nx = 0, 0, 0, 0, 0
-    local e = sequ[r[cn.name]]
+    local nam = r[cn.name]
+    local _, cnt = strbracket(nam)
+    local ei = sequ:index_of(cnt and nam or names:name_of(ri))
+    local e = ei and sequ[ei]
 
   --if e then
   --printf("%s->%s [in]:\n  dknl=%s\n  dksl=%s\n  algn=%s\n  merr=%s\n", r[cn.name], e.name,
@@ -73,7 +84,7 @@ local function mtbl_errors (self, sequ, mtbl)
     end
 
     for i,v in ipairs(algn_col) do
-      if cn[v] and r[cn[v]] ~= 0 then algn[v], na = r[cn[v]], i end
+      if cn[v] and r[cn[v]] ~= 0 then algn[algn_key[i]], na = r[cn[v]], i end
     end
 
     for i,v in ipairs(merr_col) do
@@ -101,7 +112,7 @@ local function mtbl_errors (self, sequ, mtbl)
     end
 
     if not (e.is_special or e.is_patch) then
-      sequ:misalign(algn, e)
+      sequ:misalign(algn, {ei,ei,'idx'})
     end
 
   --printf("%s->%s[out]:\n  dknl=%s\n  dksl=%s\n  algn=%s\n  merr=%s\n", r[cn.name], e.name,
@@ -120,11 +131,12 @@ local function set_errors (self, sequ, align, fcomp, mrerr)
   if not is_function(mrerr) then me =\ mrerr end
 
   local fadd in self
-  sequ:foreach(\e,ei =>
+  sequ:foreach(\e,ei,ip_ -> do
     if e.name:sub(1,1) == '$' then return end
 
     if align and not (e.is_special or e.is_patch) then
-      sequ:misalign(al(e), e)
+      assert(not ip_, "sub-element alignment errors must be set through its misalign attribute")
+      sequ:misalign(al(e), {ei,ei,'idx'})
     end
 
     if mrerr and e.is_monitor then
@@ -134,17 +146,19 @@ local function set_errors (self, sequ, align, fcomp, mrerr)
     if fcomp and (e.is_thick or e.is_thin) then
       local f = ef(e)
       assert(is_table(f), "invalid fcomp, table expected")
-      if fadd and (f.dknl or f.dksl) then
-        f.dknl, f.dksl = f.dknl or {}, f.dksl or {}
-        for i=1,max(#f.dknl,#e.dknl) do
-          f.dknl[i] = (f.dknl[i] or 0) + (e.dknl[i] or 0)
-        end
-        for i=1,max(#f.dksl,#e.dksl) do
-          f.dksl[i] = (f.dksl[i] or 0) + (e.dksl[i] or 0)
-        end
+      local fk, fs = f.dknl, f.dksl -- f may be shared by all elements: copy
+      if fadd then
+        local ek, es, dk, ds = e.dknl or {}, e.dksl or {}, {}, {}
+        fk, fs = fk or {}, fs or {}
+        for i=1,max(#fk,#ek) do dk[i] = (fk[i] or 0) + (ek[i] or 0) end
+        for i=1,max(#fs,#es) do ds[i] = (fs[i] or 0) + (es[i] or 0) end
+        fk, fs = dk, ds
+      else
+        fk = fk and table.move(fk, 1, #fk, 1, {})
+        fs = fs and table.move(fs, 1, #fs, 1, {})
       end
-      e.dknl = f.dknl
-      e.dksl = f.dksl
+      e.dknl = fk
+      e.dksl = fs
     end
   end, self.range, self.select)
 end
@@ -159,22 +173,27 @@ local function save_errors (self, sequ)
 
   local save = not self.compact
 
-  sequ:foreach(\e,ei =>
+  sequ:foreach(\e,ei,ip_ -> do
     if e.name:sub(1,1) == '$' then return end
 
-    local nn  , ns  , na  , nm   = 0, 0, 0, 0
-    local dknl, dksl, algn, merr =
-          e.dknl or {}, e.dksl or {}, sequ:ealign(ei) or {}, e.merr or {}
+    local dknl, dksl, merr = e.dknl or {}, e.dksl or {}, e.merr or {}
+    local algn = not ip_ and sequ:ealign(ei) or {}
     local row, n = {e.name}
 
     for i,v in ipairs( knl_col) do row[2*i+0] = dknl[i] or 0 end
     for i,v in ipairs( ksl_col) do row[2*i+1] = dksl[i] or 0 end n = #row
-    for i,v in ipairs(algn_col) do row[  i+n] = algn[v] or 0 end n = #row
+    for i,v in ipairs(algn_col) do row[  i+n] = algn[algn_key[i]] or 0 end n = #row
     for i,v in ipairs(merr_col) do row[  i+n] = merr[v] or 0 end
-    if save          then mtbl = mtbl + row
-    else for i=2,#row do
-      if row[i] ~= 0 then mtbl = mtbl + row break end
-    end end
+    local keep = save
+    if not keep then
+      for i=2,#row do if row[i] ~= 0 then keep = true break end end
+    end
+    if keep then
+      mtbl = mtbl + row
+      if not ip_ and sequ:index_of(mtbl:name_of(#mtbl)) ~= ei then
+        mtbl:set(#mtbl, 'name', sequ:name_of(ei))
+      end
+    end
   end, self.range, self.select)
 
   return mtbl
@@ -187,10 +206,10 @@ local function exec (self)
 
   -- clear errors
   if self.clear then
-    sequ:foreach(\e =>
+    sequ:foreach(\e -> do
       e.dknl, e.dksl, e.merr = nil, nil, nil
-      sequ:misalign(nil, e)
     end, self.range, self.select)
+    sequ:misalign(nil, self.range, self.select)
   end
 
   -- process from table

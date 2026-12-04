@@ -1,0 +1,408 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Aperture margin module (n1)
+ |
+ | Methodical Accelerator Design - Copyright (c) 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Provide the command aper_n1 computing the aperture margin n1, i.e. the largest
+    primary halo [sigma] fitting in the aperture, as the MAD-X command APERTURE
+    (same halo and pipe polygons, closed orbit tolerance and dispersions).
+  - The optics is computed by twiss at the slices of the elements (interval),
+    i.e. in the frame of the elements as the aperture check of track.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assert, ipairs, table in _G
+
+local abs, sqrt, sin, cos, tan, atan2, acos, floor, max, pi in math
+
+local _C, command, mtable, twiss, vector                         in MAD
+local printf, tblcat, tblrep                                     in MAD.utility
+local achain                                                    in MAD.gfunc
+local atfull, atend                                             in MAD.symint.slcsel
+local is_number, is_sequence, is_mappable, is_matrix,
+      is_nznatural, is_table                                   in MAD.typeid
+
+local fval                                                      in MAD.gmath
+
+local twopi = 2*pi
+
+-- polygons (MAD-X mad_aper.c) ------------------------------------------------o
+
+-- first quadrant of a rectangle-ellipse polygon (rectangle ap1,ap2, ellipse ap3,ap4)
+local function rectellipse (ap1, ap2, ap3, ap4, halo)
+  assert(ap1 > 0 and ap2 > 0 and ap3 > 0 and ap4 > 0, "invalid rectellipse parameters")
+  if (ap1/ap3)^2 + (ap2/ap4)^2 <= 1 then
+    return {[0]=ap1}, {[0]=ap2}, 0
+  end
+  local alfa = ap1 < ap3 and acos(ap1/ap3) or 0
+  local theta = ap2 < ap4 and acos(ap2/ap4) or 0
+  local napex, dang
+  if halo then
+    napex = 9
+  elseif abs(alfa+theta-pi/2) < 1e-26 then
+    napex = 0
+  else
+    napex = 1 + floor(18*abs(1-(alfa+theta)/(pi/2)))
+  end
+  dang = (pi/2-(alfa+theta))/max(napex,1)
+  if napex == 0 then return {[0]=ap1}, {[0]=ap2}, 0 end
+  local px, py = {}, {}
+  for i=0,napex do
+    local a = alfa + i*dang
+    px[i], py[i] = ap3*cos(a), ap4*sin(a)
+  end
+  return px, py, napex
+end
+
+-- mirror the first quadrant (0..ql) to the four quadrants, closed polygon as vectors
+local function quadrants (px, py, ql)
+  local i = ql+1
+  for j=ql,0,-1 do
+    if px[j] < 1e-10 then px[j] = 0 else px[i], py[i], i = -px[j],  py[j], i+1 end
+  end
+  for j=0,ql do
+    if py[j] < 1e-10 then py[j] = 0 else px[i], py[i], i = -px[j], -py[j], i+1 end
+  end
+  for j=ql,0,-1 do
+    if px[j] < 1e-10 then px[j] = 0 else px[i], py[i], i =  px[j], -py[j], i+1 end
+  end
+  if py[0] < 1e-10 then i = i-1 else px[i], py[i] = px[0], py[0] end
+  local vx, vy = vector(i+1), vector(i+1)
+  for k=0,i do vx._dat[k], vy._dat[k] = px[k], py[k] end
+  return vx, vy
+end
+
+-- pipe polygon of an element aperture in the aperture frame (nil if none)
+local function pipe (knd, ap)
+  if is_number(ap) then ap = {ap} end
+  local a1, a2, a3, a4 = ap[1] or 0, ap[2] or 0, ap[3] or 0, ap[4] or 0
+  if knd == 'circle' then
+    if a1 <= 0 then return nil end
+    return quadrants(rectellipse(a1, a1, a1, a1))
+  elseif knd == 'ellipse' then
+    if a1 <= 0 or a2 <= 0 then return nil end
+    return quadrants(rectellipse(a1, a2, a1, a2))
+  elseif knd == 'square' or knd == 'rectangle' then
+    if knd == 'square' then a2 = a1 end
+    if a1 <= 0 or a2 <= 0 then return nil end
+    local r = sqrt(a1^2+a2^2)
+    return quadrants(rectellipse(a1, a2, r, r))
+  elseif knd == 'rectcircle' or knd == 'lhcscreen' then
+    if a1 <= 0 or a2 <= 0 or a3 <= 0 then return nil end
+    return quadrants(rectellipse(a1, a2, a3, a3))
+  elseif knd == 'rectellipse' then
+    if a1 <= 0 or a2 <= 0 or a3 <= 0 or a4 <= 0 then return nil end
+    return quadrants(rectellipse(a1, a2, a3, a4))
+  elseif knd == 'racetrack' then
+    if a1 <= 0 or a2 <= 0 or a3 < 0 or a4 < 0 or a1 < a3 or a2 < a4 then return nil end
+    if a3 == 0 or a4 == 0 then return quadrants({[0]=a1}, {[0]=a2}, 0) end -- rectangle
+    local px, py, ql = rectellipse(a3, a4, a3, a4)
+    for i=0,ql do px[i], py[i] = px[i]+a1-a3, py[i]+a2-a4 end
+    return quadrants(px, py, ql)
+  elseif knd == 'octagon' then -- MAD-NG lengths, MAD-X angles converted by MADX
+    a4 = ap[4] or a3
+    if a1 <= 0 or a2 <= 0 or a3 < 0 or a4 < 0 or a3 > a1 or a4 > a2 then return nil end
+    return quadrants({[0]=a1, a1-a3}, {[0]=a2-a4, a2}, 1)
+  elseif knd == 'polygon' then
+    local vx = is_matrix(ap.vx) and ap.vx or vector(ap.vx)
+    local vy = is_matrix(ap.vy) and ap.vy or vector(ap.vy)
+    local n = #vx
+    if vx[1] ~= vx[n] or vy[1] ~= vy[n] then
+      vx, vy = vx:concat(vector{vx[1]}, 'vec'), vy:concat(vector{vy[1]}, 'vec')
+    end
+    return vx, vy
+  end
+  return nil -- e.g. bbox
+end
+
+-- tilt and offsets of the aperture as the aperture check (aperture or MAD-X attributes)
+local function aperframe (elm, ap)
+  if is_number(ap) then ap = {ap} end
+  local tilt, xoff, yoff in ap
+  local aoff = elm.aper_offset
+  return tilt or elm.aper_tilt or 0, xoff or aoff and aoff[1] or 0, yoff or aoff and aoff[2] or 0
+end
+
+-- move the pipe from the aperture frame to the element frame (inverse of the check)
+local function pipeframe (vx, vy, tilt, xoff, yoff)
+  local ca, sa = cos(tilt), sin(tilt)
+  local wx, wy = vector(#vx), vector(#vy)
+  for k=0,#vx-1 do
+    local u, v = vx._dat[k], vy._dat[k]
+    wx._dat[k], wy._dat[k] = ca*u - sa*v + xoff, sa*u + ca*v + yoff
+  end
+  return wx, wy
+end
+
+-- closed orbit tolerance at angle a: racetrack (xs, ys, r) in the first quadrant (aper_race)
+local function race (xs, ys, r, a)
+  if xs == 0 and ys == 0 and r == 0 then return 0, 0 end
+  local q = floor(a/(pi/2)) + 1
+  if q == 2 then a = pi-a elseif q == 3 then a = a-pi elseif q >= 4 then a = twopi-a end
+  if xs == 0 and ys == 0 then return r*cos(a), r*sin(a) end
+  if a == pi/2 then return 0, ys+r end
+  local a0, a1 = atan2(ys, xs+r), atan2(r+ys, xs)
+  if a <= a0 + 1e-26 then return xs+r, tan(a)*(xs+r) end
+  if a < a1 then
+    local tg = tan(a)
+    local at, bt, ct = 1+tg*tg, -2*(xs+tg*ys), xs*xs+ys*ys-r*r
+    local x = (-bt + sqrt(bt*bt-4*at*ct))/(2*at)
+    return x, x*tg
+  end
+  return (r+ys)*tan(pi/2-a), r+ys
+end
+
+-- sign of the quadrant of angle a (aper_adj_quad)
+local function quad (a, x, y)
+  local q = floor(a/(pi/2)) + 1
+  if q == 2 then return -x, y elseif q == 3 then return -x, -y elseif q == 4 then return x, -y end
+  return x, y
+end
+
+-- smallest pipe distance ratio along the rays from (cx,cy) through the halo apexes
+local function ratio (cx, cy, hx, hy, nh, vx, vy, polygon)
+  local n = #vx
+  if not _C.mad_pol_inside(cx, cy, n, vx._dat, vy._dat) then return 0 end
+  local px, py = vx._dat, vy._dat
+  local rmin, k = 999999, 0
+  for j=0,nh-1 do
+    local dx, dy = hx[j], hy[j]
+    for _=1,n-1 do -- start at the last intersected edge
+      local ax, ay = px[k]-cx, py[k]-cy
+      local ex, ey = px[k+1]-px[k], py[k+1]-py[k]
+      local den = dx*ey - dy*ex
+      if den ~= 0 then
+        local t = (ax*ey - ay*ex)/den
+        local u = (ax*dy - ay*dx)/den
+        if t >= 0 and u >= -1e-12 and u <= 1+1e-12 then
+          if t < rmin then rmin = t end
+          if not polygon then break end -- built-in shapes are convex
+        end
+      end
+      k = k+1 ; if k == n-1 then k = 0 end
+    end
+  end
+  return rmin
+end
+
+local function save_slice (e, m, lw, i)
+  return atfull(e,m,lw,i) or (not e or e.l == 0) and atend(e,m,lw,i)
+end
+
+local function save_frame (_, m)
+  local mtbl, data = m.mtbl, assert(m.__twdat, "aperture frame saving requires twiss")
+  local nrow, roll = data.nrow, fval(m.frot)
+  if not data.roll then mtbl:addcol('roll',tblrep(0,#mtbl)) ; data.roll = true end
+  local col = mtbl.roll
+  if not is_table(col) then col:_reshapeto(nrow) end
+  for i=(data.nroll or 0)+1,nrow do col[i] = roll end
+  data.nroll = nrow
+  return true
+end
+
+local atsave_dft  = \ -> save_frame -- aper_n1.atsave  returns save_frame
+local savesel_dft = \ -> save_slice -- aper_n1.savesel returns save_slice
+
+local function check_frame (self, sequ, tws)
+  if tws:colname'roll' then return end
+  local misalign = tws.misalign
+  if misalign == nil then misalign = self.misalign end
+  sequ:foreach(\e,i,p -> do
+    local al = e.misalign or not p and sequ:align(i)
+    local el = misalign and not p and sequ:ealign(i)
+    assert(fval(e.tilt or 0) == 0 and fval(al and al.dpsi or 0) == 0 and
+           fval(el and el.dpsi or 0) == 0,
+           "missing roll column in twiss table, use atsave=aper_n1.atsave")
+  end, nil, {subelem=true})
+end
+
+-- n1 command -----------------------------------------------------------------o
+
+local function exec (self)
+  local sequ = assert(self.sequence, "missing sequence")
+  assert(is_sequence(sequ), "invalid sequence")
+  local beam = assert(self.beam or sequ.beam, "missing beam")
+
+  local interval, halo, cor, bbeat, dp, dqf, betaqfx, dparx, dpary, nco, aperoff, info in self
+  assert(is_nznatural(nco), "invalid nco (positive integer expected)")
+  local bbx, bby = bbeat, bbeat
+  if is_mappable(bbeat) then bbx, bby = bbeat[1], bbeat[2] end
+
+  -- twiss at the slices of the elements with an aperture (thin: exit)
+  local tws = self.mtable
+  if not tws then
+    local nsl = \e -> e.aperture and max(1, floor(e.l/interval)) or 1
+    local atsave, savesel = self:var_get'atsave', self:var_get'savesel'
+    if atsave  == atsave_dft  then atsave  = save_frame end
+    if savesel == savesel_dft then savesel = save_slice end
+    if atsave ~= save_frame then atsave = achain(save_frame,atsave) end
+    tws = twiss { exec=false } :copy_variables(self) { nslice=nsl, save='atfull',
+                                     atsave=atsave, savesel=savesel, info=info-1 }
+    assert(tws, "twiss failed, n1 not computed")
+  end
+  assert(not tws.dpder, "invalid twiss mtable (d/dpt expected, dpder=false)") -- dx*dp, dp in pt
+
+  check_frame(self, sequ, tws)
+
+  -- halo polygon in sigma (MAD-X: rectellipse {h, v, r, r} with 9+1 apexes per quadrant)
+  local hx, hy = quadrants(rectellipse(halo[3], halo[4], halo[2], halo[2], true))
+  local nh = #hx
+  local shx, shy = vector(nh), vector(nh)
+
+  local ex, ey = beam.ex, beam.ey
+  local dang = twopi/(4*nco)
+
+  local mtbl = mtable 'n1' {
+    type='n1', title=tws.title, __seq=sequ,
+    {'name'}, 'kind', 's', 'slc', 'n1', 'n1x_m', 'n1y_m', 'x', 'y', 'beta11', 'beta22',
+    'dx', 'dy', 'apertype', 'aper_1', 'aper_2', 'aper_3', 'aper_4', 'rtol', 'xtol', 'ytol',
+  }
+  local n1min, n1name, n1s = 999999, '', 0
+
+  local col = \c -> tws:getcol(c)
+  local name, kind, s, slc, eidx = col'name', col'kind', col's', col'slc', col'eidx'
+  local x, y, pt, beta11, beta22 = col'x', col'y', col'pt', col'beta11', col'beta22'
+  local dx, dy, sidx = col'dx', col'dy', tws:colname'sidx' and col'sidx'
+  local roll = tws:colname'roll' and col'roll'
+  local id = tws:colname'id' and col'id'
+  local turn = tws:colname'turn' and col'turn'
+  local elems, aps, last = table.new(#tws,0), table.new(#tws,0), {}
+  local cache = {}
+
+  -- physical end of each thin occurrence, core end or marker exit as fallback
+  for i=1,#tws do
+    local ei,si = eidx[i],sidx and sidx[i] or 0
+    local elm = sequ[ei]
+    if elm and si > 0 then elm = elm[si] end
+    local ap = elm and elm.name == name[i] and elm.aperture -- not implicit drifts
+    if ap then
+      elems[i],aps[i] = elm,ap
+      if elm.l == 0 and (slc[i] >= 0 or slc[i] == -2 or slc[i] == -4) then
+        local pid,trn = id and id[i] or 1,turn and turn[i] or 1
+        local group = last[ei] or {} ; last[ei] = group
+        local sub = group[si] or {} ; group[si] = sub
+        local par = sub[pid] or {} ; sub[pid] = par
+        local prev = par[trn]
+        if not prev or slc[i] == -4 or slc[prev] ~= -4 and slc[i] > slc[prev] then
+          par[trn] = i
+        end
+      end
+    end
+  end
+
+  for i=1,#tws do
+    local elm,ap = elems[i],aps[i]
+    local selected = slc[i] >= 0
+    if ap and elm.l == 0 then
+      local group = last[eidx[i]]
+      local sub = group and group[sidx and sidx[i] or 0]
+      local par = sub and sub[id and id[i] or 1]
+      selected = par and par[turn and turn[i] or 1] == i
+    end
+    if ap and selected then
+      local knd = elm.apertype or 'circle'
+      local pp = cache[elm]
+      if not pp then
+        local vx, vy = pipe(knd, ap)
+        if vx and aperoff then vx, vy = pipeframe(vx, vy, aperframe(elm, ap)) end
+        pp = vx and {vx, vy} or false ; cache[elm] = pp
+      end
+      if pp then
+        local angle = roll and roll[i] or 0
+        if pp.roll ~= angle then
+          pp.roll,pp.ca,pp.sa = angle,cos(angle),sin(angle)
+          if angle == 0 then pp.vx,pp.vy = pp[1],pp[2]
+          else pp.vx,pp.vy = pipeframe(pp[1],pp[2],angle,0,0) end
+        end
+        local xo,yo = x[i],y[i]
+        if angle ~= 0 then xo,yo = pp.ca*xo-pp.sa*yo,pp.sa*xo+pp.ca*yo end
+        -- halo in m, parasitic and design dispersions, tolerances
+        local bx, by, ddx, ddy = beta11[i], beta22[i], dx[i], dy[i]
+        local sx, sy = bbx*sqrt(ex*bx), bby*sqrt(ey*by)
+        for k=0,nh-1 do shx._dat[k], shy._dat[k] = hx._dat[k]*sx, hy._dat[k]*sy end
+        local parxd = dparx*sqrt(bx/betaqfx)*dqf
+        local paryd = dpary*sqrt(by/betaqfx)*dqf
+        local dpx = bbx*parxd*(abs(pt[i])+dp) + (bbx-1)*abs(ddx*dp)
+        local dpy = bby*paryd*(abs(pt[i])+dp) + (bby-1)*abs(ddy*dp)
+        local tol = elm.aper_tol or {}
+        local r, xs, ys = tol[1] or 0, tol[2] or 0, tol[3] or 0
+        assert(r >= 0 and xs >= 0 and ys >= 0, "invalid negative aper_tol")
+
+        local rmin, polygon = 999999, knd == 'polygon'
+        for c=0,(ddx ~= 0 or ddy ~= 0) and 1 or 0 do -- design dispersion +/-
+          local sgn = c == 0 and dp or -dp
+          local a = 0
+          while a < twopi do
+            local tx, ty = quad(a, race(xs+dpx, ys+dpy, cor+r, a))
+            local rt = ratio(tx+xo+sgn*ddx, ty+yo+sgn*ddy, shx._dat, shy._dat, nh,
+                             pp.vx, pp.vy, polygon)
+            if rt < rmin then rmin = rt end
+            a = a + dang
+          end
+        end
+
+        local n1 = rmin*halo[1]
+        local apv = is_number(ap) and {ap} or ap
+        mtbl = mtbl + { name[i], kind[i], s[i], slc[i], n1, n1*sx, n1*sy, xo, yo, bx, by,
+                        ddx, ddy, knd, apv[1] or 0, apv[2] or 0, apv[3] or 0, apv[4] or 0,
+                        r, xs, ys }
+        if n1 < n1min then n1min, n1name, n1s = n1, name[i], s[i] end
+      end
+    end
+  end
+
+  mtbl.n1min, mtbl.n1name, mtbl.n1s = n1min, n1name, n1s
+  if info >= 1 then
+    printf("aperture limit: %s, n1: %g, at: %g\n", n1name, n1min, n1s)
+  end
+  return mtbl, tws
+end
+
+local aper_n1 = command 'aper_n1' {
+  sequence=nil,      -- sequence (required)                               (twss)
+  beam=nil,          -- beam (or sequence.beam)                           (twss)
+  mtable=nil,        -- twiss mtable saved at slices (atfull), or computed  (n1)
+
+  interval=1,        -- slice length [m], nslice = max(1, floor(l/interval))  (n1)
+  halo={6, 8.4, 7.3, 7.3}, -- primary halo, secondary halo radius, h, v cuts [sigma] (n1)
+  cor=0.004,         -- maximum radial closed orbit uncertainty [m]         (n1)
+  bbeat=1.1,         -- beam size increase (number or {x, y})               (n1)
+  dp=0.0015,         -- bucket edge in pt                                   (n1)
+  dqf=2.086,         -- peak linear dispersion of the arc [m]               (n1)
+  betaqfx=170.25,    -- beta x in the arc focusing quadrupoles [m]          (n1)
+  dparx=0.273,       -- fractional horizontal parasitic dispersion          (n1)
+  dpary=0.273,       -- fractional vertical parasitic dispersion            (n1)
+  nco=5,             -- number of azimuths per quadrant for the tolerance   (n1)
+  aperoff=false,     -- use aperture tilt and offsets (ignored by MAD-X)    (n1)
+  atsave=atsave_dft, -- retain frame angles in the twiss table             (n1)
+  savesel=savesel_dft,-- include the physical end of thin elements          (n1)
+
+  info=0,            -- information level (output on terminal)            (twss)
+
+  exec=exec,         -- command to execute upon children creation
+
+  __attr = tblcat(   -- list of all setup attributes
+    twiss.__attr, { 'mtable', 'interval', 'halo', 'cor', 'bbeat', 'dp', 'dqf', 'betaqfx',
+                    'dparx', 'dpary', 'nco', 'aperoff' },
+    {noeval=twiss.__attr.noeval}
+  )
+} :set_readonly()    -- reference aper_n1 command is readonly
+
+-- end ------------------------------------------------------------------------o
+return { aper_n1 = aper_n1 }

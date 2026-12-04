@@ -109,6 +109,11 @@ mad_ctpsa_nzero0 (ctpsa_t *t, ord_t lo, ord_t hi, log_t upt)
   if (lo > hi) return -1;
   const idx_t *o2i = t->d->ord2idx;
   idx_t i = o2i[lo], ni = o2i[hi+1]-1;
+  if (!upt) { // read-only query: no sentinel in a shared input
+    for (; i <= ni; ++i) if (t->coef[i]) return i;
+    return -1;
+  }
+  if (i > ni) { t->lo = 1, t->hi = 0; return -1; }
   cpx_t c = t->coef[ni]; t->coef[ni] = 1; // set stopper
   while (!t->coef[i]) ++i;
   t->coef[ni] = c;                        // restore value
@@ -126,8 +131,13 @@ mad_ctpsa_nzero0r (ctpsa_t *t, ord_t lo, ord_t hi, log_t upt)
 {
   assert(t);
   const idx_t *o2i = t->d->ord2idx;
-  for (ord_t o = hi; o >= lo; o--) {
+  for (int o = hi; o >= lo; o--) {
     idx_t i = o2i[o], ni = o2i[o+1]-1;
+    if (i > ni) continue;
+    if (!upt) {
+      for (; i <= ni; ++i) if (t->coef[i]) return i;
+      continue;
+    }
     cpx_t c = t->coef[ni]; t->coef[ni] = 1; // set stopper
     while (!t->coef[i]) ++i;
     t->coef[ni] = c;                        // restore value

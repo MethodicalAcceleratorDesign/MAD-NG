@@ -27,17 +27,17 @@
 // --- implementation ---------------------------------------------------------o
 
 str_t
-mad_mono_prt (ssz_t n, const ord_t a[n], char s[n+1])
+mad_mono_prt (ssz_t n, const ord_t a[], char s[])
 {
   assert(a && s);
   ensure(n >= 0, "invalid monomial length");
-  FOR(i,n) s[i] = a[i] + (a[i] < 10 ? '0' : (a[i] < 36 ? 'A'-10 : 'a'-36));
+  FOR(i,n) s[i] = a[i] >= 62 ? '#' : a[i] + (a[i] < 10 ? '0' : (a[i] < 36 ? 'A'-10 : 'a'-36)); // '#': no digit
   s[n] = '\0';
   return s;
 }
 
 void
-mad_mono_str (ssz_t n, ord_t a[n], str_t s)
+mad_mono_str (ssz_t n, ord_t a[], str_t s)
 {
   assert(a && s);
   ensure(n >= 0, "invalid monomial length");
@@ -49,7 +49,7 @@ mad_mono_str (ssz_t n, ord_t a[n], str_t s)
 }
 
 void
-mad_mono_fill (ssz_t n, ord_t a[n], ord_t v)
+mad_mono_fill (ssz_t n, ord_t a[], ord_t v)
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -57,7 +57,7 @@ mad_mono_fill (ssz_t n, ord_t a[n], ord_t v)
 }
 
 void
-mad_mono_copy (ssz_t n, const ord_t a[n], ord_t r[n])
+mad_mono_copy (ssz_t n, const ord_t a[], ord_t r[])
 {
   assert(a && r);
   ensure(n >= 0, "invalid monomial length");
@@ -65,7 +65,7 @@ mad_mono_copy (ssz_t n, const ord_t a[n], ord_t r[n])
 }
 
 ord_t
-mad_mono_min (ssz_t n, const ord_t a[n])
+mad_mono_min (ssz_t n, const ord_t a[])
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -75,7 +75,7 @@ mad_mono_min (ssz_t n, const ord_t a[n])
 }
 
 ord_t
-mad_mono_max (ssz_t n, const ord_t a[n])
+mad_mono_max (ssz_t n, const ord_t a[])
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -85,7 +85,7 @@ mad_mono_max (ssz_t n, const ord_t a[n])
 }
 
 u32_t
-mad_mono_ord (ssz_t n, const ord_t a[n])
+mad_mono_ord (ssz_t n, const ord_t a[])
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -95,7 +95,7 @@ mad_mono_ord (ssz_t n, const ord_t a[n])
 }
 
 num_t
-mad_mono_ordp (ssz_t n, const ord_t a[n], idx_t stp)
+mad_mono_ordp (ssz_t n, const ord_t a[], idx_t stp)
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -106,7 +106,7 @@ mad_mono_ordp (ssz_t n, const ord_t a[n], idx_t stp)
 }
 
 num_t
-mad_mono_ordpf (ssz_t n, const ord_t a[n], idx_t stp)
+mad_mono_ordpf (ssz_t n, const ord_t a[], idx_t stp)
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -117,7 +117,7 @@ mad_mono_ordpf (ssz_t n, const ord_t a[n], idx_t stp)
 }
 
 log_t
-mad_mono_eqn (ssz_t n, const ord_t a[n], ord_t b)
+mad_mono_eqn (ssz_t n, const ord_t a[], ord_t b)
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -126,7 +126,7 @@ mad_mono_eqn (ssz_t n, const ord_t a[n], ord_t b)
 }
 
 log_t
-mad_mono_eq (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_eq (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);
   ensure(n >= 0, "invalid monomial length");
@@ -135,7 +135,7 @@ mad_mono_eq (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 log_t
-mad_mono_lt (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_lt (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);
   ensure(n >= 0, "invalid monomial length");
@@ -144,7 +144,7 @@ mad_mono_lt (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 log_t
-mad_mono_le (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_le (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);
   ensure(n >= 0, "invalid monomial length");
@@ -153,7 +153,7 @@ mad_mono_le (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 log_t
-mad_mono_ok (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_ok (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);       // b is the ref !
   ensure(n >= 0, "invalid monomial length");
@@ -166,7 +166,7 @@ mad_mono_ok (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 log_t
-mad_mono_ok_ (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_ok_ (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);       // b is the ref !
   ensure(n >= 0, "invalid monomial length");
@@ -179,7 +179,7 @@ mad_mono_ok_ (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 int
-mad_mono_cmp (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_cmp (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);
   ensure(n >= 0, "invalid monomial length");
@@ -188,7 +188,7 @@ mad_mono_cmp (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 int
-mad_mono_rcmp (ssz_t n, const ord_t a[n], const ord_t b[n])
+mad_mono_rcmp (ssz_t n, const ord_t a[], const ord_t b[])
 {
   assert(a && b);
   ensure(n >= 0, "invalid monomial length");
@@ -197,7 +197,7 @@ mad_mono_rcmp (ssz_t n, const ord_t a[n], const ord_t b[n])
 }
 
 void
-mad_mono_add (ssz_t n, const ord_t a[n], const ord_t b[n], ord_t r[n])
+mad_mono_add (ssz_t n, const ord_t a[], const ord_t b[], ord_t r[])
 {
   assert(a && b && r);
   ensure(n >= 0, "invalid monomial length");
@@ -205,7 +205,7 @@ mad_mono_add (ssz_t n, const ord_t a[n], const ord_t b[n], ord_t r[n])
 }
 
 void
-mad_mono_sub (ssz_t n, const ord_t a[n], const ord_t b[n], ord_t r[n])
+mad_mono_sub (ssz_t n, const ord_t a[], const ord_t b[], ord_t r[])
 {
   assert(a && b && r);
   ensure(n >= 0, "invalid monomial length");
@@ -213,15 +213,15 @@ mad_mono_sub (ssz_t n, const ord_t a[n], const ord_t b[n], ord_t r[n])
 }
 
 void
-mad_mono_cat (ssz_t n, const ord_t a[n],
-              ssz_t m, const ord_t b[m], ord_t r[n+m])
+mad_mono_cat (ssz_t n, const ord_t a[],
+              ssz_t m, const ord_t b[], ord_t r[])
 {
   mad_mono_copy(n, a, r  );
   mad_mono_copy(m, b, r+n);
 }
 
 void
-mad_mono_rev (ssz_t n, const ord_t a[n], ord_t r[n])
+mad_mono_rev (ssz_t n, const ord_t a[], ord_t r[])
 {
   assert(a && r);
   ensure(n >= 0, "invalid monomial length");
@@ -234,7 +234,7 @@ mad_mono_rev (ssz_t n, const ord_t a[n], ord_t r[n])
 // -- printing
 
 void
-mad_mono_print (ssz_t n, const ord_t a[n], str_t sep_, FILE *fp_)
+mad_mono_print (ssz_t n, const ord_t a[], str_t sep_, FILE *fp_)
 {
   assert(a);
   ensure(n >= 0, "invalid monomial length");
@@ -246,7 +246,7 @@ mad_mono_print (ssz_t n, const ord_t a[n], str_t sep_, FILE *fp_)
 
   if (!n)  { fprintf(fp_, "%s%s", sep+2, sep+4); return; }
 
-  n -= 1;    fprintf(fp_,               sep+2);
+  n -= 1;    fputs(sep+2, fp_);
   FOR(i,n) { fprintf(fp_, "%d%s", a[i], sep+0); }
              fprintf(fp_, "%d%s", a[n], sep+4);
 }

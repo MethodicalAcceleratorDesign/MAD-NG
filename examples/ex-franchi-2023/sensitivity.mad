@@ -1,0 +1,67 @@
+local here=arg[0]:match('^(.*[/\\])') or './'
+package.path=here..'?.mad;'..package.path
+local C=require 'common'
+local fault=assert(arg[1],'fault or selfcheck expected');C.cmap=arg[2]=='cpp'
+if fault=='selfcheck' then
+  local function rejects(fun,pattern,...)
+    local ok,err=pcall(fun,...)
+    assert(not ok and tostring(err):find(pattern,1,true), 'guard did not reject '..pattern)
+  end
+  rejects(C.near,'error',0/0,0,1)
+  rejects(C.near,'error',math.huge,0,1)
+  rejects(C.near,'tolerance',0,0,-1)
+  rejects(C.near,'tolerance',0,0,math.huge)
+  rejects(C.near,'error',0,1,0)
+  rejects(C.bpm,'BPM coverage',{rows={}})
+  local H=require 'hamiltonian-reference'
+  rejects(H.weight,'resonant term',{['1100']=0i},{.2,.3},{0,0},'inverse')
+  C.near(1,1,0,'exact comparison')
+  print('GUARDS PASS');return
+end
+local block
+if fault=='missing-bpm' or fault=='phase-sign' or fault=='energy-scale' then
+  local twiss=C.twiss
+  C.twiss=function(...)
+    local t=twiss(...)
+    for name,row in pairs(t.rows) do
+      if name:match('^b%d+$') then
+        if fault=='missing-bpm' then t.rows[name]=nil
+        elseif fault=='phase-sign' then row.mux=-row.mux
+        else row.a.x:set('000001',row.a.x:get('000001')/C.beam.beta) end
+      end
+    end
+    return t
+  end
+  block=fault=='missing-bpm' and 'response' or fault=='phase-sign' and 'linear' or 'chromatic'
+elseif fault=='skew-sign' then
+  local sequence=C.sequence
+  C.sequence=function(opt)
+    local changed=C.copy(opt);changed.skew=-(changed.skew or 0)
+    return sequence(changed)
+  end
+  block='coupling'
+elseif fault=='linear-kick' or fault=='missing-sextupole' or fault=='time-kick' then
+  local track=C.track
+  C.track=function(opt,cfg)
+    if fault=='missing-sextupole' then opt=C.copy(opt);opt.sext=0;opt.sskew=0 end
+    local t,m,err=track(opt,cfg)
+    if fault=='linear-kick' then m[1].px=m[1].px+.01*m[1].x
+    elseif fault=='time-kick' then m[1].t=cfg.X0.t:copy() end
+    return t,m,err
+  end
+  block=fault=='linear-kick' and 'linear' or fault=='time-kick' and 'canonical-tracking' or 'generators'
+elseif fault=='frame-term' or fault=='orbit-term' then
+  local H=require 'hamiltonian-reference';local bracket=H.halfbracket
+  H.halfbracket=function(a,b)
+    if fault=='frame-term' then return {} end
+    local linear=false
+    for key in pairs(a) do
+      local degree=0;for j=1,4 do degree=degree+tonumber(key:sub(j,j)) end
+      if degree==1 then linear=true end
+    end
+    return linear and {} or bracket(a,b)
+  end
+  block=fault=='orbit-term' and 'chromatic-brackets' or 'chromatic-basis'
+else error('unknown fault: '..fault) end
+require(block)()
+error('INJECTED FAULT WAS NOT DETECTED: '..fault)

@@ -1,0 +1,124 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | LHC arc cell: accurate misalignment model (two beam lines, one assembly)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - The ultimate test: a realistic LHC arc cell, where each physical magnet
+    assembly (short straight section, long straight section around a main
+    dipole) is shared by the two counter-rotating beam lines LHCB1/LHCB2 at
+    a fixed lateral separation `sep` (the sref/changeref passage, keyed by
+    the "fodo1"/"fodo2" sub-tables -- see test_assembly_sref.mad), combined
+    with a REAL, independent misalignment error on top of each assembly
+    (the assembly's own top-level `misalign=`, exercised with all 6
+    quantities individually and combined -- see test_assembly.mad), on the
+    reused assembly templates (each assembly is placed several times, both
+    within one beam's cell and across both beams -- see the flatten_asm
+    fix), at realistic LHC scale (106.9m, real dipole bends).
+  - Adapted from the LHC arc cell description slide (L. Deniau, ATS
+    Seminar, "Accurate Misalignment Model"): same elements, lengths,
+    assembly/sequence layout and passage; `from=prv` in the original is
+    written here as the equivalent `from='prev'`, and the beam separation
+    `sep` (left symbolic on the slide) is set to the real LHC value of
+    194 mm.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence                                                       in MAD
+local sbend, quadrupole, sextupole, octupole, hkicker, vkicker, monitor,
+      assembly                                                      in MAD.element
+local twopi                                                          in MAD.constant
+
+local sep = 0.194 -- LHC beam 1 / beam 2 separation [m]
+
+-- errs = {sssa=, sssb=, lba=, lbb=} -- each assembly's own misalignment
+-- error (nil for none), on top of the fixed dx=-+sep passage.
+local function build_cell (beam, errs)
+  errs = errs or {}
+
+  -- element templates -- from='prev' makes at=... (when given) and the
+  -- plain default placement both relative to the previous element.
+  local mb   = sbend      'mb'   { l=14.30, from='prev', angle=twopi/1232 }
+  local mq   = quadrupole 'mq'   { l= 3.10, from='prev' }
+  local ms   = sextupole  'ms'   { l= 0.37, from='prev' }
+  local mo   = octupole   'mo'   { l= 0.32, from='prev' }
+  local mcs  = sextupole  'mcs'  { l= 0.11, from='prev' }
+  local mcdo = octupole   'mcdo' { l= 0.07, from='prev' }
+  local mcbh = hkicker    'mcbh' { l= 0.65, from='prev' }
+  local mcbv = vkicker    'mcbv' { l= 0.65, from='prev' }
+  local bpm  = monitor    'bpm'  { l= 0   , from='prev' }
+
+  local mba = mb 'mba' {}
+  local mbb = mb 'mbb' {}
+
+  -- short straight sections (quad + sextupole + octupole + orbit corrector)
+  local sssa = assembly 'sssa' { l=5.58, misalign=errs.sssa,
+    fodo1 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbv {at=0.08}, misalign={dx=-sep} },
+    fodo2 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbh {at=0.08}, misalign={dx=+sep} },
+  }
+  local sssb = assembly 'sssb' { l=5.58, misalign=errs.sssb,
+    fodo1 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbh {at=0.08}, misalign={dx=-sep} },
+    fodo2 = { bpm {}, mo {at=0.6}, mq {at=0.3}, ms {at=0.16}, mcbv {at=0.08}, misalign={dx=+sep} },
+  }
+
+  -- long straight sections (spool piece(s) + main dipole)
+  local lba = assembly 'lba' { l=15, at=0.75, from='prev', misalign=errs.lba,
+    fodo1 = { mcdo {}, mba {at=0.3}, mcs {at=0.22}, misalign={dx=-sep} },
+    fodo2 = { mcdo {}, mba {at=0.3}, mcs {at=0.22}, misalign={dx=+sep} },
+  }
+  local lbb = assembly 'lbb' { l=15, at=0.75, from='prev', misalign=errs.lbb,
+    fodo1 = {          mbb {at=0.3}, mcs {at=0.22}, misalign={dx=-sep} },
+    fodo2 = {          mbb {at=0.3},                misalign={dx=+sep} },
+  }
+
+  -- one arc cell, shared by both beams (fresh sequence per beam name:
+  -- 'fodo1' selects each assembly's fodo1 sub-table, 'fodo2' its fodo2)
+  return sequence (beam) { l=106.9, refer="entry",
+    sssa { at=0 }, lba {}, lbb {}, lba {},
+    sssb { at=53.45 }, lbb {}, lba {}, lbb {},
+  }
+end
+
+local common = dofile('common.mad')
+
+local cases = {
+  {label="dx alone",   mis={dx=0.0008}},
+  {label="dy alone",   mis={dy=0.0006}},
+  {label="dz alone",   mis={dz=0.001}},
+  {label="dtheta alone", mis={dtheta=3e-5}},
+  {label="dphi alone", mis={dphi=2e-5}},
+  {label="dpsi alone", mis={dpsi=4e-5}},
+  {label="all 6 combined", mis={dx=0.0008, dy=0.0006, dz=0.001, dtheta=3e-5, dphi=2e-5, dpsi=4e-5}},
+  {label="all 6, mixed signs", mis={dx=-0.0008, dy=0.0006, dz=-0.001, dtheta=-3e-5, dphi=2e-5, dpsi=-4e-5}},
+}
+
+-- each assembly type is placed several times, both within one beam's cell
+-- (lba x3, lbb x3) and across both beams (every assembly, in both fodo1
+-- and fodo2) -- exactly the "reused assembly template" pattern that used
+-- to corrupt the shared sref sub-table on its second use anywhere (see
+-- madl_sequence.mad flatten_asm). Misaligning one assembly type at a time
+-- keeps the case count sane while still exercising every reused instance
+-- of that type simultaneously.
+
+for _, beam in ipairs{'fodo1', 'fodo2'} do
+  for _, asm in ipairs{'sssa', 'sssb', 'lba', 'lbb'} do
+    for _, c in ipairs(cases) do
+      local errs = {[asm] = c.mis}
+      common.check(("%-4s %-4s %-24s"):format(beam, asm, c.label),
+                   build_cell(beam, errs), build_cell(beam, errs))
+    end
+  end
+  local errs_all = {sssa=cases[7].mis, sssb=cases[8].mis, lba=cases[7].mis, lbb=cases[8].mis}
+  common.check(("%-4s all assemblies misaligned simultaneously"):format(beam),
+               build_cell(beam, errs_all), build_cell(beam, errs_all))
+end
+
+os.exit(common.summary("LHC CELL") > 0 and 1 or 0)
+
+-- end ------------------------------------------------------------------------o

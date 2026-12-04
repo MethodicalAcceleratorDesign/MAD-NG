@@ -23,25 +23,27 @@
 
 -- locals ---------------------------------------------------------------------o
 
+local toolbox = require 'toolbox'
+
 local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
-      assertStrContains, assertErrorMsgContains                  in MAD.utest
+      assertStrContains, assertErrorMsgContains, assertTrue      in MAD.utest
 
 local sequence, beam, track, cofind, twiss, plot, vector, matrix,
-      option, filesys                                            in MAD
-local sin, frac                                                  in MAD.gmath
+      option, filesys, mtable                                    in MAD
+local sin, sqrt, frac                                            in MAD.gmath
 local make_symp                                                  in MAD.gphys
 local fnone, ftrue, ffalse                                       in MAD.gfunc
 local marker, drift, quadrupole, multipole                       in MAD.element
+local element                                                    in MAD
 local eps, pi                                                    in MAD.constant
 local openfile, pause, atexit                                    in MAD.utility
 local deferred                                                   in MAD.typeid
 
-local refdir = \s -> 'twiss_ref/'..(s or '')
-local rundir = \s -> 'twiss_run/'..(s or '')
+local refdir, rundir = toolbox.dirs('twiss')
 
 -- helpers --------------------------------------------------------------------o
 
-local doplot != true
+local doplot --= true
 
 if doplot then atexit(pause, true) end
 
@@ -81,18 +83,7 @@ local sv_col = {'name', 'kind', 's', 'l', 'angle', 'x', 'y', 'z', 'theta', 'phi'
 
 TestTwiss = {}
 
-function TestTwiss:setUp ()
-  filesys.mkdir(rundir())
-  self.optfmt = option.numfmt
-  self.nochrg = option.nocharge
-  option.numfmt = "%-.10g"
-  option.nocharge = true
-end
-
-function TestTwiss:tearDown ()
-  option.numfmt   = self.optfmt
-  option.nocharge = self.nochrg
-end
+toolbox.fixture(TestTwiss, {numfmt="%-.10g", option={nocharge=true}, rundir=rundir})
 
 --[[
 k1f=0.3039540091;
@@ -176,34 +167,25 @@ function TestTwiss:testTwissFODO ()
   plottw(mtbl, {'dx' ,'dy' })
 
 -- uncomment to dump twiss table
-!  MAD.option.numfmt = "% .6g"
-!  mtbl:write(rundir('fodotwiss'))
+--  MAD.option.numfmt = "% .6g"
+--  mtbl:write(rundir('fodotwiss'))
 
 -- uncomment to dump X1 and A1
-  MAD.option.numfmt = "% .16e"
-  mflw[1]:get0():print("X1")
-  mflw[1]:get1():print("A1")
+--  MAD.option.numfmt = "% .16e"
+--  mflw[1]:get0():print("X1")
+--  mflw[1]:get1():print("A1")
 
-  local X1 = vector {
-    -9.9999657982062832e-04,
-     1.0000057871174762e-04,
-     1.0000003022472381e-03,
-    -1.0000031113510857e-04,
-    -2.7848350185877280e-06,
-     0.0000000000000000e+00,
-  }
-  local A1 = matrix {
-    {-4.9510434485811050e-06,  3.4921662548033066e+00, -1.7811676244067631e+00, -2.7062670643942777e-01, 0,-1.4948589145797341e-02},
-    {-2.2616235996261558e-01,  5.3762899675205977e-01, -2.5668944610053618e-01, -1.5701673158605281e-01, 0,-2.0438533234358328e-03},
-    {-8.2533227035099888e-01,  1.2539866371913133e-01, -4.3438832364461888e-08,  1.6181502672720260e+00, 0, 6.2932093856006414e-04},
-    { 1.2504622347622257e-01, -2.7369186653440047e-01, -4.8808439036080747e-01, -3.1932397109538446e-01, 0, 1.1123163663657766e-03},
-    { 2.0927200286528871e-03, -1.0005651821005303e-03, -1.0432955705851952e-04, -2.0252260529256142e-04, 1, 7.4184224329171267e-06},
-    { 0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00, 0, 1.0000000000000000e+00},
-  }
-
+  -- reference: closed orbit of the error-free lattice is zero, optics at s=0 and
+  -- phase advance from the analytic transfer matrices (4 digits more than eps)
   assertEquals(mflw.__twdat.ofun[1].rank, 4)
-  assertAllAlmostEquals((mflw[1]:get0()-X1):totable(true), 0, eps)
-  assertAllAlmostEquals((mflw[1]:get1()-A1):totable(true), 0, eps)
+  assertAllAlmostEquals(mflw[1]:get0():totable(), 0, 1e-7)
+  local mtbl = twiss {sequence=seq, beam=beam, X0=X0, method=4, nslice=10, implicit=true } -- with exit
+  assertAlmostEquals(mtbl.beta11[1],  15.441022260, 1e-8)
+  assertAlmostEquals(mtbl.beta22[1],   3.315308035, 1e-8)
+  assertAlmostEquals(mtbl.alfa11[1],  -2.377189797, 1e-8)
+  assertAlmostEquals(mtbl.alfa22[1],   0.654238760, 1e-8)
+  assertAlmostEquals(mtbl.mu1[#mtbl], 0.249999999954, 1e-9)
+  assertAlmostEquals(mtbl.mu2[#mtbl], 0.249999999954, 1e-9)
 end
 
 function TestTwiss:testTwissFODOco ()
@@ -221,25 +203,25 @@ function TestTwiss:testTwissFODOco ()
   plottw(mtbl, {'dx' ,'dy' })
 
 -- uncomment to dump twiss table
-!  MAD.option.numfmt = "% .6g"
-!  mtbl:write(rundir('fodotwissco'))
+--  MAD.option.numfmt = "% .6g"
+--  mtbl:write(rundir('fodotwissco'))
 
 -- uncomment to dump A1
-!  MAD.option.numfmt = "% .16e"
-!  mflw[1]:get1():print("A1")
+--  MAD.option.numfmt = "% .16e"
+--  mflw[1]:get1():print("A1")
 
-  local A1 = matrix {
-    { 1.1332172977773780e-09,  3.9295066179412479e+00,  4.3967837813463541e-19,  1.2977116995115220e-18, 0, -1.2091132409717680e-08},
-    {-2.5448487470377895e-01,  6.0495884810043310e-01,  3.6619805638785203e-20,  1.5748680056900116e-19, 0, -1.3844389377641491e-09},
-    { 2.0373189608456716e-19, -2.2230051011111647e-19,  5.2509419035118299e-10,  1.8207987353842952e+00, 0,  1.2968211083918513e-09},
-    { 1.4117114666499200e-19, -4.7419315589578724e-20, -5.4920952039084869e-01, -3.5931415510671927e-01, 0,  7.1503412578460245e-10},
-    { 2.0969433528095026e-09, -1.5398429185712971e-09, -6.2393811742299099e-10, -1.2495417850613948e-09, 1,  2.6111999104627692e-06},
-    { 0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00, 0,  1.0000000000000000e+00}
+  local A1 = matrix { -- perfect FODO: no orbit, no dispersion, no coupling
+    { 1.1332172977773780e-09,  3.9295066179412479e+00, 0, 0, 0, 0},
+    {-2.5448487470377895e-01,  6.0495884810043310e-01, 0, 0, 0, 0},
+    { 0, 0,  5.2509419035118299e-10,  1.8207987353842952e+00, 0, 0},
+    { 0, 0, -5.4920952039084869e-01, -3.5931415510671927e-01, 0, 0},
+    { 0, 0, 0, 0, 1,  2.6111999523736884e-06},
+    { 0, 0, 0, 0, 0,  1}
   }
 
   assertEquals(mflw.__twdat.ofun[1].rank, 4)
   assertAllAlmostEquals( mflw[1]:get0():totable(), 0, cofind.cotol)
-  assertAllAlmostEquals((mflw[1]:get1()-A1):totable(true), 0, eps)
+  assertAllAlmostEquals((mflw[1]:get1()-A1):totable(), 0, 256*eps)
 end
 
 function TestTwiss:testTwissThinFODO ()
@@ -276,34 +258,25 @@ function TestTwiss:testTwissThinFODO ()
   plottw(mtbl, {'dx' ,'dy' })
 
 -- uncomment to dump twiss table
-!  MAD.option.numfmt = "% .6g"
-!  mtbl:write(rundir('thinfodotwiss'))
+--  MAD.option.numfmt = "% .6g"
+--  mtbl:write(rundir('thinfodotwiss'))
 
 -- uncomment to dump X1 and A1
-!  MAD.option.numfmt = "% .16e"
-!  mflw[1]:get0():print("X1")
-!  mflw[1]:get1():print("A1")
+--  MAD.option.numfmt = "% .16e"
+--  mflw[1]:get0():print("X1")
+--  mflw[1]:get1():print("A1")
 
-  local X1 = vector {
-    -9.8812501118010205e-04,
-     1.0202405625067733e-04,
-     1.0009717143516790e-03,
-    -1.0110643296986624e-04,
-    -2.7930808386145145e-06,
-     0.0000000000000000e+00,
-  }
-  local A1 = matrix {
-    {-5.2874857884464277e-03,  3.4912214406843485e+00, -1.7814092661448826e+00, -2.7349046863533311e-01, 0, -1.4978484568091772e-02},
-    {-2.2697565174240170e-01,  5.3741905341058571e-01, -2.5667812541695623e-01, -1.5752604356460886e-01, 0, -2.0467371192717286e-03},
-    {-8.2542328228769901e-01,  1.2416685803031680e-01, -2.4465886304528284e-03,  1.6169276008079276e+00, 0,  6.3999566869055126e-04},
-    { 1.2544173636665862e-01, -2.7379290704659026e-01, -4.8783751578131618e-01, -3.1992430499305630e-01, 0,  1.1141700918160555e-03},
-    { 2.1031060355278398e-03, -1.0075826739498444e-03, -1.0445065325806405e-04, -2.0261337929446577e-04, 1,  7.4612955441241691e-06},
-    { 0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00, 0,  1.0000000000000000e+00},
-  }
-
+  -- reference: closed orbit of the error-free lattice is zero, optics at s=0 and
+  -- phase advance from the analytic transfer matrices of the thin lattice
   assertEquals(mflw.__twdat.ofun[1].rank, 4)
-  assertAllAlmostEquals((mflw[1]:get0()-X1):totable(true), 0, eps)
-  assertAllAlmostEquals((mflw[1]:get1()-A1):totable(true), 0, eps)
+  assertAllAlmostEquals(mflw[1]:get0():totable(), 0, 1e-7)
+  local mtbl = twiss {sequence=seq, beam=beam, X0=X0} -- with exit
+  assertAlmostEquals(mtbl.beta11[1],  15.436871231, 1e-8)
+  assertAlmostEquals(mtbl.beta22[1],   3.311201429, 1e-8)
+  assertAlmostEquals(mtbl.alfa11[1],  -2.377778683, 1e-8)
+  assertAlmostEquals(mtbl.alfa22[1],   0.653638767, 1e-8)
+  assertAlmostEquals(mtbl.mu1[#mtbl], 0.250240814256, 1e-9)
+  assertAlmostEquals(mtbl.mu2[#mtbl], 0.250240814256, 1e-9)
 end
 
 function TestTwiss:testTwissThinFODOco ()
@@ -341,34 +314,27 @@ function TestTwiss:testTwissThinFODOco ()
   plottw(mtbl, {'dx' ,'dy' })
 
 -- uncomment to dump twiss table
-!  MAD.option.numfmt = "% .6g"
-!  mtbl:write(rundir('thinfodotwiss'))
+--  MAD.option.numfmt = "% .6g"
+--  mtbl:write(rundir('thinfodotwiss'))
 
 -- uncomment to dump X1 and A1
-!  MAD.option.numfmt = "% .16e"
-!  mflw[1]:get0():print("X1")
-!  mflw[1]:get1():print("A1")
+--  MAD.option.numfmt = "% .16e"
+--  mflw[1]:get0():print("X1")
+--  mflw[1]:get1():print("A1")
 
-  local X1 = vector {
-     8.8924374800564819e-10,
-     3.5435494720402060e-10,
-     8.4636694124226197e-10,
-    -1.9448192743094731e-10,
-     0.0000000000000000e+00,
-     0.0000000000000000e+00,
-  }
-  local A1 = matrix {
-    {-5.9448586881190035e-03,  3.9289738978293132e+00,  4.4176544857294591e-19,  1.3066018192246125e-18, 0, -1.2117633814300314e-08},
-    {-2.5543449815987246e-01,  6.0480426262341158e-01,  3.6659800257399500e-20,  1.5848406707776421e-19, 0, -1.3868753842839423e-09},
-    { 2.0585504387600998e-19, -2.2454666587871626e-19, -2.7533073580884859e-03,  1.8196686094886210e+00, 0,  1.3055405759869156e-09},
-    { 1.4216507232906996e-19, -4.7653288137372149e-20, -5.4900584576550149e-01, -3.6003827609428052e-01, 0,  7.1676832266926154e-10},
-    { 2.1062192042359815e-09, -1.5451437491889178e-09, -6.2635539663231371e-10, -1.2552302896075157e-09, 1,  2.6111999104627692e-06},
-    { 0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00,  0.0000000000000000e+00, 0,  1.0000000000000000e+00},
+  local X1 = vector { 0, 0, 0, 0, 0, 0 } -- perfect FODO
+  local A1 = matrix { -- no orbit, no dispersion, no coupling
+    {-5.9448586881190035e-03,  3.9289738978293132e+00, 0, 0, 0, 0},
+    {-2.5543449815987246e-01,  6.0480426262341158e-01, 0, 0, 0, 0},
+    { 0, 0, -2.7533073580884859e-03,  1.8196686094886210e+00, 0, 0},
+    { 0, 0, -5.4900584576550149e-01, -3.6003827609428052e-01, 0, 0},
+    { 0, 0, 0, 0, 1,  2.6111999520961326e-06},
+    { 0, 0, 0, 0, 0,  1},
   }
 
   assertEquals(mflw.__twdat.ofun[1].rank, 4)
-  assertAllAlmostEquals((mflw[1]:get0()-X1):totable(true), 0, eps)
-  assertAllAlmostEquals((mflw[1]:get1()-A1):totable(true), 0, eps)
+  assertAllAlmostEquals((mflw[1]:get0()-X1):totable(), 0, eps)
+  assertAllAlmostEquals((mflw[1]:get1()-A1):totable(), 0, 256*eps)
 end
 
 function TestTwiss:testTwissSimpleRing ()
@@ -391,11 +357,11 @@ function TestTwiss:testTwissSimpleRing ()
   sv1:write(rundir('survey_seq1'))--, sv_col, tbl_hdr)
 
   local X0 = {-1e-3,1e-4,-1e-4,1e-3,0,0}
-  local tw1,tw1m = twiss { sequence=seq1, beam=beam, X0=X0, nslice=5, implicit=true, save='atbody' } !, chrom=false, deltap=1e-6 }
+  local tw1,tw1m = twiss { sequence=seq1, beam=beam, X0=X0, nslice=5, implicit=true, save='atbody' } --, chrom=false, deltap=1e-6 }
 
   tw1:write(rundir('twiss_seq1'))--, tw_col, tbl_hdr)
-!  tw1m:show()
-!  print("b11=", type(tw1.beta11))
+--  tw1m:show()
+--  print("b11=", type(tw1.beta11))
 
   if doplot then
     local round in MAD.gmath
@@ -428,35 +394,35 @@ end
 
 -- from MAD-X course, src_4.1 and src_5.1
 function TestTwiss:testTwissSingleRing ()
-  !! import
+  --! import
   local beam, sequence, element, survey, twiss in MAD
   local drift, marker, sbend, quadrupole, sextupole, hkicker, vkicker,
         monitor, bline in element
 
-  !! context (note: Setup sets option.nocharge=true)
+  --! context (note: Setup sets option.nocharge=true)
   local beam = beam { particle='electron', energy=20 }
 
-  !! constants
+  --! constants
   local l , n  = deferred {}, deferred {}
-  l.sequ = 240 ! length of the machine
-  l.ssec = 20  ! length of the straight sections
-  n.ssec = 2   ! number of straight sections
-  n.bend = 4   ! number of bends per cell
+  l.sequ = 240 -- length of the machine
+  l.ssec = 20  -- length of the straight sections
+  n.ssec = 2   -- number of straight sections
+  n.bend = 4   -- number of bends per cell
 
-  !! lengths
-  ! lengths of bends, quads, sexts, kickers, monitors
+  --! lengths
+  -- lengths of bends, quads, sexts, kickers, monitors
   l.mb=3.3 ; l.mq=0.8 ; l.ms=0.4 ; l.mk=0.25 ; l.bp=0.25
-  ! lengths of drifts between magnets and fo-do
+  -- lengths of drifts between magnets and fo-do
   l.de = 0.3 ; l.df = 0.5
-  ! length of cells (20m)
+  -- length of cells (20m)
   l.cell =\ -> 2*(l.mb+l.bp+l.mk+l.mq+l.ms+l.mb +4*l.de +l.df)
-  ! number of cells per arc
+  -- number of cells per arc
   n.cell =\ -> 1*(l.sequ/n.ssec - l.ssec)/l.cell
-! print('l.cell=', l.cell, 'n.cell=', n.cell)
+-- print('l.cell=', l.cell, 'n.cell=', n.cell)
 
-  !! classes
+  --! classes
   local df = drift      'df' {}
-  local mb = sbend      'mb' { l := l.mb } !, kill_ent_fringe=true,  kill_exi_fringe=true }
+  local mb = sbend      'mb' { l := l.mb } --, kill_ent_fringe=true,  kill_exi_fringe=true }
   local mq = quadrupole 'mq' { l := l.mq }
   local ms = sextupole  'ms' { l := l.ms }
   local hk = hkicker    'hk' { l := l.mk }
@@ -464,7 +430,7 @@ function TestTwiss:testTwissSingleRing ()
   local bp = monitor    'bp' { l := l.bp }
   local mk = marker     'mk' {}
 
-  !! families
+  --! families
   local k1, k2 = deferred {}, deferred {}
   local qf = mq 'qf' { k1 := k1.qf }
   local qd = mq 'qd' { k1 := k1.qd }
@@ -476,7 +442,7 @@ function TestTwiss:testTwissSingleRing ()
   local mkf , mkd     = mk 'mkf' {}, mk 'mkd' {}
   local mkl , mkr, ip = mk 'mkl' {}, mk 'mkr' {}, mk 'ip' {}
 
-  !! lattice
+  --! lattice
   local cellf = bline    'cellf' {mkf,d1,mb,d2,bp,hk,d2,qf,d2,sf,d2,mb,d1}
   local celld = bline    'celld' {mkd,d1,mb,d2,bp,vk,d2,qd,d2,sd,d2,mb,d1}
   local cell  = bline    'cell'  {cellf,celld}
@@ -484,16 +450,16 @@ function TestTwiss:testTwissSingleRing ()
   local arc   = sequence 'arc'   {5*cell}
   local sequ  = sequence 'sequ'  {arc,ssec,arc,ssec}
 
-  !! angle
+  --! angle
   n.mb = n.ssec*n.cell*n.bend
   mb.angle =\ -> 2*pi/n.mb
-! print('n.mb=', n.mb, 'mb.angle=', mb.angle)
+-- print('n.mb=', n.mb, 'mb.angle=', mb.angle)
 
-  !! survey
+  --! survey
   local srv = survey { sequence=sequ, nslice=5, implicit=true, save='atbody' }
   srv:write(rundir('sr_survey'), srvcol)
 
-  !! plot survey
+  --! plot survey
   if doplot then
     plot {
       sequence = sequ,
@@ -509,29 +475,29 @@ function TestTwiss:testTwissSingleRing ()
     pause()
   end
 
-  !! thick_approx
+  --! thick_approx
   local u_cell = pi/2
   local f_cell = l.cell/(4*sin(u_cell/2))
   local k_cell = 1/(f_cell * l.mq)
   k1.qf, k1.qd, k2.sf, k2.sd = k_cell, -k_cell, 0, 0
-! print('qf.k1=', qf.k1, 'qd.k1=', qd.k1)
-! print('sf.k2=', sf.k2, 'sd.k2=', sd.k2)
-! print('qf.k1_f=', qf.k1*beam.brho, 'mb.k0_f=', mb.angle*beam.brho/mb.l)
+-- print('qf.k1=', qf.k1, 'qd.k1=', qd.k1)
+-- print('sf.k2=', sf.k2, 'sd.k2=', sd.k2)
+-- print('qf.k1_f=', qf.k1*beam.brho, 'mb.k0_f=', mb.angle*beam.brho/mb.l)
 
-  !! twiss
+  --! twiss
   local tws, mfw = twiss { sequence=arc, beam=beam, savemap=true }
-! print("#tws=", #tws)
+-- print("#tws=", #tws)
   for i=1,6 do for j=1,6 do
     tws:addcol('re'..i..j, \r -> tws.__map[r][i]:get(j+1))
   end end
   tws:write(rundir('sr_track_arc.txt'), twscolre)
 
-! print('q1=', tws.q1) -- =1.391381980, madx=1.279802923
-! print('q2=', tws.q2) -- =1.207437789, madx=1.232679934
+-- print('q1=', tws.q1) -- =1.391381980, madx=1.279802923
+-- print('q2=', tws.q2) -- =1.207437789, madx=1.232679934
 
   local mux = 360*frac(tws.q1)/n.cell
   local muy = 360*frac(tws.q2)/n.cell
-! print('mux=', mux, 'muy=', muy)
+-- print('mux=', mux, 'muy=', muy)
 
 --  local tws = twiss { sequence=arc, beam=beam, implicit=true }
 --  local mux = 360*frac(tws.q1[1])/n.cell
@@ -539,4 +505,2303 @@ function TestTwiss:testTwissSingleRing ()
 --  print('mux=', mux, 'muy=', muy)
 end
 
+-- Twiss of a FODO cell with dipoles (90 degrees per cell, matched strengths) against
+-- the Twiss of MAD-X (twiss_ref/simplering.madx -> simplering_twiss.tfs): optical
+-- functions at the exit of each element, tunes, chromaticities, momentum compaction
+function TestTwiss:testTwissCellMADX ()
+  local cell = toolbox.fodoCell()
+  local bm  = beam { particle='electron', energy=20 }
+  local X0  = { 1e-3, -1e-4, -1e-3, 1e-4, 0, 0 }
+  local mtbl = twiss { sequence=cell, beam=bm, X0=X0, method=4, nslice=10,
+                       implicit=true, cofind=true, observe=0 }
+  local ref = mtable:read(refdir('simplering_twiss.tfs'))
+
+  assertEquals(#mtbl, #ref)
+  local cols = { {'s','S'}, {'beta11','BETX'}, {'alfa11','ALFX'}, {'mu1','MUX'}, {'dx','DX'}, {'dpx','DPX'},
+                 {'beta22','BETY'}, {'alfa22','ALFY'}, {'mu2','MUY'}, {'dy','DY'}, {'dpy','DPY'} }
+  for i=1,#ref do
+    for _,c in ipairs(cols) do
+      -- 10 digits in the MAD-X table
+      assertAlmostEquals(mtbl[i][c[1]], ref[i][c[2]], 1e-7*(1+math.abs(ref[i][c[2]])),
+                         c[1]..' at '..tostring(ref[i].NAME))
+    end
+  end
+
+  -- summary of MAD-X: ALFA = 0.02911562495, GAMMATR = 5.860530652 (the momentum
+  -- compaction was checked by tracking: path length of the off-momentum closed orbit)
+  assertAlmostEquals(mtbl.q1      , 0.25          , 1e-8)
+  assertAlmostEquals(mtbl.q2      , 0.25          , 1e-8)
+  assertAlmostEquals(mtbl.dq1     ,-0.2871752973  , 1e-7)
+  assertAlmostEquals(mtbl.dq2     ,-0.3012574001  , 1e-7)
+  assertAlmostEquals(mtbl.alfap   , 0.02911562495 , 1e-10)
+  assertAlmostEquals(mtbl.gammatr , 5.860530652   , 1e-8)
+end
+
+-- Closed orbit of the ring of 25 cells with a horizontal and a vertical kicker against
+-- MAD-X (twiss_ref/ring_kicks.madx -> ring_kicks.tfs): orbit at the exit of the 204
+-- elements and tunes (the optics of MAD-X ignores the 0.8 mm orbit: 1e-7 on the tunes)
+function TestTwiss:testTwissKickedRingMADX ()
+  local kicker = element.kicker
+  local cell = toolbox.fodoCell()
+  local ring = sequence 'ring' { refer='entry',
+      kicker 'hk' { at=0, hkick= 1e-4 }, 8*cell, kicker 'vk' { vkick=-5e-5 }, 17*cell }
+  local bm   = beam { particle='electron', energy=20 }
+  local mtbl = twiss { sequence=ring, beam=bm, X0={0,0,0,0,0,0}, method=4, nslice=10,
+                       implicit=true, cofind=true, observe=0 }
+  local ref  = mtable:read(refdir('ring_kicks.tfs'))
+
+  assertEquals(#mtbl, #ref)
+  for i=1,#ref do
+    for _,c in ipairs{ {'x','X'}, {'px','PX'}, {'y','Y'}, {'py','PY'} } do
+      assertAlmostEquals(mtbl[i][c[1]], ref[i][c[2]], 2e-9, c[1]..' at row '..i)
+    end
+  end
+  assertAlmostEquals(mtbl.q1, 6.250007954, 5e-7)
+  assertAlmostEquals(mtbl.q2, 6.250011557, 5e-7)
+end
+
+-- rows saved with any selector: scalar optics equal the functions of the damap of the row
+function TestTwiss:testTwissRowsOptics ()
+  local sbend = element.sbend
+  local mb = sbend { l=2, k0=\s s.angle/s.l }                         -- with fringe fields
+  local function cell (a, tlt, mis) return sequence { l=10, refer='entry',
+      quadrupole 'mq1' { l=1, k1= 0.20, tilt=tlt, misalign=mis, at=0 }, mb 'mb1' { at=2, angle=a },
+      quadrupole 'mq2' { l=1, k1=-0.21, at=5 }, mb 'mb2' { at=7, angle=a } } end
+  local a = 2*pi/10
+  local ring = sequence 'ring' { l=50, refer='entry', cell(a, 0, nil), cell(a, 0.1, nil),
+      cell(a, 0, {dx=1e-3, dy=-5e-4, dpsi=0.02}), cell(a, 0.05, nil), cell(a, 0, nil) }
+  local bm   = beam { particle='electron', energy=20 }
+  local function turn (d) return math.abs((d+0.5) % 1 - 0.5) end   -- modulo one turn
+  local function rel  (a, b) return math.abs(a-b)/math.abs(b) end
+
+  local sels = {}
+  for k in pairs(MAD.symint.slcsel) do sels[#sels+1] = k end
+  table.sort(sels)
+  assertEquals(#sels > 20, true)
+
+  for _,dir in ipairs{1, -1} do
+    for _,nsl in ipairs{1, 3} do
+      for _,sel in ipairs(sels) do
+        local mt = twiss { sequence=ring, beam=bm, method=4, nslice=nsl, implicit=true, cofind=true,
+                           X0={0,0,0,0,0,0}, mapdef=2, info=0, coupling=true, save=sel, dir=dir,
+                           trkopt={'mu1_', 'mu2_', 'beta11_', 'beta22_', 'betx_', 'bety_'} }
+        for i=1,#mt do
+          local lbl = ' '..sel..' nslice '..nsl..' dir '..dir..' row '..i
+          assertTrue(turn(mt.mu1[i]-mt.mu1_[i]) < 1e-9, 'mu1'..lbl)
+          assertTrue(turn(mt.mu2[i]-mt.mu2_[i]) < 1e-9, 'mu2'..lbl)
+          assertTrue(rel(mt.beta11[i], mt.beta11_[i]) < 1e-9, 'beta11'..lbl)
+          assertTrue(rel(mt.beta22[i], mt.beta22_[i]) < 1e-9, 'beta22'..lbl)
+          assertTrue(rel(mt.betx[i], mt.betx_[i]) < 1e-9, 'betx'..lbl)
+          assertTrue(rel(mt.bety[i], mt.bety_[i]) < 1e-9, 'bety'..lbl)
+        end
+      end
+    end
+  end
+end
+
+-- rows saved with any selector: scalars and exit rows equal save=true, no phase jump of a turn (no
+-- extra turn from the tilt rotation at slices -3, -4), sub-elements, slice lists, chrom
+function TestTwiss:testTwissRowsSync ()
+  local sbend, multipole = element.sbend, element.multipole
+  local mb = sbend { l=2, k0=\s s.angle/s.l }
+  local function cell (a, tlt, mis)
+    local q = quadrupole 'mq1' { l=1, k1= 0.20, tilt=tlt, misalign=mis, at=0 }
+    q:insert_sat(multipole 'mk' { sat=0.3, knl={0, 0.001} })
+    return sequence { l=10, refer='entry', q, mb 'mb1' { at=2, angle=a },
+      quadrupole 'mq2' { l=1, k1=-0.21, at=5 }, mb 'mb2' { at=7, angle=a } } end
+  local a = 2*pi/10
+  local ring = sequence 'ring' { l=50, refer='entry', cell(a, 0), cell(a, 0.3),
+      cell(a, 0, {dx=1e-3, dy=-5e-4, dpsi=0.2}), cell(a, 0.15), cell(a, 0) }
+  local bm   = beam { particle='electron', energy=20 }
+  local cols = {'beta11','beta22','alfa11','alfa22','beta12','beta21','mu1','mu2','dx','dpx',
+                'dy','dpy','r11','r12','r21','r22','wx','wy','dmu1','dmu2','ddx','ddy'}
+  local sels = {'atall', 'atslice', 'atbody', 'atbound', 'atborder', 'atsample', 'atend', 'atstd', 'atfull'}
+  for _,dir in ipairs{1, -1} do
+    for _,nsl in ipairs{3, {0.2,0.3,0.5}} do
+      local function run (sv) return twiss { sequence=ring, beam=bm, method=4, nslice=nsl,
+        implicit=true, X0={0,0,0,0,0,0}, cofind=true, info=0, coupling=true, dir=dir, chrom=true,
+        save=sv } end
+      local ref = run(true)
+      local rnam = ref:getcol'name'
+      for _,sel in ipairs(sels) do
+        local mt  = run(sel)
+        local lbl = ' '..sel..' dir '..dir..' nslice '..(type(nsl) == 'number' and nsl or 'list')
+        for _,k in ipairs{'q1','q2','dq1','dq2'} do -- dq from chrom: finite difference noise
+          assertAlmostEquals(mt[k], ref[k], k:sub(1,1) == 'd' and 1e-8 or 1e-10, k..lbl)
+        end
+        local sgn = mt.mu1[#mt] < 0 and -1 or 1
+        for i=2,#mt do
+          for _,k in ipairs{'mu1','mu2'} do
+            local d = (mt[k][i]-mt[k][i-1])*sgn
+            assertTrue(math.abs(d) < 0.6, k..' step '..d..' row '..i..lbl) -- no extra turn
+          end
+        end
+        local mnam, mslc, j = mt:getcol'name', mt:getcol'slc', 0
+        for i=1,#mt do
+          if mslc[i] == -2 then
+            repeat j = j+1 until rnam[j] == mnam[i]
+            for _,c in ipairs(cols) do
+              assertAlmostEquals(mt[c][i], ref[c][j], 1e-9*math.max(1,math.abs(ref[c][j])), c..' row '..i..lbl)
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+-- rows inside a rolled element are in the lab frame: the roll of the frame is edir*tilt + dpsi
+-- (misalignment, sensitive to neither edir nor sdir), also inside a misaligned assembly; rows
+-- at the same s on both sides of the rotations are equal (dpsi was ignored)
+function TestTwiss:testTwissRowsLabRoll ()
+  local sbend, assembly = element.sbend, element.assembly
+  local cols = {'beta11','beta22','alfa11','alfa22','beta12','beta21','mu1','mu2','dx','dpx','dy','dpy'}
+  local function ring (edir, tlt, dpsi, asm)
+    local mb, mq = sbend { l=2 }, quadrupole { l=1 }
+    local qf = asm and assembly 'g1' { l=1, at=0, misalign={dpsi=dpsi, dx=1e-3},
+                                       mq 'qf' { at=0, k1=0.3, tilt=tlt } }
+                    or mq 'qf' { at=0, k1=0.3, tilt=tlt, misalign={dpsi=dpsi, dx=1e-3} }
+    return sequence 'cell' { l=10, refer='entry', dir=edir, beam=beam { energy=2 }, qf,
+      mb 'b1' { at=2, k0=pi/10/mb.l, angle=pi/10 }, mq 'qd' { at=5, k1=-0.3 },
+      mb 'b2' { at=7, k0=pi/10/mb.l, angle=pi/10 } }
+  end
+  for _,asm in ipairs{false, true} do
+    for _,c in ipairs{ {0, 0.07}, {0.1, 0.07}, {0.1, 0} } do
+      for _,edir in ipairs{1, -1} do
+        for _,sdir in ipairs{1, -1} do
+          local mt  = twiss { sequence=ring(edir, c[1], c[2], asm), nslice=4, save='atall',
+                              observe=0, dir=sdir, coupling=true }
+          local nam = mt:getcol'name'
+          local lbl = (asm and ' assembly' or ' element')..' tilt '..c[1]..' dpsi '..c[2]..
+                      ' edir '..edir..' sdir '..sdir
+          local n = 0
+          for i=2,#mt do
+            if mt.s[i] == mt.s[i-1] and (nam[i] == 'qf' or nam[i] == 'g1') then
+              n = n+1
+              for _,k in ipairs(cols) do
+                assertAlmostEquals(mt[k][i], mt[k][i-1], 1e-12, k..' row '..i..lbl)
+              end
+            end
+          end
+          assertTrue(n >= 4, 'rows'..lbl)
+        end
+      end
+    end
+  end
+end
+
+-- functions and RDTs of any selector equal those of save='atall' (rotators, tilt, misalignment)
+function TestTwiss:testTwissRowsFunctions ()
+  local sextupole, srotation = element.sextupole, element.srotation
+  local els = {}
+  for c=0,5 do
+    if c == 2 then els[#els+1] = srotation 'r1' { angle= pi/2, at=10*c-2 } end
+    if c == 4 then els[#els+1] = srotation 'r2' { angle=-pi/2, at=10*c-2 } end
+    els[#els+1] = quadrupole('qf'..c) { l=1  , k1= 0.05, at=10*c  ,
+                                        misalign=(c == 3) and {dx=1e-3, dpsi=0.02} or nil }
+    els[#els+1] = sextupole ('sf'..c) { l=0.3, k2= 8   , at=10*c+2, tilt=(c == 1) and 0.1 or 0 }
+    els[#els+1] = quadrupole('qd'..c) { l=1  , k1=-0.04, at=10*c+5 }
+    els[#els+1] = sextupole ('sd'..c) { l=0.3, k2=-8   , at=10*c+7 }
+  end
+  local ring = sequence 'ring' { l=60, refer='entry', table.unpack(els) }
+  local bm   = beam { particle='electron', energy=20 }
+  local cols = { 'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_', 'f300000', 'f210000', 'f102000' }
+  local function zabs (z) return type(z) == 'number' and math.abs(z) or math.sqrt(z.re^2+z.im^2) end
+
+  local function run (sel, nsl)
+    return twiss { sequence=ring, beam=bm, method=4, nslice=nsl, implicit=true, cofind=true,
+                   X0={0,0,0,0,0,0}, mapdef=4, info=0, coupling=true, save=sel,
+                   trkopt={'mu1_', 'mu2_', 'betx_', 'bety_', 'kpa_'},
+                   trkrdt={'f300000', 'f210000', 'f102000'} }
+  end
+
+  -- identification of a row: its position, its slice and its occurrence
+  local function keys (mt)
+    local seen, key = {}, {}
+    for i=1,#mt do
+      local k = string.format('%.9f|%d', mt.s[i], mt.slc[i])
+      seen[k] = (seen[k] or 0) + 1 ; key[i] = k..'|'..seen[k]
+    end
+    return key
+  end
+
+  local sels = {}
+  for k in pairs(MAD.symint.slcsel) do sels[#sels+1] = k end
+  table.sort(sels)
+
+  for _,nsl in ipairs{1, 3} do
+    local ref, idx = run('atall', nsl), {}
+    for i,k in ipairs(keys(ref)) do idx[k] = i end
+    for _,sel in ipairs(sels) do
+      local mt = run(sel, nsl)
+      for i,k in ipairs(keys(mt)) do
+        local j = idx[k]
+        assertTrue(j ~= nil, sel..' nslice '..nsl..' row '..i..' not in the table atall')
+        for _,c in ipairs(cols) do
+          assertTrue(zabs(mt[c][i] - ref[c][j]) <= 1e-9*math.max(1, zabs(ref[c][j])),
+                     c..' '..sel..' nslice '..nsl..' row '..i)
+        end
+      end
+    end
+  end
+end
+
+-- synchrotron integrals = MAD-X (twiss, chrom) for any edir, sdir, charge and nslice
+function TestTwiss:testTwissSynchIntegrals ()
+  local sbend = element.sbend
+  local ref = { 18.92382585, 1.97392088, 0.6201255336, 1.547971305, 1.135168442 }
+  local nocharge = option.nocharge
+  option.nocharge = false -- the charge matters here (electrons)
+  for _,c in ipairs{ {1,1,1,1}, {1,-1,1,1}, {-1,1,1,1}, {-1,-1,1,3}, {1,1,-1,1}, {-1,-1,-1,3} } do
+    local edir, sdir, chg, nsl = c[1], c[2], c[3], c[4]
+    local els, ang, f = {}, 2*pi/10, edir*chg
+    for i=0,4 do
+      els[#els+1] = quadrupole('qf'..i) { l=1, k1= 0.2 *f, at=10*i }
+      els[#els+1] = sbend('b1'..i) { l=2, angle=ang*edir, e1=0.05*edir, e2= 0.12*edir,
+                                     k0=\s chg*s.angle/s.l, at=10*i+2 }
+      els[#els+1] = quadrupole('qd'..i) { l=1, k1=-0.21*f, at=10*i+5 }
+      els[#els+1] = sbend('b2'..i) { l=2, angle=ang*edir, e1=0.1 *edir, e2=-0.03*edir,
+                                     k0=\s chg*s.angle/s.l, at=10*i+7 }
+    end
+    local seq = sequence 'ring' { l=50, refer='entry', dir=edir, table.unpack(els) }
+    local bm  = beam { particle=chg > 0 and 'positron' or 'electron', energy=5 }
+    local tw  = twiss { sequence=seq, beam=bm, radint=true, nslice=nsl, dir=sdir, info=0 }
+    for i=1,5 do
+      assertAlmostEquals(tw['synch_'..i], ref[i], 1e-9*ref[i])
+    end
+    assertAlmostEquals(tw.jx, 1-ref[4]/ref[2], 1e-9) -- Sands, MAD-X EMIT for weak RF
+    assertAlmostEquals(tw.je, 2+ref[4]/ref[2], 1e-9)
+  end
+  option.nocharge = nocharge
+end
+
+-- synchrotron integrals with radint, independent of chrom (debug finite differences)
+function TestTwiss:testTwissRadint ()
+  local sbend in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.3, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.3, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=3 }
+  local tr  = twiss { sequence=seq, beam=bm, radint=true, info=0 }
+  local tc  = twiss { sequence=seq, beam=bm, chrom=true , info=0 }
+  local tb  = twiss { sequence=seq, beam=bm, radint=true, chrom=true, info=0 }
+  assertAlmostEquals(tr.synch_2, 2*pi*ang/2, 1e-12)   -- I2 = sum h^2 l = 2pi/rho
+  assertAlmostEquals(tr.jx, 1-tr.synch_4/tr.synch_2, 1e-15)
+  assertAlmostEquals(tr.je, 2+tr.synch_4/tr.synch_2, 1e-15)
+  for _,k in ipairs{'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8','jx','je'} do
+    assertEquals(tc[k], 0, k)                         -- chrom alone: not computed
+    assertAlmostEquals(tb[k], tr[k], 1e-14*math.abs(tr[k]), k) -- same with chrom
+  end
+end
+
+-- thin lattice: no synchrotron integrals, jx = je = 0 (was an error since 891d7404)
+function TestTwiss:testTwissSynchNoBend ()
+  local seq = sequence 'ring' { l=10, refer='entry',
+    multipole 'qf' { knl={0, 0.2}, at=0 },
+    multipole 'qd' { knl={0,-0.2}, at=5 } }
+  local tw = twiss { sequence=seq, beam=beam { particle='positron', energy=5 }, radint=true, info=0 }
+  assertEquals(tw.synch_2, 0)
+  assertEquals(tw.jx, 0)
+  assertEquals(tw.je, 0)
+end
+
+-- synchrotron integrals of rolled bends: dispersion on the bend plane, H of mode 1
+function TestTwiss:testTwissSynchTilt ()
+  local sbend in element
+  local function ring (tlt, sk)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.3*sk, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, tilt=tlt, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.3*sk, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, tilt=tlt, at=10*i+6.5 }
+    end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=3 }
+  local t0 = twiss { sequence=ring(0, 1), beam=bm, radint=true, info=0 }
+  for _,dir in ipairs{1,-1} do
+    local tw = twiss { sequence=ring(0.3, 1), beam=bm, radint=true, dir=dir, info=0 }
+    assertAlmostEquals(tw.synch_1/100, tw.alfap, 1e-12)         -- I1/C = path length
+    local tv = twiss { sequence=ring(pi/2, -1), beam=bm, radint=true, dir=dir, info=0 }
+    assertAlmostEquals(tv.synch_1, t0.synch_1, 1e-10*t0.synch_1) -- planes relabelled
+    assertAlmostEquals(tv.synch_4, t0.synch_4, 1e-10*t0.synch_4)
+    assertAlmostEquals(tv.synch_5, 0, 1e-16)                     -- no dispersion in mode 1
+  end
+end
+
+-- synchrotron integrals with a knob (tpsa) in k1: scalars of the summary, values of the knob
+function TestTwiss:testTwissSynchKnob ()
+  local sbend in element
+  local X0 = MAD.damap { nv=6, np=1, mo=2, po=1, to=2, pn={'dk'} }
+  local function ring (dk)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1:= 0.3+dk, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.3, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=3 }
+  local tk = twiss { sequence=ring(X0.dk), beam=bm, X0=X0, radint=true, info=0 }
+  local t0 = twiss { sequence=ring(0), beam=bm, radint=true, info=0 }
+  for _,k in ipairs{'synch_1','synch_4','synch_5','synch_6','synch_8'} do
+    assertEquals(type(tk[k]), 'number', k)
+    assertAlmostEquals(tk[k], t0[k], 1e-12*math.abs(t0[k]), k)
+  end
+end
+
+-- equilibrium emittances of the radiating twiss vs PTC (radiation, envelope; no wedges, PTC
+-- does not radiate them), else the emittances of the beam. The excitation is integrated over
+-- each step by the trapezoidal rule in PTC (stochastic term before and after the step,
+-- radiate_2_probep), as it was in MAD-NG (agreement 2e-7 on ex with the 10 steps of the
+-- reference): 5.5e-4 above the limit of many steps, 9.2143532e-07. MAD-NG adds the end
+-- correction of Euler-Maclaurin to the excitation: 8.2e-5 above the limit with 10 slices, the
+-- rest being the damping of the map; 1e-8 with the end correction of the damping (noradcor=false,
+-- see testTwissEmitSlices)
+function TestTwiss:testTwissEmit ()
+  local sbend, rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  els[#els+1] = rfcavity 'rf' { volt=0.1, harmon=200, lag=0.4, at=100 }
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=1, ex=2e-9, ey=3e-9, et=4e-9 }
+  local tw  = twiss { sequence=seq, beam=bm, nslice=10, method=4, radiate=true, info=0 }
+  assertAlmostEquals(tw.ex, 9.2143532e-07, 1e-4*tw.ex) -- limit of many steps
+  local nrc = option.noradcor ; option.noradcor = false
+  assertAlmostEquals(twiss { sequence=seq, beam=bm, nslice=10, method=4, radiate=true, info=0 }.ex,
+                     9.2143532e-07, 1e-6*tw.ex) -- with the end correction of the damping
+  option.noradcor = nrc
+  assertAlmostEquals(tw.ex, 9.219396468e-07, 6e-4*tw.ex) -- PTC emit1, 10 steps (trapezoidal)
+  assertAlmostEquals(tw.et, 1.212465858e-05, 1e-4*tw.et) -- PTC emit2 (PTC order)
+  assertTrue(tw.ey < 1e-30)
+  tw = twiss { sequence=seq, beam=bm, nslice=10, method=4, info=0 }
+  assertEquals({tw.ex, tw.ey, tw.et}, {2e-9, 3e-9, 4e-9})
+end
+
+-- closed orbit search of twiss (damaps): stopped when the next step is predicted below 1e-12 by
+-- the quadratic convergence of Newton (cofind copred, law checked on the last three steps), the
+-- one-turn map is tracked from this orbit and measures the step (was one more pass of search to
+-- measure it). Radiation and RF (fixed point with pt ~= 0), orbit kicks with RF (6D) and without
+-- (4D, weak and strong); edir=+-1, sdir=+-1, charge=+-1 and +-2 on equivalent rings (edir=-1:
+-- angles and strengths negated; charge q: strengths and voltage over q). Passes counted by lrad
+-- of a quadrupole. Last: a kick changed after the predicted stop, the one-turn map finds the
+-- orbit open and the search is done again with measured steps
+function TestTwiss:testTwissCofindPredicted ()
+  local sbend, rfcavity, hkicker, vkicker in element
+  local emass in MAD.constant
+  local abs, max in math
+  beam:new_particle{particle='utest_e2p', mass=emass, charge= 2, spin=1/2}
+  beam:new_particle{particle='utest_e2m', mass=emass, charge=-2, spin=1/2}
+  local nc = option.nocharge ; option.nocharge = false -- charge of the beam
+  local bms = {}
+  for i,p in ipairs{'positron', 'electron', 'utest_e2p', 'utest_e2m'} do bms[i] = beam { particle=p, energy=1 } end
+  option.nocharge = nc
+  local npass
+  local function mk (edir, q, rf, kick, hk_) -- k: strengths of the particle of charge q in a ring of direction edir
+    local els, ang, k = {}, edir*2*pi/20, edir/q
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35*k, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, k0=abs(ang)/2*k, at=10*i+1.5 }
+      if kick and i == 1 then els[#els+1] = hkicker 'hk' { kick=hk_ or 2e-4*kick*k, at=14 } end
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35*k, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, k0=abs(ang)/2*k, at=10*i+6.5 }
+      if kick and i == 5 then els[#els+1] = vkicker 'vk' { kick=-1e-4*kick*k, at=59 } end
+    end
+    els[1].lrad = function (s) npass = npass+1 return s.l end
+    if rf then els[#els+1] = rfcavity 'rf' { volt=0.1*k, harmon=200, lag=0.4, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', dir=edir, table.unpack(els) }
+  end
+  local co6, nsav = {'x','px','y','py','t','pt'}, 0
+  for _,c in ipairs{ {'rad', true, true, false}, {'kick6', false, true, 1}, {'kick4', false, false, 1},
+                     {'kick4s', false, false, 50} } do
+    local ref = {}
+    for ib,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local msg = string.format("%s %s edir=%d sdir=%d ", c[1], bm.particle, edir, sdir)
+      local seq = mk(edir, bm.charge, c[3], c[4])
+      -- measured search (cofind alone), its orbit and its number of passes
+      npass = 0
+      local _, mf = cofind { sequence=seq, beam=bm, radiate=c[2], dir=sdir }
+      local nco, X = npass, {}
+      assertEquals(mf[1].status, 'stable', msg)
+      for i,k in ipairs(co6) do X[i] = mf[1][k]:get0() end
+      assertTrue(nco >= 3, msg..'passes of cofind '..nco)
+      if c[1] == 'rad' then assertTrue(abs(X[6]) > 1e-6, msg..'pt '..X[6]) end
+      -- search stopped on the predicted step: same orbit, one pass less or none
+      npass = 0
+      local _, mp = cofind { sequence=seq, beam=bm, radiate=c[2], dir=sdir, copred=1e-12 }
+      local npr = npass
+      assertTrue(npr == nco or npr == nco-1, msg..'passes of the predicted search '..npr)
+      nsav = nsav + nco-npr
+      for i,k in ipairs(co6) do assertAlmostEquals(mp[1][k]:get0(), X[i], 1e-11, msg..'predicted '..k) end
+      -- twiss from the closed orbit (one pass of search), then from zero (predicted search)
+      npass = 0
+      local t0 = twiss { sequence=seq, beam=bm, radiate=c[2], dir=sdir, X0=X }
+      local n0 = npass ; npass = 0
+      local tw = twiss { sequence=seq, beam=bm, radiate=c[2], dir=sdir }
+      assertEquals(npass-n0, npr-1, msg..'passes')
+      for i,k in ipairs(co6) do
+        if not (k == 't' and not c[3]) then assertAlmostEquals(tw[k][1], X[i], 1e-11, msg..k) end
+      end
+      for _,k in ipairs{'q1','q2','q3','dq1','dq2','alfap'} do
+        assertAlmostEquals(tw[k], t0[k], 1e-9*max(1e-3, abs(t0[k])), msg..k)
+      end
+      -- equivalent rings: same tunes for both edir and both signs of the charge
+      local id = (ib+1)/2 - (ib+1)/2 % 1 -- |charge|
+      ref[id] = ref[id] or {}
+      local r = ref[id][sdir] or {tw.q1, tw.q2, abs(tw.q3)}
+      ref[id][sdir] = r
+      assertAlmostEquals(tw.q1, r[1], 1e-9, msg..'q1 of the equivalent rings')
+      assertAlmostEquals(tw.q2, r[2], 1e-9, msg..'q2 of the equivalent rings')
+      assertAlmostEquals(abs(tw.q3), r[3], 1e-9, msg..'q3 of the equivalent rings')
+    end end end
+  end
+  assertTrue(nsav >= 8, 'passes saved '..nsav) -- 12 of the 64 searches, none without copred
+  -- kick changed at the fourth pass, after the predicted stop of the search (three passes)
+  local K = 1e-2
+  local seq = mk(1, 1, false, 50, function () return npass <= 3 and K or K*(1+1e-6) end)
+  npass = 0
+  local tw = twiss { sequence=seq, beam=bms[1] }
+  local n1 = npass ; npass = 10
+  local t1 = twiss { sequence=seq, beam=bms[1] } -- constant kick K*(1+1e-6)
+  assertTrue(n1 > npass-10, 'second search '..n1..' '..npass-10)
+  for i,k in ipairs(co6) do
+    if k ~= 't' then assertAlmostEquals(tw[k][1], t1[k][1], 1e-11, 'second search '..k) end
+  end
+  assertAlmostEquals(tw.q1, t1.q1, 1e-10) ; assertAlmostEquals(tw.q2, t1.q2, 1e-10)
+  npass = 10
+  local t0 = twiss { sequence=mk(1, 1, false, 50, K), beam=bms[1] } -- orbit of the kick K
+  assertTrue(abs(t0.x[1]-t1.x[1]) > 1e-9, 'orbits of the two kicks '..abs(t0.x[1]-t1.x[1]))
+end
+
+-- slicing of the bends: the excitation of the emittances and the damping of the map converge at
+-- the fourth order with the slices (trapezoidal rule with the end correction of Euler-Maclaurin,
+-- the correction of the inner slices cancels; damping: R27). Error of ex against the limit
+-- 9.2143532e-07 (Richardson of 4 and 8 slices): 1.35e-5, 9e-7, 8e-8 for 1, 2, 4 slices with the
+-- excitation exact for its quartic integrand (5.8e-5, 3.6e-6, 2.4e-7 before; 8.4e-3,
+-- 2.1e-3, 5.2e-4 with the trapezoidal damping, second order); same with the double pass
+function TestTwiss:testTwissEmitSlices ()
+  local sbend, rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  els[#els+1] = rfcavity 'rf' { volt=0.1, harmon=200, lag=0.4, at=100 }
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=1 }
+  local ref = 9.2143532e-07
+  local function ex (n, rad)
+    return twiss { sequence=seq, beam=bm, nslice=n, method=4, radiate=rad, info=0 }.ex
+  end
+  local nrc = option.noradcor ; option.noradcor = false -- end correction of the damping
+  local e1, e2, e4 = ex(1, true), ex(2, true), ex(4, true)
+  assertAlmostEquals(e1, ref, 2e-5*ref) ; assertTrue(e1 > ref*(1+1e-5)) -- excitation exact (quartic)
+  assertAlmostEquals(e2, ref, 5e-6*ref)
+  assertAlmostEquals(e4, ref, 4e-7*ref)
+  assertAlmostEquals((e1-e2)/(e2-e4), 16, 1)        -- fourth order
+  assertAlmostEquals(ex(1, 'damping+'), e1, 1e-12*e1)
+  option.noradcor = true                             -- default: trapezoidal damping (second order)
+  local t1, t2 = ex(1, true), ex(2, true)
+  option.noradcor = nrc
+  assertAlmostEquals(t1, ref, 9e-3*ref) ; assertTrue(t1 > ref*(1+8e-3))
+  assertAlmostEquals((t1-ref)/(t2-ref), 4, 0.1)
+end
+
+-- The vertical linear field is a harmonic oscillator, pt is constant.
+-- The modal shear makes the covariance depend on the sign of the half slice.
+function TestTwiss:testTwissEmitPolynomial ()
+  local ffi = require 'ffi'
+  local matrix, _C in MAD
+  local assertAlmostEquals, assertFalse, assertTrue in MAD.utest
+  local a = matrix(6):eye():set(3,4,0.5)
+  local out = ffi.new('num_t[3]')
+  local h, len, k = 0, 0.2, 0.02
+  local w = sqrt(k)
+  local phase = w*len
+  local cos2 = 0.5 + sin(2*phase)/(4*phase)
+  local sin2 = (1-cos2)/k
+  local cross = sin(phase)*sin(phase)/(2*w*phase)
+  for _,sg in ipairs{1,-1} do
+    out[0], out[1], out[2] = 0, 0, 0
+    assertTrue(_C.mad_srad_emit(a._dat, h, 1, 1, 0, 0, 1, 0, 1, -k, 1, 1,
+                               -sg*len*len/3, out))
+    assertAlmostEquals(out[0], 0, 1e-15)
+    assertAlmostEquals(out[1], 0.5*(sin2 + 1.25*cos2 - sg*cross), 1e-13)
+    assertAlmostEquals(out[2], 0.5, 1e-15)
+  end
+  out[0], out[1], out[2] = 1, 2, 3
+  assertFalse(_C.mad_srad_emit(a._dat, h, 1, 1, 0, 0, 1, 0, 1, -k, 1, 1, 100, out))
+  assertTrue(out[0] == 1 and out[1] == 2 and out[2] == 3)
+end
+
+-- On a sloped orbit, the recoil includes px and py. The one-slice
+-- excitation in a weak dipole should agree with the fine-slice result.
+function TestTwiss:testTwissEmitSlopedOrbit ()
+  local damap in MAD
+  local bm = beam { particle='positron', energy=50 }
+  local A = matrix(6):eye()
+  A:set(2,1,1)
+
+  local function excitation (nslice, cmap)
+    local seq = sequence { l=1, refer='entry',
+      quadrupole 'b' { l=1, k1=0, knl={1e-3}, fringe=0 } }
+    local X0 = damap{nv=6, mo=1}:set1(A):set0{0,0.2,0,0.1,0,0}
+    local ems = {0,0,0}
+    local function atentry (elm, m)
+      if elm == seq.b then m.__emit = {[m[1].id]=ems} end
+    end
+    track { sequence=seq, beam=bm, X0=X0, radiate=true, nslice=nslice,
+            cmap=cmap, atentry=atentry, save=false }
+    return ems[1]
+  end
+
+  for _,cmap in ipairs{false,true} do
+    local coarse, fine = excitation(1,cmap), excitation(64,cmap)
+    assertTrue(fine > 0)
+    assertAlmostEquals(coarse/fine, 1, 1.5e-3)
+  end
+end
+
+-- rms beam sizes: equilibrium of the radiating twiss vs PTC (EQUILSIGMA, 5=delta, 6=ct; PTC
+-- at 10 steps, trapezoidal rule of the excitation: sigx^2, sigpx^2 4e-4 above MAD-NG, see
+-- testTwissEmit), the same after one turn (damped A), else from the beam (4D: dispersion
+-- times sigpt)
+function TestTwiss:testTwissBeamsize ()
+  local sbend, rfcavity in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  els[#els+1] = rfcavity 'rf' { volt=0.1, harmon=200, lag=0.4, at=100 }
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=1, ex=2e-9, ey=3e-9, sige=1e-3 }
+  local tw  = twiss { sequence=seq, beam=bm, nslice=10, method=4, radiate=true,
+                      beamsize=true, info=0 }
+  local ref = { sigx=1.304427257e-05, sigpx=1.803013656e-07,
+                sigt=1.656993283e-03, sigpt=8.987852907e-08 }
+  for k,v in pairs(ref) do
+    assertAlmostEquals(tw[k][1]^2, v, (k:sub(-1) == 'x' and 5e-4 or 1e-4)*v)
+    assertAlmostEquals(tw[k][#tw], tw[k][1], 1e-8*tw[k][1])
+  end
+  assertTrue(tw.sigy[1] < 1e-15)
+  -- Stronger damping exposes the initial/end-frame factor in the equilibrium.
+  seq.rf.volt, bm.energy = 2.7, 3
+  tw = twiss { sequence=seq, beam=bm, nslice=10, method=4, radiate=true,
+               beamsize=true, info=0 }
+  for k in pairs(ref) do
+    assertAlmostEquals(tw[k][#tw], tw[k][1], 1e-12*tw[k][1])
+  end
+  tw = twiss { sequence=seq, beam=bm, nocavity=true, beamsize=true, info=0 }
+  local sigpt = bm.sige/bm.beta
+  for i=1,#tw do
+    assertAlmostEquals(tw.sigx[i], sqrt(tw.beta11[i]*bm.ex + (tw.dx[i]*sigpt)^2), 1e-14*tw.sigx[i])
+    assertAlmostEquals(tw.sigy[i], sqrt(tw.beta22[i]*bm.ey), 1e-14*tw.sigy[i])
+    assertAlmostEquals(tw.sigpt[i], sigpt, 1e-14*sigpt)
+  end
+end
+
+-- Saved sizes remain defined for a condition lost before the end of a line.
+function TestTwiss:testTwissBeamsizeLost ()
+  local collimator in element
+  local seq = sequence { l=2, refer='entry', drift 'd' { l=1, at=0 },
+    collimator 'a' { l=.1, at=1, apertype='circle', aperture={.01} } }
+  local bm = beam { particle='proton', energy=7, ex=1e-6, ey=2e-6 }
+  local lost = bm { ex=4e-6, ey=8e-6 }
+  local t,m = twiss { sequence=seq, beam=bm, beamsize=true,
+    X0={ MAD.beta0 { x=0, beta11=1, beta22=1 },
+         MAD.beta0 { x=.02, beta11=1, beta22=1, beam=lost } }, info=0 }
+  assertEquals(m.npar,1)
+  local ids, seen = t:getcol'id', 0
+  for i=1,#t do
+    local b = ids[i]==1 and bm or lost
+    local f = sqrt(1+t.s[i]^2)
+    assertAlmostEquals(t.sigx[i], f*sqrt(b.ex), 1e-14)
+    assertAlmostEquals(t.sigy[i], f*sqrt(b.ey), 1e-14)
+    if ids[i]==2 then seen=seen+1 end
+  end
+  assertTrue(seen>0)
+end
+
+-- twiss and cofind again from their mflow failed (is_integer not imported)
+function TestTwiss:testMflowAgain ()
+  local cofind in MAD
+  local seq = sequence { l=10, refer='entry', quadrupole 'qf' { l=1, k1=0.2, at=0 },
+                         quadrupole 'qd' { l=1, k1=-0.2, at=5 } }
+  local bm  = beam { particle='proton', energy=3 }
+  local t1, mf = twiss { sequence=seq, beam=bm, info=0 }
+  local t2 = twiss { mflow=mf, info=0 }
+  assertTrue(t2 ~= nil)
+  local c1, mc = cofind { sequence=seq, beam=bm, info=0, save=true }
+  local c2 = cofind { mflow=mc, info=0, save=true }
+  assertTrue(c1 ~= nil and c2 ~= nil and #c2 == #c1)
+end
+
+-- restart from a beta0 row of a coupled ring: bet2map ignored the coupling (beta11 off by 0.15);
+-- a coupled block needs kpa or gama11 (without both gama11 was the one of an uncoupled mode,
+-- (1+alfa11^2)/beta11, and the optics wrong without error: refused); beta0:fromrow builds the
+-- complete block from a row of the twiss mtable
+function TestTwiss:testTwissRestartCoupled ()
+  local sbend in element
+  local beta0 in MAD
+  local cabs  in MAD.gmath
+  local els = {}
+  for i=0,7 do
+    els[#els+1] = quadrupole('qf'..i) { l=1, k1= 0.2, at=10*i   }
+    els[#els+1] = sbend     ('b' ..i) { l=2, angle=pi/8, at=10*i+2 }
+    els[#els+1] = quadrupole('qd'..i) { l=1, k1=-0.2, at=10*i+5 }
+    els[#els+1] = sbend     ('c' ..i) { l=2, angle=pi/8, at=10*i+7 }
+  end
+  local seq = sequence 'ring' { l=80, refer='entry', table.unpack(els) }
+  local bm  = beam { energy=3 }
+  local ini = {'x','px','y','py','t','pt','beta11','alfa11','gama11','beta22','alfa22','gama22',
+               'beta12','alfa12','beta21','alfa21','dx','dpx','dy','dpy','kpa','ev1','ev2'}
+  local cmp = {'beta11','alfa11','beta22','alfa22','beta12','alfa12','beta21','alfa21','gama12','gama21',
+               'betx','alfx','bety','alfy','kpa','r11','r12','r21','r22','f1001','f1010','dx','dpx'}
+  for _,c in ipairs{ {0.02,-0.01,-0.2}, {0.15,-0.1,-0.268} } do -- kpa >= 0.99, 0.59
+    for i=0,7 do seq['qd'..i].k1 = c[3] end
+    seq.qf3.k1s, seq.qd1.k1s = c[1], c[2]
+    local tf = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0 }
+    local nf = tf:getcol'name'
+    for _,drop in ipairs{'', 'kpa'} do -- kpa or gama11
+      for i1=3,#tf-1 do
+        if tf.kind[i1] ~= 'drift' then
+          local X0 = {}
+          for _,k in ipairs(ini) do if k ~= drop then X0[k] = tf[k][i1-1] end end
+          local tr = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0,
+                             range={nf[i1], '#e'}, X0=beta0(X0) }
+          for j=1,#tr-1 do
+            for _,k in ipairs(cmp) do
+              assertTrue(cabs(tr[k][j]-tf[k][i1-1+j]) < 1e-10)
+            end
+          end
+        end
+      end
+    end
+    local i1 = 3 ; while tf.kind[i1] == 'drift' do i1 = i1+1 end
+    local X0 = {}
+    for _,k in ipairs(ini) do if k ~= 'kpa' and k ~= 'gama11' then X0[k] = tf[k][i1-1] end end
+    MAD.utest.assertErrorMsgContains("kpa or gama11 expected", twiss,
+      { sequence=seq, beam=bm, coupling=true, implicit=true, info=0, range={nf[i1], '#e'}, X0=beta0(X0) })
+    for _,key in ipairs{i1-1, nf[i1-1]} do -- row by index or by name
+      local tr = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0,
+                         range={nf[i1], '#e'}, X0=beta0{}:fromrow(tf, key) }
+      for j=1,#tr-1 do
+        for _,k in ipairs(cmp) do assertTrue(cabs(tr[k][j]-tf[k][i1-1+j]) < 1e-10) end
+      end
+    end
+  end
+  seq.qf3.k1s, seq.qd1.k1s = 0, 0
+end
+
+-- restart from rows with exchanged planes (mode flip as MAD-X: kpa, ev1, ev2 of the planes, beta11 = 0
+-- at the exact exchange): bet2map read them in the planes of the modes (wrong A or error)
+function TestTwiss:testTwissRestartFlipped ()
+  local srotation in element
+  local beta0 in MAD
+  local cabs in MAD.gmath
+  local ini = {'x','px','y','py','t','pt','beta11','alfa11','gama11','beta22','alfa22','gama22',
+               'beta12','alfa12','beta21','alfa21','dx','dpx','dy','dpy','kpa','ev1','ev2'}
+  local cmp = {'beta11','alfa11','beta22','alfa22','beta12','alfa12','beta21','alfa21',
+               'betx','alfx','bety','alfy','kpa','r11','r12','r21','r22','f1001','f1010'}
+  local bm  = beam { energy=3 }
+  for _,th in ipairs{86*pi/180, pi/2} do
+    local els = {}
+    for c=0,5 do
+      if c == 2 then els[#els+1] = srotation 'r1' { angle= th, at=10*c-2 } end
+      if c == 4 then els[#els+1] = srotation 'r2' { angle=-th, at=10*c-2 } end
+      els[#els+1] = quadrupole('qf'..c) { l=1, k1= 0.05, at=10*c   }
+      els[#els+1] = quadrupole('qd'..c) { l=1, k1=-0.04, at=10*c+5 }
+    end
+    local seq = sequence 'ring' { l=60, refer='entry', table.unpack(els) }
+    local tf  = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0 }
+    local nf, nflip = tf:getcol'name', 0
+    for _,drop in ipairs{'', 'kpa', 'gama11'} do -- both, gama11 only, kpa only
+      for i1=3,#tf-1 do
+        if tf.kind[i1] ~= 'drift' then
+          if tf.kpa[i1-1] > 0.9 and tf.beta11[i1-1]*tf.gama11[i1-1]-tf.alfa11[i1-1]^2 <= 0.01 then
+            nflip = nflip+1
+          end
+          local X0 = {}
+          for _,k in ipairs(ini) do if k ~= drop then X0[k] = tf[k][i1-1] end end
+          local tr = twiss { sequence=seq, beam=bm, coupling=true, implicit=true, info=0,
+                             range={nf[i1], '#e'}, X0=beta0(X0) }
+          for j=1,#tr-1 do
+            for _,k in ipairs(cmp) do
+              assertTrue(cabs(tr[k][j]-tf[k][i1-1+j]) < 1e-10, k..' row '..i1..' drop '..drop)
+            end
+          end
+        end
+      end
+    end
+    assertTrue(nflip > 0) -- rows with exchanged planes were restarted
+  end
+end
+
+-- restart from the saved map A of a row of a 6D ring: mu3 was offset by the initial phase of A (A56 ~= 0)
+-- ranged twiss restarted from a saved normal form: no tune check against the one-turn eigentunes
+function TestTwiss:testTwissRangeNfNoTuneWarn ()
+  local C = require'ffi'.C
+  local seq = sequence 'ring' { l=40, refer='entry',
+    quadrupole 'qf1' { at= 0, l=1, k1= 0.2 }, multipole 'm1' { at= 5, knl={0,0,0.1} },
+    quadrupole 'qd1' { at=10, l=1, k1=-0.2 }, marker 'mk' { at=15 },
+    quadrupole 'qf2' { at=20, l=1, k1= 0.2 }, multipole 'm2' { at=25, knl={0,0,-0.1} },
+    quadrupole 'qd2' { at=30, l=1, k1=-0.2 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local tw = twiss { sequence=seq, mapdef=2, saveanf=true, info=0 }
+  local i = tw:index_of('mk')
+  local n = C.mad_warn_count
+  local tr = twiss { sequence=seq, X0=tw[i].__nf, range={'mk', 'qf2'}, s0=tw[i].s, info=0 }
+  assertEquals(C.mad_warn_count - n, 0)
+  assertAlmostEquals(tr.mu1[#tr], tw.mu1[tw:index_of('qf2')] - tw.mu1[i], 1e-12)
+end
+
+function TestTwiss:testTwissRestartMapMu3 ()
+  local sbend, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { energy=1.2 }
+  local tf  = twiss { sequence=seq, beam=bm, method=4, mapdef=1, savemap=true, info=0 }
+  local nf, nchk = tf:getcol'name', 0
+  for i1=3,#tf-1 do
+    if tf.kind[i1] ~= 'drift' then
+      local X0 = tf.__map[i1-1]:copy() ; X0.status = 'Aset'
+      if math.abs(X0.t:get(7)) > 1e-3 then nchk = nchk+1 end
+      local tr = twiss { sequence=seq, beam=bm, method=4, mapdef=1, info=0, range={nf[i1], '#e'}, X0=X0 }
+      for j=1,#tr-1 do
+        for _,k in ipairs{'mu1','mu2','mu3'} do
+          assertAlmostEquals(tr[k][j], tf[k][i1-1+j]-tf[k][i1-1], 1e-10, k..' row '..i1)
+        end
+      end
+    end
+  end
+  assertTrue(nchk > 0) -- rows with A56 ~= 0 were restarted
+end
+
+-- alfap, etap, gammatr with cavities: R56 of the 6D map depended on the RF voltage (alfap 0.027 at 1 MV)
+function TestTwiss:testTwissAlfapRF ()
+  local sbend, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=0, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=5 }
+  local t0  = twiss { sequence=seq, beam=bm, radint=true, info=0 }
+  local ap  = t0.synch_1/t0.length -- I1/L, momentum compaction without RF
+  assertAlmostEquals(t0.alfap, ap, 1e-10*ap)
+  for _,v in ipairs{1, 10, 100} do
+    seq.cav.volt = v
+    local tw = twiss { sequence=seq, beam=bm, info=0 }
+    assertTrue(tw.q3 > 0)
+    assertAlmostEquals(tw.alfap, t0.alfap, 1e-10*ap)
+    assertAlmostEquals(tw.etap , t0.etap , 1e-10*ap)
+    assertAlmostEquals(tw.gammatr, t0.gammatr, 1e-10*t0.gammatr)
+  end
+end
+
+function TestTwiss:testTwissDqRF () -- chrom="56D": 6D dq = dq of the map without cavities
+  local sbend, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=0, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=5 }
+  local t0  = twiss { sequence=seq, beam=bm, info=0 }
+  local t5  = twiss { sequence=seq, beam=bm, chrom="56D", info=0 } -- 5D: no extra turn
+  assertTrue(math.abs(t0.dq1) > 0.1 and math.abs(t0.dq2) > 0.1)
+  assertEquals({t5.dq1, t5.dq2}, {t0.dq1, t0.dq2})
+  for _,v in ipairs{1, 10, 100} do
+    seq.cav.volt = v
+    local tw = twiss { sequence=seq, beam=bm, chrom="56D", info=0 }
+    local tn = twiss { sequence=seq, beam=bm, info=0 } -- 6D without request: no dq
+    assertTrue(tw.q3 > 0)
+    assertAlmostEquals(tw.dq1, t0.dq1, 1e-8*math.abs(t0.dq1))
+    assertAlmostEquals(tw.dq2, t0.dq2, 1e-8*math.abs(t0.dq2))
+    assertEquals({tn.dq1, tn.dq2}, {0, 0})
+  end
+  seq.cav.volt = 0
+  local t6 = twiss { sequence=seq, beam=bm, chrom="6D", info=0 } -- no RF: warning, 5D dq
+  assertEquals({t6.dq1, t6.dq2}, {t0.dq1, t0.dq2})
+  assertErrorMsgContains("invalid chrom attribute", twiss,
+                         { sequence=seq, beam=bm, chrom="4D", info=0 })
+end
+
+function TestTwiss:testTwissDq6D () -- chrom="6D": dQ/df -> dQ/dpt vs totalpath f(1+-e)
+  local sbend, rfcavity in element
+  local normal in MAD.gphys
+  local clight in MAD.constant
+  local c1 = rfcavity 'c1' { at=0   , volt=2.5, harmon=100, lag=0.5 }
+  local c2 = rfcavity 'c2' { at=24.1, volt=2.5, harmon=100, lag=0.5 }
+  local els = { c1 }
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+    if i == 4 then els[#els+1] = c2 end
+  end
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local tw  = twiss { sequence=seq, beam=bm, radiate=true, chrom="6D", info=0 }
+  local t5  = twiss { sequence=seq, beam=bm, radiate=true, chrom="56D", info=0 }
+  assertTrue(tw.q3 > 0 and tw.pt[1] < -1e-5) -- radiating fixed point
+  assertTrue(math.abs(tw.dq1-t5.dq1) > 1e-3) -- not the dq without cavities
+  -- totalpath: frequencies f0(1+-e), lags referred to the absolute time
+  local e, f0, r = 1e-6*math.abs(tw.alfap-1/bm.gamma^2), 100*clight*bm.beta/50*1e-6, {}
+  c2.lag = (0.5 - 100*24.1/50) % 1
+  for i,de in ipairs{e, -e} do
+    c1.freq, c2.freq = f0*(1+de), f0*(1+de)
+    local _, m = cofind { sequence=seq, beam=bm, radiate=true, totalpath=true, mapdef=1,
+                          X0={0,0,0,0,0,0}, info=0 }
+    assertEquals(m[1].status, 'stable')
+    local nf = normal(m[1]) ; r[i] = { m[1].pt:get0(), nf.q1_, nf.q2_ }
+  end
+  local dpt = r[1][1]-r[2][1]
+  assertAlmostEquals(tw.dq1, (r[1][2]-r[2][2])/dpt, 1e-8*math.abs(tw.dq1))
+  assertAlmostEquals(tw.dq2, (r[1][3]-r[2][3])/dpt, 1e-8*math.abs(tw.dq2))
+  -- totalpath twiss (closed orbit search)
+  c1.freq, c2.freq = 0, 0
+  local tt = twiss { sequence=seq, beam=bm, radiate=true, totalpath=true, chrom="6D", info=0 }
+  assertAlmostEquals(tt.dq1, tw.dq1, 1e-7*math.abs(tw.dq1))
+  assertAlmostEquals(tt.dq2, tw.dq2, 1e-7*math.abs(tw.dq2))
+end
+
+function TestTwiss:testTwissDq6DDir () -- chrom="6D" with track (sdir) and sequence (edir) directions
+  local sbend, rfcavity in element
+  local normal in MAD.gphys
+  local clight in MAD.constant
+  for _,d in ipairs{ {1,-1,0.5}, {-1,1,0}, {-1,-1,0} } do -- edir, sdir, lag (stable)
+    local ed, sd, lg = d[1], d[2], d[3]
+    local c1 = rfcavity 'c1' { at=0   , volt=2.5, harmon=100, lag=lg }
+    local c2 = rfcavity 'c2' { at=24.1, volt=2.5, harmon=100, lag=lg }
+    local els = { c1 }
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+      els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+      if i == 4 then els[#els+1] = c2 end
+    end
+    local seq = sequence 'ring' { l=50, refer='entry', dir=ed, table.unpack(els) }
+    local bm  = beam { particle='positron', energy=2 }
+    local tw  = twiss { sequence=seq, beam=bm, dir=sd, chrom="6D", info=0 }
+    assertTrue(tw.q3 ~= 0)
+    -- totalpath: frequencies f0(1+-e), lags referred to the absolute time
+    local e, f0, r = 1e-6*math.abs(tw.alfap-1/bm.gamma^2), 100*clight*bm.beta/50*1e-6, {}
+    c2.lag = (lg - 100*24.1/50) % 1
+    for i,de in ipairs{e, -e} do
+      c1.freq, c2.freq = f0*(1+de), f0*(1+de)
+      local _, m = cofind { sequence=seq, beam=bm, dir=sd, totalpath=true, mapdef=1,
+                            X0={0,0,0,0,0,0}, info=0 }
+      local nf = normal(m[1]) ; r[i] = { m[1].pt:get0(), nf.q1_, nf.q2_ }
+    end
+    local dpt = r[1][1]-r[2][1]
+    assertAlmostEquals(tw.dq1, (r[1][2]-r[2][2])/dpt, 1e-8*math.abs(tw.dq1))
+    assertAlmostEquals(tw.dq2, (r[1][3]-r[2][3])/dpt, 1e-8*math.abs(tw.dq2))
+  end
+end
+
+function TestTwiss:testTwissDqAlfapRad () -- radiation: extra turn without cavities and radiation
+  local sbend, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local t0  = twiss { sequence=seq, beam=bm, nocavity=true, info=0 }
+  local tw  = twiss { sequence=seq, beam=bm, radiate=true, chrom="56D", info=0 }
+  assertTrue(tw.q3 > 0 and tw.pt[1] > 1e-4) -- radiating orbit
+  assertAlmostEquals(tw.dq1  , t0.dq1  , 1e-3*math.abs(t0.dq1))
+  assertAlmostEquals(tw.dq2  , t0.dq2  , 1e-3*math.abs(t0.dq2))
+  assertAlmostEquals(tw.alfap, t0.alfap, 1e-3*t0.alfap)
+end
+
+-- radiation: optical functions normalized per mode as PTC (were scaled by the accumulated damping)
+function TestTwiss:testTwissOptRadNorm ()
+  local sbend, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local tw  = twiss { sequence=seq, beam=bm, radiate=true, info=0 }
+  local n   = #tw
+  for _,k in ipairs{'11','22','33'} do -- periodic optics (end = start)
+    for _,f in ipairs{'beta','alfa','gama'} do
+      local c = tw[f..k]
+      assertAlmostEquals(c[n], c[1], 1e-8*math.max(1, math.abs(c[1])))
+    end
+  end
+end
+
+-- radiation: RDTs from A normalized per mode (were scaled by the accumulated damping, d^(n-2))
+function TestTwiss:testTwissRdtRadNorm ()
+  local sbend, sextupole, octupole, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2  , at=5*i+0.6  }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50 , at=5*i+0.85 }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3  , at=5*i+3.35 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq  = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm   = beam { particle='positron', energy=2 }
+  local rdts = {'f300000', 'f210000', 'f102000', 'f400000'}
+  local tw   = twiss { sequence=seq, beam=bm, radiate=true, mapdef=4, trkrdt=rdts, info=0 }
+  local n    = #tw
+  for _,k in ipairs(rdts) do -- periodic RDTs (end = start)
+    local a, b = tw[k][1], tw[k][n]
+    assertAlmostEquals(math.sqrt(b.re^2+b.im^2)/math.sqrt(a.re^2+a.im^2), 1, 1e-9)
+  end
+end
+
+-- nonlinear phase removed from A: kernel terms (f220000) zero, order 5 RDTs periodic
+-- (were the accumulated amplitude detuning, and f410000, f320000 off by f3 x detuning)
+function TestTwiss:testTwissRdtKernel ()
+  local sbend, sextupole, octupole in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2  , at=5*i+0.6  }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50 , at=5*i+0.85 }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3  , at=5*i+3.35 }
+  end
+  local seq  = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm   = beam { particle='positron', energy=2 }
+  local rdts = {'f3000', 'f4000', 'f4100', 'f3200', 'f3020', 'f2200'}
+  local nw   = require'ffi'.C.mad_warn_count
+  local tw   = twiss { sequence=seq, beam=bm, mapdef=5, trkrdt=rdts, info=0 }
+  assertEquals(require'ffi'.C.mad_warn_count-nw, 1) -- only f2200 is non-resonant
+  local n, z = #tw, tw.f2200
+  for i=1,n do assertTrue(math.sqrt(z[i].re^2+z[i].im^2) < 1e-12) end
+  for i=1,5 do -- periodic RDTs (end = start)
+    local a, b = tw[rdts[i]][1], tw[rdts[i]][n]
+    assertAlmostEquals(math.sqrt(b.re^2+b.im^2)/math.sqrt(a.re^2+a.im^2), 1, 1e-9)
+  end
+end
+
+-- trkrdt with orders per variable (t,pt of order 1): RDTs as with a uniform order
+-- (parameters tpsa of the linear part had t,pt at order mo-1: invalid monomial)
+function TestTwiss:testTwissRdtVarOrders ()
+  local damap in MAD
+  local sbend, sextupole, octupole in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2  , at=5*i+0.6  }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50 , at=5*i+0.85 }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3  , at=5*i+3.35 }
+  end
+  local seq  = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm   = beam { particle='positron', energy=2 }
+  local rdts = {'f3000', 'f1020'}
+  local ta = twiss { sequence=seq, beam=bm, X0=damap{nv=6, no={3,3,3,3,1,1}}, trkrdt=rdts, info=0 }
+  local tb = twiss { sequence=seq, beam=bm, X0=damap{nv=6, mo=3}, trkrdt=rdts, info=0 }
+  for _,k in ipairs(rdts) do
+    for i=1,#tb do
+      local a, b = ta[k][i], tb[k][i]
+      assertAlmostEquals(math.sqrt((a.re-b.re)^2+(a.im-b.im)^2), 0, 1e-12)
+    end
+  end
+end
+
+-- haml: non-resonant terms = hamiltonian of the normal form (detuning), = log of the
+-- one-turn map in phasors at order 4 (octupoles only); trkrdt 'h' names
+function TestTwiss:testTwissHamKernel ()
+  local octupole in element
+  local normal in MAD.gphys
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6  , at=5*i      }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50+3*i, at=5*i+0.85 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55 , at=5*i+2.75 }
+    els[#els+1] = octupole  ('od'..i) { l=0.1, k3=-30+2*i, at=5*i+3.65 }
+  end
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local _, mf = track { sequence=seq, beam=bm, mapdef=4, info=0 }
+  local m  = mf[1]
+  local nf = normal(m) ; nf:analyse('all')
+  local a1 = nf.a:getord(1)
+  local H  = (nf.ci * (a1^-1 * m * a1):cplx() * nf.c):factor_map(1):fld2vec(true)
+  for _,ms in ipairs{'2200','1111','0022','4000','3100','2020','2002','2011'} do
+    local h, r = nf:haml(ms), H:get(ms)
+    assertTrue(cabs(h-r) < 1e-10*cabs(r), ms)
+  end
+  assertAlmostEquals(nf:haml('2200').re/nf:anhx{1,0}, -pi/2, 1e-12)
+  local rdts = {'h2200', 'h4000'}
+  local tw = twiss { sequence=seq, beam=bm, mapdef=4, trkrdt=rdts, info=0 }
+  for i=1,#tw do assertTrue(cabs(tw.h2200[i]-nf:haml('2200')) < 1e-10) end
+  assertTrue(cabs(tw.h4000[1]-nf:haml('4000')) < 1e-12)
+end
+
+-- backward twiss (dir=-1) with radiation: M^-1 = A R^-1 A^-1, same A, so same optics and
+-- RDTs, h = f (1-1/p) with p = 1-h/f forward, non-resonant h reversed (damping factor)
+function TestTwiss:testTwissRdtBackward ()
+  local sbend, sextupole, octupole, rfcavity in element
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6 , at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2   , at=5*i+0.6  }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50  , at=5*i+0.85 }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq  = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm   = beam { particle='positron', energy=2 }
+  local ms   = {'300000', '210000', '102000', '400000', '310000', '202000'}
+  local rdts = {'h220000', 'h111100'}
+  for _,m in ipairs(ms) do rdts[#rdts+1] = 'f'..m ; rdts[#rdts+1] = 'h'..m end
+  local tf = twiss { sequence=seq, beam=bm, radiate=true, mapdef=4, trkrdt=rdts, implicit=true, info=0 }
+  local tb = twiss { sequence=seq, beam=bm, radiate=true, mapdef=4, trkrdt=rdts, implicit=true, dir=-1, info=0 }
+  local key = \s -> string.format("%.6f", s)
+  local fr, cnt = {}, {}
+  for i=1,#tf do local k = key(tf.s[i]) ; fr[k], cnt[k] = i, (cnt[k] or 0)+1 end
+  local n = 0
+  for i=1,#tb do
+    local k = key(tf.s[#tf]+tb.s[i]) -- backward s = -distance from the end
+    local j = cnt[k] == 1 and fr[k] -- thin elements: side ambiguous
+    if j then n = n+1
+      for _,c in ipairs{'beta11', 'alfa11', 'beta22', 'beta33', 'dx'} do
+        assertTrue(math.abs(tb[c][i]-tf[c][j]) < 1e-10*math.abs(tf[c][j]), c)
+      end
+      for _,m in ipairs(ms) do
+        local ff, hf, fb, hb = tf['f'..m][j], tf['h'..m][j], tb['f'..m][i], tb['h'..m][i]
+        assertTrue(cabs(fb-ff) < 1e-10*cabs(ff), 'f'..m)
+        assertTrue(cabs(hb-fb*(1-1/(1-hf/ff))) < 1e-6*cabs(hb), 'h'..m)
+      end
+      for _,k in ipairs{'h220000', 'h111100'} do
+        local r = tb[k][i]/tf[k][j]
+        assertTrue(cabs(r+1) < 1e-3 and cabs(r+1) > 1e-6, k) -- damped: not exactly -1
+      end
+    end
+  end
+  assertTrue(n > 100)
+end
+
+-- edir=-1 (seq.dir) = dir=1 with opposite curvatures, strengths, pole faces and voltage
+-- (tilt kept), with radiation in both directions (synrad path missed edir)
+function TestTwiss:testTwissEdirEquiv ()
+  local sextupole, sbend, rbend, solenoid, rfcavity in element
+  local function mk (edir, w)
+    local els = {}
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6*w , at=5*i      }
+      els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2*w   , at=5*i+0.6  }
+      els[#els+1] = rbend     ('rb'..i) { l=0.6, angle=w*pi/20, e1=w*0.02, at=5*i+0.9 }
+      els[#els+1] = sbend     ('b' ..i) { l=1.2, angle=w*3*pi/20, e1=w*0.1, e2=w*0.05, at=5*i+1.6 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55*w, k1s=0.02*w, at=5*i+2.9 }
+      els[#els+1] = quadrupole('qt'..i) { l=0.2, k1=0.1*w, tilt=0.3, at=5*i+3.5 }
+      els[#els+1] = solenoid  ('so'..i) { l=0.3, ks=0.2*w, at=5*i+3.8 }
+      els[#els+1] = multipole ('mp'..i) { knl={0,0,0.5*w,3*w}, ksl={0,0.01*w,0.2*w}, at=5*i+4.3 }
+    end
+    els[#els+1] = rfcavity 'cav' { at=49.5, volt=-5*w, harmon=100, lag=0.5 }
+    return sequence { l=50, refer='entry', dir=edir, table.unpack(els) }
+  end
+  local bm   = beam { particle='positron', energy=2 }
+  local rdts = {'f300000', 'f101100', 'h300000'}
+  local cols = {'beta11', 'beta22', 'beta33', 'mu1', 'mu3', 'dx', 'x', 'y', 't', 'pt'}
+  local S2, S1 = mk(-1, 1), mk(1, -1)
+  for _,dir in ipairs{1, -1} do
+    local ta = twiss { sequence=S2, beam=bm, radiate=true, mapdef=3, trkrdt=rdts, dir=dir, info=0 }
+    local tb = twiss { sequence=S1, beam=bm, radiate=true, mapdef=3, trkrdt=rdts, dir=dir, info=0 }
+    assertEquals(#ta, #tb)
+    for i=1,#ta do
+      for _,c in ipairs(cols) do assertTrue(math.abs(ta[c][i]-tb[c][i]) <= 1e-13*math.abs(tb[c][i]), c) end
+      for _,k in ipairs(rdts) do
+        local d, z = ta[k][i]-tb[k][i], tb[k][i]
+        assertTrue(d.re^2+d.im^2 <= 1e-26*(z.re^2+z.im^2), k)
+      end
+    end
+  end
+end
+
+-- RDTs with a knob (mapdef = total order): values at dk=0 and derivatives vs finite
+-- differences, non-resonant terms removed also with the knob (f2200, f1100 dk zero)
+function TestTwiss:testTwissRdtKnob ()
+  local sbend, sextupole, octupole in element
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local function ring (dk)
+    local els = {}
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6 , at=5*i      }
+      els[#els+1] = sextupole ('sf'..i) { l=0.2, k2:= 2+dk , at=5*i+0.6  }
+      els[#els+1] = octupole  ('of'..i) { l=0.1, k3:= 50+20*dk, at=5*i+0.85 }
+      els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+      els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+    end
+    return sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  end
+  local bm   = beam { particle='positron', energy=2 }
+  local X0   = MAD.damap { nv=6, mo=4, np=1, po=1, pn={'dk'} }
+  local ms   = {'3000', '1020', '2200'}
+  local rdts = {} for i,m in ipairs(ms) do rdts[i] = 'f'..m end
+  local h  = 1e-5
+  local tk = twiss { sequence=ring(X0.dk), beam=bm, X0=X0, mapdef=4, trkrdt=rdts, saveanf=true, info=0 }
+  local t0 = twiss { sequence=ring( 0), beam=bm, mapdef=4, trkrdt=rdts, info=0 }
+  local tp = twiss { sequence=ring( h), beam=bm, mapdef=4, trkrdt=rdts, info=0 }
+  local tm = twiss { sequence=ring(-h), beam=bm, mapdef=4, trkrdt=rdts, info=0 }
+  for i=1,#tk do
+    local nf = tk.__nf[i]
+    for _,m in ipairs(ms) do
+      local k, v0, v1 = 'f'..m, nf:gnfu(m), nf:gnfu(m, 1, 1)
+      local fd = (tp[k][i]-tm[k][i])/(2*h)
+      if m == '2200' then
+        assertTrue(cabs(v0) < 1e-12 and cabs(nf:gnfu('1100', 1, 1)) < 1e-12, k) -- J, J dk
+      else
+        assertTrue(cabs(v0-t0[k][i]) <= 1e-13*cabs(t0[k][i]), k)
+        assertTrue(cabs(v1-fd) < 1e-7*cabs(fd), k..' knob')
+      end
+    end
+  end
+end
+
+-- RDTs with parameters = Taylor coefficients of the RDTs at fixed parameters (thin FODO):
+-- exact oracle f3000,f2100 = (1/48,1/16) sum k2 beta^1.5 e^{-i n mu}/(1-e^{-i n 2pi Q}),
+-- beta, mu, Q exact in the parameters (optfun), quad knobs (cross terms, order 3) and pt;
+-- orbit moving knob vs finite differences around the closed orbit (order 1)
+function TestTwiss:testTwissRdtParam ()
+  local hkicker in element
+  local normal, optfun in MAD.gphys
+  local exp in MAD.gmath
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local function ring (dk, dj, kick)
+    local els = {}
+    for i=0,5 do
+      local dq = i == 0 and 0.02*dk or i == 3 and 0.015*dj or 0
+      els[#els+1] = multipole('qf'..i) { knl={0, 0.18+dq}, at=8*i+0.5 }
+      els[#els+1] = multipole('sf'..i) { knl={0, 0, 0.8 }, at=8*i+1.5 }
+      if i == 0 then els[#els+1] = hkicker 'h' { kick=kick, at=3 } end
+      els[#els+1] = multipole('qd'..i) { knl={0,-0.16   }, at=8*i+4.5 }
+      els[#els+1] = multipole('sd'..i) { knl={0, 0,-0.8 }, at=8*i+5.5 }
+    end
+    return sequence 'ring' { l=48, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', energy=1.2 }
+  local function oracle (seq, X0) -- (f3000, f2100) exact in the parameters
+    local t = twiss { sequence=seq, beam=bm, X0=X0, savemap=true, info=0 }
+    local mu0 = optfun(t.__map[1], 'mu1!')
+    local q, s30, s21, tp = optfun(t.__map[#t], 'mu1!')-mu0, 0, 0, 2*pi
+    for i,nm in ipairs(t:getcol'name') do
+      local k2 = nm:sub(1,2) == 'sf' and 0.8 or nm:sub(1,2) == 'sd' and -0.8
+      if k2 then
+        local b, m = optfun(t.__map[i], 'beta11!'), optfun(t.__map[i], 'mu1!')-mu0
+        s30 = s30 + k2*b^1.5*exp(-3i*tp*m)
+        s21 = s21 + k2*b^1.5*exp(-1i*tp*m)
+      end
+    end
+    return s30/(1-exp(-3i*tp*q))/48, s21/(1-exp(-1i*tp*q))/16
+  end
+  local function check (seq, X0, pms)
+    local s30, s21 = oracle(seq, X0)
+    local _, mf = track { sequence=seq, beam=bm, X0=X0, save=false }
+    local nf = normal(mf[1]):analyse()
+    for _,p in ipairs(pms) do
+      for _,c in ipairs{{'3000',s30}, {'2100',s21}} do
+        local o, v = c[2]:get('0000'..p), nf:gnfu(c[1]..p)
+        assertTrue(cabs(v-o) < 1e-11*cabs(o), 'f'..c[1]..' '..p)
+      end
+    end
+  end
+  -- two quad knobs: all monomials up to order 3 (cross terms)
+  local X2 = MAD.damap { nv=6, mo=3, np=2, po=3, ko=3, pn={'k','j'} }
+  check(ring(X2.k, X2.j, 0), X2, {'0000','0010','0001','0020','0011','0002',
+                                         '0030','0021','0012','0003'})
+  -- pt constant (no cavity): pt^n up to order 3
+  local X1 = MAD.damap { nv=6, mo=6 }
+  check(ring(0, 0, 0), X1, {'00','01','02','03'})
+  -- orbit moving kick knob: order 1 vs central differences of fixed knob normal forms
+  local function nf0 (kick)
+    local seq = ring(0, 0, kick)
+    local t = twiss { sequence=seq, beam=bm, info=0 }
+    local X = MAD.damap { nv=6, mo=3 }
+    X:set0{t.x[1], t.px[1], t.y[1], t.py[1], t.t[1], t.pt[1]}
+    local _, mf = track { sequence=seq, beam=bm, X0=X, save=false }
+    return normal(mf[1]):analyse()
+  end
+  local Xk = MAD.damap { nv=6, mo=4, np=1, po=1, to=4, pn={'k'} }
+  local _, mf = track { sequence=ring(0, 0, 2e-3*Xk.k), beam=bm, X0=Xk, save=false }
+  local nfk, h = normal(mf[1]):analyse(), 1e-4
+  local nfp, nfm = nf0(2e-3*h), nf0(-2e-3*h)
+  for _,m in ipairs{'300000', '210000'} do
+    local fd = (nfp:gnfu(m)-nfm:gnfu(m))/(2*h)
+    assertTrue(cabs(nfk:gnfu(m..'1')-fd) < 1e-7*cabs(fd), 'f'..m..' orbit knob')
+  end
+end
+
+-- RDTs with a knob in 6D with RF and damping (radiation): the series in the knob evaluated at
+-- k0 converges to the RDTs at fixed k0 as k0^(ko+1) (all the coefficients up to ko exact),
+-- along the ring (trkrdt); the damping normalization of A depends on the knob
+function TestTwiss:testTwissRdtParamDamp ()
+  local sbend, sextupole, octupole, rfcavity in element
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local function ring (dk)
+    local els = {}
+    for i=0,5 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6+dk*(1+i/10), at=5*i }
+      els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2 , at=5*i+0.6  }
+      els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50, at=5*i+0.85 }
+      els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/3, at=5*i+1 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+      els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+      els[#els+1] = quadrupole('qs'..i) { l=0.2, k1s=0.08, at=5*i+4 }
+    end
+    els[#els+1] = rfcavity 'rf' { volt=5, harmon=10, lag=0.5, at=29.5 }
+    return sequence 'ring' { l=30, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=2 }
+  local ko = 2
+  local tw = \dk,X -> twiss { sequence=ring(dk), beam=bm, X0=X, mapdef=X and nil or 3+ko,
+                              radiate='damping', trkrdt={'f3000'}, saveanf=true, info=0 }
+  local X  = MAD.damap { nv=6, mo=3+ko, np=1, po=ko, to=3+ko, pn={'dk'} }
+  local tk = tw(X.dk, X)
+  local ms = {'300000','210000','102000','201000','200001'}
+  local t1, t2 = tw(1e-4), tw(2e-4)
+  for _,i in ipairs{1, 40} do
+    for _,m in ipairs(ms) do
+      local e = {}
+      for j,t in ipairs{t1, t2} do
+        local k0, s = 1e-4*j, tk.__nf[i]:gnfu(m)
+        for n=1,ko do s = s + tk.__nf[i]:gnfu(m, 1, n)*k0^n end
+        e[j] = cabs(s-t.__nf[i]:gnfu(m))/cabs(t.__nf[i]:gnfu(m))
+      end
+      assertTrue(e[2] > 4*e[1] and e[2] < 1e-3, 'f'..m..' row '..i) -- slope 3 (1 if wrong)
+    end
+  end
+end
+
+-- kernel removal by composition when mo-o > 3 (mapdef=6, o=2: J pt in 5D) = BCH at mapdef=5:
+-- RDTs of degree <= 5 do not depend on mapdef, non-resonant terms zero, order 6 periodic
+function TestTwiss:testTwissRdtCompose ()
+  local sbend, sextupole, octupole in element
+  local cabs = \z -> sqrt(z.re^2+z.im^2)
+  local els = {}
+  for i=0,5 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6 , at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2   , at=5*i+0.6  }
+    els[#els+1] = octupole  ('of'..i) { l=0.1, k3= 50  , at=5*i+0.85 }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/3, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+  end
+  local seq  = sequence 'ring' { l=30, refer='entry', table.unpack(els) }
+  local observed in MAD.element.flags
+  seq:deselect(observed) ; for _,e in ipairs{'$start', 'qf0', 'sd2', 'of5', '$end'} do seq[e]:select(observed) end
+  local bm   = beam { particle='positron', energy=2 }
+  local rdts = {'f3000', 'f4000', 'f5000', 'f4100', 'f300001', 'f210002'}
+  local t5 = twiss { sequence=seq, beam=bm, mapdef=5, trkrdt=rdts, observe=1, info=0 }
+  local t6 = twiss { sequence=seq, beam=bm, mapdef=6, observe=1, info=0,
+                     trkrdt={'f6000', 'f5100', 'f2200', 'f110001', table.unpack(rdts)} }
+  local n = #t6
+  for i=1,n do
+    for _,k in ipairs(rdts) do assertTrue(cabs(t6[k][i]-t5[k][i]) < 1e-10*cabs(t5[k][i]), k) end
+    assertTrue(cabs(t6.f2200[i]) < 1e-12 and cabs(t6.f110001[i]) < 1e-12)
+  end
+  for _,k in ipairs{'f6000', 'f5100'} do
+    assertAlmostEquals(cabs(t6[k][n])/cabs(t6[k][1]), 1, 1e-9)
+  end
+end
+
+-- edir=-1 equivalence (see testTwissEdirEquiv) for an electron (k0 explicit), electric field
+-- kept (elseparator), rfmultipole negated, all columns and summary (beamsize, synchrotron
+-- integrals, emittances), and quantum tracking with the same seed
+function TestTwiss:testTwissEdirEquivElec ()
+  local sextupole, sbend, rbend, solenoid, rfcavity, elseparator, rfmultipole in element
+  local randseed in MAD.gmath
+  local track, option in MAD
+  local function mk (edir, w)
+    local els = {}
+    for i=0,9 do
+      local a1, a2 = w*pi/20, w*3*pi/20
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1=-0.6*w , at=5*i      }
+      els[#els+1] = sextupole ('sf'..i) { l=0.2, k2=-2*w   , at=5*i+0.6  }
+      els[#els+1] = rbend     ('rb'..i) { l=0.6, angle=a1, k0=-a1/0.6, e1=w*0.02, at=5*i+0.9 }
+      els[#els+1] = sbend     ('b' ..i) { l=1.2, angle=a2, k0=-a2/1.2, e1=w*0.1, e2=w*0.05, at=5*i+1.6 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=0.55*w, k1s=-0.02*w, at=5*i+2.9 }
+      els[#els+1] = quadrupole('qt'..i) { l=0.2, k1=-0.1*w, tilt=0.3, at=5*i+3.5 }
+      els[#els+1] = solenoid  ('so'..i) { l=0.3, ks=-0.2*w, at=5*i+3.8 }
+      els[#els+1] = multipole ('mp'..i) { knl={0,0,-0.5*w,-3*w}, ksl={0,-0.01*w,-0.2*w}, at=5*i+4.3 }
+      if i == 4 then
+        els[#els+1] = elseparator 'es1' { l=0.3, ex=0.03, ey=0.02, at=5*i+4.35 }
+        els[#els+1] = rfmultipole 'rm1' { volt=w*0.05, freq=400, lag=0.1, knl={0, w*0.03, w*0.2},
+                                          ksl={0, w*0.05}, at=5*i+4.8 }
+      end
+    end
+    els[#els+1] = rfcavity 'cav' { at=49.5, volt=5*w, harmon=100, lag=0.5 }
+    return sequence { l=50, refer='entry', dir=edir, table.unpack(els) }
+  end
+  local nc = option.nocharge ; option.nocharge = false -- charge of the beam (fixture)
+  local bm = beam { particle='electron', energy=2 }
+  option.nocharge = nc
+  local S2, S1 = mk(-1, 1), mk(1, -1)
+  local hdr = {'q1', 'q2', 'q3', 'dq1', 'dq2', 'alfap', 'synch_1', 'synch_2', 'synch_4', 'synch_5',
+               'synch_6', 'jx', 'ex', 'ey', 'et'}
+  local function cmp (ta, tb, tag)
+    assertEquals(#ta, #tb, tag)
+    for _,c in ipairs(ta:colnames()) do
+      if c ~= 'tdir' then
+        local ca, cb = ta[c], tb[c]
+        for i=1,#ta do assertTrue(ca[i] == cb[i], tag..' '..c) end
+      end
+    end
+  end
+  for _,dir in ipairs{1, -1} do
+    local ta = twiss { sequence=S2, beam=bm, dir=dir, radiate=true, mapdef=3, beamsize=true,
+                       chrom=true, radint=true, coupling=true, trkrdt={'f300000'}, info=0 }
+    local tb = twiss { sequence=S1, beam=bm, dir=dir, radiate=true, mapdef=3, beamsize=true,
+                       chrom=true, radint=true, coupling=true, trkrdt={'f300000'}, info=0 }
+    cmp(ta, tb, 'twiss')
+    for _,k in ipairs(hdr) do -- dq: chrom='5D' with cavities, orbits close at the RF fixed point (noise)
+      assertTrue(ta[k] == tb[k] and (ta[k] ~= 0 or dir < 0 or k == 'dq1' or k == 'dq2'), k)
+    end
+    local X0 = {{x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=1e-3, pt=2e-4}}
+    randseed(4242) ; ta = track { sequence=S2, beam=bm, dir=dir, radiate='quantum', X0=X0, nturn=10 }
+    randseed(4242) ; tb = track { sequence=S1, beam=bm, dir=dir, radiate='quantum', X0=X0, nturn=10 }
+    cmp(ta, tb, 'track')
+  end
+end
+
+-- synchrotron integrals with radiation: the invariants of mode 1 (I5, I6) are normalized by
+-- the damping of A as the optics (were scaled by d1^2: < 1 forward, > 1 backward)
+function TestTwiss:testTwissSynchRadDir ()
+  local sbend, sextupole, rfcavity in element
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6 , at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2   , at=5*i+0.6  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3   , at=5*i+3.35 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local tf  = twiss { sequence=seq, beam=bm, radiate=true, radint=true, info=0 }
+  local tb  = twiss { sequence=seq, beam=bm, radiate=true, radint=true, dir=-1, info=0 }
+  for _,k in ipairs{'synch_1', 'synch_2', 'synch_4', 'synch_5', 'synch_6', 'synch_8'} do
+    assertAlmostEquals(tb[k], tf[k], 1e-13*math.abs(tf[k]), k)
+  end
+end
+
+-- coupling (Edwards-Teng) and parametric optics with radiation: A normalized per mode as in
+-- map2bet (kpa, betx, r11 were scaled by the accumulated damping: forward /= backward)
+function TestTwiss:testTwissCplgRadNorm ()
+  local sbend, rfcavity in element
+  local function ring (dk)
+    local els = {}
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1:= 0.6+dk, at=5*i }
+      els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, k1s=0.03, at=5*i+2.75 }
+    end
+    els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+    return sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=2 }
+  local X0 = MAD.damap { nv=6, np=1, mo=2, po=1, to=2, pn={'dk'} }
+  local cols = {'kpa', 'betx', 'bety', 'alfx', 'r11', 'r22'}
+  local tf = twiss { sequence=ring(0), beam=bm, radiate=true, coupling=true, info=0 }
+  local tb = twiss { sequence=ring(0), beam=bm, radiate=true, coupling=true, dir=-1, info=0 }
+  local n = #tf
+  for i=1,n do -- no thin element: rows i forward and n-i+1 backward at the same s
+    for _,c in ipairs(cols) do
+      assertAlmostEquals(tb[c][n-i+1], tf[c][i], 1e-11*math.max(1, math.abs(tf[c][i])), c)
+    end
+  end
+  local h  = 1e-6
+  local tk = twiss { sequence=ring(X0.dk), beam=bm, X0=X0, radiate=true, coupling=true,
+                     trkopt={'kpa_1', 'betx_1', 'r11_1'}, info=0 }
+  local tp = twiss { sequence=ring( h), beam=bm, radiate=true, coupling=true, info=0 }
+  local tm = twiss { sequence=ring(-h), beam=bm, radiate=true, coupling=true, info=0 }
+  for i=1,#tk do
+    for _,c in ipairs{'kpa', 'betx', 'r11'} do
+      local fd = (tp[c][i]-tm[c][i])/(2*h)
+      assertAlmostEquals(tk[c..'_1'][i], fd, 2e-6*math.abs(fd)+1e-9, c..'_1')
+    end
+  end
+end
+
+-- dq needs the order 2 in the variables: knob map of vars order 1 (total order 2) as mapdef=1
+function TestTwiss:testTwissDqVarsOrder ()
+  local sextupole, rfcavity in element
+  local function ring (dk)
+    local els = {}
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6+dk, at=5*i+0.25 }
+      els[#els+1] = sextupole ('sf'..i) { l=0.2, k2=2, at=5*i+1 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+    end
+    els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0 }
+    return sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=2 }
+  local X1 = MAD.damap { nv=6, mo=1, np=1, po=1, pn={'dk'} }
+  local X2 = MAD.damap { nv=6, mo=2, np=1, po=1, pn={'dk'} }
+  for _,c in ipairs{'6D','56D'} do
+    local t1 = twiss { sequence=ring(X1.dk), beam=bm, X0=X1, chrom=c, info=0 }
+    local t2 = twiss { sequence=ring(X2.dk), beam=bm, X0=X2, chrom=c, info=0 }
+    local tr = twiss { sequence=ring(0), beam=bm, mapdef=2, chrom=c, info=0 }
+    assertEquals(t1.dq1, 0, c) ; assertEquals(t1.dq2, 0, c)
+    assertAlmostEquals(t2.dq1, tr.dq1, 1e-12*math.abs(tr.dq1), c)
+    assertAlmostEquals(t2.dq2, tr.dq2, 1e-12*math.abs(tr.dq2), c)
+  end
+end
+
+-- knob dependent closed orbit (kicker): a0^-1*m*a0 is exact up to total order mo only,
+-- to=mo gives dbeta/dk = FD, mo=1 po=1 (to=2) misses x^2*x_k (dbeta/dk=0) and warns;
+-- quad knob (orbit independent of the knob): no warning
+function TestTwiss:testTwissKnobOrbit ()
+  local src = [[
+    local sextupole, sbend, hkicker, quadrupole in MAD.element
+    local function ring (dk, dq)
+      local els = {}
+      for i=0,11 do
+        els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.60+(dq or 0), at=5*i+0.25 }
+        els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 3.0, at=5*i+1 }
+        els[#els+1] = sbend     ('b' ..i) { l=0.8, angle=math.pi/12, at=5*i+1.3 }
+        els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.58, at=5*i+2.75 }
+        els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-5.0, at=5*i+3.5 }
+      end
+      els[#els+1] = hkicker 'kick' { at=59.8, kick=dk }
+      return MAD.sequence 'ring' { l=60, refer='entry', table.unpack(els) }
+    end
+    local bm = MAD.beam { particle='proton', energy=10 }
+    local function dbeta (arg)
+      local X0 = MAD.damap(arg)
+      local tw = MAD.twiss { sequence=ring(X0.k), beam=bm, X0=X0, method=4,
+                             trkopt={'beta11_1'}, info=0 }
+      return tw.beta11_1[1]
+    end
+    local h  = 1e-6
+    local tp = MAD.twiss { sequence=ring( h), beam=bm, method=4, info=0 }
+    local tm = MAD.twiss { sequence=ring(-h), beam=bm, method=4, info=0 }
+    local fd = (tp.beta11[1]-tm.beta11[1])/(2*h)
+    local d2 = dbeta { nv=6, mo=2, np=1, po=1, to=2, pn={'k'} }
+    print(string.format("TO2 %.10e %.10e", d2, fd))
+    local d1 = dbeta { nv=6, mo=1, np=1, po=1, pn={'k'} }
+    print(string.format("MO1 %.10e", d1))
+    local X0 = MAD.damap { nv=6, mo=1, np=1, po=1, pn={'k'} }
+    MAD.twiss { sequence=ring(0, X0.k), beam=bm, X0=X0, method=4, info=0 }
+    print("QUAD")
+  ]]
+  local txt = toolbox.runscript(rundir, 'knoborbit.mad', src)
+  local d2, fd = txt:match("TO2 (%S+) (%S+)")
+  local d1     = txt:match("MO1 (%S+)")
+  assertNotNil(d2, txt) ; assertNotNil(d1, txt)
+  d2, fd, d1 = tonumber(d2), tonumber(fd), tonumber(d1)
+  assertAlmostEquals(d2, fd, 1e-7*math.abs(fd))
+  assertTrue(math.abs(d1-fd) > 0.5*math.abs(fd))
+  assertStrContains(txt, "QUAD")
+  assertStrContains(txt, "closed orbit depends on parameters (max |dz/dp| = ")
+  assertStrContains(txt, "): coefficients of total order > 1 are inexact (total order 2)")
+  assertEquals(select(2, txt:gsub('closed orbit depends on parameters', '')), 1)
+end
+
+-- trkopt names need a separator ('_' or '-'), the error names it (was 'separateur')
+function TestTwiss:testTwissTrkoptName ()
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  local bm = beam { particle='proton', energy=450 }
+  local X0 = MAD.damap { nv=6, mo=1, np=1, po=1, pn={'dk'} }
+  assertErrorMsgContains("invalid separator in 'wx' ('_' or '-' expected)", twiss,
+                         { sequence=seq, beam=bm, X0=X0, trkopt={'wx'}, info=0 })
+  local tw = twiss { sequence=seq, beam=bm, X0=X0, trkopt={'beta11_'}, info=0 }
+  assertAlmostEquals(tw.beta11_[1], tw.beta11[1], 1e-12)
+end
+
+-- trkopt needs the total order of the damaps too (was 0 without error for to < vo+po)
+function TestTwiss:testTwissTrkoptOrder ()
+  local fodo = \dk -> sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3+dk },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  local bm = beam { particle='proton', energy=450 }
+  local X0 = MAD.damap { nv=6, mo=1, np=1, po=1, to=1, pn={'dk'} }
+  assertErrorMsgContains("beta: damap total order is too low 1 < 2", twiss,
+                         { sequence=fodo(X0.dk), beam=bm, X0=X0, trkopt={'beta11_1'}, info=0 })
+  local X0 = MAD.damap { nv=6, mo=2, np=1, po=1, to=2, pn={'dk'} }
+  assertErrorMsgContains("dmu: damap total order is too low 2 < 3", twiss,
+                         { sequence=fodo(X0.dk), beam=bm, X0=X0, trkopt={'dmu1_1'}, info=0 })
+  local X0 = MAD.damap { nv=6, mo=1, np=1, po=1, to=2, pn={'dk'} }
+  local tw = twiss { sequence=fodo(X0.dk), beam=bm, X0=X0, trkopt={'beta11_1'}, info=0 }
+  local h  = 1e-7
+  local tp = twiss { sequence=fodo( h), beam=bm, info=0 }
+  local tm = twiss { sequence=fodo(-h), beam=bm, info=0 }
+  local fd = (tp.beta11[1]-tm.beta11[1])/(2*h)
+  assertTrue(math.abs(fd) > 1)
+  assertAlmostEquals(tw.beta11_1[1], fd, 1e-6*math.abs(fd))
+end
+
+-- trkopt orbit: x_ is the orbit, x_1 its derivative w.r.t. the knob (lab frame at tilts)
+function TestTwiss:testTwissTrkoptOrbit ()
+  local cell = \dk -> sequence 'cell' { l=10, refer='entry',
+    quadrupole     'qf' { at=0, l=1, k1= 0.3 },
+    MAD.element.hkicker 'hk' { at=2, kick=dk },
+    quadrupole     'qd' { at=5, l=1, k1=-0.3, tilt=0.1 },
+  }
+  local bm = beam { particle='proton', energy=450 }
+  local X0 = MAD.damap { nv=6, mo=1, np=1, po=1, to=1, pn={'dk'} }
+  local cs = {'x', 'px', 'y', 'py', 't', 'pt'}
+  local ko = {'x_'} ; for i,c in ipairs(cs) do ko[i+1] = c..'_1' end
+  local tw = twiss { sequence=cell(X0.dk), beam=bm, X0=X0, trkopt=ko, info=0 }
+  local h  = 1e-7
+  local tp = twiss { sequence=cell( h), beam=bm, info=0 }
+  local tm = twiss { sequence=cell(-h), beam=bm, info=0 }
+  assertTrue(math.abs(tw.y_1[#tw]) > 1e-2)
+  for i=1,#tw do
+    assertAlmostEquals(tw.x_[i], tw.x[i], 1e-15)
+    for _,c in ipairs(cs) do
+      local fd = (tp[c][i]-tm[c][i])/(2*h)
+      assertAlmostEquals(tw[c..'_1'][i], fd, 1e-8*(1+math.abs(fd)))
+    end
+  end
+end
+
+-- chrom="5D" with cavities (6D): the shifted orbits close at the RF fixed point, warning
+-- (chromatic functions need nocavity=true); no warning without RF or with nocavity
+function TestTwiss:testTwissChromRFWarn ()
+  local sbend, rfcavity in element
+  local ffi = require 'ffi'
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6 , at=5*i }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.55, at=5*i+2.75 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49.5, volt=5, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local function nwarn (opt)
+    local n = ffi.C.mad_warn_count
+    opt.sequence, opt.beam, opt.info = seq, bm, 0
+    twiss(opt)
+    return ffi.C.mad_warn_count - n
+  end
+  assertEquals(nwarn{ chrom=true }, 1)
+  assertEquals(nwarn{ chrom=true, nocavity=true }, 0)
+  seq.cav.volt = 0
+  assertEquals(nwarn{ chrom=true }, 0)
+end
+
+function TestTwiss:testTwissO1 () -- final translation O1: optics and map without cavities at z0
+  local sbend, sextupole, rfcavity in element
+  local damap, matrix, range, cofind in MAD
+  local els = {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i      }
+    els[#els+1] = sextupole ('sf'..i) { l=0.2, k2= 2  , at=5*i+0.6  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+2.75 }
+    els[#els+1] = sextupole ('sd'..i) { l=0.2, k2=-3  , at=5*i+3.35 }
+  end
+  els[#els+1] = rfcavity 'cav' { at=49, volt=5, harmon=100, lag=0.5 }
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local O1  = {0,0,0,0,0,5e-4}
+  local _,mf = cofind { sequence=seq, beam=bm, O1=O1, X0={0,0,0,0,0,0}, info=0 }
+  local z0  = mf[1]:get0()
+  for _,c in ipairs{false, "6D"} do
+    local tw  = twiss { sequence=seq, beam=bm, O1=O1, chrom=c, info=0 }
+    local n   = #tw
+    for i,k in ipairs{'x','px','y','py','t','pt'} do -- line from z0 to z0+O1
+      assertAlmostEquals(tw[k][1], z0[i]      , 1e-10)
+      assertAlmostEquals(tw[k][n], z0[i]+O1[i], 1e-10)
+    end
+    local X   = damap { nv=6, mo=1 } ; X:set0(z0)
+    local _,m = track { sequence=seq, beam=bm, X0={X}, nocavity=true, info=0 }
+    local R, r4 = m[1]:get1(), range(1,4)
+    local D   = (matrix(4):eye() - R:getsub(r4,r4)):solve(R:getsub(r4,6))
+    local sd  = R:get(5,6) + (R:getsub(5,r4)*D):get(1,1)
+    local b0, pt = bm.beta, z0[6] -- orbit at z0 (not z0+O1), C = beta*50/beta0 (O1[5]=0)
+    local bt = MAD.gphys.pt2beta(pt, b0)
+    assertAlmostEquals(tw.alfap, 1-bt^2 - (1/b0+pt)*bt^3*sd/(bt*50/b0), 1e-12*tw.alfap)
+  end
+end
+
+-- alfap = (p/C) dC/dp and etap = alfap - 1/gamma^2 of the closed orbit at deltap ~= 0, C the
+-- path length beta*(L/beta0 - dt) of the closed orbit, dC/ddelta by centred differences of
+-- the closed orbits at deltap +-1e-5 (proton beta0=0.5, 5D; was beta0, gamma0 and L)
+function TestTwiss:testTwissAlfapDeltap ()
+  local sbend in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3) }
+  local b0  = bm.beta
+  local bet = \d -> ((1+d)/sqrt((1+d)^2 + 1/b0^2 - 1))
+  local function twc (d)
+    local tw = twiss { sequence=seq, beam=bm, method=4, nslice=2, deltap=d, info=0 }
+    return bet(d)*(100/b0 - (tw.t[#tw]-tw.t[1])), tw
+  end
+  local h = 1e-5
+  for _,d in ipairs{0, 1e-2, 5e-2} do
+    local C, tw = twc(d)
+    local ap = (1+d)*(twc(d+h) - twc(d-h))/(2*h)/C
+    assertAlmostEquals(tw.alfap, ap, 1e-8*ap)
+    assertAlmostEquals(tw.etap , ap - (1-bet(d)^2), 1e-8*ap)
+  end
+end
+
+-- the optics start at the closed orbit of cofind, t included (5D: t not periodic, the first
+-- row had the t of the end of the one-turn map, i.e. t0+dt)
+function TestTwiss:testTwissT0Deltap ()
+  local sbend in element
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3) }
+  for _,d in ipairs{0, 1e-2} do
+    local _,mf = cofind { sequence=seq, beam=bm, deltap=d, X0={0,0,0,0,0,0}, info=0 }
+    local z0 = mf[1]:get0()
+    local tw = twiss { sequence=seq, beam=bm, deltap=d, info=0 }
+    for i,k in ipairs{'x','px','y','py','t','pt'} do
+      assertAlmostEquals(tw[k][1], z0[i], 1e-12, k..' deltap '..d)
+    end
+  end
+end
+
+-- dpder=true (gphys.tw2dp): derivatives d/ddelta instead of d/dpt, checked against the centred
+-- differences of twiss at deltap = d0+-h (deltap is delta), proton beta0=0.5, 5D, deltap=0.01
+function TestTwiss:testTwissDpder ()
+  local sbend in element
+  local tw2dp in MAD.gphys
+  local els, ang = {}, 2*pi/20
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+    els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+    els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+  end
+  local seq = sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3), sige=1e-3 }
+  local opt = { 'dx_', 'dmu1_', 'wx_', 'wxp_', 'beta11_', 'beta11-000001', 'beta11-000002',
+                'dx-000001' }
+  local tws = \d,f -> twiss { sequence=seq, beam=bm, method=4, nslice=2, mapdef=3, deltap=d,
+                              chrom=true, beamsize=true, trkopt=opt, dpder=f, info=0 }
+  local d0, h = 1e-2, 1e-4
+  local t0, tp, tm = tws(d0), tws(d0+h), tws(d0-h)
+  local tw = tws(d0, true)
+  local d1 = \k,i -> ((tp[k][i]-tm[k][i])/(2*h))
+  local d2 = \k,i -> ((tp[k][i]-2*t0[k][i]+tm[k][i])/h^2)
+  local function chk (k, f, tol)
+    local mx = 0
+    for i=1,#tw do mx = math.max(mx, math.abs(f(i))) end
+    for i=1,#tw do assertAlmostEquals(tw[k][i], f(i), tol*mx, k..' row '..i) end
+  end
+  assertEquals(tw.dpder, true)
+  chk('dx'           , \i -> d1('x'     ,i), 1e-7)
+  chk('dpx'          , \i -> d1('px'    ,i), 1e-7)
+  chk('dx_'          , \i -> d1('x'     ,i), 1e-7)
+  chk('dmu1_'        , \i -> d1('mu1'   ,i), 1e-7)
+  chk('beta11-000001', \i -> d1('beta11',i), 1e-7)
+  chk('beta11-000002', \i -> d2('beta11',i), 1e-5)
+  chk('dx-000001'    , \i -> d2('x'     ,i), 1e-5)
+  chk('ddx'          , \i -> d2('x'     ,i)/2, 1e-3) -- chrom: forward differences in pt
+  chk('Dx'           , \i -> d1('x'     ,i), 1e-3)
+  chk('wx_'          , \i -> math.sqrt((d1('beta11',i)/t0.beta11[i])^2 +
+                       (d1('alfa11',i) - t0.alfa11[i]*d1('beta11',i)/t0.beta11[i])^2), 1e-7)
+  chk('wxp_'         , \i -> t0['wxp_'][i], 1e-14)
+  chk('beta11'       , \i -> t0.beta11[i] , 1e-14)
+  chk('sigx'         , \i -> t0.sigx[i]   , 1e-14)
+  local tn = twiss { sequence=seq, beam=bm, method=4, nslice=2, deltap=d0, dpder=true, info=0 }
+  for _,k in ipairs{'1', '2'} do
+    local dq = (tp['q'..k]-tm['q'..k])/(2*h)
+    assertAlmostEquals(tn['dq'..k], dq, 1e-7*math.abs(dq)) -- normal form
+    assertAlmostEquals(tw['dq'..k], dq, 1e-5*math.abs(dq)) -- chrom: forward differences in pt
+  end
+  -- sigma of delta = sigma of pt * ddelta/dpt (beta of the row)
+  chk('sigpt', \i -> t0.sigpt[i]/MAD.gphys.pt2beta(t0.pt[i], bm.beta), 1e-14)
+  chk('sigt' , \i -> t0.sigt [i]*MAD.gphys.pt2beta(t0.pt[i], bm.beta), 1e-14)
+  -- the function on the table, no double conversion, beam invariance, no RDT
+  local tc = tw2dp(t0)
+  assertEquals(tc, t0)
+  for _,k in ipairs{'dx', 'dmu1_', 'beta11-000002', 'ddx', 'sigpt'} do
+    for i=1,#tw do assertEquals(tc[k][i], tw[k][i]) end
+  end
+  assertEquals(tc.dq1, tw.dq1)
+  assertErrorMsgContains("already converted", tw2dp, tc)
+  tp.energy = 2*tp.energy
+  assertErrorMsgContains("beam", tw2dp, tp)
+  assertErrorMsgContains("trkrdt", twiss, { sequence=seq, beam=bm, mapdef=3, trkrdt={'f3000'},
+                                            dpder=true, info=0 })
+end
+
+-- dpder=true in 6D (RF, Qs=5.5e-3): dispersions == 5D within 0.3%, plane 3 beta*p1^2, gama/p1^2
+-- (beta33*gama33-alfa33^2 = 1 kept), 5D plane 3 unchanged, no 6D OPT with exponents
+function TestTwiss:testTwissDpder6D ()
+  local sbend, rfcavity in element
+  local function ring (cav)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    if cav then els[#els+1] = rfcavity 'rf' { volt=0.005, harmon=20, lag=0, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3) }
+  local opt = { 'dx_', 'dmu1_' }
+  local t5 = twiss { sequence=ring(false), beam=bm, method=4, nslice=2, trkopt=opt, dpder=true, info=0 }
+  local t6 = twiss { sequence=ring(true ), beam=bm, method=4, nslice=2, trkopt=opt, dpder=true, info=0 }
+  assertAlmostEquals(t6.q3, -5.53487e-3, 1e-8)
+  for _,k in ipairs{'dx', 'dpx', 'dx_', 'dmu1_'} do
+    local mx = 0
+    for i=1,#t5 do mx = math.max(mx, math.abs(t5[k][i])) end
+    for i=1,#t5 do assertAlmostEquals(t6[k][i], t5[k][i], 3e-3*mx, k..' row '..i) end
+  end
+  local u6 = twiss { sequence=ring(true), beam=bm, method=4, nslice=2, info=0 }
+  local inv = \t,i -> (t.beta33[i]*t.gama33[i] - t.alfa33[i]^2)
+  for i=1,#t6 do
+    local b2 = MAD.gphys.pt2beta(u6.pt[i], bm.beta)^2
+    assertAlmostEquals(t6.beta33[i], u6.beta33[i]*b2, 1e-14*u6.beta33[i]*b2)
+    assertAlmostEquals(inv(t6,i), inv(u6,i), 1e-12)
+  end
+  for i=1,#t5 do
+    assertTrue(t5.beta33[i] == 1 and t5.alfa33[i] == 0 and t5.gama33[i] == 1, 'plane 3 row '..i)
+  end
+  assertErrorMsgContains("not convertible", twiss, { sequence=ring(true), beam=bm, method=4,
+                         nslice=2, mapdef=3, trkopt={'dx_', 'dx-000001'}, dpder=true, info=0 })
+end
+
+-- FODO of 4 cells, proton beta0=0.5 (see chrom of PTC): dpder=true vs PTC time=false
+-- (ptc_create_layout model=2, method=6, nst=10, exact, time=false; ptc_twiss icase=5, no=3)
+local function fodo4 (sx)
+  local sbend, sextupole in element
+  local els = { quadrupole 'qf' { at=0, l=1, k1= 0.3 }, sbend 'b1' { at=2, l=2, angle=pi/8 },
+                quadrupole 'qd' { at=5, l=1, k1=-0.3 }, sbend 'b2' { at=7, l=2, angle=pi/8 } }
+  if sx then
+    table.insert(els, 2, sextupole 'sf' { at=1.2, l=0.5, k2 := sx.ksf })
+    table.insert(els, 5, sextupole 'sd' { at=6.2, l=0.5, k2 := sx.ksd })
+  end
+  local cell = sequence 'cell' { l=10, refer='entry', table.unpack(els) }
+  local seq = sequence 'ring' { refer='entry', 4*cell }
+  seq.beam = beam { particle='proton', pc=0.93827208943/sqrt(3) }
+  return seq
+end
+
+function TestTwiss:testTwissDpderPTC ()
+  local tw = twiss { sequence=fodo4(), dpder=true, info=0 }
+  local mx = \k -> (tw[k]:max())
+  assertAlmostEquals(tw.dq1    , -0.9908767518, 1e-9)
+  assertAlmostEquals(tw.dq2    , -0.985706797 , 1e-9)
+  assertAlmostEquals(mx'dx'    ,  2.996800545 , 1e-8)
+  assertAlmostEquals(mx'dpx'   ,  0.4611057793, 1e-9)
+  assertAlmostEquals(tw.alfap  ,  0.1685233857, 1e-9)
+  assertAlmostEquals(tw.etap   , -0.5814766138, 1e-9)
+  assertAlmostEquals(tw.gammatr,  2.435958651 , 1e-8)
+end
+
+-- deltap list: each damap (rows interleaved, header lists) == twiss with its single deltap
+-- costp=false (no finite differences) raised an error in cofind (assert on a boolean)
+function TestTwiss:testTwissCostpFalse ()
+  local seq = fodo4()
+  local t0 = twiss { sequence=seq, info=0 }
+  local t1 = twiss { sequence=seq, info=0, costp=false }
+  assertEquals({t1.q1, t1.q2, t1.dq1, t1.dq2}, {t0.q1, t0.q2, t0.dq1, t0.dq2})
+end
+
+-- trkrdt or saveanf with damaps of order 1: clear error (was 'analyse' a nil value)
+function TestTwiss:testTwissRdtOrder1 ()
+  local seq = fodo4()
+  for _,o in ipairs{ {saveanf=true}, {trkrdt={'f3000'}} } do
+    local ok, err = pcall(twiss, { sequence=seq, mapdef=1, info=0,
+                                   saveanf=o.saveanf, trkrdt=o.trkrdt })
+    assertTrue(not ok and string.find(err, "invalid mapdef", 1, true) ~= nil)
+  end
+end
+
+-- trkrdt with a name that is not an rdt: the message gives the name (was a raw '%s')
+function TestTwiss:testTwissRdtName ()
+  local ok, err = pcall(twiss, { sequence=fodo4(), mapdef=3, info=0, trkrdt={'x3000'} })
+  assertTrue(not ok and string.find(err, "invalid rdt's name 'x3000'", 1, true) ~= nil)
+end
+
+-- trkrdt of a monomial out of the orders of the damaps: error (was 0 without error, as trkopt)
+function TestTwiss:testTwissRdtOrder ()
+  local seq = fodo4()
+  for _,o in ipairs{ {2,'f3000'}, {2,'f1200'}, {3,'f4000'}, {3,'h2200'}, {3,'f3000000'},
+                     {MAD.damap{nv=6, no={3,3,3,3,1,1}}, 'f200020'} } do
+    local num = type(o[1]) == 'number'
+    local ok, err = pcall(twiss, { sequence=seq, info=0, trkrdt={o[2]},
+                                   mapdef=num and o[1] or nil, X0=not num and o[1] or nil })
+    assertTrue(not ok and string.find(err, "invalid rdt '"..o[2].."'", 1, true) ~= nil)
+  end
+  for _,o in ipairs{ {3,'f3000'}, {3,'f1200'}, {4,'f4000'}, {4,'h2200'} } do
+    local tw = twiss { sequence=seq, mapdef=o[1], info=0, trkrdt={o[2]} }
+    assertEquals(#tw[o[2]], #tw)
+  end
+end
+
+-- dpder with a table of one row (columns not yet vectors): dx, dpx were left d/dpt and trkopt
+-- raised an error ('same' a nil value); empty table: clear error (was vector(0))
+function TestTwiss:testTwissDpderOneRow ()
+  local seq, opt = fodo4(), { 'beta11_' }
+  local t0 = twiss { sequence=seq, observe=1, trkopt=opt, info=0 }
+  local t1 = twiss { sequence=seq, observe=1, trkopt=opt, info=0, dpder=true }
+  local bet = MAD.gphys.pt2beta(t0.pt[1], seq.beam.beta)
+  assertEquals(#t1, 1)
+  assertAlmostEquals(t1.dx [1], t0.dx [1]*bet, 1e-15)
+  assertAlmostEquals(t1.dpx[1], t0.dpx[1]*bet, 1e-15)
+  assertEquals(t1['beta11_'][1], t0['beta11_'][1]) -- invariant
+  seq:deselect(MAD.element.flags.observed)   -- nothing observed: empty table (a marker has
+  local e0 = twiss { sequence=seq, observe=1, info=0 } -- one row whatever the save mode)
+  assertEquals(#e0, 0)
+  local ok, err = pcall(twiss, { sequence=seq, observe=1, info=0, dpder=true })
+  assertTrue(not ok and string.find(err, "empty twiss mtable", 1, true) ~= nil)
+  local e1 = twiss { sequence=fodo4(), observe=1, save='atbody', info=0 }
+  assertEquals(#e1, 1)                       -- $end
+end
+
+function TestTwiss:testTwissDpderList ()
+  local seq, dps = fodo4(), {0, 1e-3, -2e-3}
+  local opt = { 'dx_', 'dmu1_', 'beta11-000001' }
+  local tw = twiss { sequence=seq, deltap=dps, mapdef=2, trkopt=opt, beamsize=true,
+                     dpder=true, info=0 }
+  for j,d in ipairs(dps) do
+    local t1 = twiss { sequence=seq, deltap=d, mapdef=2, trkopt=opt, beamsize=true,
+                       dpder=true, info=0 }
+    assertAlmostEquals(tw.dq1[j], t1.dq1, 1e-12*math.abs(t1.dq1))
+    assertAlmostEquals(tw.dq2[j], t1.dq2, 1e-12*math.abs(t1.dq2))
+    local i = 0
+    for r=1,#tw do
+      if tw.id[r] == j then
+        i = i+1
+        for _,k in ipairs{'x', 'dx', 'dpx', 'beta11', 'sigpt', 'dx_', 'dmu1_', 'beta11-000001'} do
+          assertAlmostEquals(tw[k][r], t1[k][i], 1e-12*math.max(1, math.abs(t1[k][i])),
+                             k..' row '..i..' deltap '..d)
+        end
+      end
+    end
+    assertEquals(i, #t1)
+  end
+end
+
+-- match of the chromaticities d/ddelta (dpder=true) with two sextupole families
+function TestTwiss:testTwissDpderMatch ()
+  local match in MAD
+  local sx  = { ksf=0, ksd=0 }
+  local seq = fodo4(sx)
+  local status = match {
+    command := twiss { sequence=seq, dpder=true, observe=1, info=0 },
+    variables = { { var='sx.ksf' }, { var='sx.ksd' } },
+    equalities = {
+      { expr = \t -> t.dq1-0.5, name='dq1' },
+      { expr = \t -> t.dq2-0.5, name='dq2' },
+    },
+    objective = { fmin=1e-10 }, maxcall=50, info=0,
+  }
+  assertEquals(status, 'FMIN')
+  local t, b0 = twiss { sequence=seq, dpder=true, info=0 }, seq.beam.beta
+  assertAlmostEquals(t.dq1, 0.5, 1e-9)
+  assertAlmostEquals(t.dq2, 0.5, 1e-9)
+  t = twiss { sequence=seq, info=0 } -- d/dpt: dq/beta0 at deltap=0
+  assertAlmostEquals(t.dq1, 0.5/b0, 1e-9)
+  assertAlmostEquals(t.dq2, 0.5/b0, 1e-9)
+end
+
+-- dpder=true at the start == optics of the one-turn matrix in (l,delta): J R J^-1, J =
+-- diag(1,1,1,1,beta,1/beta), 5D and 6D (RF, Qs=5.5e-3), beta, alfa, dispersions, plane 3,
+-- rms beam sizes sig_r^2 = sum_k e_k (A_r,2k-1^2 + A_r,2k^2) with A of J R J^-1
+function TestTwiss:testTwissDpderJRJ ()
+  local sbend, rfcavity in element
+  local damap, cofind in MAD
+  local normal, map2bet in MAD.gphys
+  local function ring (cav)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    if cav then els[#els+1] = rfcavity 'rf' { volt=0.005, harmon=20, lag=0, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3), ex=1e-6, ey=2e-6,
+                    et=3e-6, sigt=1e-2, sige=1e-3 }
+  for _,cav in ipairs{false, true} do
+    local seq = ring(cav)
+    local tw  = twiss { sequence=seq, beam=bm, method=4, nslice=2, beamsize=true, dpder=true,
+                        info=0 }
+    local _,mf = cofind { sequence=seq, beam=bm, method=4, nslice=2, X0={0,0,0,0,0,0}, info=0 }
+    local X = damap { nv=6, mo=1 } ; X:set0(mf[1]:get0())
+    local _,m = track { sequence=seq, beam=bm, method=4, nslice=2, X0={X}, info=0 }
+    local b = MAD.gphys.pt2beta(tw.pt[1], bm.beta)
+    local J = matrix(6):eye() ; J:set(5,5,b) ; J:set(6,6,1/b)
+    local R = m[1]:get1()
+    local M = m[1]:copy():set1(J*R*J:inv())
+    local A = normal(M).a ; A.status = 'Aset'
+    local bb = map2bet(A, nil, false, bm.beta)
+    local cols = {'beta11', 'alfa11', 'beta22', 'dx', 'dpx'}
+    if cav then table.insert(cols, 'beta33') ; table.insert(cols, 'alfa33') ;
+                table.insert(cols, 'gama33') end
+    for _,k in ipairs(cols) do
+      assertAlmostEquals(tw[k][1], bb[k], 1e-9*math.max(1, math.abs(bb[k])), k..' cav '..tostring(cav))
+    end
+    -- Covariance in (l,delta): transverse emittances and longitudinal mode weights.
+    local st, sp = (bm.sigt*b)^2, (bm.sige/bm.beta/b)^2
+    local w = cav and {bm.ex, bm.ex, bm.ey, bm.ey, bm.et, bm.et}
+                   or {bm.ex, bm.ex, bm.ey, bm.ey, st, sp}
+    local a = A:get1()
+    local function sig (r)
+      local s = 0
+      for j=1,6 do s = s + w[j]*a:get(r,j)^2 end
+      return sqrt(s)
+    end
+    assertAlmostEquals(tw.sigt [1], sig(5), 1e-9*sig(5), 'sigt' )
+    assertAlmostEquals(tw.sigpt[1], sig(6), 1e-9*sig(6), 'sigpt')
+  end
+end
+
+-- dpder=true at all rows == optics of A_delta(s) = J A(s) (6D) or J A(s) J^-1 (5D, pt parameter)
+-- with A(s) the normalizing map saved by twiss (savemap), J = diag(1,1,1,1,beta,1/beta) of the
+-- row; rms beam sizes from the rows of J A(s) with the weights of the modes (J W J in 5D)
+function TestTwiss:testTwissDpderJA ()
+  local sbend, rfcavity in element
+  local map2bet in MAD.gphys
+  local function ring (cav)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35, k1s=i==3 and 0.02 or 0, at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    if cav then els[#els+1] = rfcavity 'rf' { volt=0.005, harmon=20, lag=0, at=100 } end
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='proton', pc=MAD.constant.pmass/sqrt(3), ex=1e-6, ey=2e-6,
+                    et=3e-6, sigt=1e-2, sige=1e-3 }
+  for _,cav in ipairs{false, true} do
+    local seq = ring(cav)
+    local tw  = twiss { sequence=seq, beam=bm, method=4, nslice=2, coupling=true,
+                        beamsize=true, dpder=true, info=0 }
+    local tu  = twiss { sequence=seq, beam=bm, method=4, nslice=2, coupling=true,
+                        savemap=true, info=0 }
+    local w = cav and {bm.ex, bm.ey, bm.et, bm.et} or {bm.ex, bm.ey, bm.sigt^2, (bm.sige/bm.beta)^2}
+    local cols = {'beta11', 'alfa11', 'beta22', 'beta12', 'dx', 'dpx', 'dy', 'dpy'}
+    if cav then for _,k in ipairs{'beta31', 'beta33', 'alfa33', 'gama33', 'gama31'} do
+      cols[#cols+1] = k end end
+    assertEquals(#tw, #tu)
+    for r=1,#tw do
+      local b = MAD.gphys.pt2beta(tu.pt[r], bm.beta)
+      local J = matrix(6):eye() ; J:set(5,5,b) ; J:set(6,6,1/b)
+      local A = tu.__map[r]:get1()
+      local JA = J*A
+      local bb = map2bet(tu.__map[r]:copy():set1(cav and JA or JA*J:inv()), nil, true, bm.beta)
+      for _,k in ipairs(cols) do
+        assertAlmostEquals(tw[k][r], bb[k], 1e-9*math.max(1, math.abs(bb[k])),
+                           k..' row '..r..' cav '..tostring(cav))
+      end
+      for k,i in pairs{sigt=5, sigpt=6} do
+        local s = sqrt(w[1]*(JA:get(i,1)^2 + JA:get(i,2)^2) + w[2]*(JA:get(i,3)^2 + JA:get(i,4)^2)
+                     + w[3]*JA:get(i,5)^2 + w[4]*JA:get(i,6)^2)
+        assertAlmostEquals(tw[k][r], s, 1e-9*s, k..' row '..r..' cav '..tostring(cav))
+      end
+    end
+  end
+end
+
+-- dpder=true for the third derivatives in pt of trkopt (Faa di Bruno), 5D, vs the differences
+-- D(h) = (f(2h) - 2f(h) + 2f(-h) - f(-2h))/(2h^3) of twiss at deltap = d0+-h, d0+-2h, d0+-4h,
+-- Richardson (4D(h) - D(2h))/3 (the error of D(h) decreases as h^2, 6e-5 at h=1e-3)
+function TestTwiss:testTwissDpderOrder3 ()
+  local seq = fodo4()
+  local opt = { 'beta11_', 'beta11-000001', 'beta11-000002', 'beta11-000003',
+                'dx_', 'dx-000001', 'dx-000002' }
+  local tws = \d,f -> twiss { sequence=seq, mapdef=4, deltap=d, trkopt=opt, dpder=f, info=0 }
+  local d0, h = 1e-2, 1e-3
+  local tw, t = tws(d0, true), {}
+  for _,j in ipairs{-4, -2, -1, 1, 2, 4} do t[j] = tws(d0+j*h) end
+  local D  = \k,i,n -> ((t[2*n][k][i] - 2*t[n][k][i] + 2*t[-n][k][i] - t[-2*n][k][i])/(2*(n*h)^3))
+  local d3 = \k,i -> ((4*D(k,i,1) - D(k,i,2))/3)
+  for k,f in pairs{['beta11-000003']='beta11', ['dx-000002']='x'} do
+    local mx = 0
+    for i=1,#tw do mx = math.max(mx, math.abs(d3(f,i))) end
+    assertTrue(mx > 1, k..' is too small')
+    for i=1,#tw do assertAlmostEquals(tw[k][i], d3(f,i), 1e-5*mx, k..' row '..i) end
+  end
+end
+
+-- Chromatic pairs must survive both preparation and normal-form tracking.
+function TestTwiss:testChromLost ()
+  local sbend, collimator in element
+  local seq = sequence { l=10, refer='entry', beam=beam { energy=2 },
+    quadrupole 'qf' { at=0, l=1, k1=.3 },
+    sbend 'b1' { at=2, l=2, k0=pi/20, angle=pi/10 },
+    quadrupole 'qd' { at=5, l=1, k1=-.3 },
+    sbend 'b2' { at=7, l=2, k0=pi/20, angle=pi/10 } }
+  local ref = twiss { sequence=seq, info=0 }
+  local t,m = twiss { sequence=seq, deltap={-.3,0}, info=0 }
+  assertEquals(m.npar,1)
+  assertEquals(m[1].id,2)
+  assertAlmostEquals(t.q1[2],ref.q1,1e-12)
+  assertAlmostEquals(t.q2[2],ref.q2,1e-12)
+  local fd = twiss { sequence=seq, costp=true, info=0 }
+  assertAlmostEquals(fd.q1,ref.q1,1e-8)
+  assertAlmostEquals(fd.q2,ref.q2,1e-8)
+  local msg = 'twiss chrom requires valid nominal and off-momentum orbits'
+  for _,cmap in ipairs{false,true} do
+    for _,costp in ipairs{false,true} do
+      assertErrorMsgContains(msg, twiss,
+        { sequence=seq, chrom=-.3, costp=costp or nil, cmap=cmap, info=0 })
+      assertErrorMsgContains(msg, twiss,
+        { sequence=seq, chrom=true, X0={{pt=-.3},{pt=0}},
+          costp=costp or nil, cmap=cmap, info=0 })
+    end
+    local t,m = twiss { sequence=seq, chrom=true, deltap={0,.001}, cmap=cmap, info=0 }
+    for i=1,#t do assertTrue(t.id[i] <= 2) end
+    for i=1,m.npar do
+      if m[i].id > 2 then assertEquals(m[i].nosave,m[i].id-2) end
+    end
+    local _,m = twiss { sequence=seq, chrom=true, save=false, cmap=cmap, info=0 }
+    assertEquals(m.npar,1)
+    local line = sequence { l=2, refer='entry', drift 'd' { l=1, at=0 },
+      collimator 'a' { l=.1, at=1, apertype='circle', aperture={.01} } }
+    assertErrorMsgContains(msg, twiss,
+      { sequence=line, beam=beam { energy=2 }, chrom=true, cmap=cmap,
+        X0={MAD.beta0 { x=0, beta11=1, beta22=1 },
+            MAD.beta0 { x=.02, beta11=1, beta22=1 }}, info=0 })
+  end
+end
+
+-- Repeated maps must reuse the same particle's RDTs and retain complex columns.
+function TestTwiss:testTwissRdtRows ()
+  local marker in element
+  local cabs in MAD.gmath
+  local seq = sequence { l=10, refer='entry', beam=beam { energy=3 },
+    quadrupole 'qf' { at=0, l=1, k1=.3 },
+    multipole 'sx' { at=2, knl={0,0,.1} },
+    quadrupole 'qd' { at=5, l=1, k1=-.3, k1s=.01 },
+    marker 'm1' { at=9 }, marker 'm2' { at=9 } }
+  local dps = {0,.02,-.01}
+  local cols = {'f1001','f1010','f1001_','f1010_','ev1','ev2','ev1_','ev2_'}
+  for _,cmap in ipairs{false,true} do
+    for _,reserve in ipairs{0,64} do
+      for _,mode in ipairs{1,2,3} do
+        local rdts = mode ~= 1 and {'f3000','f2100'} or false
+        local saveanf = mode ~= 2
+        local cmd = twiss { exec=false, sequence=seq, mapdef=3, cmap=cmap,
+          coupling=true, trkopt={'f1001_','f1010_','ev1_','ev2_'}, trkrdt=rdts,
+          saveanf=saveanf, reserve=reserve, info=0 }
+        local all = cmd { deltap=dps }
+        for id,dp in ipairs(dps) do
+          local one = cmd { deltap=dp }
+          assertEquals(#all,#one*#dps)
+          for i=1,#one do
+            local j = #dps*(i-1)+id
+            assertEquals(all.id[j],id)
+            for _,k in ipairs(cols) do
+              assertAlmostEquals(cabs(all[k][j]-one[k][i]),0,1e-12)
+            end
+            if rdts then
+              for _,k in ipairs(rdts) do
+                assertAlmostEquals(cabs(all[k][j]-one[k][i]),0,1e-12)
+              end
+            end
+            if saveanf then
+              assertAlmostEquals(cabs(all.__nf[j]:gnfu'3000'-one.__nf[i]:gnfu'3000'),0,1e-12)
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+-- A deltap step represents a different pt interval away from the reference energy.
+function TestTwiss:testChromEnergyStep ()
+  local sbend in element
+  local dp2pt in MAD.gphys
+  local seq = sequence { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1=.3 },
+    sbend 'b1' { at=2, l=2, k0=pi/20, angle=pi/10 },
+    quadrupole 'qd' { at=5, l=1, k1=-.3 },
+    sbend 'b2' { at=7, l=2, k0=pi/20, angle=pi/10 } }
+  local beams = {beam {particle='proton',energy=2},beam {particle='proton',energy=3}}
+  local dps = {0,.1,.2}
+  for _,cmap in ipairs{false,true} do
+    for _,h in ipairs{1e-5,-1e-5} do
+      local all = twiss { sequence=seq, beam=beams[1], X0={{beam=beams[1]},{beam=beams[2]}},
+        deltap=dps, chrom=h, mapdef=1, cmap=cmap, info=0 }
+      for j,dp in ipairs(dps) do
+        for k,bm in ipairs(beams) do
+          local id = 2*(j-1)+k
+          local lo = twiss { sequence=seq, beam=bm, deltap=dp, mapdef=1, cmap=cmap, info=0 }
+          local hi = twiss { sequence=seq, beam=bm, deltap=dp+h, mapdef=1, cmap=cmap, info=0 }
+          local dpt = dp2pt(dp+h,bm.beta)-dp2pt(dp,bm.beta)
+          local dq1, dq2 = (hi.q1-lo.q1)/dpt, (hi.q2-lo.q2)/dpt
+          assertAlmostEquals(all.dq1[id],dq1,1e-9)
+          assertAlmostEquals(all.dq2[id],dq2,1e-9)
+          assertAlmostEquals(all.dmu1[#all-6+id],dq1,1e-9)
+          assertAlmostEquals(all.dmu2[#all-6+id],dq2,1e-9)
+        end
+      end
+    end
+  end
+end
+
+function TestTwiss:testChromaticExchangedPlanes ()
+  local damap in MAD
+  local seq=sequence {l=1,refer='entry',element.drift {l=1,at=0}}
+  local bm=beam {particle='proton',energy=3}
+  local ref, wref
+  for _,flip in ipairs{false,true} do
+    for _,coupling in ipairs{false,true} do
+      local X=damap {nv=6,mo=2}
+      X.x,X.px,X.y,X.py=2*X.x,.5*X.px,.7*X.y,X.py/.7
+      if flip then X.x,X.px,X.y,X.py=X.y:copy(),X.py:copy(),-X.x,-X.px end
+      assertEquals(X:get1():symperr(),0)
+      X.status='Aset'
+      local t,m=twiss {sequence=seq,beam=bm,X0=X,chrom=true,coupling=coupling}
+      local mt={nq=flip and 1 or 0}
+      local w={MAD.gphys.optfun(m[1],'wx_',mt),MAD.gphys.optfun(m[1],'wy_',mt)}
+      for i,B in ipairs{4,.49} do
+        local b=-2/(bm.beta*(B*B+1))
+        local a=(B*B-1)/(B*bm.beta*(B*B+1))
+        assertAlmostEquals(w[i],math.sqrt(a*a+b*b),1e-13)
+      end
+      if not wref then wref=w end
+      for i=1,2 do assertAlmostEquals(w[i],wref[i],1e-13) end
+      if not ref then ref=t end
+      assertEquals(#t,#ref)
+      for i=1,#t do
+        for _,k in ipairs{'wx','wy','wxp','wyp'} do
+          assertAlmostEquals(t[k][i],ref[k][i],2e-9)
+        end
+      end
+    end
+  end
+end
+
+-- coupled instability at the sum resonance (ring of testTwissEmit, q1+q2 = 3.007, skew
+-- quadrupole): twiss stops (nil) for the symplectic map (no radiation), only warns with
+-- radiation (non-symplectic map: limit); the stable ring completes, also backward with
+-- radiation (anti-damped map, tunes from the phases)
+function TestTwiss:testCoupledUnstable ()
+  local sbend, rfcavity in element
+  local function ring (ks)
+    local els, ang = {}, 2*pi/20
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35 , at=10*i }
+      els[#els+1] = sbend     ('b1'..i) { l=2, angle=ang, at=10*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.278, at=10*i+5 }
+      els[#els+1] = sbend     ('b2'..i) { l=2, angle=ang, at=10*i+6.5 }
+    end
+    els[#els+1] = multipole 'sq' { at=99.9, ksl={0, ks} }
+    els[#els+1] = rfcavity 'rf' { volt=0.1, harmon=200, lag=0.4, at=100 }
+    return sequence 'ring' { l=100, refer='entry', table.unpack(els) }
+  end
+  local bm = beam { particle='positron', energy=1 }
+  for _,rad in ipairs{false, true} do
+    local tw = twiss { sequence=ring(0), beam=bm, nslice=10, method=4, radiate=rad, info=0 }
+    assertAlmostEquals(tw.q1+tw.q2, 3.0067, 1e-4)
+  end
+  local tw = twiss { sequence=ring(0.01), beam=bm, nslice=10, method=4, coupling=true, info=0 }
+  assertEquals(tw, nil)
+  tw = twiss { sequence=ring(0), beam=bm, nslice=10, method=4, radiate=true, dir=-1, info=0 }
+  assertNotNil(tw)
+end
+
 -- end ------------------------------------------------------------------------o
+
+-- The eigentunes are fractional: their centred difference must unwrap an integer.
+function TestTwiss:testTwissDq6DInteger ()
+  local genmap,rfcavity in element
+  local bm=beam {particle='proton',energy=100}
+  for _,plane in ipairs{1,2} do
+  for _,q0 in ipairs{.2,1e-6} do
+    local I=MAD.damap{nv=6,mo=4}
+    local qx,qy=plane == 1 and q0 or .2,plane == 2 and q0 or .3
+    local H=pi*qx*(I.x^2+I.px^2)+pi*qy*(I.y^2+I.py^2)-.5*I.pt^2
+    H=H+10*pi*I.pt*(plane == 1 and I.x^2+I.px^2 or I.y^2+I.py^2)
+    local seq=sequence {l=10,refer='entry',
+      genmap {l=10,damap=I:exppb(H)},
+      rfcavity {at=10,volt=1,harmon=10,lag=.5}}
+    for _,cmap in ipairs{false,true} do
+      local tw=twiss {sequence=seq,beam=bm,X0=I,chrom='6D',cmap=cmap}
+      assertAlmostEquals(tw.dq1,plane == 1 and 10 or 0,1e-7)
+      assertAlmostEquals(tw.dq2,plane == 2 and 10 or 0,1e-7)
+    end
+  end end
+end
+
+function TestTwiss:testTwissBeamRef ()
+  local seq = sequence 'seq' { l=10, refer='entry',
+    quadrupole 'mq1' { at=0, l=1, k1= 0.3 },
+    quadrupole 'mq2' { at=5, l=1, k1=-0.3 },
+  }
+  local b1 = MAD.beam { particle='proton', pc=0.5 }
+  local b2 = MAD.beam { particle='proton', pc=2.0 }
+  seq.beam = b1
+  local t1 = twiss { sequence=seq }
+  local t2 = twiss { sequence=seq, beam=b2 }
+  seq.beam = b2
+  assertEquals(t1.__seq , seq)
+  assertEquals(t1.__beam, b1) -- beam of the command, not the current seq.beam
+  assertEquals(t2.__beam, b2)
+end

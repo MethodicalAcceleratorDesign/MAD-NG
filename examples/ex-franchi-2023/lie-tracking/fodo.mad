@@ -1,0 +1,196 @@
+local damap, element, rkint, symint, track in MAD
+local is_damap in MAD.typeid
+local sqrt in MAD.gmath
+local beam = MAD.beam {particle='proton', energy=7}
+local target = tonumber(arg[1]) or 3
+assert(target==2 or target==3, 'target order must be 2 or 3')
+local cpp = arg[2] == 'cpp'
+local id = damap {nv=6, mo=7}
+local function limited(order)
+  local z = id:copy()
+  z:trunc(order)
+  return z
+end
+
+local drift = -sqrt(1+2*id.pt/beam.beta+id.pt^2-id.px^2-id.py^2)+id.pt/beam.beta
+local layout = {
+  {'quadrupole', .2, 2}, {'drift', .65, 0}, {'sextupole', .25, 10},
+  {'drift', .65, 0}, {'quadrupole', .4, -2}, {'drift', .65, 0},
+  {'sextupole', .25, -10}, {'drift', .65, 0}, {'quadrupole', .2, 2},
+}
+local function model(slices)
+  local seq = {l=0, refer='entry'}
+  for i, e in ipairs(layout) do
+    local kind, length, k = unpack(e)
+    seq[i] = element[kind]('e'..i) {
+      at=seq.l, l=length, fringe=0, nslice=slices,
+      k1=kind=='quadrupole' and k or nil, k2=kind=='sextupole' and k or nil,
+    }
+    seq.l = seq.l+length
+  end
+  return MAD.sequence(seq)
+end
+local function fields(order)
+  local result = {}
+  for i,e in ipairs(layout) do
+    local kind, length, k = unpack(e)
+    local h = drift
+    if kind=='quadrupole' then h = h+k*(id.x^2-id.y^2)/2 end
+    if kind=='sextupole' then h = h+k*(id.x^3-3*id.x*id.y^2)/6 end
+    result[i] = -id:vec2fld(length*h:cutord(order+1))
+  end
+  return result
+end
+local full, short = fields(7), fields(target+1)
+
+-- Recenter the supplied field at each element entrance before exponentiation.
+local function lie(z, workord, fs, recenter)
+  for _,f in ipairs(fs) do
+    if recenter then
+      local a = z:get0()
+      local g = f:translate(a,limited(workord))
+      local m = id:exppb(g, limited(workord))
+      z = m:compose(z:set0(0),limited(target)):set0(a,1)
+    else
+      z = id:exppb(f,limited(workord)):compose(z,limited(target))
+    end
+  end
+  return z
+end
+
+local function rk(z, fs, steps, order)
+  for _,f in ipairs(fs) do
+    z = rkint.integrate(function (_, y)
+      return f:compose(y,limited(target))
+    end, 0,1,z,{nstep=steps,order=order})
+  end
+  return z
+end
+
+local scales = {1e-3,1e-4,1e-3,1e-4,1e-3,1e-3}
+local function error(a,b)
+  local maxerr, linear = 0, 0
+  local mono = MAD.monomial(6)
+  for i=1,6 do
+    for _,c in (a[i]-b[i]):cutord(target+1):iter(mono) do
+      local v, degree = math.abs(c)/scales[i], 0
+      for j=1,6 do v=v*scales[j]^mono[j]; degree=degree+mono[j] end
+      assert(v < math.huge, 'nonfinite residual')
+      maxerr=math.max(maxerr,v)
+      if degree==1 then linear=math.max(linear,v) end
+    end
+  end
+  return maxerr, linear
+end
+local function native(seq,z,method)
+  local _,m,err = track {sequence=seq,beam=beam,X0=z,cmap=cpp,method=method,save=false}
+  assert(not err and m.npar==1, 'native FODO tracking failed')
+  return m[1]
+end
+local seq16, seq32 = model(16), model(32)
+print("# order\ttracking\tx0[m]\tcase\torder_or_steps\tmax_error\tlinear_error\tcpu[s]")
+for _,offset in ipairs {0,.001,.01,.03} do
+  local x = limited(target):set0 {x=offset, y=offset/5, px=offset/10, py=-offset/20, pt=offset/5}
+  local ref = native(seq32,x,8)
+  if offset==0 then
+    assert(math.abs(ref.x:get('100000')+ref.px:get('010000'))<2, 'unstable horizontal cell')
+    assert(math.abs(ref.y:get('001000')+ref.py:get('000100'))<2, 'unstable vertical cell')
+  end
+  local function record(name,n,fn)
+    local start = os.clock()
+    local m = fn()
+    local elapsed = os.clock()-start
+    local total,linear = error(m,ref)
+    print(string.format('%d\t%s\t%.4g\t%s\t%d\t%.9g\t%.9g\t%.6f',
+      target,cpp and 'cpp' or 'lua',offset,name,n,total,linear,elapsed))
+    return total,m
+  end
+  local floor = record('native8',16,function() return native(seq16,x,8) end)
+  assert(floor < 1e-9, 'native reference has not converged')
+  record('lie-then-translate',target,function() return lie(x:copy(),target,full,false) end)
+  local first, last
+  for mo=target,7 do
+    local err = record('lie',mo,function() return lie(x:copy(),mo,full,true) end)
+    first, last = first or err,err
+    if mo==target+2 then
+      local bound = offset==.03 and 3e-8 or 2e-10
+      assert(err < bound, "two-guard FODO check failed")
+    end
+  end
+  assert(last < 1e-9, 'guarded Lie disagrees with tracking')
+  if offset>=.01 then assert(last < first*.01, 'guard order did not improve the jet') end
+  for _,n in ipairs {8,32,128} do
+    record('rk4',n,function() return rk(x:copy(),full,n) end)
+  end
+  local guard = lie(x:copy(),7,full,true)
+  local function extrapolate(fs)
+    local coarse, fine = rk(x:copy(),fs,64), rk(x:copy(),fs,128)
+    return fine+(fine-coarse)/15
+  end
+  local _, fullrk = record('rk4-extrap',128,function() return extrapolate(full) end)
+  local _, shortrk = record('rk4-extrap-short',128,function() return extrapolate(short) end)
+  local _, shortlie = record('lie-short',7,function() return lie(x:copy(),7,short,true) end)
+  assert(error(fullrk,guard) < 2e-11, 'full polynomial solvers disagree')
+  assert(error(shortrk,shortlie) < 2e-11, 'short polynomial solvers disagree')
+end
+local initial = limited(target):set0 {x=.01, y=.002, px=.001, py=-.0005, pt=.002}
+local reference = lie(initial:copy(),7,full,true)
+local function slope(coarse, fine)
+  return math.log(coarse/fine)/math.log(2)
+end
+
+local function scalar(s, y)
+  return (1+s)*y*y
+end
+local y0 = .35
+local exact = 1/(1/y0-1.5)
+for _,order in ipairs {4,6,8} do
+  local n = ({[4]=16,[6]=32,[8]=8})[order]
+  local a = math.abs(rkint.integrate(scalar,0,1,y0,{nstep=n,order=order})-exact)
+  local b = math.abs(rkint.integrate(scalar,0,1,y0,{nstep=2*n,order=order})-exact)
+  local scalar_order = slope(a,b)
+  assert(math.abs(scalar_order-order) < .6, 'unexpected scalar RK convergence order')
+
+  local errors = {}
+  for _,steps in ipairs {1,2,4,8,16,32} do
+    errors[steps] = error(rk(initial:copy(),full,steps,order),reference)
+    print('FODO-RK',order,steps,errors[steps])
+  end
+  local fodo_order = slope(errors[2],errors[4])
+  assert(math.abs(fodo_order-order) < .25, 'unexpected FODO RK convergence order')
+  print(string.format('RK-ORDER\t%d\t%.3f\t%.3f',order,scalar_order,fodo_order))
+end
+
+-- Install a named scheme locally for each comparison.
+local fields_by_name = {}
+for i,f in ipairs(full) do fields_by_name['e'..i] = f end
+local function body_rhs(elm, _, z)
+  local f = assert(fields_by_name[elm.name], 'missing body field for '..elm.name)
+  if is_damap(z) then return f:compose(z,limited(target)) end
+  return f:eval(z)
+end
+
+for _,order in ipairs {4,6,8} do
+  local method = 'rk'..order
+  local previous = symint.DKD[method]
+  symint.DKD[method] = rkint.body(body_rhs,{order=order})
+  local ok, err = pcall(function ()
+    local seq = model(({[4]=128,[6]=16,[8]=8})[order])
+    local function body(x, dir)
+      local _,m,failed = track {sequence=seq,beam=beam,X0=x,model='DKD',
+        cmap=false,method=method,dir=dir,save=false}
+      assert(not failed and m.npar==1, 'RK body tracking failed')
+      return m[1]
+    end
+    local f = body(initial,1)
+    assert(error(f,native(seq32,initial,8)) < 3e-10, 'RK body disagrees with native tracking')
+    assert(error(body(f,-1),initial) < 3e-10, 'RK body backward tracking failed')
+    local p = body({x=.01, y=.002, px=.001, py=-.0005, pt=.002},1)
+    for i,name in ipairs {'x','px','y','py','t','pt'} do
+      assert(math.abs(p[name]-f[i]:get0()) < 2e-13, 'particle and map disagree')
+    end
+  end)
+  symint.DKD[method] = previous
+  assert(ok,err)
+end
+print('PASS')

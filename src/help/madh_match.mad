@@ -22,200 +22,306 @@ local __help = {}
 
 __help.match = [=[
 NAME
-  match -- Match objectitves and constraints
+  match -- match variables to fulfill constraints and minimize an objective
 
 SYNOPSIS
-  TODO
+  local status, fmin, ncall = match {
+    command=nil,      -- callable (env) run at each iteration (e.g. twiss)
+    jacobian=nil,     -- callable (cres, fgrd, cjac, env) filling the Jacobian
+    variables = { variables-attributes,         -- all variables
+      { var='name', name=nil, min=nil, max=nil, sign=nil, slope=nil,
+        rstp=nil, rxtr=nil, tol=nil, get=nil, set=nil }, ... },
+    equalities = { constraints-attributes,      -- all equalities
+      { expr=\r,e -> val, name=nil, kind=nil, weight=nil, tol=1e-8 }, ... },
+    inequalities = { ... },                     -- idem, expr <= 0
+    weights = {},     -- weights by kind of constraint
+    objective = {     -- method, tolerances and options of the optimizer
+      method=nil, submethod=nil, fmin=nil, tol=nil, rtol=nil, exec=nil,
+      grad=nil, bstra=nil, broyden=nil, reset=nil, bisec=nil, rcond=nil,
+      ncond=nil, jtol=nil, jiter=nil, geodesic=nil },
+    maxcall=nil,      -- maximum evaluations, including directional curvature
+    maxtime=nil,      -- maximum time [s]
+    info=nil,         -- information level (output on terminal)
+    debug=nil,        -- debugging level (output on terminal)
+    usrdef=nil,       -- user defined data attached to the environment
+  }
 
 DESCRIPTION
-  The module match provides general interface to optimization routines...
+  The command match updates the variables to fulfill the constraints
+  (equalities and inequalities) and minimize the objective, mainly to match
+  optics (e.g. tunes, beta functions) with the strengths of the elements, but
+  also to fit data or to find local or global minima.
+  - At each iteration, match sets the variables, calls command (its result
+    cres is passed to the constraints, nil means an invalid point), evaluates
+    the constraints and the objective. Without objective.exec the objective
+    is the normalized weighted residual norm (least squares), see objective.
+  - The default method is LD_JACOBIAN (least squares, Newton-Raphson/
+    Gauss-Newton with a Jacobian by finite differences or from jacobian),
+    LD_LMDIF (Levenberg-Marquardt) is the other least squares method; the
+    methods of NLopt (local and global, with and without derivatives, e.g.
+    LN_COBYLA, the default with objective.exec) are also available.
+  - The details are in the subtopics variables, constraints, objective,
+    methods, jacobian, environment and status.
 
 RETURN VALUES
-  The match command...
+  The status (string, see help 'match status'), the best minimum fmin of the
+  objective and the number of evaluations ncall (including directional probes).
+
+ERRORS
+  match triggers an error for invalid attributes (e.g. unknown method,
+  variables without var nor get/set, non callable expr), or if the variables
+  cannot be read or written.
+
+EXAMPLES
+  local sequence, beam, twiss, match in MAD
+  local quadrupole in MAD.element
+  local printf in MAD.utility
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  seq.beam = beam { particle='proton', energy=450 }
+  local status, fmin, ncall = match {
+    command := twiss { sequence=seq },
+    variables = { rtol=1e-10,
+      { var='seq.qf.k1', name='kqf' },
+      { var='seq.qd.k1', name='kqd' } },
+    equalities = { tol=1e-10,
+      { expr=\t -> t.q1-0.25, name='q1' },
+      { expr=\t -> t.q2-0.20, name='q2' } },
+    objective = { fmin=1e-12 },
+    maxcall=100,
+  }
+  printf("%s %d %.6f %.6f\n", status, ncall, seq.qf.k1, seq.qd.k1)
+                                              -- FMIN 10 0.295937 -0.264164
 
 SEE ALSO
-  sequence, track, cofind, twiss.
+  twiss, track, cofind, correct, matrix linalg.
 ]=]
 
--- callback example -----------------------------------------------------------o
+__help['match variables'] = [=[
+NAME
+  match variables -- the variables updated by match
 
---[=[
-local sqrt, huge in math
+DESCRIPTION
+  variables is a list of single variables with attributes common to all:
+  - var is the string of the variable as seen from the scope of match (e.g.
+    'seq.qf.k1', 'MADX.kqf'), name its displayed name (default var), get()
+    and set(v) read and write it (needed for local variables).
+  - min, max are the bounds, sign=true keeps the sign of the initial value,
+    slope=+1/-1 allows only increasing/decreasing values (LSopt methods),
+    rstp the relative step of the finite differences (zero or omitted:
+    automatic), rxtr >= 1 the allowed extension of the bounds during the
+    search, tol the tolerance on the step
+    (status XTOL). For NLopt, a fully specified rstp vector also sets
+    absolute initial step sizes; partial specification leaves those automatic.
+  - The attributes of the list apply to all the variables without their own
+    value: min, max, sign, slope, rstp, rxtr, tol, and rtol (relative
+    tolerance on the steps), rmov (maximum relative move of the variables per
+    step), nvar (number of variables), get(x, e) and set(x, e) (all the
+    variables in a vector), nowarn (no warning when get/set are advised).
 
-local my_count, my_ccount = 0, 0
+SEE ALSO
+  match constraints, match objective.
+]=]
 
-local function my_objective(n, x, grad, data)
-  assert(n == 2)
+__help['match constraints'] = [=[
+NAME
+  match constraints -- equalities, inequalities and weights
 
-  my_count = my_count + 1
+DESCRIPTION
+  equalities and inequalities are lists of constraints expr(cres, env)
+  returning a number, satisfied when = 0 (within tol, default 1e-8) for the
+  equalities and <= 0 for the inequalities, with name (display), kind (key of
+  the weight) and weight (overrides the weight of the kind). The attributes of
+  the lists apply to all: tol, nequ (number of constraints), exec(x, c, cjac)
+  (fills all the constraints and their Jacobian), disp=false (equalities not
+  displayed, e.g. for fits). weights overrides or extends the default weights
+  of the kinds (others 1): x, y, t, dx, dy, dt, d, ddx, ddy, ddt, dd 10; px,
+  py, pt, dpx, dpy, dpt, dp, ddpx, ddpy, ddpt, ddp 100; wx, wy, wxp, wyp 1;
+  betx, bety, betz, beta1..3, beta 1; alfx, alfy, alfz, alfa1..3, alfa 10;
+  mux, muy, muz, mu1..3, mu 10; q1..3, q 10; dq1..3, dq 1.
 
-  if grad then
-    grad[0] = 0
-    grad[1] = 1 / ( 2*sqrt(x[1]) )
-  end
+  The absolute value of each weight is used; zero disables the constraint.
+  Weights scale both residuals and tolerances, so changing a nonzero weight
+  changes the compromise between residuals, not whether its tolerance is met.
 
-  return sqrt(x[1])
-end
+SEE ALSO
+  match variables, match objective.
+]=]
 
-local function my_contraints(m, res, n, x, grad, data)
-  assert(m == 2 and n == 2)
+__help['match objective'] = [=[
+NAME
+  match objective -- objective, tolerances and options of the methods
 
-  my_ccount = my_ccount + 1
+DESCRIPTION
+  Without exec, the returned objective is
+    F = sqrt(sum((w_i*r_i)^2)) / sqrt(sum(w_i^2)),
+  where w_i are the constraint weights and r_i the equality residuals or
+  the violated inequality residuals. Satisfied inequalities contribute zero;
+  the denominator uses all weights. If all weights are zero, F=0.
+  fmin, tol and rtol apply to this norm, not its square. With exec, its return
+  value is used directly as the objective.
 
-  if grad then
-    local a, b = 2, 0
-    grad[0] = 3 * a * (a*x[0] + b) * (a*x[0] + b);
-    grad[1] = -1.0;
+  objective sets:
+  - method (see help 'match methods'), submethod (local method of the
+    augmented or multi-level methods, default LN_COBYLA).
+  - fmin (stop when the objective is at most fmin, status FMIN), tol, rtol
+    (absolute and relative tolerance on the objective step, default 0 and
+    1e-12, status FTOL). For LSopt, these criteria require all constraints
+    fulfilled unless bstra=0. Otherwise, an infeasible match can stop on
+    XTOL, ROUNDOFF, or a call/time limit.
+  - exec(x, fgrd) the objective function (instead of the least squares of
+    the constraints) and its gradient, grad (finite differences of the
+    gradient and of the Jacobian, default automatic), broyden (Broyden
+    updates of the Jacobian), reset. Without jacobian, finite differences
+    are enabled if any constraint group lacks an exec callback. With
+    grad=false, the callbacks must supply all required derivatives.
+  - bstra selects the best case: nil or 2 (default) prioritizes fewer
+    unsatisfied constraints, then the objective; 1 requires a lower objective
+    without more unsatisfied constraints; 0 uses only the objective and allows
+    stopping without meeting all constraint tolerances (e.g. a data fit).
+  - LSopt methods only: bisec (maximum halving of the step when the objective
+    increases), rcond, ncond (rank of the Jacobian in the SVD solver), jtol
+    (tolerance on the norm of the Jacobian rows), jiter (LD_JACOBIAN:
+    maximum attempts to reduce variables at bounds or with a bad slope),
+    geodesic (see help 'match jacobian').
 
-    local a, b = -1, 1
-    grad[2] = 3 * a * (a*x[0] + b) * (a*x[0] + b);
-    grad[3] = -1.0;
-  end
+SEE ALSO
+  match methods, match status.
+]=]
 
-  local a, b = 2, 0
-  res[0] = ((a*x[0] + b) * (a*x[0] + b) * (a*x[0] + b) - x[1])
+__help['match methods'] = [=[
+NAME
+  match methods -- optimization algorithms
 
-  local a, b = -1, 1
-  res[1] = ((a*x[0] + b) * (a*x[0] + b) * (a*x[0] + b) - x[1])
-end
+DESCRIPTION
+  The method names are {G|L}{D|N}_name: global or local, with or without
+  derivatives (gradient or Jacobian, by finite differences if not given).
+  - LSopt (least squares, MAD): LD_JACOBIAN (default, Newton-Raphson and
+    Gauss-Newton with active set of variables), LD_LMDIF (Levenberg-
+    Marquardt), both with bounds, equalities and inequalities.
+  - NLopt local: LN_COBYLA (default with objective.exec), LN_BOBYQA,
+    LN_NELDERMEAD, LN_NEWUOA, LN_NEWUOA_BOUND, LN_PRAXIS, LN_SBPLX,
+    LN_AUGLAG, LN_AUGLAG_EQ, LD_LBFGS, LD_TNEWTON (and _PRECOND, _RESTART
+    variants), LD_VAR1, LD_VAR2, LD_CCSAQ, LD_MMA, LD_SLSQP, LD_AUGLAG,
+    LD_AUGLAG_EQ.
+  - NLopt global (finite bounds required): GN_CRS2_LM, GN_DIRECT (and _L,
+    _NOSCAL, _RAND variants), GN_ESCH, GN_MLSL, GN_MLSL_LDS, GN_ORIG_DIRECT,
+    GN_ORIG_DIRECT_L, GN_ISRES, GD_MLSL, GD_MLSL_LDS, and G_MLSL, G_MLSL_LDS,
+    AUGLAG, AUGLAG_EQ (with a submethod).
+  Only COBYLA, ISRES, AUGLAG, SLSQP and the LSopt methods support the
+  equalities, and COBYLA, MMA, CCSAQ, ORIG_DIRECT, ISRES, AUGLAG, SLSQP and
+  LSopt the inequalities (see https://nlopt.readthedocs.io for NLopt).
 
-local printf in MAD.utility
+SEE ALSO
+  match objective, match jacobian.
+]=]
 
-local function exec (self)
-  local f    = ffi.cast('objective_t*' , my_objective )
-  local c    = ffi.cast('constraint_t*', my_contraints)
-  local x    = vector{1.234, 5.678}
-  local xmin = vector{-huge, 0}
-  local xtol = vector{1e-4, 1e-4}
-  local ctol = vector{1e-8, 1e-8}
+__help['match jacobian'] = [=[
+NAME
+  match jacobian -- supplied Jacobian and geodesic acceleration
 
-  local arg = ffi.new 'nlopt_args_t[1]'
+DESCRIPTION
+  jacobian(cres, fgrd, cjac, env) fills the Jacobian cjac of the constraints
+  (rows: equalities then inequalities, columns: variables) at the current
+  point, e.g. from the damaps of twiss with knobs (trkopt), instead of finite
+  differences (one call per iteration instead of nvar+1). With objective.exec,
+  it may also fill fgrd with the gradient of that cost. A supplied callback
+  is used when the method requests derivatives, including with grad=false.
+  Without command, cres is nil; derivatives can use the current variables.
+  It may return
+  {hessian={H1,...,Hm}}, the raw second derivatives of each residual (n x n,
+  unweighted, a TPSA coefficient multiplied by its monomial factorial).
+  With a supplied Jacobian, objective.geodesic selects the geodesic
+  acceleration of the Levenberg-Marquardt step (LD_LMDIF) or of the full
+  Newton step without rejected variables (LD_JACOBIAN): 'secant' (default)
+  estimates the residual Hessians from the successive Jacobians (limited
+  memory symmetric Broyden updates, equality systems with m <= n only, no
+  extra call), true uses the Hessians returned by jacobian, false disables
+  it. The acceleration is bounded relative to the LM step and respects the
+  bounds and the slopes. Finite differences, objective.exec and the
+  inequalities keep the original path.
 
-  arg[0].algorithm = _C.NLOPT_LD_MMA
+  The Jacobian contains raw residual derivatives: match applies the constraint
+  weights. The default variable setters update the scalar part of a TPSA
+  attribute and preserve its parameter coefficients. The example below uses
+  the derivatives of the final phase advances as tune derivatives.
 
-  arg[0].x         = x.data
-  arg[0].xmin      = xmin.data
-  arg[0].xtol_rel  = xtol.data
+  Instead of full Hessians, jacobian may return {curvature=fun} with
+  objective.geodesic=true. fun(h,env) returns the raw vector of second
+  directional derivatives H_i[h,h] at the current point, or nil to keep the
+  unaccelerated step. It must preserve the variables and the model state.
+  Each invocation counts as one additional evaluation in ncall and maxcall;
+  its time is included in maxtime. It can use one order-2 TPSA parameter u
+  with variables x+u*h.
+  Full Hessians take priority if both forms are supplied. This option applies
+  to LSopt equality systems without objective.exec and adds no new tolerance.
 
-  arg[0].n         = 2
-  arg[0].f         = f
-
-  arg[0].q         = 2
-  arg[0].c_le      = c
-  arg[0].ctol_le   = ctol.data
-
-  _C.mad_nlopt(arg)
-
-  printf('solution (%d, %d): (%g,%g), f=%g, status=%d\n',
-      my_count, my_ccount, arg[0].x[0], arg[0].x[1], arg[0].fmin, arg[0].status)
-
-  f:free()
-  c:free()
-end
---]=]
-
--- FODO example ---------------------------------------------------------------o
-
---[[
-local beam, sequence              in MAD
-local marker, drift, thin_element in MAD.element
-
-local twiss      in MAD
-local printf     in MAD.utility
-local sqrt, huge in math
-
-local my_count, my_ccount = 0, 0
-
-local fodo = thinFODO()
-local mtbl
-
-local dx = 5e-5
-
--- initial guess
-local k1_qf =  0.2828427125 --  0.3037241107
-local k1_qd = -0.2828427125 -- -0.3037241107
-
-local function thinFODO ()
-  local nsl = 1 -- 10 -- for madx row by row compatibility
-  local nth = 10
-  local dl  = 1/nth
-  local mk1 = marker       'mk1' {}
-  local mk2 = marker       'mk2' {}
-  local df1 = drift        'df1' { l=4, nslice=nsl }
-  local df2 = drift        'df2' { l=4, nslice=nsl }
-  local mq1 = thin_element 'mq1' { knl := {0, k1_qf/nth} }
-  local mq2 = thin_element 'mq2' { knl := {0, k1_qd/nth} }
-  local seq = sequence     'seq' { l=10, refer='entry', -- dir=-1,
-                mq1 {at=0+dl/2              },
-      (nth/2-1)*mq1 {at=dl    , from='prev' },
-                mk1 {at=0+dl/2, from='prev' },
-                mq1 {at=0+dl/2, from='prev' },
-      (nth/2-1)*mq1 {at=dl    , from='prev' },
---                df1 {at=1}, -- for madx row by row compatibility
-
-                mq2 {at=5+dl/2              },
-      (nth/2-1)*mq2 {at=dl    , from='prev' },
-                mk2 {at=0+dl/2, from='prev' },
-                mq2 {at=0+dl/2, from='prev' },
-      (nth/2-1)*mq2 {at=dl    , from='prev' },
---                df2 {at=6}, -- for madx row by row compatibility
+EXAMPLES
+  local sequence, beam, damap, twiss, match in MAD
+  local quadrupole in MAD.element
+  local printf in MAD.utility
+  local x0 = damap { nv=6, mo=2, np=2, po=1, pn={'kf','kd'} }
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3+x0.kf },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3+x0.kd } }
+  seq.beam = beam { particle='proton', energy=450 }
+  local status, fmin, ncall = match {
+    command := twiss { sequence=seq, X0=x0,
+      trkopt={'mu1_10','mu1_01','mu2_10','mu2_01'} },
+    variables = { {var='seq.qf.k1'}, {var='seq.qd.k1'} },
+    equalities = { {expr=\t -> t.q1-.25}, {expr=\t -> t.q2-.20} },
+    jacobian = function (t, _, J)
+      local n = #t
+      J:set(1,1,t.mu1_10[n]):set(1,2,t.mu1_01[n])
+      J:set(2,1,t.mu2_10[n]):set(2,2,t.mu2_01[n])
+    end,
+    objective = {fmin=1e-12}, maxcall=100,
   }
-  seq.beam = beam
+  printf("%s %d %.6f %.6f\n", status, ncall,
+          seq.qf.k1:get0(), seq.qd.k1:get0()) -- FMIN 4 0.295937 -0.264164
+  seq.qf.k1, seq.qd.k1 = seq.qf.k1:get0(), seq.qd.k1:get0()
 
---  seq:dumpseq()
+SEE ALSO
+  match objective, twiss trkopt, damap.
+]=]
 
-  return seq
-end
+__help['match environment'] = [=[
+NAME
+  match environment -- the environment passed to the user functions
 
+DESCRIPTION
+  The functions of match (command, jacobian, expr, get, set, exec) receive the
+  matching environment env with: ncall (number of evaluations), dtime (elapsed
+  time), stop (set to true to stop, status STOPPED), info, debug, usrdef,
+  command, jacobian, variables, equalities, inequalities, weights, objective
+  (some options like objective.rcond or objective.jtol can be changed between
+  iterations).
 
--- Quadrupole matching
+SEE ALSO
+  match status.
+]=]
 
--- MADX
---
--- match sequence = cell ;
---   ! search for quads strengths
---   vary name = k1.qf, step = 1e-5 ;
---   vary name = k1.qd, step = 1e-5 ;
---   ! for cell with phase advance of pi/2 (specified in 2*pi unit!)
---   constraint range = #e, mux = u.cell/(2*pi) ;
---   constraint range = #e, muy = u.cell/(2*pi) ;
---   lmdif calls = 20, tolerance = 1e-16 ;
--- endmatch ;
---
--- MADNG
+__help['match status'] = [=[
+NAME
+  match status -- status returned by match
 
-match {
+DESCRIPTION
+  LSopt checks the status in this order: STOPPED (env.stop = true), FMIN
+  (objective <= fmin), FTOL (objective step <= tol or rtol*|f|), both with all
+  constraints fulfilled except with bstra=0, XTOL (variables steps <= tol or
+  rtol*|x|), ROUNDOFF (steps below the numerical precision), MAXCALL (ncall
+  >= maxcall), MAXTIME (dtime >= maxtime). SUCCESS, FAILURE, INVALID_ARGS and
+  OUT_OF_MEMORY come from NLopt (unlikely). NLopt uses the stopping rules
+  of the selected method. XTOL, FTOL and ROUNDOFF do not certify that all
+  constraints are fulfilled. info >= 1 prints a summary of the
+  constraints and of the variables at the end, info >= 2 at each iteration.
 
-  variables = {
-    { var = 'k1.qf', min= 0, max=2, step=1e-5 },
-    { var = 'k1.qd', min=-2, max=0, step=1e-5 },
-  },
+SEE ALSO
+  match, match environment.
+]=]
 
-  command = \ -> {twiss { sequence=seq1, X0=X1 },
-                  twiss { sequence=seq2, X0=X2 }},
-
-  equalities = {
-    { var = 'mux', range='#e', expr=\tbl -> tbl[1][-1].mux - mux_ref, tol=tol1 },
-    { var = 'muy', range='#e', expr=\tbl -> tbl[1][-1].muy - muy_ref, tol=tol2 },
-    { var = 'q1' ,             expr=\tbl -> tbl[1].q1 - q1_ref      , tol=tol3 },
-    { var = 'q2' ,             expr=\tbl -> tbl[1].q2 - q2_ref      , tol=tol4 },
-  },
-
-  inequalities = {
-    { var = 'mux', range='#e', expr=\tbl -> tbl[1][-1].mux - mux_ref, tol=tol1 },
-    { var = 'muy', range='#e', expr=\tbl -> tbl[1][-1].muy - muy_ref, tol=tol2 },
-    { var = 'q1' ,             expr=\tbl -> tbl[1].q1 - q1_ref      , tol=tol3 },
-    { var = 'q2' ,             expr=\tbl -> tbl[1].q2 - q2_ref      , tol=tol4 },
-  },
-
-  objective = {
-    method = 'NLOPT_LN_COBYLA', stopval=0, tol=1e-16, rtol=1e-12, maxcalls=100,
-    kind='minimize', exec = objective_function,
-  },
-
-  weights = { x=10, px=1, y=10, py=1, q1=1, q2=1 },
-}
-]]
 
 -- end ------------------------------------------------------------------------o
 return __help

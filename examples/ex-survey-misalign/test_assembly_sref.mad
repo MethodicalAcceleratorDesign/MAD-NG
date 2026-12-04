@@ -1,0 +1,90 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment round-trip: assembly reference-frame passage (sref)
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Regression-check the sref/changeref "passage" mechanism: an assembly
+    that hosts several independent beam lines (e.g. a shared LHC cryostat
+    seen by beam 1 and beam 2) has its own misalignment measured in one
+    virtual central reference frame, but must be applied correctly to each
+    beam line, which is laterally offset from that reference by a fixed
+    passage P.
+  - This requires going to the reference frame (apply P), applying the
+    assembly's own misalignment there, then returning to the beam line's
+    frame (apply P^-1) -- and the exact same round trip, in the exact same
+    order, for the closing (exit) transform.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence in MAD
+local quadrupole, drift, assembly in MAD.element
+
+local common = dofile('common.mad')
+
+local cases = {
+  {label="dx alone",   mis={dx=0.01}},
+  {label="dtheta alone", mis={dtheta=0.02}},
+  {label="dx & dtheta", mis={dx=0.01, dtheta=0.02}},
+  {label="all 6 combined", mis={dx=0.01, dy=0.008, dz=0.005, dtheta=0.02, dphi=0.015, dpsi=0.01}},
+}
+
+-- g1 hosts two independent beam lines, "linea" and "lineb", offset from the
+-- assembly's own (central) misalignment reference frame by dx=+0.097 and
+-- dx=-0.097 respectively.
+local function build (seqname, misalign, edir)
+  local g1 = assembly 'g1' { l=1.0, misalign=misalign,
+    linea = { quadrupole 'qa' { l=0.5, k1=0.2, at=0.25 },
+              drift      'da' { l=0.5, at=0.75 }, misalign={dx=0.097} },
+    lineb = { quadrupole 'qb' { l=0.5, k1=0.2, at=0.25 },
+              drift      'db' { l=0.5, at=0.75 }, misalign={dx=-0.097} },
+  }
+  return sequence (seqname) { l=1.0, dir=edir, g1 }
+end
+
+for _, edir in ipairs{1, -1} do
+  for _, c in ipairs(cases) do
+    common.check(("linea, %-24s edir=%+d"):format(c.label, edir),
+                 build('linea', c.mis, edir), build('linea', c.mis, edir))
+    common.check(("lineb, %-24s edir=%+d"):format(c.label, edir),
+                 build('lineb', c.mis, edir), build('lineb', c.mis, edir))
+  end
+end
+
+-- same assembly-with-sref object placed several times, both within one
+-- sequence and across separate sequences -- the sref sub-table (fodo1/
+-- fodo2 here: "linea"/"lineb") is shared by reference across every
+-- placement of the same object, so flatten_asm must not consume/mutate it
+-- destructively (regression for a bug that only ever showed up on an
+-- assembly's *second* use anywhere, since the first use alone always
+-- looked fine).
+
+do
+  local g1 = assembly 'g1' { l=1.0, misalign={dx=0.01, dtheta=0.02},
+    linea = { quadrupole 'qa' { l=0.5, k1=0.2, at=0.25 },
+              drift      'da' { l=0.5, at=0.75 }, misalign={dx=0.097} },
+    lineb = { quadrupole 'qb' { l=0.5, k1=0.2, at=0.25 },
+              drift      'db' { l=0.5, at=0.75 }, misalign={dx=-0.097} },
+  }
+
+  -- three independent sequences, all placing the exact same g1 object --
+  -- the bug only ever showed up on the object's SECOND use anywhere, so a
+  -- single placement per sequence is enough to catch it.
+  local function build_once (seqname)
+    return sequence (seqname) { l=1.0, dir=1, g1 {} }
+  end
+
+  common.check("reused g1, linea (1st use)",  build_once 'linea', build_once 'linea')
+  common.check("reused g1, linea (2nd use)",  build_once 'linea', build_once 'linea')
+  common.check("reused g1, lineb (3rd use)",  build_once 'lineb', build_once 'lineb')
+end
+
+-- end ------------------------------------------------------------------------o
+
+os.exit(common.summary("ASSEMBLY SREF") > 0 and 1 or 0)

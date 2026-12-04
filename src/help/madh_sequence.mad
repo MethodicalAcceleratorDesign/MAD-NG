@@ -22,42 +22,144 @@ local __help = {}
 
 __help.sequence = [=[
 NAME
-  sequence -- build sequences
+  sequence -- build and edit sequences of elements
 
 SYNOPSIS
   seq = sequence 'name' { attribute-list, element-list... }
+  seq = sequence 'name' { l=len, refer='entry', dir=1, minlen=1e-10,
+                          beam=bm, aperture=ap, elem1, elem2, ... }
 
 DESCRIPTION
-  TODO
+  The sequence is an element holding an ordered list of elements positioned
+  along s, delimited by the markers $start and $end added automatically.
+  Implicit drifts fill the gaps between the elements during tracking.
+  - Attributes: l (length, default from the last element), refer (default
+    position of the elements: 'entry', 'centre' (default) or 'exit'), dir
+    (1 or -1), minlen (tolerance on positions and lengths), beam (default beam
+    of the commands), aperture (default aperture of track), range (default
+    range of the commands).
+  - The position of the elements is given by at, from and refpos, see help
+    'sequence position'. Elements without at follow the
+    previous one. Sequences and blines inside the list are flattened.
+  - The elements are accessed by index seq[i] or by their unique name.
+    A repeated name seq.q returns the group of occurrences: seq.q[j]
+    selects occurrence j, reading seq.q.k1 requires a common value, writing
+    seq.q.k1 updates them all. Call methods on a specific occurrence.
+    See help 'sequence indexes' for index_of and mangled names.
+  - Methods:
+      elem, spos, upos, ds, align, ealign (i)  data of the element at index i
+      index_of, name_of, range_of, length_of  indexes, names and ranges
+      iter, siter                             iterators (siter: with drifts)
+      foreach, select, deselect, filter       actions and flags on selections
+      install, remove, replace, move, update  edition, see help 'sequence
+                                              edit'
+      misalign                                alignment errors ('error') or
+                                              placement ('place')
+      reflect, cycle, share, unique           reversed copy, start marker,
+                                              shared elements, unique names
+      publish, dumpseq, copy, make_dict       environment, dump, copy, names
+      save_flags, restore_flags               flags of the elements
+  - The selections are tables of criteria (and'ed): range, flag, pattern,
+    list, table, class, select (predicate), subelem; default='none' selects
+    nothing without criteria.
 
 RETURN VALUE
+  The sequence, an element of kind 'sequence'.
 
-EXAMPLE
-  see LHC sequences
+ERRORS
+  The construction triggers an error for invalid positions (e.g. overlapping
+  elements, negative drifts), invalid direction or a length smaller than the
+  elements extent.
+
+EXAMPLES
+  local sequence in MAD
+  local quadrupole, marker in MAD.element
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  print(#seq, seq.l, seq:index_of'qd', seq:spos'qd')     -- 4 10 3 5
+  seq:install { marker 'mk' { at=2 } }
+  seq:remove { pattern='^qd' }
+  for i,e,s in seq:iter() do io.write(e.name, '@', s, ' ') end print()
+                                      -- $start@0 qf@0 mk@2 $end@10
+  local rev = seq:reflect()
+  print(rev.name, rev[2].name)                              -- fodo_rev mk
 
 SEE ALSO
-  element.
+  element, bline, beam, survey, track, twiss
 ]=]
 
-__help["sequence: seqedit"] = [=[
-Sequence edition:
------------------
-  seqedit:    n/a
-  flatten:    n/a
-  reflect:    n/a
-  endedit:    n/a
+__help["sequence edit"] = [=[
+NAME
+  sequence edit -- edition of the sequences
 
-  selection: (foreach)
-    range=range, flag=flag, pattern=string, class=element, select=predicate
+DESCRIPTION
+  The methods below edit the sequence in place and return it (except
+  remove, replace, share, reflect and copy), sel is a selection (see help
+  'sequence indexes' and seq:foreach): a table of criteria and'ed, e.g.
+  {pattern='^mq',
+  class=quadrupole, flag=observed, range='qf/qd', select=\e,i -> ...}.
+  - install(elms [,rng] [,sel]) or install{elements=elms, range=rng, ...}
+    inserts the elements at their position (at, from, refpos), an element
+    with from='selected' is installed once per selected element, at from
+    its position. With subelem=true, each installed element must fit in a
+    containing parent, without overlapping its existing sub-elements. The
+    entry of the parent is allowed. Each occurrence has its own sat.
+  - remove([rng] [,sel]) removes the selected elements (never $start and $end)
+    and returns the lists of the removed elements, their indexes and their
+    sub-indexes (0 for elements).
+  - replace(elms [,rng] [,sel]) replaces the selected elements by the
+    elements of elms (recycled), placed by their own at, from and refpos, and
+    returns the lists of the replaced elements, their indexes and their
+    sub-indexes (0 for elements).
+  - move([rng] [,sel]) recomputes the positions of the selected elements after
+    a change of at, from or refpos, update() recomputes all the positions
+    (e.g. after changes of lengths).
+  - misalign(['error'|'place',] mis [,rng] [,sel]) sets the alignment errors
+    or the placements of the selected elements, see help 'errors
+    misalignments', align(i) and ealign(i) read them. mis=nil clears the
+    selected errors or placements.
+  - reflect([name]) returns the reversed sequence (default name..'_rev').
+  - cycle(mark) sets the marker (or zero-length drift) where the turns start
+    for the commands, nil restores $start.
+  - share(seq2) makes seq2 use the elements of seq with the same unique name
+    (e.g. the common elements of two beams), unique([fmt]) replaces the
+    repeated elements by distinct children, and renames the elements with
+    repeated names by fmt(name, count, index) or string.format(fmt, name,
+    count, index) if given.
+    unique() keeps the tracking bit for bit, reflect() keeps the tunes and
+    mirrors the optics (beta_r(C-s) = beta(s), alfa_r = -alfa), cycle keeps
+    the tunes and starts at the marker.
+  - save_flags() and restore_flags(flgs) save and restore the flags of all the
+    elements, select, deselect set and clear flags (see element flags).
+  - publish([opt]) exports the elements in the environment of the sequence
+    (e.g. MADX), dumpseq([file]) prints the positions for debugging, copy(
+    [name]) copies the sequence and its elements (an element shared by
+    several positions is copied once), make_dict() rebuilds the index of
+    names.
 
-  seq:remove  { selection }
-  seq:replace { elements={elem1, elem2, ...}, selection } -- recycle elements
-  seq:insert  { elements={elem1, elem2, ...}, selection } -- recycle elements
+EXAMPLES
+  local sequence in MAD
+  local quadrupole, marker in MAD.element
+  local seq = sequence 'fodo' { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 },
+  }
+  seq:install { elements={ marker 'mk' { at=1.5, from='selected' } },
+                class=quadrupole }               -- one mk after each quad
+  for i,e,s in seq:iter() do io.write(e.name, '@', s, ' ') end print()
+                              -- $start@0 qf@0 mk@2 qd@5 mk@7 $end@10
+  seq:unique '%s.%d'                             -- mk.1, mk.2
+  print(seq['mk.2'] ~= seq['mk.1'])              -- true
+  seq:remove { pattern='^mk' }
+  print(#seq)                                    -- 4
 
-  seq:dump()  -- to be defined, i.e. should save values, not expressions.
+SEE ALSO
+  sequence position, sequence indexes, element flags, errors misalignments.
 ]=]
 
-__help["sequence: at, from, refpos, refer"] = [=[
+__help["sequence position"] = [=[
 
 [ user def             ]    [ default used in spos/epos calculation ]
   at     from   refpos        at     from   refpos  from.refpos
@@ -127,32 +229,39 @@ from == start/stop => from.refpos not used
 at = ...
 ]=]
 
-__help["sequence: indexes, ranges and iterators"] = [=[
+__help["sequence indexes"] = [=[
 Indexes: (index_of)
 --------
   return the index in the sequence or nil
 
   seq:index_of(spos|name|elem [, index])
   - spos (number: s-position)
-    + spos < 0 means starts from end (i.e. seq.l+num)
+    + positions outside [0, seq.l] return nil
     + return the index close to spos
   - mname (string: mangled name)
     + name                 (equivalent to name[1])
     + name        & index  (equivalent to name{1} & index)
     + name[count]          (absolute with occurences count)
-    + name{count} & index  (relative with occurences count & index)
+    + name{count} & index  (relative with occurences count & index: count>0
+                            from index included, {1} at or after index;
+                            count<0 strictly before index, {-1} before it)
     + name{count}          (equivalent to name[count])
     + name[count] & index  (equivalent to name[count], i.e. index is ignored)
     + $start or #s or #S (index=1), $end or #e or #E (index=#seq)
   - element (object)
     + element              (equivalent to element & 1)
-    + element & index      (index of 1st occurence of element starting at index)
+    + element & index      (index of 1st occurrence of element from index)
+
+  If no occurrence matches, a name containing brackets is also looked up
+  literally (e.g. names produced by unique '%s[%d]').
 
   Inverse method: (name_of)
     seq:name_of(idx) returns the absolute mangled name of element at index.
     seq:name_of(idx, ref) returns the relative mangled name of element at index.
     seq:name_of(seq:index_of('mq[10]')) == 'mq[10]'
     seq:name_of(seq:index_of('mq{3}', 5), 5) == 'mq{3}'
+    seq:index_of(seq:name_of(i, ref), ref) == i  (any i and ref: a name
+      appearing once before ref is mangled as name{-1})
 
 Ranges: (range_of)
 -------
@@ -162,18 +271,20 @@ Ranges: (range_of)
   - start_spos .. stop_spos  (range object)
   - { spos|name|elem, spos|name|elem }
   - "spos|name / spos|name"
+  - { i, j, 'idx' } uses sequence indexes instead of s-positions
   - support for start > stop or missing stop (i.e. stop = start)
 
 Iterators: (iter)
 ----------
   return an iterator usable by generic for loop
 
-  seq:iter([range], [nturn])
-  - iterate through the sequence.
-  - if nturn is not specified, nturn=0.
-  - if range is not specified
-    + if seq.start_at exists, nturn+1 starting at seq.start_at.
-    + otherwise from 1 to #seq.
+  for i,elm,s,ds in seq:iter([range] [,nturn [,dir]]) do ... end
+  - iterate over the elements of the range (default all) nturn times
+    (default 1), backward if dir=-1, with the index, the element, its s
+    position and its length.
+  - seq:siter(...) iterates also over the implicit drifts (same index as the
+    element before them) and starts the turns at the marker set by
+    seq:cycle(mark) when no range is given, as the commands do.
 ]=]
 
 --[=[

@@ -23,22 +23,27 @@
 
 -- locals ---------------------------------------------------------------------o
 
-local assert, error, getmetatable, setmetatable, table in _G
+local assert, error, table in _G
 
 local abs, min, max, sqrt, floor in math
 
 local command, track, cofind, option, warn, vector, matrix, range in MAD
-local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, dp2pt,
-      ofname, ofcname, ofhname, ofchname, cvindex, msort, par2vec in MAD.gphys
+local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, unroll,
+      ofname, ofcname, ofhname, ofchname, msort, par2vec, pt2beta,
+      tw2dp                                                       in MAD.gphys
 local sign, frac                                                  in MAD.gmath
 local chain, achain                                               in MAD.gfunc
-local tblcat, tblcpy, tblrep, assertf, errorf, printf             in MAD.utility
+local tblcat, assertf, printf                                     in MAD.utility
 local lbool                                                       in MAD.gfunc
-local is_nil, is_true, is_boolean, is_number, is_string, is_iterable,
-      is_mappable, is_callable, is_table, is_vector, is_damap,
-      is_nform                                                    in MAD.typeid
+local is_number, is_string, is_iterable,
+      is_table, is_damap,
+      is_nform, is_integer                                        in MAD.typeid
 local ofun_tol                                                    in MAD.gphys.tol
 local atentry, atstd                                              in MAD.symint.slcsel
+
+local costep = require('madl_cofind').__costep -- Newton step of a one-turn-map
+local coptol = 1e-12 -- closed orbit: predicted step of the search, checked by the one-turn-map
+local eps    = MAD.constant.eps -- the check is not below the rounding of the path length (eps l)
 
 local qf_tol  = 1e-6
 local chromdp = 1e-6
@@ -48,6 +53,15 @@ local I4 = matrix(4):eye()
 local I6 = matrix(6):eye()
 
 -- helpers --------------------------------------------------------------------o
+
+-- order of the map in the variables (dq needs 2)
+local vord = \m -> min(m:mord(), m.__td.vo)
+
+-- path length per unit of pt along the closed dispersive orbit of the one-turn-map R
+local function sd4 (R)
+  local D = (I4 - R:getsub(r4,r4)):solve(R:getsub(r4,6))
+  return R:get(5,6) + (R:getsub(5,r4)*D):get(1,1)
+end
 
 local function mdump (mflw, msg_)
   io.write('\n', msg_, '\n')
@@ -78,8 +92,16 @@ end
 
 local cvtlst = { 'deltap',
   'q1', 'q2', 'q3', 'dq1', 'dq2', 'dq3', 'alfap','etap','gammatr',
-  'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8'
+  'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8', 'jx', 'je',
+  'ex', 'ey', 'et'
 }
+
+local bsname = { 'sigx', 'sigpx', 'sigy', 'sigpy', 'sigt', 'sigpt' }
+
+local function check_chrom (chrom, mflw)
+  assert(not chrom or mflw.npar == mflw.tpar,
+         "twiss chrom requires valid nominal and off-momentum orbits (unstable/singular/lost particle)")
+end
 
 local function fill_sum (mflw)
   if not mflw.__twdat then return end -- not yet in twiss
@@ -97,9 +119,9 @@ local function fill_sum (mflw)
   mtbl.length = mflw.spos + mflw.ds - mflw.s0
 
   -- momentum compaction & phase slip factors, gamma transition
-  local npar, ofun, chrm, q1, q2, q3, dq1, dq2, dq3, nf0,
-        synch_1, synch_2, synch_3, synch_4, synch_5, synch_6, synch_8,
-        alfap, etap, gammatr in __twdat
+  local npar, ofun, chrm, rint, q1, q2, q3, dq1, dq2, dq3, nf0,
+        synch_1, synch_2, synch_3, synch_4, synch_5, synch_6, synch_8, jx, je,
+        ex, ey, et, ems, alfap, etap, gammatr, bsiz, bsid, bsw, nrow in __twdat
   local beam, len = mflw.beam, mtbl.length
 
   for i=1,mflw.npar do
@@ -108,7 +130,7 @@ local function fill_sum (mflw)
       local m    = mflw[i]
       local of   = ofun[id]
       local beam = m.beam or beam
-      local mo   = m:mord()
+      local mo   = vord(m)
 
       q1[id], dq1[id] = of.mu1, 0
       q2[id], dq2[id] = of.mu2, 0
@@ -116,10 +138,14 @@ local function fill_sum (mflw)
 
       if is_nform(nf0[id].nf) then
         local nf = nf0[id].nf
-        local q1_, q2_, q3_ = frac(of.mu1), frac(of.mu2), frac(of.mu3)
+        if nf.q1_ == 0 then q1[id] = 0 end -- unstable plane (not computed)
+        if nf.q2_ == 0 then q2[id] = 0 end
+        if nf.q3_ == 0 then q3[id] = 0 end
+        local q1_, q2_, q3_ = frac(q1[id]), frac(q2[id]), frac(q3[id])
         local d1_, d2_, d3_ = q1_-nf.q1_, q2_-nf.q2_, option.q3chk and q3_-nf.q3_ or 0
+        d1_, d2_, d3_ = d1_-floor(d1_+0.5), d2_-floor(d2_+0.5), d3_-floor(d3_+0.5) -- mod 1
         local dif = max(abs(d1_),abs(d2_),abs(d3_)) -- some lattices have patological RF
-        if dif > qf_tol then
+        if nf0[id].per and dif > qf_tol then -- one turn only (not a range from X0)
           warn("fractional tunes differ from eigentunes: diff = %.4e", dif)
           printf("q1: % .8e vs % .8e, dif=% .4e\n", q1_, nf.q1_, d1_)
           printf("q2: % .8e vs % .8e, dif=% .4e\n", q2_, nf.q2_, d2_)
@@ -129,40 +155,44 @@ local function fill_sum (mflw)
         end
       end
 
-      if mo >= 2 and is_nform(nf0[id].nf) then
-        --print("dq(NF)")
-        local nf = nf0[id].nf
-        dq1[id] = nf:dq1{1}
-        dq2[id] = nf:dq2{1}
-        dq3[id] = nf:dq3{1}
-      elseif mo >= 2 then
-        --print("dq(OF)")
-        local m0 = nf0[id].nf.ar
-        dq1[id] = optfun(m, "dmu1_", m0)
-        dq2[id] = optfun(m, "dmu2_", m0)
-        dq3[id] = q3[id]>0 and optfun(m, "dmu3_", m0) or 0
-      elseif chrm then
+      if chrm then -- verification/debug option has priority
         --print("dq(DP)")
-        local dpt  = dp2pt(chrm, beam.beta)
+        local dpt  = __twdat.cdpt[id]
         local ofdp = ofun[id+npar]
         dq1[id] = (ofdp.mu1 - of.mu1) / dpt
         dq2[id] = (ofdp.mu2 - of.mu2) / dpt
         dq3[id] = (ofdp.mu3 - of.mu3) / dpt
+      elseif mo >= 2 and is_nform(nf0[id].nf) then
+        --print("dq(NF)")
+        local nf, dq4 = nf0[id].nf, m.__dq4 -- with cavities: dq of the map without cavities
+        dq1[id] = dq4 and dq4[1] or nf:dq1{1}
+        dq2[id] = dq4 and dq4[2] or nf:dq2{1}
+        dq3[id] = nf:dq3{1}
+      elseif mo >= 2 then
+        --print("dq(OF)")
+        local m0, mt, mt0 = nf0[id].nf.ar, {nq=of.nq, rank=of.rank}, nf0[id].mt -- planes of the end and the start
+        dq1[id] = optfun(m, "dmu1_", nil, nil, mt, m0, mt0)
+        dq2[id] = optfun(m, "dmu2_", nil, nil, mt, m0, mt0)
+        dq3[id] = q3[id]~=0 and optfun(m, "dmu3_", nil, nil, mt, m0, mt0) or 0
       end
 
-      if abs(dq1[id]) < ofun_tol then dq1[id] = 0 end
-      if abs(dq2[id]) < ofun_tol then dq2[id] = 0 end
-      if abs(dq3[id]) < ofun_tol then dq3[id] = 0 end
+      if q1[id] == 0 or abs(dq1[id]) < ofun_tol then dq1[id] = 0 end
+      if q2[id] == 0 or abs(dq2[id]) < ofun_tol then dq2[id] = 0 end
+      if q3[id] == 0 or abs(dq3[id]) < ofun_tol then dq3[id] = 0 end
 
-      -- calculation for MAD-X compatibility, need to be reviewed
+      -- momentum compaction alfap = (p/C) dC/dp of the closed orbit, C = beta*(len/beta0-dt)
+      -- its path length and R56 = dt/dpt, with beta and 1+delta of the closed orbit (checked
+      -- against the path length of off-momentum closed orbits, see tests/utests/twiss.mad)
       local R  = m:get1()
-      local sd = R:get(5,6) + R:get(5,1)*of.dx + R:get(5,2)*of.dpx
-                            + R:get(5,3)*of.dy + R:get(5,4)*of.dpy
+      local sd = m.__sd4 or R:get(5,6) -- with cavities: 4D map without cavities
+      local b0, pt = beam.beta, nf0[id].pt0
+      local bt = pt2beta(pt, b0)
+      local C  = bt*(len/b0 - (of.t - nf0[id].t0))
 
-      etap   [id] = -sd*beam.beta^2 / len
-      alfap  [id] = 1/beam.gamma^2 + etap[id]
+      etap   [id] = -(1/b0 + pt)*bt^3*sd / C -- 1+delta = (1/beta0+pt)*beta
+      alfap  [id] = 1-bt^2 + etap[id]
       gammatr[id] = sqrt(1/abs(alfap[id])) * sign(alfap[id])
-      if chrm then
+      if rint then
         synch_1[id] = of.synch_1
         synch_2[id] = of.synch_2
         synch_3[id] = of.synch_3
@@ -170,6 +200,38 @@ local function fill_sum (mflw)
         synch_5[id] = of.synch_5
         synch_6[id] = of.synch_6
         synch_8[id] = of.synch_8
+        -- damping partition numbers (Sands): Jx = 1 - I4/I2, Je = 2 + I4/I2 (0 without bends)
+        local r = (of.synch_2 or 0) ~= 0 and of.synch_4/of.synch_2 -- nil: thin lattice
+        jx[id], je[id] = r and 1-r or 0, r and 2+r or 0
+      end
+
+      -- emittances: equilibrium (radiate): J = l2*(J + <dJ>), excitation in the initial frame
+      local e, l2 = ems and ems[id], nf0[id].l2
+      if e and l2 then
+        local f = \k -> l2[k] < 1 and l2[k]*e[k]/(1-l2[k]) or 0 -- 0: undamped mode
+        ex[id], ey[id], et[id] = f(1), f(2), f(3)
+      else
+        ex[id], ey[id], et[id] = beam.ex, beam.ey, beam.et
+      end
+
+      -- weights of the rms beam sizes: emittances of the modes, else (4D) sigt, sigpt
+      if bsiz then
+        bsw[id] = ofun[id].rank >= 6 and {ex[id], ey[id], et[id], et[id]}
+               or {ex[id], ey[id], beam.sigt^2, (beam.sige/beam.beta)^2}
+      end
+    end
+  end
+
+  -- rms beam sizes: sig^2 = sum_k (w_k + dJ_k) (A_r,2k-1^2 + A_r,2k^2) (see fill_row)
+  if bsiz then
+    local col = {}
+    for k=1,6 do col[k] = mtbl[bsname[k]] end
+    for r=1,nrow do
+      local w, j = bsw[bsid[r]], 27*(r-1)
+      local w1, w2, w3, w4 = w[1]+bsiz[j+1], w[2]+bsiz[j+2], w[3]+bsiz[j+3], w[4]+bsiz[j+3]
+      for k=1,6 do
+        local i = j+4*k-1
+        col[k][r] = sqrt(w1*bsiz[i+1] + w2*bsiz[i+2] + w3*bsiz[i+3] + w4*bsiz[i+4])
       end
     end
   end
@@ -192,12 +254,41 @@ local function fill_sum (mflw)
   end
 end
 
+-- optical functions (and chromatic) of the damaps of the flow at its current point
+local function ofun_update (mflw)
+  local ofun, chrm, npar, cdpt in mflw.__twdat
+  check_chrom(chrm, mflw)
+
+  -- map to beta0 block
+  for i=1,mflw.npar do
+    local m = mflw[i]
+    ofun[m.id].roll = mflw.frot -- frame of the element
+    map2bet(m, ofun[m.id])
+  end
+
+  -- chromatic functions
+  if chrm then
+    for i=1,mflw.npar do
+      local id in mflw[i]
+      if id > npar then
+        local id0 = id-npar
+        assert(ofun[id].id == id, "unexpected corrupted optical function index (dp)")
+        chr2bet(ofun[id0], ofun[id], cdpt[id0])
+      end
+    end
+  end
+end
+
 local function fill_row (elm, mflw, lw, islc)
   if not mflw.__twdat then return end -- not yet in twiss
 
   local beam, mtbl, info, trkopt, trkrdt, saveanf in mflw
-  local nrow, ofun, nf0, opts, rdts, onam in mflw.__twdat
+  local nrow, ofun, nf0, opts, rdts, rdtk, onam, bsiz, bsid in mflw.__twdat
   local mt = trkopt and table.new(0,64) or nil
+
+  -- optical functions of this point (twissact computes them only where twiss needs them)
+  local tw = mflw.__twdat
+  if tw.nofun ~= tw.nact then ofun_update(mflw) ; tw.nofun = tw.nact end
 
 -- printf("tw_fill: islc=%2d, nrow=%4d, elm=%s\n", islc, nrow, elm.name)
 
@@ -218,38 +309,67 @@ local function fill_row (elm, mflw, lw, islc)
         col[nrow] = of[k]
       end
 
+      -- rms beam sizes: excitation since the start (A is damped), squares of A per mode
+      if bsiz then
+        local A, j, ems = of.A, 27*(nrow-1), mflw.__emit and mflw.__emit[m.id]
+        bsid[nrow] = m.id
+        for k=1,3 do bsiz[j+k] = ems and ems[k] or 0 end
+        for r=1,6 do
+          local i = j+4*r-1
+          local a1, a2 = A:get(r,1), A:get(r,2)
+          local a3, a4 = A:get(r,3), A:get(r,4)
+          local a5, a6 = A:get(r,5), A:get(r,6)
+          bsiz[i+1] = a1*a1 + a2*a2
+          bsiz[i+2] = a3*a3 + a4*a4
+          bsiz[i+3] = a5*a5
+          bsiz[i+4] = a6*a6
+          local col = mtbl[bsname[r]]
+          if not is_table(col) then col:_reshapeto(nrow) end
+          col[nrow] = 0
+        end
+      end
+
+      -- maps of the lab frame (element frame rolled by the tilt)
+      local mr = m
+      if not (is_number(mflw.frot) and mflw.frot == 0) and (trkopt or trkrdt or saveanf) then
+        mr = unroll(m, mflw.frot)
+      end
+
       -- save OPTs (expand done by track!)
       if trkopt then
         local nf0 = nf0[m.id] ; table.clear(mt)
         mt.beta = m.beam and m.beam.beta or beam.beta
+        mt.nq = of.nq -- planes of the modes as the scalars of the row (mode flip)
+        mt.rank = of.rank -- plane 3 as the scalars (map2bet)
       --printf("element %-20s at % .5e\n", elm.name, mflw.spos)
         for _,k in ipairs(opts) do
           local col = mtbl[k]
           if not is_table(col) then col:_reshapeto(nrow) end
-          col[nrow] = optfun(m, k, nil, nil, mt, nf0.nf.ar, nf0.mt)
+          col[nrow] = optfun(mr, k, nil, nil, mt, nf0.nf.ar, nf0.mt)
         end
       end
 
       -- save RDTs (expand done by track!)
       if trkrdt or saveanf then
         local nf0 = nf0[m.id]
-        if m:eq(nf0.m_prev) then                           -- duplicate values
-          if saveanf then mtbl.__nf[nrow] = mtbl.__nf[nrow-1] end
+        if mr:eq(nf0.m_prev) and of.nq == nf0.nq_prev then -- duplicate values
+          if saveanf then mtbl.__nf[nrow] = mtbl.__nf[nf0.row_prev] end
           for _,k in ipairs(rdts) do
             local col = mtbl[k]
             if not is_table(col) then col:_reshapeto(nrow) end
-            col[nrow] = col[nrow-1]
+            col[nrow] = col[nf0.row_prev]
           end
         else
-          nf0.m_prev = m:copy(nf0.m_prev)
-          local nf = nf0.nf:analyse('all', m)              -- complete analysis
+          nf0.m_prev, nf0.nq_prev = mr:copy(nf0.m_prev), of.nq
+          local nf = nf0.nf:analyse(saveanf and 'all' or rdtk, mr, of.nq) -- gnf (ham) for the RDTs
           if saveanf then mtbl.__nf[nrow] = nf end
           for _,k in ipairs(rdts) do
             local col = mtbl[k]
             if not is_table(col) then col:_reshapeto(nrow) end
-            col[nrow] = nf:gnfu(k:sub(2))
+            col[nrow] = k:sub(1,1) == 'f' and nf:gnfu(k:sub(2)) or nf:haml(k:sub(2))
           end
         end
+        nf0.row_prev = nrow
       end
     end
   end
@@ -261,89 +381,82 @@ end
 -- beta0 (action) -------------------------------------------------------------o
 
 local function twissact (elm, mflw, lw, islc)
-  if not mflw.__twdat then return end -- not yet in twiss
+  local tw = mflw.__twdat
+  if not tw then return end -- not yet in twiss
 
-! printf("\ntw_ofun: islc=%2d, npar=%2d, elem=%s\n", islc, mflw.npar, elm.name)
+-- printf("\ntw_ofun: islc=%2d, npar=%2d, elem=%s\n", islc, mflw.npar, elm.name)
+
+  tw.nact = tw.nact+1 -- stamp of the optical functions (see fill_row)
 
   local fst = atentry(nil, nil , nil, islc)
   local std = atstd  (nil, mflw, nil, islc)
 
   if not (fst or std) then return end
 
-  local ofun, chrm, npar in mflw.__twdat
-
-  -- map to beta0 block
-  if std then
-    for i=1,mflw.npar do
-      local m = mflw[i]
-      map2bet(m, ofun[m.id])
-    end
+  -- optical functions (backward: the physical entry is reached last, update for syn2bet)
+  if std or fst and tw.rint and mflw.sdir < 0 then
+    ofun_update(mflw) ; tw.nofun = tw.nact
   end
 
   -- synchrotron integrals
-  if chrm and fst then
+  if tw.rint and fst then
+    local ofun, npar in tw
     for i=1,mflw.npar do
       local id in mflw[i]
       if id <= npar then syn2bet(ofun[id], mflw, elm) end
-    end
-  end
-
-  -- chromatic functions
-  if chrm and std then
-    local beam in mflw
-    local dpt = dp2pt(chrm, beam.beta)
-    for i=1,mflw.npar do
-      local id, beam in mflw[i]
-      if id > npar then
-        local beam in mflw[i]
-        local dpt = beam and dp2pt(chrm, beam.beta) or dpt
-        local id0 = mflw[mflw[i].nosave].id
---      print(id, id1, ofun[id].id, ofun[id1].id, mflw[i].nosave)
-        assert(ofun[id].id == id, "unexpected corrupted optical function index (dp)")
-        assert(id0+npar    == id, "unexpected corrupted optical function index")
-        chr2bet(ofun[id0], ofun[id], dpt)
-      end
     end
   end
 end
 
 -- chrom option ---------------------------------------------------------------o
 
-local function chrom_dps (self)
-  local chrom, deltap = self.chrom, self.deltap or 0
-  local cdp = (chrom == true or chrom == 0) and chromdp or chrom
+local chrmode = { ["5D"]=true, ["56D"]=true, ["6D"]=true }
+
+local function chrom_mode (self) -- true or dp -> "5D", nil -> false, returns dp
+  local chrom, cdp = self.chrom, chromdp
+  if is_number(chrom) then
+    cdp, chrom = chrom ~= 0 and chrom or chromdp, "5D"
+  elseif chrom == true then chrom = "5D"
+  elseif chrom == nil  then chrom = false
+  end
+  assert(chrom == false or chrmode[chrom],
+         "invalid chrom attribute (false, true, dp, '5D', '56D' or '6D' expected)")
+  self.chrom = chrom
+  return cdp
+end
+
+local function chrom_dps (self, cdp) -- "5D": deltaps doubled by cdp
+  local deltap = self.deltap or 0
   local dps = is_number(deltap) and {deltap} or deltap
-  assert(is_number  (cdp), "invalid chrom attribute (boolean or number expected)")
   assert(is_iterable(dps), "invalid deltap attribute (iterable expected)")
 
-  if cdp then
-    -- double the list of deltap
-    local ndp  = #dps
-    local cdps = table.new(2*ndp,0)
-    for i,v in ipairs(dps) do
-      cdps[i], cdps[i+ndp] = v, v+cdp
-    end
-
-    -- update self
-    self.chrom  = cdp
-    self.deltap = cdps
+  local ndp  = #dps
+  local cdps = table.new(2*ndp,0)
+  for i,v in ipairs(dps) do
+    cdps[i], cdps[i+ndp] = v, v+cdp
   end
+  self.deltap = cdps
 end
 
 -- closed orbits --------------------------------------------------------------o
 
-local function twiss_cofind (self, mflw0)
+-- pred: the damaps search stops when the next step is predicted below coptol (see cofind copred),
+-- without the pass that measures it; the one-turn-maps measure it (twiss_track).
+-- not pred: measured search of the orbits found open by the one-turn-maps
+
+local function twiss_cofind (self, mflw0, pred)
   local npar, info in mflw0
 
   -- setup cofind for jacobian or damaps
   local costp = self.costp == true and cofind.costp or self.costp
-  local mapdef = not costp and self.mapdef or nil
+  local mapdef = not costp and self.mapdef or false
 
   -- process 'Xset' damaps only (i.e. particles)
   local j, X0, Xi = 1, table.new(npar,0), table.new(npar,0)
   for i=1,npar do -- use particles or (re)use damaps
     local m = mflw0[i]
-    if m.status ~= 'Aset' and m.cofind ~= false then
+    if m.status ~= 'Aset' and m.cofind ~= false and (pred or m.__open) then
+      if m.__open then m:set0(m.__open) ; m.__open = nil end -- orbit after the step of the check
       X0[j] = costp and m:get0():totable() or m
       Xi[j], X0[j].beam, X0[j].nosave, X0[j].nocopy, j =
        m.id,     m.beam,     m.nosave,            i, j+1
@@ -359,8 +472,9 @@ local function twiss_cofind (self, mflw0)
   end
 
   local _, mflw = cofind { exec=false } :copy_variables(self)
-                         { X0=X0, save=false, nstep=-1,
-                           mapdef=mapdef, costp=costp }
+                         { X0=X0, save=false, nstep=-1, copred=pred and not costp and
+                           min(coptol, self.cotol or cofind.cotol),
+                           mapdef=mapdef, costp=costp or cofind.costp } -- false: damap
 
   -- sanity check
   assert(j == mflw.tpar, "unexpected corrupted mflw")
@@ -388,6 +502,87 @@ end
 
 -- one-turn-maps --------------------------------------------------------------o
 
+local function chrom_sd4 (self, X0, j) -- 6D dq: slips of the 4D maps without cavities, before rfdf
+  local X4, sd = table.new(j,0), table.new(j,0)
+  for i=1,j do
+    X4[i] = X0[i]:copy() ; X4[i]:trunc(1) ; X4[i].beam, X4[i].nocopy = X0[i].beam, true
+  end
+  track { exec=false } :copy_variables(self)
+        { X0=X4, save=false, taper=false, nstep=-1, nocavity=true, radiate=false }
+  for i=1,j do sd[i] = X4[i].status ~= 'lost' and sd4(X4[i]:get1()) end
+  return sd
+end
+
+local function chrom_rfdf (X0, j, sd, beam, l) -- 6D dq: 2 damaps of order 1 at f(1+-e) per map
+  local n = j
+  for i=1,j do
+    local m = X0[i]
+    if sd[i] and vord(m) >= 2 then
+      assert(sd[i] ~= 0, "chrom='6D': isochronous map (zero slip factor)")
+      local e = chromdp*abs(sd[i])*(m.beam or beam).beta^2/l -- dpt ~ chromdp
+      for k=1,2 do
+        local X = m:copy() ; X:trunc(1)
+        X.beam, X.rfdf, X.nocopy, X0[n+k] = m.beam, k == 1 and e or -e, true, X
+      end
+      m.__rfx, n = { X0[n+1], X0[n+2] }, n+2
+    end
+  end
+  return n
+end
+
+local function chrom_fp (B, X, z0, Ot) -- fixed point and R of X (order 1) with the order 2 part of B
+  local B0, R, X0, RX = B:get0(), B:get1(matrix(6)), X:get0(), X:get1(matrix(6))
+  local d, Y, J, dx = vector(6), B:copy(), matrix(6)
+  for itr=1,4 do
+    B:translate(d, Y) ; Y:get1(J)
+    dx = (RX+J-R-I6):solve(X0+RX*d+Y:get0()-B0-R*d-Ot-z0-d)
+    d = d - dx
+    if dx:maxabs() <= 1e-15 then break end
+  end
+  -- Newton on a map of order 2 from a shift of 1e-6 (chromdp): steps 1e-6, 1e-11, rounding (FCC-ee 91 km:
+  -- 1e-18; up to 4e-15, above the stop, on small rings). No contraction (one-turn-map close to singular at
+  -- f(1+-e), shift beyond the order 2): dq is not better than the last step over the shift
+  if dx:maxabs() > 1e-6*d:maxabs() then
+    warn("6D dq: fixed point at f(1+-e) not reached (last step %.2g for a shift of %.2g), dq inaccurate",
+         dx:maxabs(), d:maxabs())
+  end
+  B:translate(d, Y) ; Y:get1(J)
+  return X:set0(z0+d):set1(RX+J-R)
+end
+
+local function chrom_dq (self, X6, beam, mflw) -- 6D dq: dQ/df -> dQ/dpt, centred fin. diff. on f(1+-e)
+  local T, l = mflw.T, mflw.sdir*mflw.sequ.l
+  for _,m in ipairs(X6) do
+    local rfx, z0, r = m.__rfx, m.__z0, {}
+    if rfx then
+      local O1, B0 = par2vec(m.O1 or self.O1 or 0), m:get0()
+      for k=1,2 do
+        local X = rfx[k]
+        if X.status ~= 'lost' then -- cofind O1 with rfdf: t shift (relative time) or RF period
+          local rf, Ot = X.rfdf, O1:copy()
+          Ot[5] = O1[5] + (T == 0 and l/(m.beam or beam).beta*rf or B0[5]-O1[5]-z0[5])/(1+rf)
+          local nf = normal(chrom_fp(m, X, z0, Ot))
+          r[k] = { X.pt:get0(), nf.q1_, nf.q2_ }
+        end
+      end
+      local a, b = r[1], r[2]
+      if a and b and a[1] ~= b[1] then
+        local dpt = a[1]-b[1]
+        local dq1, dq2 = a[2]-b[2], a[3]-b[3]
+        m.__dq4 = { (dq1-floor(dq1+0.5))/dpt, (dq2-floor(dq2+0.5))/dpt }
+      else warn("6D dq not computed (unstable fixed point at f(1+-e))")
+      end
+      m.__rfx = nil
+    end
+  end
+end
+
+-- returns the number of one-turn-maps tracked from an orbit that is not closed: the orbits of a
+-- search stopped on the predicted step (copred) whose Newton step, measured by the one-turn-map,
+-- is above the predicted bound or the rounding of the path length eps l (2e-11 for 91 km: below
+-- it the step is noise); the orbit after this step is kept in __open for the measured search.
+-- The orbits of a measured search are not checked (last step below cotol applied)
+
 local function twiss_track (self, mflw0)
   local npar, info in mflw0
 
@@ -401,7 +596,15 @@ local function twiss_track (self, mflw0)
   end
 
   -- nothing to process (no damaps)
-  j = j-1 ; if j == 0 then return end
+  j = j-1 ; if j == 0 then return 0 end
+
+  -- initial orbits (damaps tracked in place)
+  for i=1,j do X0[i].__z0 = X0[i]:get0() end
+
+  -- 6D dq: slips first, damaps at f(1+-e) tracked with the one-turn-maps
+  local c56, n = self.chrom == "56D", j
+  local sd = self.chrom == "6D" and chrom_sd4(self, X0, j)
+  if sd then n = chrom_rfdf(X0, j, sd, mflw0.beam, self.sequence.l) end
 
   -- compute one-turn-map(s)
   if info >= 2 then
@@ -412,17 +615,74 @@ local function twiss_track (self, mflw0)
                         { X0=X0, save=false, taper=false, nstep=-1 }
 
   -- sanity check
-  assert(j == mflw.tpar, "unexpected corrupted mflw")
+  assert(n == mflw.tpar, "unexpected corrupted mflw")
 
   -- restore id, clear nocopy
   for i=1,j do X0[i].id, X0[i].nocopy = Xi[i], nil end
 
-  -- report
-  if mflw.npar ~= mflw.tpar then
-    warn("%d/%d particles lost while computing the one-turn-maps",
-         mflw.tpar - mflw.npar, mflw.tpar)
+  -- momentum compaction with cavities: path length of the 4D (no cavity) one-turn-map
+  local X4, X6, k = {}, {}, 0
+  for i=1,j do
+    local m = X0[i]
+    if m.status ~= 'lost' and m:get1():get(6,5) ~= 0 then
+      X6[#X6+1] = m
+      if sd then m.__sd4 = sd[i] or nil else
+        k = k+1
+        X4[k] = m:copy():clr0():set0(m.__z0) -- map order kept for dq (56D), else sd4 uses get1 only
+        if not c56 then X4[k]:trunc(1) end
+        X4[k].beam, X4[k].nocopy, X4[k].__m6 = m.beam, k, m
+      end
+    end
+  end
+  if self.chrom == "5D" and #X6 > 0 then -- shifted orbits close at the RF fixed point
+    warn("chrom='5D' with cavities (6D): chromatic functions need nocavity=true")
+  end
+  if k > 0 then
+    track { exec=false } :copy_variables(self)
+          { X0=X4, save=false, taper=false, nstep=-1, nocavity=true, radiate=false }
+    for i=1,k do
+      local m4, m6 = X4[i], X4[i].__m6
+      if m4.status ~= 'lost' then
+        m6.__sd4 = sd4(m4:get1())
+        if c56 and vord(m4) >= 2 then -- 56D dq: 5D map without cavities and radiation
+          local nf = normal(m4)
+          if nf.q1_ ~= 0 and nf.q2_ ~= 0 then m6.__dq4 = {nf:dq1{1}, nf:dq2{1}}
+          else warn("6D dq not computed (unstable map without cavities and radiation)")
+          end
+        end
+      end
+    end
+  end
+  if sd then
+    local n = 0 ; for i=1,j do if X0[i].status ~= 'lost' then n = n+1 end end
+    if n > #X6 then warn("chrom='6D': 5D dq for %d map(s) without RF", n-#X6) end
+    chrom_dq(self, X6, mflw0.beam, mflw)
+  end
+
+  -- ring maps: final translation O1 removed (back to the start frame), report, clear
+  local O1, nl, nopen = par2vec(self.O1 or 0), 0, 0
+  local cptol = max(min(coptol, self.cotol or cofind.cotol), eps*abs(mflw.sequ.l))
+  for i=1,j do
+    local m, z0 = X0[i], X0[i].__z0
+    local O = m.O1 and par2vec(m.O1) or O1
+    m.__z0, m.__rfx = nil, nil
+    if m.status == 'lost' then nl = nl+1
+    else
+      if m.copred then -- orbit of a predicted stop: the step is measured
+        local zc = z0:copy()
+        local _, _, typ = costep(m, zc, mflw, O1, cptol)
+        if not typ then m.__open, nopen = zc, nopen+1 end
+        m.copred = nil
+      end
+      -- t of the closed orbit (not periodic in 4D/5D: t0+dt after one turn)
+      local z = m:get0()-O ; z[5] = z0[5] ; m:set0(z)
+    end
+  end
+  if nl > 0 then
+    warn("%d/%d particles lost while computing the one-turn-maps", nl, j)
     msort(mflw0)
   end
+  return nopen
 end
 
 -- normal/closed forms --------------------------------------------------------o
@@ -435,7 +695,7 @@ local function check_normal (m, of)
   option.numfmt = fmt
 end
 
-local function twiss_nform (self, mflw0)
+local function twiss_nform (self, mflw0, cdpt)
   local npar, sdir, info, debug in mflw0
   local coupling, trkrdt, saveanf in self
 
@@ -445,7 +705,7 @@ local function twiss_nform (self, mflw0)
   end
 
   -- prepare mflw0 to twiss extensions
-  mflw0.__twdat = {ofun={}, nf0={}}
+  mflw0.__twdat = {ofun={}, nf0={}, nact=0, nofun=0, cdpt=cdpt}
   local ofun, nf0 in mflw0.__twdat
 
   for i=1,npar do
@@ -453,9 +713,25 @@ local function twiss_nform (self, mflw0)
     local bet = (m.beam or mflw0.beam).beta
 
     -- convert in place one-turn-map M into normal form A
-    local nf
-    if m.status ~= 'Aset' then -- compute normal form
-      nf = normal(m) ; nf.a:copy(m):set0(nf.x0).status = 'Aset'
+    local nf, l2, per = nil, nil, m.status ~= 'Aset' -- per: one-turn map of this twiss
+    if per then -- compute normal form
+      nf = normal(m)
+      if nf.q1_ == 0 or nf.q2_ == 0 then -- unstable transverse plane: stop
+        mflw0.__twdat, mflw0.__twerr = nil, "unstable transverse plane" ; return
+      elseif nf.rk == 6 and nf.ipt == 0 and nf.q3_ == 0 then -- unstable longitudinal plane
+        mflw0.__twdat, mflw0.__twd4 = nil, true ; return
+      end
+      assert(nf.analyse or not (trkrdt or saveanf),
+             "invalid mapdef (trkrdt and saveanf need damaps of order >= 2)")
+      local M = m:get1()
+      nf.a:copy(m):set0(nf.x0).status = 'Aset'
+      -- squared moduli of the eigenvalues of the modes (damping)
+      local A = m:get1() ; M = A:solve(M*A)
+      l2 = {} for k=1,3 do
+        local i = 2*k-1
+        l2[k] = M:get(i,i)*M:get(i+1,i+1) - M:get(i,i+1)*M:get(i+1,i)
+      end
+      if nf.q3_ == 0 then l2[3] = 1 end -- no longitudinal mode (4D)
 
     elseif m.__nf then -- extract normal form nf from normalizing map m aka a
       nf = m.__nf
@@ -468,14 +744,18 @@ local function twiss_nform (self, mflw0)
     end
 
     -- backup initial conditions
-    nf0[m.id] = { nf=nf, id=m.id, mt={} } ; nf.ar=m:copy():set0(0)
+    nf0[m.id] = { nf=nf, id=m.id, mt={}, l2=l2, per=per } ; nf.ar=m:copy():set0(0)
 
     -- create beta0 from damap
     local of = map2bet(m, nil, coupling, bet, sdir)
+    nf0[m.id].mt.nq = of.nq -- planes of the modes of the initial normal form
+    nf0[m.id].mt.rank = of.rank
+    local O = par2vec(m.O1 or self.O1 or 0) -- the optics end at z0+O1
+    nf0[m.id].t0, nf0[m.id].pt0 = of.t+O[5], of.pt -- initial orbit (path length)
 
     -- check normal form
     if debug >= 4 then check_normal(m, of) end
-    if debug >= 5 then show(of) end
+    if debug >= 5 then MAD.show(of) end
 
     -- save beta0 block
     ofun[m.id] = of ; of.id = m.id
@@ -485,42 +765,54 @@ end
 -- extend track mflw and mtbl -------------------------------------------------o
 
 local twheader = {
-  'chrom', 'coupling', 'trkopt', 'trkrdt', 'length',
+  'chrom', 'coupling', 'radint', 'trkopt', 'trkrdt', 'length',
   -- see also cvtlst above
   'q1', 'q2', 'q3', 'dq1', 'dq2', 'dq3', 'alfap', 'etap', 'gammatr',
-  'synch_1', 'synch_2', 'synch_3', 'synch_4', 'synch_5', 'synch_6', 'synch_8',
+  'synch_1', 'synch_2', 'synch_3', 'synch_4', 'synch_5', 'synch_6', 'synch_8', 'jx', 'je',
+  'ex', 'ey', 'et',
 }
 
 local optlst = {
   [0]="alfa, beta, gama, disp, mu, dmu, dx, dpx, dy, dpy, wx, wxp, wy, wyp\z
-     , alfx, betx, alfy, bety, kpa, ev1, ev2, f1010, f1001, r11, r12, r21 or r22",
+     , alfx, betx, alfy, bety, kpa, ev1, ev2, f1010, f1001, r11, r12, r21, r22\z
+     , x, px, y, py, t or pt",
   alfa="alfa", beta="beta", gama="gama", disp="disp", mu="mu", dmu="dmu",
   alfx="alfx", betx="betx", alfy="alfy", bety="bety",
   kpa="kpa", ev="ev", f="f", r="r",
   dx="dx", dy="dy", dpx="dpx", dpy="dpy",
   wx="wx", wy="wy", wxp="wxp", wyp="wyp",
+  x="x", px="px", y="y", py="py", t="t", pt="pt",
 }
 
+local function optzero (k)
+  return (k:sub(1,1) == 'f' or k:sub(1,2) == 'ev') and 0i or 0
+end
+
 local function twiss_init (self, mflw)
-  local save, chrom, coupling, trkopt, trkrdt, saveanf in self
+  local save, chrom, coupling, trkopt, trkrdt, saveanf, beamsize, radint in self
   local npar, beam, mtbl, __twdat in mflw
-  local n = npar
+  local n = mflw.tpar
+  local chrm = save and chrom == "5D"
 
   -- do not save extra rows created by chrom
-  if chrom then
-    n = npar/2
-    for i=1,n do mflw[i+n].nosave = i end
+  if chrm then
+    n = n/2
+    for i=1,npar do
+      local m = mflw[i]
+      if m.id > n then m.nosave = m.id-n end
+    end
   end
 
   -- add twiss data to mflw
   __twdat.npar = n
   __twdat.nrow = 0
-  __twdat.chrm = chrom
+  __twdat.chrm = chrm
+  __twdat.rint = radint == true
   __twdat.opts = trkopt or {}
   __twdat.rdts = trkrdt or {}
   __twdat.omat = matrix(6)
-  __twdat.onam = coupling and (chrom and ofchname or ofcname) or
-                               chrom and ofhname  or ofname
+  __twdat.onam = coupling and (chrm and ofchname or ofcname) or
+                               chrm and ofhname  or ofname
 
   -- tunes and chromaticities
   __twdat.q1, __twdat.dq1 = table.new(n,0), table.new(n,0)
@@ -538,6 +830,18 @@ local function twiss_init (self, mflw)
   __twdat.synch_5 = table.new(n,0)
   __twdat.synch_6 = table.new(n,0)
   __twdat.synch_8 = table.new(n,0)
+  __twdat.jx      = table.new(n,0)
+  __twdat.je      = table.new(n,0)
+  __twdat.ex      = table.new(n,0)
+  __twdat.ey      = table.new(n,0)
+  __twdat.et      = table.new(n,0)
+
+  -- quantum excitation of the modes (see synrad)
+  if mflw.radiate then
+    __twdat.ems = table.new(n,0)
+    for i=1,n do __twdat.ems[i] = {0, 0, 0} end
+    mflw.__emit = __twdat.ems
+  end
 
   if save then
     -- extend mtbl
@@ -546,11 +850,14 @@ local function twiss_init (self, mflw)
 
     mtbl.chrom    = chrom
     mtbl.coupling = coupling
+    mtbl.radint   = radint
     mtbl.trkopt   = trkopt
     mtbl.trkrdt   = trkrdt
 
     -- add twiss columns and type to mtbl
-    for _,k in ipairs(mflw.__twdat.onam) do mtbl:addcol(k,{0}) end
+    for _,k in ipairs(mflw.__twdat.onam) do
+      mtbl:addcol(k,{optzero(k)})
+    end
 
     -- add opt columns
     if trkopt then
@@ -559,7 +866,7 @@ local function twiss_init (self, mflw)
       for _,k in ipairs(trkopt) do
         assertf(is_string(k) and optlst[k:match("%l+")],
           "invalid optical function name '%s' (must start by %s)", k, optlst[0])
-        mtbl:addcol(k,{0})
+        mtbl:addcol(k,{optzero(k)})
       end
     end
 
@@ -567,11 +874,32 @@ local function twiss_init (self, mflw)
     if trkrdt then
       assert(is_table(trkrdt), "invalid trkrdt list, list of strings expected")
       mflw.trkrdt = trkrdt
+      local rk = __twdat.ofun[mflw[1].id].rank
+      local td = mflw[1].__td -- orders of the damaps
+      __twdat.rdtk = 'gnf' -- analysis kind
       for _,k in ipairs(trkrdt) do
-        assert(is_string(k) and k:sub(1,1) == 'f',
-               "invalid rdt's name '%s' (must start by 'f')", k)
-        mtbl:addcol(k,{0})
+        assertf(is_string(k) and (k:sub(1,1) == 'f' or k:sub(1,1) == 'h'),
+                "invalid rdt's name '%s' (must start by 'f' or 'h')", tostring(k))
+        assertf(#k <= td.nn+1 and td:isvalid(k:sub(2)), -- else zero by truncation
+                "invalid rdt '%s' (monomial out of the orders of the damaps, see mapdef)", k)
+        local d = 0 -- same exponents in each plane: non-resonant term
+        for p=2,rk,2 do d = d + abs((k:byte(p) or 48) - (k:byte(p+1) or 48)) end
+        if k:sub(1,1) == 'h' then __twdat.rdtk = 'ham'
+        elseif d == 0 then warn("rdt '%s' is non-resonant (zero by construction, see anh)", k) end
+        mtbl:addcol(k,{0i})
       end
+    end
+
+    -- add rms beam sizes columns (see fill_row and fill_sum)
+    if beamsize then
+      __twdat.bsiz, __twdat.bsid, __twdat.bsw = {}, {}, {}
+      for i=1,mflw.npar do -- initial weights also cover rows of particles lost later
+        local m = mflw[i]
+        local b = m.beam or beam
+        __twdat.bsw[m.id] = __twdat.ofun[m.id].rank >= 6 and {b.ex, b.ey, b.et, b.et}
+                         or {b.ex, b.ey, b.sigt^2, (b.sige/b.beta)^2}
+      end
+      for _,k in ipairs(bsname) do mtbl:addcol(k,{0}) end
     end
 
     -- add __nf col
@@ -586,8 +914,10 @@ end
 
 -- twiss mflow ----------------------------------------------------------------o
 
+local twiss_flow -- forward declaration
+
 local function make_mflow (self)
-  local save, chrom, radiate, mapdef in self
+  local save, radiate, mapdef in self
 
   -- wrap actions (see track)
   if save then
@@ -602,8 +932,9 @@ local function make_mflow (self)
   self. atslice  = not atslice and twissact or chain(atslice, twissact)
   self. atexit   = not atexit  and twissact or chain(atexit , twissact)
 
-  -- double the deltaps of self
-  if save and chrom then chrom_dps(self) end
+  -- chrom mode, double the deltaps of self (5D)
+  local cdp = chrom_mode(self)
+  if save and self.chrom == "5D" then chrom_dps(self, cdp) end
 
   -- block quantum radiation and photon tracking
   if radiate then self.radiate = lbool(radiate) end
@@ -611,11 +942,38 @@ local function make_mflow (self)
   -- ensure damaps (default order is 1)
   assert(mapdef ~= false, "invalid mapdef, true, order or definition required")
 
+  local O0, deltap = self.O0, self.deltap
+  local mflw, init = twiss_flow(self)
+  if mflw.__twd4 and not self.nocavity then -- unstable longitudinal plane: restart in 4D
+    warn("unstable longitudinal plane, twiss restarted in 4D (nocavity=true)")
+    self.O0, self.deltap, self.nocavity = O0, deltap, true
+    mflw, init = twiss_flow(self)
+  end
+  if mflw.__twd4 then mflw.__twerr = "unstable longitudinal plane" end
+
+  -- return extended mflw and mtbl (if any)
+  return init and twiss_init(self, mflw) or mflw
+end
+
+-- closed orbit, one-turn-map and normal form, returns true if complete
+function twiss_flow (self)
   -- prepare template for final tracking of normal form
   local _, mflw = track { exec=false } :copy_variables(self)
                         { nstep=0, taper=false }
   mflw.ccmd = "twiss"
   if mflw.debug >= 3 then twdump(mflw,'da.') end
+
+  local cdpt
+  if self.save and self.chrom == "5D" then
+    local n = mflw.npar/2
+    cdpt = table.new(n,0)
+    for i=1,n do
+      local pt0, pt1 = mflw[i].pt, mflw[i+n].pt
+      assert(pt0 and pt1, "twiss chrom requires a pt coordinate")
+      cdpt[i] = pt1:get0() - pt0:get0()
+      assert(cdpt[i] ~= 0, "twiss chrom energy step is too small")
+    end
+  end
 
   -- clear setup already included
   self.O0, self.deltap = 0, 0
@@ -638,23 +996,34 @@ local function make_mflow (self)
   end
 
   if cofind then
-    -- search for closed orbits (update mflw, set order to 1)
-    twiss_cofind(self, mflw)
-    if mflw.npar == 0 then return mflw end -- no more particles...
-    if mflw.debug >= 3 then twdump(mflw,'co.') end
+    -- search for closed orbits stopped on the predicted step (one pass less when the search
+    -- takes three passes or more), the one-turn-maps are tracked from these orbits and check
+    -- them: those found open are searched again with the measured step (update mflw)
+    for pass=1,2 do
+      -- search for closed orbits (update mflw, set order to 1)
+      twiss_cofind(self, mflw, pass == 1)
+      check_chrom(self.save and self.chrom == "5D", mflw)
+      if mflw.npar == 0 then return mflw, false end -- no more particles...
+      if mflw.debug >= 3 then twdump(mflw,'co.') end
 
-    -- track one-turn-map (update mflw, keep order)
-    twiss_track(self, mflw)
-    if mflw.npar == 0 then return mflw end -- no more particles...
-    if mflw.debug >= 3 then twdump(mflw,'tk.') end
+      -- track one-turn-map (update mflw, keep order)
+      local nopen = twiss_track(self, mflw)
+      check_chrom(self.save and self.chrom == "5D", mflw)
+      if mflw.npar == 0 then return mflw, false end -- no more particles...
+      if mflw.debug >= 3 then twdump(mflw,'tk.') end
+      if nopen == 0 then break end
+      if mflw.info >= 2 then
+        io.write("twiss: ", nopen, " orbit(s) not closed by the one-turn-map(s)...\n")
+      end
+    end
+    for i=1,mflw.npar do mflw[i].__open, mflw[i].copred = nil, nil end
   end
 
   -- compute normal forms (update mflw, keep order)
-  twiss_nform(self, mflw)
+  twiss_nform(self, mflw, cdpt)
   if mflw.debug >= 3 then twdump(mflw,'nf.') end
 
-  -- return extended mflw and mtbl (if any)
-  return twiss_init(self, mflw)
+  return mflw, mflw.__twdat ~= nil
 end
 
 -- twiss command --------------------------------------------------------------o
@@ -663,6 +1032,9 @@ local _id = {} -- identity (unique)
 
 local function exec (self)
   local mflw
+
+  assert(not (self.dpder and (self.trkrdt or self.saveanf or self.savemap)),
+         "invalid dpder (trkrdt, saveanf and savemap are not convertible to d/ddelta)")
 
   -- retrieve or build mflw (and extend mtbl)
   if self.mflow then
@@ -676,7 +1048,7 @@ local function exec (self)
     mflw = make_mflow(self) -- the real work is done here!
     mflw.__twss = _id
     if not mflw.__twdat then
-      warn("twiss not completed (all damaps were unstable/singular/lost)")
+      warn("twiss not completed (%s)", mflw.__twerr or "all damaps were unstable/singular/lost")
       return nil, mflw
     end
   end
@@ -688,9 +1060,13 @@ local function exec (self)
 
   -- track the normal form(s)
   local mtbl, mflw, ei = track { mflow=mflw }
+  check_chrom(mflw.__twdat.chrm, mflw)
 
   -- finalise twiss calculation (tunes, chromas, etc)
-  if not ei and mtbl then fill_sum(mflw) end
+  if not ei and mtbl then
+    fill_sum(mflw)
+    if self.dpder then tw2dp(mflw.mtbl) end
+  end
 
   return mflw.mtbl, mflw, ei
 end
@@ -707,10 +1083,15 @@ local twiss = command 'twiss' {
   X0=nil,            -- initial X coordinates (or damap, or beta0)        (trck)
   O0=nil,            -- initial O coordinates of reference orbit          (trck)
   deltap=nil,        -- initial deltap(s)                                 (trck)
-  chrom=false,       -- compute chromatic functions by finite difference  (twss)
+  chrom=false,       -- "5D" (true or dp): chromatic functions by fin. diff.(twss)
+                     -- "56D": with cavities, dq of the map without them  (twss)
+                     -- "6D": dQ/df (RF frequencies) -> dQ/dpt            (twss)
   coupling=false,    -- compute optical functions for coupling modes      (twss)
+  radint=false,      -- compute the synchrotron radiation integrals       (twss)
   trkopt=false,      -- compute (list of) parametric optical functions    (twss)
   trkrdt=false,      -- compute (list of) RDTs                            (twss)
+  beamsize=false,    -- compute rms beam sizes from the emittances        (twss)
+  dpder=false,       -- derivatives d/ddelta instead of d/dpt (tw2dp)     (twss)
 
   nturn=nil,         -- number of turns                                   (trck)
   nstep=nil,         -- number of elements to track for last phase        (trck)
@@ -718,7 +1099,7 @@ local twiss = command 'twiss' {
   method=nil,        -- method or order for integration (1 to 8)          (trck)
   model=nil,         -- model for integration ('DKD' or 'TKT')            (trck)
   mapdef=2,          -- always use damap formalism (true => {xy=1})       (twss)
-  secnmul=nil,       -- maximun number of curved multipoles for bends     (trck)
+  secnmul=nil,       -- maximum number of curved multipoles for bends     (trck)
   implicit=nil,      -- slice implicit elements too                       (trck)
   misalign=nil,      -- consider misalignment errors                      (trck)
   aperture=nil,      -- default aperture                                  (trck)
@@ -728,10 +1109,9 @@ local twiss = command 'twiss' {
   nocavity=nil,      -- disable rfcavities                                (trck)
   totalpath=nil,     -- 't' is the totalpath                              (trck)
   cmap=nil,          -- use C/C++ maps when available                     (trck)
-  ptcmodel=nil,      -- use PTC model (nil=MADNG, true=PTC, false=MADX)   (trck)
 
   save=true,         -- create mtable and save results                    (trck)
-  aper=nil,          -- check for aperture (default atsave)               (trck)
+  aper=nil,          -- check for aperture (default atend)                (trck)
   observe=0,         -- save after all elements                           (trck)
   savemap=nil,       -- save damap in the mtable, col __map               (trck)
   saveanf=nil,       -- save analysed normal form in the mtable, col __nf (trck)
@@ -744,7 +1124,7 @@ local twiss = command 'twiss' {
   atdebug=nil,       -- action called when debugging the element maps     (trck)
 
   savesel=nil,       -- save selector (predicate)                         (trck)
-  apersel=nil,       -- aper selector (predicate, default atentry)        (trck)
+  apersel=nil,       -- aper selector (predicate, default atend)          (trck)
 
   coitr=nil,         -- maximum number of iterations                      (cofn)
   cotol=nil,         -- closed orbit tolerance (i.e. min |dx|)            (cofn)
@@ -760,7 +1140,7 @@ local twiss = command 'twiss' {
 
   __attr = tblcat(   -- list of all setup attributes
     cofind.__attr,
-    {'chrom', 'coupling', 'trkopt', 'trkrdt', 'saveanf'},
+    {'chrom', 'coupling', 'radint', 'trkopt', 'trkrdt', 'saveanf', 'beamsize', 'dpder'},
     {noeval=cofind.__attr.noeval}
   )
 } :set_readonly() -- reference twiss command is readonly

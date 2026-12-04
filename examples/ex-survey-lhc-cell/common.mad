@@ -1,0 +1,228 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment checker (round-trip + downstream invariance)
+ | + exhaustive case generator
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Shared checker used by the test_*.mad files in this directory. Two
+    INDEPENDENT properties are checked for every case, because they catch
+    different classes of bug:
+
+    1. Round-trip: tracking forward from $start to $end, then backward
+       from $end (fed the forward end frame as X0/A0) all the way back to
+       $start, must retrace the exact same frame at every point. This
+       catches anything that breaks the forward/backward symmetry of the
+       survey itself.
+
+    2. Downstream invariance: the whole point of a misalignment's closing
+       transform (Rbar/Tbar) is that $end must not depend on the
+       misalignment at all -- survey with the case's misalignment must
+       give the exact same $end as survey with no misalignment. THIS IS
+       THE STRONGER CHECK: a deterministic bug in the closing-transform
+       formula, applied symmetrically at entry and exit, can be perfectly
+       self-consistent under round-trip (backward exactly retraces
+       forward, both using the same wrong formula) while still being
+       physically wrong -- round-trip alone missed exactly this class of
+       bug once already (assembly + sref + curved body). Both checks are
+       mandatory; do not drop either.
+
+    3. Absolute placement (only when M.place is true): the two checks above
+       are closure properties and cannot see a wrong sign or a wrong order
+       of the misalignment itself. The misaligned element's entry frame
+       (slc -3) must be the nominal entry frame (slc -1) moved by the
+       misalignment, written here with explicit Rx/Ry/Rz matrices, not with
+       survey's own routines: V = V0+W0*T, W = W0*R*Rtilt with T=(edir*dx,
+       edir*dy,dz), R=Ry(dtheta)*Rx(-dphi)*Rz(dpsi), transposed for edir<0
+       (Rtilt is taken from the nominal survey). And the body must be moved
+       rigidly: (V,W) at slc -4 = (V,W) at slc -3 composed with the nominal
+       body transform.
+
+  Rows in the round-trip comparison are matched by reversed index (row i
+  forward <-> row n+1-i backward), NOT by element name: implicit/
+  auto-generated elements (e.g. the drifts MAD-NG inserts around a thin
+  element) get names from a counter that is not stable across two
+  separate survey{} calls, so name-based matching can silently compare
+  unrelated physical points.
+
+  all_cases(): every non-empty subset of the 6 misalignment quantities
+  (dx, dy, dz, dtheta, dphi, dpsi) -- 63 combinations -- at both a small
+  (sub-mm / sub-mrad, realistic survey-error scale) and a large (dm-scale,
+  ~17 deg) magnitude: 126 cases total. This is the exhaustive sweep
+  requested -- not a hand-picked subset.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local survey, matrix, vector in MAD
+local abs, max, sin, cos in math
+
+local M = { tol = 1e-9, place = false } -- generous vs ~2e-16 fp noise: catches real bugs, not roundoff
+
+local ntest, nfail = 0, 0
+local worst, worst_label = 0, nil
+
+local function roundtrip_residual (tf, tb)
+  local mxpos, mxang = 0, 0
+  local n = #tf
+  if #tb ~= n then return 1/0 end
+  for i=1,n do
+    local j = n+1-i
+    mxpos = max(mxpos, abs(tb.x[i]-tf.x[j]), abs(tb.y[i]-tf.y[j]), abs(tb.z[i]-tf.z[j]))
+    mxang = max(mxang, abs(tb.theta[i]-tf.theta[j]),
+                        abs(tb.phi[i]  -tf.phi[j]),
+                        abs(tb.psi[i]  -tf.psi[j]))
+  end
+  return max(mxpos, mxang)
+end
+
+local function invariance_residual (tf, tref)
+  local nf, nref = #tf, #tref
+  if nf ~= nref then return 1/0 end
+  return max(abs(tf.x[nf]-tref.x[nref]), abs(tf.y[nf]-tref.y[nref]), abs(tf.z[nf]-tref.z[nref]),
+             abs(tf.theta[nf]-tref.theta[nref]), abs(tf.phi[nf]-tref.phi[nref]), abs(tf.psi[nf]-tref.psi[nref]))
+end
+
+-- absolute placement (see header, 3.) ------------------------------------o
+
+local function Rx (a) local c, s = cos(a), sin(a) return matrix{{1,0,0},{0,c,-s},{0,s,c}} end
+local function Ry (a) local c, s = cos(a), sin(a) return matrix{{c,0,s},{0,1,0},{-s,0,c}} end
+local function Rz (a) local c, s = cos(a), sin(a) return matrix{{c,-s,0},{s,c,0},{0,0,1}} end
+
+local function frame (t, i)
+  return vector{t.x[i], t.y[i], t.z[i]}, matrix(3):rotzxy(-t.phi[i], t.theta[i], t.psi[i])
+end
+
+local function mdiff (A, B) return (A-B):norm() end
+
+local function place_residual (tf, tref, mis, edir)
+  if #tf ~= #tref then return 1/0 end
+  local dx, dy, dz = mis.dx or 0, mis.dy or 0, mis.dz or 0
+  local dth, dph, dps = mis.dtheta or 0, mis.dphi or 0, mis.dpsi or 0
+  local T = vector{dx, dy, dz} -- a misalignment is not sensitive to edir
+  local R = Ry(dth)*Rx(-dph)*Rz(dps)
+
+  local mx, nel, name = 0, 0, nil
+  for i=1,#tf do
+    if tf.slc[i] == -3 and (not name or tf.ename[i] == name) then
+      local V3,  W3  = frame(tf  , i)
+      local V3n, W3n = frame(tref, i)
+      if mdiff(V3, V3n) + mdiff(W3, W3n) > 1e-12 then -- the misaligned element
+        name = tf.ename[i]
+        local i1, i4 = i-1, i+1
+        while tf.slc[i1] ~= -1 or tf.ename[i1] ~= name do i1 = i1-1 end
+        while tf.slc[i4] ~= -4 or tf.ename[i4] ~= name do i4 = i4+1 end
+        local V1, W1 = frame(tf, i1)
+        mx = max(mx, mdiff(V3, V1+W1*T), mdiff(W3, W1*R*(W1:t()*W3n)))
+
+        local V4,  W4  = frame(tf  , i4)
+        local V4n, W4n = frame(tref, i4)
+        mx = max(mx, mdiff(V4, V3+W3*(W3n:t()*(V4n-V3n))), mdiff(W4, W3*(W3n:t()*W4n)))
+        nel = nel+1
+      end
+    end
+  end
+  if nel == 0 then return 1/0 end
+  return mx
+end
+
+-- check(label, build, misalign, edir, ...): build(misalign, edir, ...)
+-- must return a fresh sequence each call (it is called up to 3 times: a
+-- forward survey, an independent backward survey for the round-trip, and
+-- -- when misalign is non-nil -- a forward survey with misalign replaced
+-- by nil for the downstream-invariance reference).
+function M.check (label, build, misalign, edir, ...)
+  ntest = ntest+1
+  local extra = {...}
+
+  local ok, tf = pcall(survey, { sequence=build(misalign, edir, table.unpack(extra)),
+                                  misalign=true, save="atall", dir=1 })
+  if not ok then
+    nfail = nfail+1
+    print(("[FAIL] %-56s forward error: %s"):format(label, tostring(tf)))
+    return
+  end
+  local nf = #tf
+  local X0 = {tf.x[nf], tf.y[nf], tf.z[nf]}
+  local A0 = {tf.theta[nf], tf.phi[nf], tf.psi[nf]}
+  local ok2, tb = pcall(survey, { sequence=build(misalign, edir, table.unpack(extra)),
+                                   misalign=true, save="atall", dir=-1, X0=X0, A0=A0 })
+  if not ok2 then
+    nfail = nfail+1
+    print(("[FAIL] %-56s backward error: %s"):format(label, tostring(tb)))
+    return
+  end
+  local rt = roundtrip_residual(tf, tb)
+
+  local inv, plc = 0, 0
+  if misalign then
+    local ok3, tref = pcall(survey, { sequence=build(nil, edir, table.unpack(extra)),
+                                       misalign=true, save="atall", dir=1 })
+    if not ok3 then
+      nfail = nfail+1
+      print(("[FAIL] %-56s reference error: %s"):format(label, tostring(tref)))
+      return
+    end
+    inv = invariance_residual(tf, tref)
+    if M.place then plc = place_residual(tf, tref, misalign, edir) end
+  end
+
+  local mx = max(rt, inv, plc)
+  if mx > M.tol then
+    nfail = nfail+1
+    print(("[FAIL] %-56s residual=%.3e (round-trip=%.3e invariance=%.3e placement=%.3e)"):format(label, mx, rt, inv, plc))
+  end
+  if mx > worst then worst, worst_label = mx, label end
+  return mx
+end
+
+-- expect(label, residual): any other residual that must stay below M.tol
+function M.expect (label, residual)
+  ntest = ntest+1
+  if residual > M.tol then
+    nfail = nfail+1
+    print(("[FAIL] %-56s residual=%.3e"):format(label, residual))
+  end
+  if residual > worst then worst, worst_label = residual, label end
+end
+
+function M.summary (title)
+  print(("\n=== %s: %d/%d passed -- worst residual %.3e (%s) ===\n")
+        :format(title, ntest-nfail, ntest, worst, tostring(worst_label)))
+  return nfail
+end
+
+-- exhaustive misalignment case generator ---------------------------------o
+
+local qty   = {"dx", "dy", "dz", "dtheta", "dphi", "dpsi"}
+local scale = {
+  small = {dx=1e-4,  dy=1e-4,  dz=1e-4,  dtheta=1e-5, dphi=1e-5, dpsi=1e-5},
+  large = {dx=0.15,  dy=0.15,  dz=0.15,  dtheta=0.3,  dphi=0.3,  dpsi=0.3 },
+}
+
+-- every non-empty subset of the 6 quantities (63), at both scales (126
+-- total); each case: {label=string, mis={...}}
+function M.all_cases ()
+  local cases = {}
+  for _, sname in ipairs{"small", "large"} do
+    local s = scale[sname]
+    for mask = 1, 63 do
+      local mis, label = {}, {}
+      for i, q in ipairs(qty) do
+        if math.floor(mask / 2^(i-1)) % 2 == 1 then
+          mis[q] = s[q]
+          label[#label+1] = q
+        end
+      end
+      cases[#cases+1] = { label = sname..":"..table.concat(label, "+"), mis = mis }
+    end
+  end
+  return cases
+end
+
+return M

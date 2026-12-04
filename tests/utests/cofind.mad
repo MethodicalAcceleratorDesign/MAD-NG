@@ -23,18 +23,20 @@
 
 -- locals ---------------------------------------------------------------------o
 
+local toolbox = require 'toolbox'
+
 local assertNotNil, assertEquals, assertAlmostEquals, assertAllAlmostEquals,
       assertStrContains, assertErrorMsgContains                  in MAD.utest
 
-local beam, sequence, survey, track, cofind,
+local beam, sequence, survey, track, cofind, mtable,
       plot, option, filesys                                      in MAD
 local fnil, ftrue                                                in MAD.gfunc
-local marker, drift, sbend, quadrupole, multipole                in MAD.element
+local marker, drift, sbend, quadrupole, multipole, kicker        in MAD.element
 local eps, pi                                                    in MAD.constant
 local openfile                                                   in MAD.utility
 
-local refdir = \s -> 'cofind_ref/'..(s or '')
-local rundir = \s -> 'cofind_run/'..(s or '')
+local refdir = toolbox.dirs('twiss') -- MAD-X references of the twiss tests
+local _, rundir = toolbox.dirs('cofind')
 
 local nocopy = false
 
@@ -42,17 +44,46 @@ local nocopy = false
 
 TestCOFind = {}
 
-function TestCOFind:setUp ()
-  filesys.mkdir(rundir())
-  self.optfmt = option.numfmt
-  option.numfmt = "%-.10g"
-end
-
-function TestCOFind:tearDown ()
-  option.numfmt = self.optfmt
-end
+toolbox.fixture(TestCOFind, {numfmt="%-.10g", rundir=rundir})
 
   -- TODO: 6D case
+
+-- the tolerance applies to the Newton step, not to the residual: near an integer tune (R-I)^-1
+-- amplifies the residual (a residual of 1e-9 left an orbit wrong by 6e-7, the optics by 1e-4)
+function TestCOFind:testCONearIntegerTune ()
+  local quadrupole, sextupole in MAD.element
+  local bm = beam { particle='electron', energy=20 }
+  local kf, kd = 0.033445043024784, -0.03305584472953
+  local tl = { [3]=0.32833585104458, [5]=-0.039171988026776, [8]=0.050544998728967 }
+  local ml = { [7]={dx=-2.733481794037478e-05, dpsi=-0.0040518533289389484},
+               [8]={dx=-4.1929140024744862e-05, dpsi=-0.0023227833127560651},
+               [11]={dx=-3.3015858958930027e-05, dpsi=-0.0047849044360173676} }
+  local els, n = {}, 0
+  for c=1,6 do
+    for i,k in ipairs{ kf, kd } do
+      n = n+1
+      els[#els+1] = quadrupole('q'..n) { l=1, k1=k, tilt=tl[n] or 0, misalign=ml[n], at=10*(c-1)+5*(i-1) }
+    end
+  end
+  local sxt = { {12, -0.7223790678946}, {27, 0.35083860806559}, {42, 0.42497712153701},
+                {47, 0.492888678418}, {52, 0.82850750529765} }
+  for i,v in ipairs(sxt) do els[#els+1] = sextupole('s'..i) { l=0.3, k2=v[2], at=v[1] } end
+  table.sort(els, \a,b -> a.at < b.at)
+  local seq = sequence 'ring' { l=60, dir=-1, refer='entry', beam=bm, table.unpack(els) }
+  local function co (tol, dir)
+    local _, mf = cofind { sequence=seq, beam=bm, method=4, nslice=2, misalign=true, cotol=tol,
+                           coitr=50, dir=dir, save=false, info=0 }
+    return mf[1]
+  end
+  for _,dir in ipairs{ 1, -1 } do
+    local a, b = co(1e-8, dir), co(1e-15, dir)
+    for _,k in ipairs{ 'x', 'px', 'y', 'py' } do
+      local va = type(a[k]) == 'number' and a[k] or a[k]:get0()
+      local vb = type(b[k]) == 'number' and b[k] or b[k]:get0()
+      assertAlmostEquals(va, vb, 1e-8, k..' dir '..dir)
+    end
+  end
+end
 
 function TestCOFind:testCOThinFODOda ()
   local nsl = 10
@@ -64,21 +95,21 @@ function TestCOFind:testCOThinFODOda ()
                 mq1 {at=0+dl/2}, (nsl-1)*mq1 {at=dl, from='prev'},
                 mq2 {at=5+dl/2}, (nsl-1)*mq2 {at=dl, from='prev'} }
 
-! -- debug
-! seq:dumpseq()
-! survey { sequence=seq } :write(rundir('surv'))--, sv_col, tbl_hdr)
-! local mtbl = track { sequence=seq, beam=beam, X0=X0, mapdef=true, save=true, observe=0 }
-! mtbl:print()
-! option.debug = 3
+-- -- debug
+-- seq:dumpseq()
+-- survey { sequence=seq } :write(rundir('surv'))--, sv_col, tbl_hdr)
+-- local mtbl = track { sequence=seq, beam=beam, X0=X0, mapdef=true, save=true, observe=0 }
+-- mtbl:print()
+-- option.debug = 3
 
   local X0 = { 1e-3, -1e-4, -1e-3, 1e-4, 0, 0, nocopy=nocopy }
   local _, mflw = cofind { sequence=seq, beam=beam, X0=X0, mapdef=true }
 
-! -- trace
-! print("X0=", mflw[1]:get0():totable())
+-- -- trace
+-- print("X0=", mflw[1]:get0():totable())
 
   -- closed orbit
-  local X0r = {-8.7643005157977e-10, -3.5174071945018e-10, -8.4418754343722e-10, 1.9303474845054e-10, 0, 0}
+  local X0r = {0, 0, 0, 0, 0, 0} -- perfect FODO
   assertEquals(mflw.npar, 1)
   assertEquals(mflw[1].status, 'stable')
   assertEquals(mflw[1].rank, 4)
@@ -96,15 +127,15 @@ function TestCOFind:testCOThinFODO ()
                 mq1 {at=0+dl/2}, (nsl-1)*mq1 {at=dl, from='prev'},
                 mq2 {at=5+dl/2}, (nsl-1)*mq2 {at=dl, from='prev'} }
 
-! -- debug
-! survey { sequence=seq } :write(rundir('surv'))--, sv_col, tbl_hdr)
-! option.debug = 3
+-- -- debug
+-- survey { sequence=seq } :write(rundir('surv'))--, sv_col, tbl_hdr)
+-- option.debug = 3
 
   local X0 = { 1e-3, -1e-4, -1e-3, 1e-4, 0, 0, nocopy=nocopy }
   local _, mflw = cofind { sequence=seq, beam=beam, X0=X0, mapdef=false }
 
-! -- trace
-! print("X1=", mflw[1])
+-- -- trace
+-- print("X1=", mflw[1])
 
   -- closed orbit
   local X0r = {x=-8.689767776876e-10,px=-3.5049787128639e-10,y=-8.4345204280113e-10,py=1.9198191254506e-10,t=0,pt=0}
@@ -113,7 +144,8 @@ function TestCOFind:testCOThinFODO ()
   assertEquals(mflw[1].status, 'stable')
   assertEquals(mflw[1].rank, 4)
   assertEquals(mflw[1].coitr, 2)
-  assertAllAlmostEquals(mflw[1], X0r, eps)
+  local p = mflw[1]  -- only the coordinates, p holds also coitr, id, rank, status
+  assertAllAlmostEquals({x=p.x, px=p.px, y=p.y, py=p.py, t=p.t, pt=p.pt}, X0r, 1e-8) -- cotol: the exact closed orbit of this lattice is 0
 end
 
 function TestCOFind:testCOSimpleRingda ()
@@ -129,15 +161,15 @@ function TestCOFind:testCOSimpleRingda ()
   local seq = sequence 'seq' { beam=beam, 25*cell }
   assertEquals(seq.l, 250)
 
-! -- debug
-! survey { sequence=seq } :write(rundir('surv'))--, sv_col, tbl_hdr)
-! option.debug = 3
+-- -- debug
+-- survey { sequence=seq } :write(rundir('surv'))--, sv_col, tbl_hdr)
+-- option.debug = 3
 
   local X0 = { -1e-3, 1e-4, -1e-4, 1e-3, 0, 0, nocopy=nocopy }
   local _, mflw = cofind { sequence=seq, beam=beam, X0=X0, mapdef=true }
 
-! -- trace
-! print("X1=", mflw[1]:get0():totable())
+-- -- trace
+-- print("X1=", mflw[1]:get0():totable())
 
   -- closed orbit
   local X0r = {9.1659078889822e-14, 8.1484608701138e-15, 1.710875247465e-14, -1.4566574486442e-15, 0, 0}
@@ -146,7 +178,7 @@ function TestCOFind:testCOSimpleRingda ()
   assertEquals(mflw[1].status, 'stable')
   assertEquals(mflw[1].rank, 4)
   assertEquals(mflw[1].coitr, 3)
-  assertAllAlmostEquals(mflw[1]:get0():totable(), X0r, eps)
+  assertAllAlmostEquals(mflw[1]:get0():totable(), X0r, 1e-8) -- cotol: the exact closed orbit of this lattice is 0
 end
 
 function TestCOFind:testCOSimpleRing ()
@@ -162,10 +194,10 @@ function TestCOFind:testCOSimpleRing ()
   local seq = sequence 'seq' { beam=beam, 25*cell }
   assertEquals(seq.l, 250)
 
-! -- debug
-! seq:dumpseq()
-! survey { sequence=seq } :write(rundir('surv'))
-! option.debug = 3
+-- -- debug
+-- seq:dumpseq()
+-- survey { sequence=seq } :write(rundir('surv'))
+-- option.debug = 3
 
   local X0 = { -1e-3, 1e-4, -1e-4, 1e-3, 0, 0, nocopy=nocopy }
   local _, mflw = cofind { sequence=seq, beam=beam, X0=X0, mapdef=false }
@@ -173,8 +205,8 @@ function TestCOFind:testCOSimpleRing ()
  local res = {}
  for i,k in ipairs{'x','px','y','py','t','pt'} do res[i] = mflw[1][k] end
 
-! -- trace
-! print("X1=", res)
+-- -- trace
+-- print("X1=", res)
 
   -- closed orbit
   local X0r = {-1.8247016576239e-10, -1.7442345811188e-11, 1.3154669110359e-14, -7.5500451160102e-16, 0, 0}
@@ -182,7 +214,266 @@ function TestCOFind:testCOSimpleRing ()
   assertEquals(mflw[1].status, 'stable')
   assertEquals(mflw[1].rank, 4)
   assertEquals(mflw[1].coitr, 3)
-  assertAllAlmostEquals(res, X0r, eps)
+  assertAllAlmostEquals(res, X0r, 1e-8) -- cotol: the exact closed orbit of this lattice is 0
+end
+
+-- Closed orbit at the start of the ring of 25 cells with a horizontal and a vertical
+-- kicker against the closed orbit of MAD-X (twiss_ref/ring_kicks.madx -> ring_kicks.tfs)
+function TestCOFind:testCOKickedRingMADX ()
+  local nocharge = option.nocharge
+  option.nocharge = true -- strengths of MAD-X do not depend on the charge
+  local cell = toolbox.fodoCell()
+  local ring = sequence 'ring' { refer='entry',
+      kicker 'hk' { at=0, hkick= 1e-4 }, 8*cell, kicker 'vk' { vkick=-5e-5 }, 17*cell }
+  local bm   = beam { particle='electron', energy=20 }
+  local ref  = mtable:read(refdir('ring_kicks.tfs'))[1] -- RING$START
+
+  for _,mapdef in ipairs{false, true} do
+    local X0 = { 1e-4, 0, -1e-4, 0, 0, 0, nocopy=nocopy }
+    local _, mflw = cofind { sequence=ring, beam=bm, X0=X0, mapdef=mapdef }
+    local p = mflw[1]
+    assertEquals(mflw.npar, 1)
+    assertEquals(p.status, 'stable')
+    local X = mapdef and p:get0():totable() or {p.x, p.px, p.y, p.py} -- damap or particle
+    assertAllAlmostEquals({X[1], X[2], X[3], X[4]}, {ref.X, ref.PX, ref.Y, ref.PY}, 2e-9)
+  end
+  option.nocharge = nocharge
+end
+
+-- particles sorted by status (stable before lost) then id: the comparison used the status of
+-- the first one twice (id only), a lost particle stayed in 1..npar and twiss failed
+function TestCOFind:testSortLost ()
+  local twiss in MAD
+  local mb, mq = sbend { l=2 }, quadrupole { l=1 }
+  local seq = sequence 'cell' { l=10, refer='entry', beam=beam { energy=2 },
+    mq 'qf' { at=0, k1= 0.3 }, mb 'b1' { at=2, k0=pi/10/mb.l, angle=pi/10 },
+    mq 'qd' { at=5, k1=-0.3 }, mb 'b2' { at=7, k0=pi/10/mb.l, angle=pi/10 } }
+  local _, mf = cofind { sequence=seq, X0={ {pt=-0.3}, {pt=0} }, info=0 }
+  assertEquals(mf.npar, 1)
+  assertEquals({mf[1].id, mf[1].status, mf[2].id, mf[2].status}, {2, 'stable', 1, 'lost'})
+  local tw, tf = twiss { sequence=seq, X0={ {pt=-0.3}, {pt=0} }, info=0 }
+  assertEquals(tf.npar, 1)
+  assertEquals(#tw, 10)
+end
+
+function TestCOFind:testReuseAfterLoss ()
+  local mb, mq = sbend {l=2}, quadrupole {l=1}
+  local seq = sequence {l=10,refer='entry',beam=beam{energy=2},
+    mq 'qf' {at=0,k1=.3}, mb 'b1' {at=2,k0=pi/20,angle=pi/10},
+    mq 'qd' {at=5,k1=-.3}, mb 'b2' {at=7,k0=pi/20,angle=pi/10},
+    kicker 'k' {at=9.5,hkick=1e-4}}
+  for _,mapdef in ipairs{false,3} do
+    for _,cmap in ipairs{false,true} do
+      local _,m = cofind {sequence=seq,X0={{pt=-.3},{x=.001,pt=0}},
+                         mapdef=mapdef,cmap=cmap,info=0}
+      assertEquals(m.npar,1)
+      assertEquals(m[1].id,2)
+      local ref = mapdef and m[1]:get0():totable() or
+                  {m[1].x,m[1].px,m[1].y,m[1].py,m[1].t,m[1].pt}
+      m:reset_si()
+      local _,r = cofind {mflow=m,info=0}
+      assertEquals(r.npar,1)
+      assertEquals(r[1].id,2)
+      assertEquals(r[1].status,'stable')
+      local x = mapdef and r[1]:get0():totable() or
+                {r[1].x,r[1].px,r[1].y,r[1].py,r[1].t,r[1].pt}
+      assertAllAlmostEquals(x,ref,1e-9)
+      if mapdef then assertEquals(r[1].x.mo,3) end
+    end
+  end
+end
+
+function TestCOFind:testSavedPrimaryIds ()
+  local assertTrue in MAD.utest
+  local mb, mq = sbend {l=2}, quadrupole {l=1}
+  local seq = sequence {l=10,refer='entry',beam=beam{energy=2},
+    mq 'qf' {at=0,k1=.3}, mb 'b1' {at=2,k0=pi/20,angle=pi/10},
+    mq 'qd' {at=5,k1=-.3}, mb 'b2' {at=7,k0=pi/20,angle=pi/10}}
+  for _,mapdef in ipairs{false,3} do
+    local t,m = cofind {sequence=seq,X0={{pt=-.3},{x=.001,pt=0}},
+                       mapdef=mapdef,save=true,observe=0,info=0}
+    assertEquals(t.lost,1)
+    local seen = false
+    for i=1,#t do
+      assertTrue(t.id[i] == 1 or t.id[i] == 2)
+      seen = seen or t.id[i] == 2
+    end
+    assertTrue(seen)
+    local n = #t
+    m:reset_si()
+    cofind {mflow=m,info=0}
+    assertEquals(t.lost,1)
+    assertEquals(t.id[1],1)
+    for i=n+1,#t do assertEquals(t.id[i],2) end
+  end
+end
+
+function TestCOFind:testRestoreOrdersOnError ()
+  local damap, _C in MAD
+  local seq = sequence {l=1, refer='entry', drift {at=0, l=1}}
+  local bm = beam {particle='proton', energy=3}
+  for _,cmap in ipairs{false,true} do
+    local X = damap {nv=6, mo=3, no={3,3,3,3,1,2}, np=1, po=1, to=3, pn={'k'}} -- valid 5D orders
+    X.nocopy = true
+    local dbgo = _C.mad_tpsa_dbgo
+    local ok, err = pcall(function ()
+      cofind {sequence=seq, beam=bm, X0=X, cmap=cmap, save=false,
+              atentry=\ -> do error('cofind callback failure') end}
+    end)
+    local orders = {}; for i=1,6 do orders[i] = X[i].mo end
+    assertEquals(ok, false)
+    assertStrContains(tostring(err), 'cofind callback failure')
+    assertEquals(orders, {3,3,3,3,3,3}) -- vars allocated at d.mo = to
+    assertEquals(_C.mad_tpsa_dbgo, dbgo)
+    local _,m = cofind {sequence=seq, beam=bm, X0=X, cmap=cmap, save=false}
+    assertEquals(m[1].status, 'stable')
+    assertEquals(X.x.mo, 3)
+  end
+end
+
+-- totalpath with dpt stays 6D, t closed modulo the RF period: same fixed point as without
+-- totalpath (cavity at s=0 with a harmonic number: same phase in both time references)
+-- finite differences off momentum without RF: the roundoff of the pt row of the jacobian made
+-- the system 6D (singular matrix rnk=5); same orbit as with the damap
+function TestCOFind:testCOJacDeltap ()
+  local assertTrue in MAD.utest
+  local bm  = beam { particle='proton', energy=3 }
+  local seq = sequence { l=10, refer='entry',
+    quadrupole 'qf' { at=0, l=1, k1= 0.3 }, sbend 'b1' { at=2, l=2, angle=pi/8 },
+    quadrupole 'qd' { at=5, l=1, k1=-0.3 }, sbend 'b2' { at=7, l=2, angle=pi/8 } }
+  for _,dp in ipairs{1e-3, -2e-3} do
+    local _, a = cofind { sequence=seq, beam=bm, deltap=dp, cotol=1e-12 }
+    local _, b = cofind { sequence=seq, beam=bm, deltap=dp, cotol=1e-12, mapdef=false }
+    assertEquals({a[1].status, b[1].status}, {'stable', 'stable'})
+    for _,k in ipairs{'x','px','y','py','pt'} do
+      assertTrue(math.abs(a[1][k]:get0() - b[1][k]) < 1e-10, k)
+    end
+  end
+end
+
+function TestCOFind:testCOTotalpath ()
+  local assertTrue in MAD.utest
+  local rfcavity in MAD.element
+  local els = { rfcavity 'cav' { at=0, volt=5, harmon=100, lag=0.5 } }
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+  end
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local vn  = {'x','px','y','py','t','pt'}
+  for _,md in ipairs{true, false} do
+    local z = {}
+    for _,T in ipairs{false, true} do
+      local _, m = cofind { sequence=seq, beam=bm, radiate=true, totalpath=T, mapdef=md,
+                            X0={0,0,0,0,0,0}, info=0 }
+      assertEquals(m[1].status, 'stable')
+      z[T] = {} ; for i,k in ipairs(vn) do z[T][i] = md and m[1][k]:get0() or m[1][k] end
+    end
+    assertTrue(z[false][6] < -1e-4) -- radiating fixed point
+    assertAllAlmostEquals(z[true], z[false], 1e-13)
+  end
+end
+
+function TestCOFind:testCORfdf ()
+  local assertTrue in MAD.utest
+  local rfcavity in MAD.element
+  local normal in MAD.gphys
+  local clight in MAD.constant
+  local c1 = rfcavity 'c1' { at=0   , volt=2.5, harmon=100, lag=0.5 }
+  local c2 = rfcavity 'c2' { at=24.1, volt=2.5, harmon=100, lag=0.5 }
+  local els = { c1 }
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+    els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+    if i == 4 then els[#els+1] = c2 end
+  end
+  local seq = sequence 'ring' { l=50, refer='entry', table.unpack(els) }
+  local bm  = beam { particle='positron', energy=2 }
+  local f0, e = 100*clight*bm.beta/50*1e-6, 1e-5
+  local function res (m)
+    local nf = normal(m) ; return { m.pt:get0(), nf.q1_, nf.q2_, nf.q3_ }
+  end
+  -- relative time: one cofind, two particles with rfdf = +-e
+  local r = {}
+  local _, m = cofind { sequence=seq, beam=bm, radiate=true, mapdef=true, info=0,
+                        X0={ {0,0,0,0,0,0, rfdf=e}, {0,0,0,0,0,0, rfdf=-e} } }
+  for i=1,2 do assertEquals(m[i].status, 'stable') ; r[m[i].id] = res(m[i]) end
+  -- same without damaps (jacobian by finite differences)
+  local _, p = cofind { sequence=seq, beam=bm, radiate=true, mapdef=false, info=0,
+                        X0={ {0,0,0,0,0,0, rfdf=e}, {0,0,0,0,0,0, rfdf=-e} } }
+  -- totalpath: frequencies f0(1+-e), lags referred to the absolute time
+  c2.lag = (0.5 - 100*24.1/50) % 1
+  for i,de in ipairs{e, -e} do
+    c1.freq, c2.freq = f0*(1+de), f0*(1+de)
+    local _, t = cofind { sequence=seq, beam=bm, radiate=true, totalpath=true, mapdef=true,
+                          X0={0,0,0,0,0,0}, info=0 }
+    assertEquals(t[1].status, 'stable')
+    local rt = res(t[1])
+    assertAllAlmostEquals(r[i], rt, 1e-10)
+    assertAlmostEquals(p[i].pt, rt[1], 1e-10)
+  end
+  assertTrue(r[1][1]-r[2][1] < -5e-5) -- f up => pt down
+end
+
+function TestCOFind:testCOTotalPathCommonRfPhase ()
+  local rfcavity in MAD.element
+  local clight in MAD.constant
+  local bm = beam { particle='positron', energy=2 }
+  local f0 = 100*clight*bm.beta/50*1e-6
+  for _,ratio in ipairs {1.5,1.003} do
+    local els = {rfcavity 'c1' {at=0,volt=2.5,freq=f0,lag=0.5}}
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) {l=0.5,k1= 0.6,at=5*i+0.5}
+      els[#els+1] = sbend     ('b' ..i) {l=1.5,angle=pi/5,at=5*i+1.5}
+      els[#els+1] = quadrupole('qd'..i) {l=0.5,k1=-0.6,at=5*i+3.25}
+      if i == 4 then
+        els[#els+1] = rfcavity 'c2' {at=24.1,volt=2.5,freq=ratio*f0,lag=(0.5-100*ratio*24.1/50)%1}
+      end
+    end
+    local seq = sequence 'ring' {l=50,refer='entry',table.unpack(els)}
+    for _,md in ipairs {true,false} do
+      local _, m = cofind {sequence=seq,beam=bm,totalpath=true,mapdef=md,save=false}
+      assertEquals(m[1].status, ratio == 1.5 and 'stable' or 'unstable')
+    end
+  end
+end
+
+function TestCOFind:testCORfdfDir () -- rfdf with track (sdir) and sequence (edir) directions
+  local rfcavity in MAD.element
+  local normal in MAD.gphys
+  local clight in MAD.constant
+  for _,ed in ipairs{1,-1} do for _,sd in ipairs{1,-1} do
+    local c1 = rfcavity 'c1' { at=0   , volt=2.5, harmon=100, lag=0.5 }
+    local c2 = rfcavity 'c2' { at=24.1, volt=2.5, harmon=100, lag=0.5 }
+    local els = { c1 }
+    for i=0,9 do
+      els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.6, at=5*i+0.5  }
+      els[#els+1] = sbend     ('b' ..i) { l=1.5, angle=pi/5, at=5*i+1.5 }
+      els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.6, at=5*i+3.25 }
+      if i == 4 then els[#els+1] = c2 end
+    end
+    local seq = sequence 'ring' { l=50, refer='entry', dir=ed, table.unpack(els) }
+    local bm  = beam { particle='positron', energy=2 }
+    local f0, e = 100*clight*bm.beta/50*1e-6, 1e-5
+    local function res (m)
+      local nf = normal(m) ; return { m.pt:get0(), nf.q1_, nf.q2_ }
+    end
+    local r = {}
+    local _, m = cofind { sequence=seq, beam=bm, dir=sd, mapdef=true, info=0,
+                          X0={ {0,0,0,0,0,0, rfdf=e}, {0,0,0,0,0,0, rfdf=-e} } }
+    for i=1,2 do assertEquals(m[i].status, 'stable') ; r[m[i].id] = res(m[i]) end
+    c2.lag = (0.5 - 100*24.1/50) % 1
+    for i,de in ipairs{e, -e} do
+      c1.freq, c2.freq = f0*(1+de), f0*(1+de)
+      local _, t = cofind { sequence=seq, beam=bm, dir=sd, totalpath=true, mapdef=true,
+                            X0={0,0,0,0,0,0}, info=0 }
+      assertEquals(t[1].status, 'stable')
+      assertAllAlmostEquals(r[i], res(t[1]), 1e-10)
+    end
+  end end
 end
 
 -- end ------------------------------------------------------------------------o

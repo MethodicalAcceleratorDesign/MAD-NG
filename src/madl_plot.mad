@@ -25,16 +25,14 @@
 -- locals ---------------------------------------------------------------------o
 
 
-local ffi in _G
-
 local min, max in math
 
-local object, command, lfun, vector, matrix, survey, filesys     in MAD
-local sign, tan, sin, cos, abs, sqrt                             in MAD.gmath
+local object, command, lfun, vector, matrix, survey, filesys,
+      warn                                                       in MAD
+local sign, tan, abs, sqrt                                       in MAD.gmath
 local ftrue                                                      in MAD.gfunc
-local inf, pi                                                    in MAD.constant
-local fset                                                       in MAD.gfunc
-local kpairs, strinter, setkeys, tblcpy, runonce, fileexists,
+local inf                                                        in MAD.constant
+local kpairs, strinter, runonce, fileexists,
       pause, atexit, errorf                                      in MAD.utility
 local is_nil, is_number, is_complex, isa_tpsa, is_table,
       is_mtable, is_string, is_sequence, is_rawtable, is_function in MAD.typeid
@@ -63,124 +61,75 @@ local _dflt = {
   grid         = "",
 }
 
-local tmpname   = "TMP_MAD_PLOT"
-local tmpfolder = tmpname .. "/"
-local tmplock   = tmpname .. ".lock"
+local tmpname = "TMP_MAD_PLOT"
 
 -- tmp files ------------------------------------------------------------------o
 
-local _handlepool, max_tmp_file = {}, 25
-local _filepool, lock
+-- one folder per process (no lock), a new file per plot, removed by gnuplot after load
+
+local _handlepool, _tmpdir, _tmpcnt = {}, false, 0 -- pending files (-> sid)
+
+local direxists = \d -> filesys.attributes(d, 'mode') == 'directory'
 
 -- change the name of the tmp folder (for testing)
 local function set_tmp (self, name)
   assert(is_string(name), "invalid argument #2 (string expected)")
-  tmpname   = name
-  tmpfolder = tmpname .. "/"
-  tmplock   = tmpname .. ".lock"
+  tmpname, _tmpdir = name, false
 end
 
--- lock for atomic operation (blocking)
-local function plot_lock (folder)
-  lock = assert(io.open(tmplock, "w"))
-  while not filesys.lock(lock, "w") do pause(100) end
-  if not fileexists(tmpfolder) and folder ~= false then
-    local status, msg = filesys.mkdir(tmpfolder)
-    if not status then
-      error("couldn't create " .. tmpname .. " : " .. msg)
-    end
+-- folder of the process, mkdir is atomic: fails if it exists (other process)
+local function get_tmpdir ()
+  if _tmpdir and direxists(_tmpdir) then return _tmpdir end
+  filesys.mkdir(tmpname)
+  local tag = string.format("%s/p%x-", tmpname, os.time())
+  for i=1,1000 do
+    if filesys.mkdir(tag..i) then _tmpdir = tag..i ; return _tmpdir end
   end
+  error("couldn't create a tmp folder in " .. tmpname)
 end
 
--- unlock for atomic operation
-local function plot_unlock (folder)
-  if fileexists(tmpfolder) and folder == true then
-    local status, msg = filesys.rmdir(tmpfolder)
-    if not status then
-      error("couldn't delete " .. tmpname .. " : " .. msg)
-    end
-  end
-  os.remove(tmplock)
-  filesys.unlock(lock)
-  lock:close()
-end
-
--- clear the list of handle of non-existing file
+-- forget removed files, tell if files of sid_ are still pending
 local function clear_handle (sid_)
-  plot_lock(false)
-  if not fileexists(tmpfolder) then
-    _handlepool = {}
-    plot_unlock()
-    return false
-  end
   local isbusy = false
-  for fname,v in pairs(_handlepool) do
-    if not fileexists(fname) then
-      _handlepool[fname] = nil
-    elseif sid_ == v[1] then
-      isbusy = true
+  for fname,sid in pairs(_handlepool) do
+    if not fileexists(fname) then _handlepool[fname] = nil
+    elseif sid == sid_ then isbusy = true
     end
   end
-  plot_unlock()
   return isbusy
 end
 
--- remove unused tmp file
+-- remove unused files of the process and empty folders (rmdir fails otherwise)
 local function clean_tmp ()
-  if not fileexists(tmpfolder) then return end
-  plot_lock(false)
-  if not fileexists(tmpfolder) then plot_unlock() return end
-  local delfolder = true
-  for name in filesys.dir(tmpfolder) do
-    if string.find(name, "madplot%-%d+") then
-      local fname = tmpfolder .. name
-      local file  = io.open(fname)
-      if file and filesys.lock(file, "r") and not _handlepool[fname] then
-        if not os.remove(fname) then delfolder = false end
-      else
-        delfolder = false
-      end
-      if file then file:close() end
-    end
-  end
-  _filepool = nil
-  plot_unlock(delfolder)
+  if not direxists(tmpname) then return end
   clear_handle()
-end
-
--- initialize the list of available tmp file
-local function setup_files ()
-  clean_tmp()
-  local entry = 1
-  local tmpfile = tmpfolder .. "madplot-"
-  _filepool     = {}
-  for i=max_tmp_file,1,-1 do
-    local file = tmpfile .. i
-    if not fileexists(file) then
-      _filepool[entry] = file
-      entry = entry + 1
+  if _tmpdir and direxists(_tmpdir) then
+    for name in filesys.dir(_tmpdir) do
+      local fname = _tmpdir .. "/" .. name
+      if name:find("^madplot%-%d+$") and not _handlepool[fname] then
+        os.remove(fname)
+      end
     end
   end
+  for name in filesys.dir(tmpname) do
+    if name:find("^p%x+%-%d+$") then filesys.rmdir(tmpname .. "/" .. name) end
+  end
+  filesys.rmdir(tmpname)
 end
 
 local plot_atexit = \ atexit(clean_tmp)
--- return an available tmp file and its name (blocking)
+-- return a new tmp file and its name (non-blocking)
 local function get_tmpfile (sid)
   runonce(plot_atexit)
-  if not is_rawtable(_filepool) then setup_files() end
-  local fname = false
-  while true do
-    plot_lock()
-    fname = table.remove(_filepool)
-    if fname and not fileexists(fname) then break end
-    plot_unlock();
-    pause(100);
-    setup_files()
+  _tmpcnt = _tmpcnt+1
+  local fname = string.format("%s/madplot-%d", get_tmpdir(), _tmpcnt)
+  local file  = io.open(fname, "w")
+  if not file then -- empty folder removed by another process meanwhile
+    _tmpdir = false
+    fname = string.format("%s/madplot-%d", get_tmpdir(), _tmpcnt)
+    file  = assert(io.open(fname, "w"))
   end
-  local file = assert(io.open(fname, "w"))
-  _handlepool[fname] = {sid, file}
-  filesys.lock(file, "w")
-  plot_unlock()
+  _handlepool[fname] = sid
   return file, fname
 end
 
@@ -270,7 +219,7 @@ MAD_SET_TERM     = " \
 
 local kill_sids = {}
 local function kill_plots()
-  pause("Closing plots, ") 
+  if MAD.env.is_tty() then pause("Closing plots, ") end -- nobody to answer otherwise
   for sid, term in pairs(kill_sids) do
     gplot:set_sid(sid)
     gplot:printf("set term %s close", term)
@@ -498,21 +447,23 @@ local function layout_process (param, pseq)
   local deltaY   = disty
   local prevs_sh, angle, j, dir = s0, 0, 1, seq.dir
   local fstx, l2, s_sh, xs, ys
-  for i, elem, s in seq:iter(range, nturn) do
-    l2           = elem.l/2
-    s_sh         = s0 + s + l2
-    deltaY       = deltaY - tan(dir*angle)*(s_sh-prevs_sh)
-    xs, ys       = s_sh + distx + layshift, deltaY
-    data[j]      = vector{ xs, ys, 0 }
-    prevs_sh     = s_sh
-    fstx         = fstx or xs - l2
-    xmin, xmax   = min(xmin, xs), max(xmax, xs)
-    ymin, ymax   = min(ymin, ys), max(ymax, ys)
-    if elem:test_flags(flayang) and layangle then
-      angle = angle + elem.angle
-      table.insert(bline.x, xs); table.insert(bline.y, ys)
+  for i, elem, s in seq:siter(range, nturn) do -- as survey (cycle)
+    if not elem:is_implicit() then
+      l2           = elem.l/2
+      s_sh         = s0 + s + l2
+      deltaY       = deltaY - tan(dir*angle)*(s_sh-prevs_sh)
+      xs, ys       = s_sh + distx + layshift, deltaY
+      data[j]      = vector{ xs, ys, 0 }
+      prevs_sh     = s_sh
+      fstx         = fstx or xs - l2
+      xmin, xmax   = min(xmin, xs), max(xmax, xs)
+      ymin, ymax   = min(ymin, ys), max(ymax, ys)
+      if elem:test_flags(flayang) and layangle then
+        angle = angle + elem.angle
+        table.insert(bline.x, xs); table.insert(bline.y, ys)
+      end
+      j = j + 1
     end
-    j = j + 1
   end
   local lstx, lsty = xs + l2, deltaY - tan(dir*angle)*l2
   local fsty = data[1][2]
@@ -530,8 +481,8 @@ local projections = {
   ["-X-Z"] = matrix(3):fill{-1, 0, 0 ; 0, 0,-1 ; 0, 0, 0 },
   ZX       = matrix(3):fill{ 0, 0, 1 ; 1, 0, 0 ; 0, 0, 0 },
   ["-ZX"]  = matrix(3):fill{ 0, 0,-1 ; 1, 0, 0 ; 0, 0, 0 },
-  ["Z-X"]  = matrix(3):fill{ 0, 0, 1 ; 0, 0,-1 ; 0, 0, 0 },
-  ["-Z-X"] = matrix(3):fill{ 0, 0,-1 ; 0, 0,-1 ; 0, 0, 0 },
+  ["Z-X"]  = matrix(3):fill{ 0, 0, 1 ;-1, 0, 0 ; 0, 0, 0 },
+  ["-Z-X"] = matrix(3):fill{ 0, 0,-1 ;-1, 0, 0 ; 0, 0, 0 },
 }
 
 -- process data "in plot" layout (see help for formula)
@@ -547,17 +498,18 @@ local function layout_process_in (param, pseq)
 
   layproj = projections[layproj] or layproj or projections.XZ
 
-  local idx, shift = 1
+  local idx, shift, slc0 = 1
   for i, line in srv:iter() do
     shift = vector{line.x, line.y, line.z}
-    local elm = seq[line.eidx]
+    local elm = line.sidx == 0 and seq[line.eidx] or nil -- no subelement
     if not is_nil(elm) then
       if line.slc == 0 then
-        local kind, e1, e2, true_rbend, angle in elm
+        slc0 = true
+        local kind, e1, e2, straight_field, angle in elm
         local rot, patch = line.__map, matrix(3):eye()
-        if kind=="rbend" and true_rbend and e1 and e2 then                    -- For straight rbend, we don't want any angle
+        if kind=="rbend" and straight_field and e1 and e2 then                    -- For straight rbend, we don't want any angle
           patch:rotzxy(0,  angle/2, 0)
-        elseif kind=="sbend" or kind=="rbend" and not true_rbend then         -- For sbend and curved rbend, we want half the angle
+        elseif kind=="sbend" or kind=="rbend" and not straight_field then         -- For sbend and curved rbend, we want half the angle
           patch:rotzxy(0, -angle/2, 0)
         end
         data[idx] = {rot:mul(patch), shift}                                   -- Save the rotation and shift at slc == 0
@@ -567,7 +519,11 @@ local function layout_process_in (param, pseq)
       elseif elm.is_patch and line.slc == -2 then                             -- Patches don't have a slc 0
         data[idx] = {line.__map, shift}
         idx = idx + 1
+      elseif line.slc == -2 and not slc0 then                                 -- Markers have one output, their exit
+        data[idx] = {line.__map, shift}
+        idx = idx + 1
       end
+      if line.slc == -2 then slc0 = nil end
     end
 
     shift = layproj * shift                                                   -- Rotate the shift to x-y plane for the bline
@@ -586,25 +542,27 @@ local function layout (param, pseq)
   local dir, j  = seq.dir, 1
 
   layout_bline(param, bline)
-  for i, elem, s in seq:iter(range, nturn) do
-    local len, ekind = elem.l, elem.kind
-    local dj = data[j]
+  for i, elem, s in seq:siter(range, nturn) do -- as survey (cycle)
+    if not elem:is_implicit() then
+      local len, ekind = elem.l, elem.kind
+      local dj = data[j]
 
-    if elemsel(elem) then
-      local sh_l = len / 2
-      local el, eStyle, x_sh, y_sh, func = eShap(param, elem, dir)
+      if elemsel(elem) then
+        local sh_l = len / 2
+        local el, eStyle, x_sh, y_sh, func = eShap(param, elem, dir)
 
-      if elemname then layout_label(param, elem.name, ekind, len, dj) end
+        if elemname then layout_label(param, elem.name, ekind, len, dj) end
 
-      if not is_nil(el) and len ~= 0 then
-        layout_ellipse(param, len, el, dj, eStyle, elemwidth)
+        if not is_nil(el) and len ~= 0 then
+          layout_ellipse(param, len, el, dj, eStyle, elemwidth)
+        end
+
+        if not is_nil(x_sh) then
+          layout_poly(param, sh_l, dj, x_sh, y_sh, eStyle, func)
+        end
       end
-
-      if not is_nil(x_sh) then
-        layout_poly(param, sh_l, dj, x_sh, y_sh, eStyle, func)
-      end
+      j = j + 1
     end
-    j = j + 1
   end
 end
 
@@ -630,7 +588,7 @@ local function layout_post (param, pseqs, xmin, xmax, ymin, ymax)
   for i=1,#pseqs do
     local pseq = pseqs[i]
     local data, bline in pseq
-    lfun.foreach(\v => v[2]=v[2]*yfactor + laypos end, data)
+    lfun.foreach(\v -> do v[2]=v[2]*yfactor + laypos end, data)
     pseq.bline.y = lfun.map(\y -> y*yfactor + laypos, bline.y):totable()
   end
   param.xrng = { xmin, xmax }
@@ -741,6 +699,12 @@ local function plot_data (param, xlbl, ylbl)
   local fpwrite, tablerange, data, table in param
   local datai, iter, tbl, key = 1
 
+  local has = \lbl -> data and data[lbl] or table and table[lbl]
+  if xlbl and not has(xlbl) then error("MAD Plot : invalid column '"..xlbl.."' (abscissa)") end
+  for _,lbl in ipairs(ylbl) do
+    if not has(lbl) then error("MAD Plot : invalid column '"..lbl.."'") end
+  end
+
   if table
   then iter, tbl, key = table:iter(tablerange)
   else iter, tbl, key = ipairs(data[ylbl[1]])
@@ -809,8 +773,8 @@ end
 local function plot_cmd (param, axis, ys)
   local dashtypes, legend, datastyles, intpol in param
   local values
-  local add2 = \k,v => values[k]            = values[k] and v%values or "" end
-  local add  = \k,v => intpol[k..intpol.id] = v                            end
+  local add2 = \k,v -> do values[k]            = values[k] and v%values or "" end
+  local add  = \k,v -> do intpol[k..intpol.id] = v                            end
 
   for i, y in ipairs(ys) do
     values = {
@@ -898,7 +862,7 @@ end
 
 -- set tics for each used axis
 local function set_tics (param)
-  local x2y1, x2y2, x1y2, x2y2, pwrite in param
+  local x2y1, x2y2, x1y2, pwrite in param
   if x2y1 or x2y2
   then pwrite("set xtics nomirror\nset x2tics nomirror\n")
   else pwrite("set xtics mirror\nunset x2tics\n")
@@ -917,7 +881,7 @@ local function set_misc (param)
   if grid or (is_nil(grid) and not layonly) then
     fpwrite("set grid %s\n", grid or _dflt.grid)
   end
-  if border or (is_nil(grid) and not layonly) then
+  if border or (is_nil(border) and not layonly) then
     fpwrite("set border %s\n", border or _dflt.border)
   end
   if title then
@@ -927,7 +891,7 @@ local function set_misc (param)
   end
   if (legendpos or legendfont or legendsize) and not layonly then
     local pos, font, size = legendpos or "", legendfont or "", legendsize or ""
-    fpwrite("set key %s font '%s,%s'\n", legendpos, font, size)
+    fpwrite("set key %s font '%s,%s'\n", pos, font, size)
   end
   if psizey or psizex then
     psizex, psizey = psizex or _dflt.psizex, psizey or _dflt.psizey
@@ -984,6 +948,7 @@ end
 -- initialize the table of parameters
 local function init_param (self, file)
   local table, objshft, name, date, time in self
+  if name == "plot" then name = nil end -- name of the reference command
   local param = {
     version = tostring(MAD.env.version),
     name    = name or is_table(table) and table.name or "",
@@ -1018,8 +983,7 @@ local function exec (self)
     file:write("@MAD_RESET_OBJECT\n")
     file:write("@MAD_RESET_LABEL\n")
   elseif self.range then
-    print("MAD Plot Warning : sequence=\"keep\" and range is \z
-      provided - range is ignored")
+    warn("plot: sequence=\"keep\" and range provided, range ignored")
   end
 
   if self.prolog then file:write(self.prolog, "\n") end
@@ -1090,7 +1054,7 @@ local plot = command "plot" {
   laydisty    = 0,          -- y >= 0 | { y1, y2, ... }
   laydistx    = 0,          -- x >= 0 | { x1, x2, ... }
   layshift    = 0,          -- x >= 0
-  layproj     = nil,        -- custom matrix or string (only XZ or ZX so far) 
+  layproj     = nil,        -- 3x3 matrix or string ("XZ", "-XZ", "X-Z", ..., "-Z-X")
   layangle    = true,       -- boolean
   elemsel     = ftrue,      -- element selector (i.e. predicate)
   elemname    = true,       -- boolean

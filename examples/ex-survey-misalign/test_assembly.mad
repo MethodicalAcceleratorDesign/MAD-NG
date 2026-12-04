@@ -1,0 +1,132 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Survey misalignment round-trip: assemblies
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ |
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Regression-check the assembly misalignment machinery: an assembly has
+    no closed-form curvature of its own, so its exit closing transform
+    (Rbar/Tbar) is built from a snapshot of the frame at its own entry and
+    exit markers (see misassment/misassmexi/misassm_rtbar in
+    madl_geomap.mad), taken either directly (fast path, valid only when
+    the entry marker is visited before the exit marker in the current
+    survey direction) or via a small nested forward-only sub-survey
+    (fallback, used going backward).
+  - "two assemblies in sequence, backward" specifically regression-tests a
+    cross-assembly contamination bug: the fast-path snapshot must not leak
+    from one assembly's entry processing into an unrelated assembly's exit
+    processing when they interleave in the wrong order.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local sequence in MAD
+local quadrupole, drift, sbend, assembly in MAD.element
+
+local common = dofile('common.mad')
+
+local cases = {
+  {label="dx alone",   mis={dx=0.12}},
+  {label="dy alone",   mis={dy=0.09}},
+  {label="dz alone",   mis={dz=0.15}},
+  {label="dtheta alone", mis={dtheta=0.3}},
+  {label="dphi alone", mis={dphi=0.2}},
+  {label="dpsi alone", mis={dpsi=0.4}},
+  {label="all 6 combined", mis={dx=0.12, dy=0.09, dz=0.15, dtheta=0.3, dphi=0.2, dpsi=0.4}},
+  {label="all 6, mixed signs", mis={dx=-0.12, dy=0.09, dz=-0.15, dtheta=-0.3, dphi=0.2, dpsi=-0.4}},
+}
+
+-- single assembly, straight body (mang=0) -------------------------------------o
+
+local function build_straight (misalign, edir)
+  return sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, misalign=misalign,
+      quadrupole 'q1' { l=0.6, k1=0.2, at=0.3 },
+      drift      'd1' { l=0.4, at=0.8 },
+    } }
+end
+
+for _, edir in ipairs{1, -1} do
+  for _, c in ipairs(cases) do
+    common.check(("straight assembly %-24s edir=%+d"):format(c.label, edir),
+                 build_straight(c.mis, edir), build_straight(c.mis, edir))
+  end
+end
+
+-- single assembly, curved body (mang~=0) ---------------------------------------o
+
+local function build_curved (misalign, edir)
+  return sequence 'SEQ' { l=1, dir=edir,
+    assembly 'g1' { l=1, misalign=misalign,
+      sbend 'b1' { l=1, angle=0.2, at=0.5 },
+    } }
+end
+
+for _, edir in ipairs{1, -1} do
+  for _, c in ipairs(cases) do
+    common.check(("curved assembly %-24s edir=%+d"):format(c.label, edir),
+                 build_curved(c.mis, edir), build_curved(c.mis, edir))
+  end
+end
+
+-- forward invariance: a misaligned assembly must be transparent downstream ----o
+-- ($end must not depend on the assembly's own misalignment)
+
+local function build_tail (misalign)
+  return sequence 'SEQ' { l=2, dir=1,
+    assembly 'g1' { l=1, misalign=misalign,
+      sbend 'b1' { l=1, angle=0.2, at=0.5 },
+    },
+    drift 'd1' { l=1, at=1.5 } }
+end
+
+do
+  local survey in MAD
+  local tref = survey { sequence=build_tail(nil), misalign=true, save="atall", dir=1 }
+  local nref = #tref
+  local ok_all = true
+  for _, c in ipairs(cases) do
+    local t = survey { sequence=build_tail(c.mis), misalign=true, save="atall", dir=1 }
+    local n = #t
+    local dpos = math.max(math.abs(t.x[n]-tref.x[nref]), math.abs(t.y[n]-tref.y[nref]), math.abs(t.z[n]-tref.z[nref]))
+    local dang = math.max(math.abs(t.theta[n]-tref.theta[nref]), math.abs(t.phi[n]-tref.phi[nref]), math.abs(t.psi[n]-tref.psi[nref]))
+    local ok = math.max(dpos, dang) <= common.tol
+    ok_all = ok_all and ok
+    print(("[%s] downstream invariance: %-24s residual=%.3e"):format(ok and " OK " or "FAIL", c.label, math.max(dpos,dang)))
+  end
+  if not ok_all then os.exit(1) end
+end
+
+-- two assemblies + intermediate element, both directions ---------------------o
+-- (regression test for the m._W0 cross-assembly contamination bug)
+
+local function build_two (mis1, mis2, edir)
+  return sequence 'SEQ' { l=0.6+0.4+0.6, dir=edir,
+    assembly 'g1' { l=0.6, misalign=mis1,
+      quadrupole 'q1' { l=0.6, k1=0.2 } },
+    quadrupole 'qmid' { l=0.4, k1=0.15 },
+    assembly 'g2' { l=0.6, misalign=mis2,
+      sbend 'b1' { l=0.6, angle=0.12 } } }
+end
+
+local zero = {}
+for _, edir in ipairs{1, -1} do
+  for _, c in ipairs(cases) do
+    common.check(("two assemblies, g1: %-19s edir=%+d"):format(c.label, edir),
+                 build_two(c.mis, zero, edir), build_two(c.mis, zero, edir))
+    common.check(("two assemblies, g2: %-19s edir=%+d"):format(c.label, edir),
+                 build_two(zero, c.mis, edir), build_two(zero, c.mis, edir))
+  end
+  common.check(("two assemblies, both misaligned         edir=%+d"):format(edir),
+               build_two(cases[7].mis, cases[8].mis, edir),
+               build_two(cases[7].mis, cases[8].mis, edir))
+end
+
+-- end ------------------------------------------------------------------------o
+
+os.exit(common.summary("ASSEMBLY") > 0 and 1 or 0)

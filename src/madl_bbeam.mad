@@ -25,8 +25,10 @@ local M = {}
 
 -- locals ---------------------------------------------------------------------o
 
-local inf, twopi, sqrtpi, epsilon0  in MAD.constant
-local abs, exp, sqrt, cplx, min     in MAD.gmath
+local twopi, sqrtpi, epsilon0           in MAD.constant
+local abs, exp, sqrt, cplx, sinhc, fval, fchk in MAD.gmath
+local min, max                          in math
+local is_number                         in MAD.typeid
 
 local  twopi_eps0 = twopi*epsilon0
 local _twopi_eps0 = 1/twopi_eps0
@@ -41,12 +43,103 @@ local function ExEy_gauss_round (x, y, sig)
   local t    = _twopi_eps0
 
   if r2s2 < 2e-8 then
-    t = t * 0.5 * sig^-2  -- linearised
+    t = t * 0.5 * sig^-2
+    if not is_number(r2s2) then
+      local u = 0.25*r2s2
+      t = t * exp(-u)*sinhc(u) -- (1-exp(-2u))/(2u), regular at zero
+    end
   else
     t = t * (1 - exp(-0.5*r2s2))/r2
   end
 
   return t*x, t*y -- Ex, Ey
+end
+
+-- I_j(r) = integral_0^1 u^j exp(-r*u) du; recur upward only when r > n.
+local function gauss_moments (r, n)
+  assert(r >= 0 and r < math.huge, "invalid Gaussian radius")
+  local I, e = {}, math.exp(-r)
+  if r > n then
+    I[0] = (1-e)/r
+    for j=1,n do I[j] = (j*I[j-1]-e)/r end
+  else
+    for j=0,n do
+      local k, term, sum = 0, 1/(j+1), 0
+      repeat
+        sum, k = sum+term, k+1 ; term = term*r/(j+k+1)
+      until sum+term == sum
+      I[j] = e*sum
+    end
+  end
+  return I
+end
+
+-- Regular elliptic limit: delta has zero constant, so the series is finite.
+local function ExEy_gauss_limit (x, y, sigx, sigy, do_Gs)
+  local mo = \v -> is_number(v) and 0 or v.mo
+  local no = max(mo(x), mo(y), mo(sigx), mo(sigy))
+  local S = (sigx^2+sigy^2)/2
+  local delta = (sigx^2-sigy^2)/(2*S)
+  local pw, nmax = {[0]=1}, 0
+  for n=1,no do
+    local p = pw[n-1]*delta
+    if not fchk(p,0) then break end
+    pw[n], nmax = p, n
+  end
+  local A, B = x^2/(2*S), y^2/(2*S)
+  local r = A+B
+  local r0, nj = fval(r), 2*nmax+(do_Gs and 1 or 0)
+  local I, mom, dr = {}, gauss_moments(r0,nj+no), {[0]=1}
+  for k=1,no do dr[k] = dr[k-1]*(r0-r)/k end
+  for j=0,nj do
+    local sum = 0
+    for k=0,no do sum = sum+dr[k]*mom[j+k] end
+    I[j] = sum
+  end
+
+  if nmax == 1 and not do_Gs then
+    local a = I[0]+delta*(A-B)*I[2]
+    local b = delta*I[1]
+    local t = _twopi_eps0/(2*S)
+    return t*x*(a-b), t*y*(a+b)
+  end
+
+  -- C_n(u) are the delta coefficients of the elliptic integrand.
+  local function component (sign)
+    local C, result = {[0]={[0]=1}}, I[0]
+    for n=1,nmax do
+      local row = {}
+      for k=1,n do
+        local odd = k%2 == 1
+        local alpha, beta = odd and sign or 2, odd and A-B or -r
+        for j=n-k,2*(n-k) do
+          local c = C[n-k][j]
+          row[j+k  ] = (row[j+k  ] or 0)+alpha*c/n
+          row[j+k+1] = (row[j+k+1] or 0)+(k/n)*beta*c
+        end
+      end
+      C[n] = row
+      local sum = 0
+      for j=n,2*n do sum = sum+row[j]*I[j] end
+      result = result+pw[n]*sum
+    end
+    local G
+    if do_Gs then
+      local correction = 0
+      for n=0,nmax do
+        local sum = 0
+        for k=0,n do for j=n-k,2*(n-k) do
+          sum = sum+sign^k*C[n-k][j]*I[j+k+1]
+        end end
+        correction = correction+pw[n]*sum
+      end
+      G = _twopi_eps0*(result-2*(sign < 0 and A or B)*correction)/(4*S)
+    end
+    return _twopi_eps0*result/(2*S), G
+  end
+  local Fx, Gx = component(-1)
+  local Fy, Gy = component( 1)
+  return x*Fx, y*Fy, Gx, Gy
 end
 
 local function ExEy_gauss_ellip (x, y, sigx, sigy)
@@ -84,23 +177,28 @@ function M.ExEy_GxGy_gauss (x, y, sigx, sigy, sigdif, do_Gs)
   local mindif = sigdif or 1e-12
   local Ex, Ey, Gx, Gy
 
-  if abs(sigx - sigy) < mindif then
+  -- At zero displacement the nonlinear spatial terms start at total degree 3.
+  if not do_Gs and not (is_number(x) and is_number(y)) and
+     fval(x) == 0 and fval(y) == 0 then
+    local vo = \t -> is_number(t) and 0 or min(t.mo, t.d.vo) -- vars order (spatial degree)
+    if max(vo(x), vo(y), vo(sigx), vo(sigy)) <= 2 and fval(sigx) > 0 and fval(sigy) > 0 then
+      local sig = sigx+sigy
+      return _twopi_eps0*x/(sigx*sig), _twopi_eps0*y/(sigy*sig)
+    end
+  end
+
+  if not do_Gs and sigx == sigy then return ExEy_gauss_round(x,y,sigx) end
+
+  local sx, sy = fval(sigx), fval(sigy)
+  if sx == sy or abs(sx - sy) < mindif*max(sx, sy) then
     local sig = 0.5*(sigx + sigy)
 
-    Ex, Ey = ExEy_gauss_round(x, y, sig)
-
-    if do_Gs then
-      if abs(x) + abs(y) < mindif then
-        Gx, Gy = 0, 0
-      else
-        local x2, y2 = x^2, y^2
-        local c0 = x2+y2
-        local c1 = 0.5/c0
-        local c2 = x*Ex - y*Ey
-        local c3 = _twopi_eps0 * sig^-2 * exp(-0.5*c0*sig^-2)
-        Gx = c1*(-c2 + x2*c3)
-        Gy = c1*( c2 + y2*c3)
-      end
+    if do_Gs or not (is_number(sigx) and is_number(sigy)) and sigx ~= sigy then
+      -- Keep the separate width knobs around the mean nominal round beam.
+      local d = (fval(sigx)-fval(sigy))/2
+      Ex, Ey, Gx, Gy = ExEy_gauss_limit(x,y,sigx-d,sigy+d,do_Gs)
+    else
+      Ex, Ey = ExEy_gauss_round(x, y, sig)
     end
   else
     Ex, Ey = ExEy_gauss_ellip(x, y, sigx, sigy)

@@ -197,10 +197,12 @@ struct ctpsa : ctpsa_base<ctpsa> {
                  const ctpsa_base<B> &b) : t(mad_ctpsa_new(a.ptr(),std::max(a.mo(), b.mo()))) { TRC("&baz,&baz! %p", (void*)t.get()) }
 
   template <class A>
-  explicit ctpsa(const tpsa_base<A> &re) { TRC("&baz! %p", (void*)t.get()); mad_ctpsa_cplx(re.ptr(), NULL, t.get()); }
+  explicit ctpsa(const tpsa_base<A> &re)
+    : t(mad_ctpsa_newd(mad_tpsa_desc(re.ptr()),re.mo())) { TRC("&baz! %p", (void*)t.get()); mad_ctpsa_cplx(re.ptr(), NULL, t.get()); }
   template <class A>
   explicit ctpsa(const tpsa_base<A> &re,
-                 const tpsa_base<A> &im) { TRC("&baz,&baz! %p", (void*)t.get()); mad_ctpsa_cplx(re.ptr(), im.ptr(), t.get()); }
+                 const tpsa_base<A> &im)
+    : t(mad_ctpsa_newd(mad_tpsa_desc(re.ptr()),std::max(re.mo(),im.mo()))) { TRC("&baz,&baz! %p", (void*)t.get()); mad_ctpsa_cplx(re.ptr(), im.ptr(), t.get()); }
 
 #if !TPSA_USE_TMP
   ctpsa(ctpsa &&a) : t(std::move(a.t)) { TRC("<tpa") } // move ctor
@@ -641,7 +643,8 @@ inline ord_t ord (const ctpsa_base<A> &a) { TRC("baz")
 }
 
 inline CPX fval(const ctpsa_t *a) { TRC("tpsa")
-  return mad_ctpsa_geti(a,0);
+  cpx_t r = mad_ctpsa_geti(a,0);
+  return CPX(RE(r),IM(r));
 }
 
 template <class A>

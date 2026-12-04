@@ -1,0 +1,94 @@
+local H={}
+local exp in MAD.gmath
+local function factorial(n) local v=1;for k=2,n do v=v*k end;return v end
+H.factorial=factorial
+function H.indices(n,fun)
+  for p=0,n do for q=0,n-p do for r=0,n-p-q do fun({p,q,r,n-p-q-r}) end end end
+end
+function H.add(out,v,c)
+  local key=table.concat(v);out[key]=(out[key] or 0i)+c
+end
+-- sorted keys: sums of several terms on one key follow a fixed order (pairs order varies from run to run)
+local function keys(t)
+  local k={};for key in pairs(t) do k[#k+1]=key end
+  table.sort(k);return k
+end
+H.keys=keys
+function H.field(kn,ks,bx,by,degree)
+  local out={}
+  H.indices(degree,function(v)
+    local p,q,r,t=unpack(v);local y=r+t
+    local field=y%2==0 and kn or 1i*ks
+    H.add(out,v,-field*1i^y*bx^((p+q)/2)*by^(y/2)/(factorial(p)*factorial(q)*factorial(r)*factorial(t)*2^degree))
+  end)
+  return out
+end
+function H.shift(h,disp,order)
+  local out={}
+  for _,key in ipairs(keys(h)) do local c=h[key]
+    local a={};for i=1,4 do a[i]=tonumber(key:sub(i,i)) end
+    for i=0,a[1] do for j=0,a[2] do for k=0,a[3] do for l=0,a[4] do
+      local b={i,j,k,l};local d=i+j+k+l
+      if d<=order then
+        local v={};local value=c*(-1)^(order-d)
+        for z=1,4 do
+          v[z]=a[z]-b[z]
+          value=value*factorial(a[z])/(factorial(b[z])*factorial(v[z]))*disp[z]^b[z]
+        end
+        H.add(out,v,value)
+      end
+    end end end end
+  end
+  return out
+end
+function H.plus(a,b,scale)
+  local out={};for k,v in pairs(a) do out[k]=v end
+  for k,v in pairs(b) do out[k]=(out[k] or 0i)+(scale or 1)*v end
+  return out
+end
+function H.halfbracket(a,b)
+  local out={}
+  local kbs=keys(b)
+  for _,ka in ipairs(keys(a)) do local ca=a[ka];for _,kb in ipairs(kbs) do local cb=b[kb]
+    local av,bv={},{}
+    for i=1,4 do av[i]=tonumber(ka:sub(i,i));bv[i]=tonumber(kb:sub(i,i)) end
+    for plane=1,2 do
+      local i=2*plane-1;local factor=av[i]*bv[i+1]-av[i+1]*bv[i]
+      if factor~=0 then
+        local v={};for z=1,4 do v[z]=av[z]+bv[z]-((z==i or z==i+1) and 1 or 0) end
+        H.add(out,v,-1i*factor*ca*cb)
+      end
+    end
+  end end
+  return out
+end
+function H.select(h,phase)
+  local out={}
+  for key,c in pairs(h) do
+    local diagonal=key:sub(1,1)==key:sub(2,2) and key:sub(3,3)==key:sub(4,4)
+    if diagonal~=phase then out[key]=c end
+  end
+  return out
+end
+function H.rotate(h,px,py)
+  local out={}
+  for key,c in pairs(h) do
+    local p,q,r,t=key:byte(1,4)
+    out[key]=c*exp(1i*((p-q)*px+(r-t)*py))
+  end
+  return out
+end
+function H.weight(h,q,qp,kind,derivative)
+  local out={}
+  for key,c in pairs(h) do
+    local p,s,r,t=key:byte(1,4)
+    assert(p~=s or r~=t,'resonant term must be removed before weighting')
+    local z=exp(2i*math.pi*((p-s)*q[1]+(r-t)*q[2]))
+    local zp=z*2i*math.pi*((p-s)*qp[1]+(r-t)*qp[2])
+    local value=kind=='ratio' and (1+z)/(1-z) or 1/(1-z)
+    if derivative then value=(kind=='ratio' and 2 or 1)*zp/(1-z)^2 end
+    out[key]=c*value
+  end
+  return out
+end
+return H

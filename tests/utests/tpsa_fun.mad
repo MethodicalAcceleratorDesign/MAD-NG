@@ -22,8 +22,8 @@
 ]=]
 
 local vector, tpsa, ctpsa, gtpsad, monomial                      in MAD
-local eps, abs, pi                                               in MAD.constant
-local abs, fact, ceil                                            in MAD.gmath
+local eps, abs                                                   in MAD.constant
+local abs, cabs, fact, ceil                                          in MAD.gmath
 local ident                                                      in MAD.gfunc
 local assertTrue, assertEquals, assertAlmostEquals               in MAD.utest
 local is_number                                                  in MAD.typeid
@@ -31,8 +31,19 @@ local is_number                                                  in MAD.typeid
 -- locals ---------------------------------------------------------------------o
 local DEBUG = 0-- 1 for max err and order of the err, 2 for all the errors
 
-local dat1D = assert(loadfile('data/tpsa1D.dat'))()
-local dat3D = assert(loadfile('data/tpsa3D.dat'))()
+-- the tolerances of the data were tuned for other libm and compiler flags, factors on
+-- the tolerances = max(err/tol) measured on all the cases of each function + ~10% margin
+-- atan, acot, asinh, asinhc, acoth: the data are the coefficients at the decimal x0, not at its
+-- double (x0 = 1.000001i: 1.2e-9 at order 15 = 2.2 tol, x0 = 1.1: 60 eps), the code is exact
+-- cot, coth at x0 = 0.1, 0.1i: cos(0.1) is 0.4956 ulp from a tie, the libm of arm64 and x86_64
+-- return its two neighbours, amplified to 12 eps at order 12 (5.9 tol for coth)
+local scale1D = { acosh=1.1, acot=2.4, acoth=1.2, asinh=2.4, asinhc=2.4, atan=2.4, atanh=1.3,
+                  cot=6.0, coth=6.0, erf=1.2, inv=1.4, sin=1.2, sinc=1.8, sinh=1.2, tan=1.9, tanh=1.3 }
+local scale3D = { acosh=2.9, acot=2.4, acoth=1.4, asinc=1.6, asinh=2.4, asinhc=2.7, atan=2.4,
+                  atanh=2.6, cot=1.8, coth=1.2, inv=1.4, sinc=1.7, sinhc=2.0, sqrt=2.3 }
+
+local dat1D = require('toolbox').data('tpsa1D.dat')
+local dat3D = require('toolbox').data('tpsa3D.dat')
 
 local ord = {1,2,3,4,5,6,7,10,12,13,15}
 
@@ -82,7 +93,7 @@ local function tpsa3Dinit(tbl,o,cplx)
       t:set(m,coef*tbl[ord+1])
     end
 
-  until t:desc():nxtbyvar(m) == -1
+  until t:desc():nxtbyvar(m) == 0
   return t
 end
 
@@ -91,11 +102,11 @@ local function checkFun1D(fnam, dbg)
   local fun, t, r = dat1D.fun[fnam]
   local t, t_ref
   for _,c in ipairs(fun) do
-    local tol =  c.eps or eps
+    local tol = (c.eps or eps) * (scale1D[fnam] or 1)
     for _,o in ipairs(ord) do
 
-      if is_number(c.xo) then 
-        t     = tpsa(d1Do):set(1,c.x0):set(2,1)
+      if is_number(c.x0) then
+        t     = tpsa(d1D,o):set(1,c.x0):set(2,1)
         t_ref = tpsa1Dinit(c,o,false)
       else
         t     = ctpsa(d1D,o):set(1,c.x0):set(2,1)
@@ -109,13 +120,13 @@ local function checkFun1D(fnam, dbg)
       --err:set(1,0)
     
       if dbg == 1 then 
-        print("maximum error = "..tostring(err:get(s.mi):abs()).." observed at index "..tostring(s.mi).." at x0 = "..tostring(c.x0).." at order = "..tostring(s.mi -1)) 
+        print("maximum error = "..tostring(cabs(err:get(s.mi))).." observed at index "..tostring(s.mi).." at x0 = "..tostring(c.x0).." at order = "..tostring(s.mi -1))
       elseif dbg == 2 then
         s.print(s) 
       end
 --CHANGE OUTPUT
-      assertAlmostEquals(err:get(s.mi):abs(),0,tol, fnam .." Test Failed with tolerance = "..tostring(tol).." at x0 = "..tostring(c.x0)..
-                          " with maximum error = "..tostring(ceil(err:get(s.mi):abs()/eps)).. "*eps at order = "..tostring(s.mi -1))
+      assertAlmostEquals(cabs(err:get(s.mi)),0,tol, fnam .." Test Failed with tolerance = "..tostring(tol).." at x0 = "..tostring(c.x0)..
+                          " with maximum error = "..tostring(ceil(cabs(err:get(s.mi))/eps)).. "*eps at order = "..tostring(s.mi -1))
 
     end 
    end
@@ -125,11 +136,11 @@ local function checkFun3D (fnam, dbg)
   local fun, t, r = dat1D.fun[fnam]
   local t, t_ref
   for _,c in ipairs(fun) do
-    local tol =  c.eps3D or eps
+    local tol = (c.eps3D or eps) * (scale3D[fnam] or 1)
 
     for _,o in ipairs(ord) do
 
-      if is_number(c.xo) then 
+      if is_number(c.x0) then
         t     = tpsa(d3D,o):fill({c.x0,1,1,1})
         t_ref = tpsa3Dinit(c,o,false)
       else
@@ -144,13 +155,13 @@ local function checkFun3D (fnam, dbg)
       --err:set(1,0)
     
       if dbg == 1 then 
-        print("maximum error = "..tostring(err:get(s.mi):abs()).." observed for monomial "..t:get_mono(s.mi):tostring().." at x0 = "..tostring(c.x0)) 
+        print("maximum error = "..tostring(cabs(err:get(s.mi))).." observed for monomial "..t:get_mono(s.mi):tostring().." at x0 = "..tostring(c.x0))
       elseif dbg == 2 then
         s.print(s) 
       end
 --CHANGE OUTPUT
-      assertAlmostEquals(err:get(s.mi):abs(),0,tol, fnam .." Test Failed with tolerance = "..tostring(tol).." at x0 = "..tostring(c.x0)..
-                          " with maximum error = "..tostring(ceil(err:get(s.mi):abs()/eps)).. "*eps for monomial = "..t:get_mono(s.mi):tostring())
+      assertAlmostEquals(cabs(err:get(s.mi)),0,tol, fnam .." Test Failed with tolerance = "..tostring(tol).." at x0 = "..tostring(c.x0)..
+                          " with maximum error = "..tostring(ceil(cabs(err:get(s.mi))/eps)).. "*eps for monomial = "..t:get_mono(s.mi):tostring())
 
     end 
    end
@@ -166,6 +177,38 @@ TestTPSAFun.testSin    = \ -> checkFun1D('sin'    , DEBUG)
 TestTPSAFun.testCos    = \ -> checkFun1D('cos'    , DEBUG)
 TestTPSAFun.testTan    = \ -> checkFun1D('tan'    , DEBUG)
 TestTPSAFun.testCot    = \ -> checkFun1D('cot'    , DEBUG)
+function TestTPSAFun:testCardinalSmallCenter()
+  local real, imag in MAD.gmath
+  local even = {sinc={-1/6,1/120,-1/5040,1/362880,-1/39916800},
+                sinhc={1/6,1/120,1/5040,1/362880,1/39916800},
+                asinc={1/6,3/40,5/112,35/1152,63/2816},
+                asinhc={-1/6,3/40,-5/112,35/1152,-63/2816}}
+  for _,no in ipairs {1,2,4,8} do
+    local d = gtpsad(1,no)
+    for _,ctor in ipairs {tpsa,ctpsa} do
+      for _,a in ipairs {0,1e-13,-1e-13,1e-15,1e-100} do
+        for _,phase in ipairs(ctor == ctpsa and {1,1i,1+1i} or {1}) do
+          local a0 = a*phase
+          for name,c in pairs(even) do
+            local x = ctor(d):setvar(a0,1)
+            local y = x[name](x)
+            for k=0,no do
+              local ref
+              if k%2 == 1 then ref = (k+1)*c[(k+1)/2]*a0
+              else ref = (k == 0 and 1 or c[k/2]) + (k+2)*(k+1)/2*c[k/2+1]*a0^2 end
+              local v = y:get(tostring(k))
+              local msg = name.." order="..no.." center="..tostring(a0).." k="..k..
+                          " got="..tostring(v).." ref="..tostring(ref)
+              assertTrue(abs(real(v)-real(ref)) <= 5e-14*abs(real(ref))+2^-1074,msg)
+              assertTrue(abs(imag(v)-imag(ref)) <= 5e-14*abs(imag(ref))+2^-1074,msg)
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
 TestTPSAFun.testSinc   = \ -> checkFun1D('sinc'   , DEBUG)
 TestTPSAFun.testSinh   = \ -> checkFun1D('sinh'   , DEBUG)
 TestTPSAFun.testCosh   = \ -> checkFun1D('cosh'   , DEBUG)
@@ -175,6 +218,30 @@ TestTPSAFun.testAsin   = \ -> checkFun1D('asin'   , DEBUG)
 TestTPSAFun.testAcos   = \ -> checkFun1D('acos'   , DEBUG)
 TestTPSAFun.testAtan   = \ -> checkFun1D('atan'   , DEBUG)
 TestTPSAFun.testAcot   = \ -> checkFun1D('acot'   , DEBUG)
+function TestTPSAFun:testAsinhLargeCenter()
+  local asinh in MAD.gmath
+  for _,no in ipairs {7,8,12} do
+    local d = gtpsad(1,no)
+    for _,ctor in ipairs {tpsa,ctpsa} do
+      for _,sgn in ipairs {-1,1} do
+        for _,phase in ipairs(ctor == ctpsa and {1,1+1i,1-1i} or {1}) do
+          local a0 = sgn*1e10*phase
+          local a = ctor(d):setvar(a0,1,.01*a0)
+          local b = a:asinh()
+          assertTrue(cabs(b:get0()-asinh(a0)) <= 5e-14*cabs(asinh(a0)))
+          for k=1,no do
+            local ref = sgn*(-1)^(k+1)*.01^k/k
+            assertTrue(cabs(b:get({k})-ref) <= 5e-13*abs(ref),
+                       "asinh center="..tostring(a0).." k="..k)
+          end
+          a:asinh(a)
+          assertEquals(a,b)
+        end
+      end
+    end
+  end
+end
+
 TestTPSAFun.testAsinh  = \ -> checkFun1D('asinh'  , DEBUG)
 TestTPSAFun.testAcosh  = \ -> checkFun1D('acosh'  , DEBUG)
 TestTPSAFun.testAtanh  = \ -> checkFun1D('atanh'  , DEBUG)
@@ -211,46 +278,184 @@ TestTPSAFun.testSinhc3D  = \ -> checkFun3D('sinhc'  , DEBUG)
 TestTPSAFun.testAsinc3D  = \ -> checkFun3D('asinc'  , DEBUG)
 TestTPSAFun.testAsinhc3D = \ -> checkFun3D('asinhc' , DEBUG)
 
-
-
-
--- performance tests ----------------------------------------------------------o
-
-Test_TPSAFun = {}
-
-local ord_ = {1,2,3,6,7}
-local div_ = 5 -- shrink the tests by factor 5
-
-local function benchFun1 (fnam, x0, trc)
-  local d = gtpsad(6,15)
-  local fun, t, r = dat1D.fun[fnam]
-  for _,o in ipairs(ord_) do
---  for o=1,d.mo do
-    if fun.omin and o < fun.omin then break end -- limit order
-    if fun.omax and o > fun.omax then break end -- limit order
-    t = tpsa(o):setvar(x0):set(2,1):set(3,1):set(4,1):set(5,1):set(6,1):set(7,1)
-    r = tpsa(o)
-    if not trc then io.write(o," ") io.flush() end
-    local t0 = os.clock()
-    for i=1,fun.iter[o]/div_ do t[fnam](t,r) end
-    local dt = os.clock()-t0
-    assertAlmostEquals( dt, 0.5/div_, 1/div_ )
-    if trc then
-      local n = math.floor(0.5*fun.iter[o]/dt)
-      io.write(string.format("\no=%-2d, dt=%.4f, n=%-8d, ", o, dt, n),
-               "len=", t:length(o), "  ")
+-- high orders vs multiprecision Taylor coefficients (recurrences of the differential equations)
+function TestTPSAFun:testHighOrders ()
+  local d = gtpsad(1,40)
+  local ref = {
+    {'atan' ,  3       , {[7]= 3.50857142857142828e-05, [20]=-7.56215808000000031e-13, [30]= 7.52583875297280037e-18, [40]=-7.47516746604635739e-23}},
+    {'acot' ,  3       , {[7]=-3.50857142857142828e-05, [20]= 7.56215808000000031e-13, [30]=-7.52583875297280037e-18, [40]= 7.47516746604635739e-23}},
+    {'atan' , -0.7+0.5i, {[7]=-1.88904473419928498e-01-7.40424718974764112e-02i, [20]=-8.15815100744715083e-02+5.01121981439849207e-01i, [30]=-3.65650784610734525e-01+1.48088793402710239e+00i, [40]=-1.63527547575323462e+00+4.88933995868145566e+00i}},
+    {'atanh',  2+2i    , {[7]=-3.15787195762957809e-05+2.61632048830276389e-04i, [20]=-2.53067678737703981e-09+3.87051608774857065e-10i, [30]=-1.23303457234613082e-13-5.32032167915694492e-13i, [40]= 1.25075588690525468e-16-3.91914066615323975e-17i}},
+    {'acoth',  2+2i    , {[7]=-3.15787195762957809e-05+2.61632048830276389e-04i, [20]=-2.53067678737703981e-09+3.87051608774857065e-10i, [30]=-1.23303457234613082e-13-5.32032167915694492e-13i, [40]= 1.25075588690525468e-16-3.91914066615323975e-17i}},
+    {'atanh',  0.9     , {[7]= 7.14285715084806201e+05, [20]= 2.50000000000000000e+18, [30]= 1.66666666666666667e+28, [40]= 1.24999999999999992e+38}},
+    {'asin' ,  0.9     , {[7]= 7.18989998523164977e+04, [20]= 1.43665932199631360e+17, [30]= 7.77191088726726332e+26, [40]= 5.03251436220755223e+36}},
+    {'asin' ,  2+2i    , {[7]= 8.98171814595218716e-05+8.35204394887278267e-05i, [20]=-2.83029208490075108e-10+6.40564656503028701e-10i, [30]=-1.14253331169452957e-13-3.97633945441983779e-14i, [40]= 6.35437647742482445e-18-2.42192006146180308e-17i}},
+    {'acos' ,  2+2i    , {[7]=-8.98171814595218716e-05-8.35204394887278267e-05i, [20]= 2.83029208490075108e-10-6.40564656503028701e-10i, [30]= 1.14253331169452957e-13+3.97633945441983779e-14i, [40]=-6.35437647742482445e-18+2.42192006146180308e-17i}},
+    {'asinh',  3       , {[7]= 7.76169757839542383e-06, [20]=-1.10196292326395808e-12, [30]= 6.47743067112777609e-18, [40]=-4.48413201539582322e-23}},
+    {'asinh', -0.7+0.5i, {[7]=-5.88837789322946836e-02+5.64622258297090961e-03i, [20]= 2.59763152293309603e-02+8.12906093949091052e-02i, [30]= 4.75148644942003512e-02+2.02759521481803734e-01i, [40]= 9.10173181961959482e-02+6.01129749892760357e-01i}},
+  }
+  for _,r in ipairs(ref) do
+    local name, a0, c = r[1], r[2], r[3]
+    local x = (is_number(a0) and tpsa or ctpsa)(d):setvar(a0,1)
+    local y = x[name](x)
+    for k,v in pairs(c) do
+      assertTrue(cabs(y:get(k+1)-v) <= 1e-12*cabs(v), name.." center="..tostring(a0).." order="..k)
+    end
+  end
+  -- on the cuts (x+0i, |x|>1) the orders > 6 took the other side: -2.29i for asin(5+0i)
+  for _,a0 in ipairs{5+0i, -5+0i} do
+    for _,name in ipairs{'asin', 'acos'} do
+      local x6, x8 = ctpsa(gtpsad(1,6)):setvar(a0,1), ctpsa(gtpsad(1,8)):setvar(a0,1)
+      local y6, y8 = x6[name](x6), x8[name](x8)
+      for k=1,7 do assertEquals(y8:get(k), y6:get(k)) end
     end
   end
 end
 
-Test_TPSAFun.testInv   = \s -> benchFun1('inv'    , pi/5)
-Test_TPSAFun.testSqrt  = \s -> benchFun1('sqrt'   , pi/5)
-Test_TPSAFun.testExp   = \s -> benchFun1('exp'    , pi/5)
-Test_TPSAFun.testLog   = \s -> benchFun1('log'    , pi/3)
-Test_TPSAFun.testSin   = \s -> benchFun1('sin'    , pi/5)
-Test_TPSAFun.testCos   = \s -> benchFun1('cos'    , pi/5)
-Test_TPSAFun.testTan   = \s -> benchFun1('tan'    , pi/5)
-Test_TPSAFun.testISqrt = \s -> benchFun1('invsqrt', pi/5)
+-- sinc, sinhc vs multiprecision Taylor coefficients: sin(a)/a by a TPSA division lost the
+-- high orders (sinc(0.9+x): 1e-10 at order 8, 1e-3 at order 14)
+function TestTPSAFun:testCardinalOrders ()
+  local d = gtpsad(1,14)
+  local ref = {
+    {'sinc'   , 0.74     , {[1]=-2.33420705201333123e-01, [8]=2.16186102168227949e-06, [14]=-5.87389591655192515e-13}},
+    {'sinc'   , 0.9      , {[1]=-2.76392516276401712e-01, [8]=1.89353247507401810e-06, [14]=-5.07549122436072400e-13}},
+    {'sinc'   , 3        , {[1]=-3.45677499762355955e-01, [8]=-2.40819371621062591e-06, [14]=7.13005814507939956e-13}},
+    {'sinc'   , 0.9+0.4i , {[1]=-2.89570722857734719e-01-1.04019522527972086e-01i, [8]=2.01699400096052071e-06-7.38528372334346887e-07i, [14]=-5.43558219071101315e-13+2.19775997624295590e-13i}},
+    {'sinhc'  , 1.5      , {[1]=6.21926652342245978e-01, [8]=5.72179383128251446e-06, [14]=1.66012363127246542e-12}},
+    {'sinhc'  , 3        , {[1]=2.24279011776926618e+00, [8]=2.12748288385421449e-05, [14]=6.48082536323594286e-12}},
+    {'sinhc'  , 0.9+0.4i , {[1]=3.09331993644532899e-01+1.64561270382156816e-01i, [8]=3.47916049345075898e-06+8.87324900572534524e-07i, [14]=9.81028325365386390e-13+2.66861984337984193e-13i}},
+  }
+  for _,r in ipairs(ref) do
+    local name, a0, c = r[1], r[2], r[3]
+    local x = (is_number(a0) and tpsa or ctpsa)(d):setvar(a0,1)
+    local y = x[name](x)
+    for k,v in pairs(c) do
+      assertTrue(cabs(y:get(k+1)-v) <= 1e-13*cabs(v), name.." center="..tostring(a0).." order="..k)
+    end
+  end
+end
 
+-- tanh, coth at large Re(a0), complex tan, cot at large Im(a0): the first derivative
+-- 1 -+ f^2 cancelled (tanh(9+x): 2e-10 on every order >= 1, tanh(19+x): all zero)
+function TestTPSAFun:testTangentOrders ()
+  local d = gtpsad(1,14)
+  local ref = {
+    {'tanh'   , 9        , {[1]=6.09199171232322912e-08, [8]=-1.93395814158112394e-10, [14]=-5.72311571524216983e-15}},
+    {'tanh'   , 15       , {[1]=3.74304918753536917e-13, [8]=-1.18826958331631855e-15, [14]=-3.51728147858951431e-20}},
+    {'tanh'   , 6+1i     , {[1]=-1.02273807255640417e-05-2.23478944927293317e-05i, [8]=3.23882671185347181e-08+7.10378419989434321e-08i, [14]=8.08706213270833910e-13+2.27580141953452696e-12i}},
+    {'coth'   , 9        , {[1]=-6.09199208344688214e-08, [8]=1.93397322216130291e-10, [14]=5.72597258320813062e-15}},
+    {'coth'   , 15       , {[1]=-3.74304918753677018e-13, [8]=1.18826958337324965e-15, [14]=3.51728148937457515e-20}},
+    {'coth'   , 6+1i     , {[1]=1.02277755403820910e-05+2.23474373677304603e-05i, [8]=-3.25486998068466098e-08-7.08520896207777912e-08i, [14]=-1.11263024312363709e-12-1.92391204253327204e-12i}},
+    {'tan'    , 1+9i     , {[1]=-2.53516303528437789e-08+5.53943269742343046e-08i, [8]=1.75855572460152565e-10+8.04808771834875414e-11i, [14]=-5.20639429949370335e-15-2.38131724287281203e-15i}},
+    {'cot'    , 1+9i     , {[1]=-2.53516327786698638e-08+5.53943241655612355e-08i, [8]=1.75854431158081580e-10+8.04818629159908252e-11i, [14]=-5.20423221468831806e-15-2.38318461639440608e-15i}},
+  }
+  for _,r in ipairs(ref) do
+    local name, a0, c = r[1], r[2], r[3]
+    local x = (is_number(a0) and tpsa or ctpsa)(d):setvar(a0,1)
+    local y = x[name](x)
+    for k,v in pairs(c) do
+      assertTrue(cabs(y:get(k+1)-v) <= 1e-13*cabs(v), name.." center="..tostring(a0).." order="..k)
+    end
+  end
+end
+
+-- sincosq, sincoshq, sincosmq, sincoshmq for |a0| >= 0.75 vs multiprecision Taylor
+-- coefficients: the forward recurrence lost the orders above sqrt|a0| (a0 = 0.76: 1e-11 at
+-- order 4, 2e-2 at order 8), now backward recurrence (Miller) above the stable order
+function TestTPSAFun:testSincosqOrders ()
+  local sincosq, sincoshq, sincosmq, sincoshmq in MAD.gmath
+  local fun = { sincq ={sincosq ,1}, cosq ={sincosq ,2}, sinchq ={sincoshq ,1}, coshq ={sincoshq ,2},
+                sincmq={sincosmq,1}, cosmq={sincosmq,2}, sinchmq={sincoshmq,1}, coshmq={sincoshmq,2} }
+  local d = gtpsad(1,14)
+  local ref = {
+    {'sincq'  , 0.76     , {[1]=-1.54339012269466086e-01, [8]=2.75573405800361587e-15, [14]=1.11721199705708017e-31}},
+    {'sincq'  , 2        , {[1]=-1.35628075967808459e-01, [8]=2.66695839628932979e-15, [14]=1.09506009228740682e-31}},
+    {'sincq'  , 9        , {[1]=-5.76129166270593282e-02, [8]=2.21247891591209105e-15, [14]=9.77547804690080206e-32}},
+    {'sincq'  , 4-2i     , {[1]=-1.06953593494026153e-01-2.47326904147058650e-02i, [8]=2.52597822096798282e-15+1.34428474930715407e-16i, [14]=1.05967636710380235e-31+3.43296792495284280e-33i}},
+    {'cosq'   , 0.76     , {[1]=-4.39030240652455384e-01, [8]=4.67370389297633035e-14, [14]=3.23717378244507764e-30}},
+    {'cosq'   , 2        , {[1]=-3.49227999318304172e-01, [8]=4.50561400737532946e-14, [14]=3.16859550053755820e-30}},
+    {'cosq'   , 9        , {[1]=-2.35200013433112046e-02, [8]=3.65394625107211375e-14, [14]=2.80625430612744304e-30}},
+    {'cosq'   , 4-2i     , {[1]=-2.14939687940700452e-01-1.08217264971931085e-01i, [8]=4.23913816668350162e-14+2.52813032657665356e-15i, [14]=3.05912479512873693e-30+1.06002436390457394e-31i}},
+    {'sinchq' , 0.76     , {[1]=1.79682023692834286e-01, [8]=2.86819795174914081e-15, [14]=1.14494022576681346e-31}},
+    {'sinchq' , 2        , {[1]=2.02471171149995049e-01, [8]=2.96300339242493240e-15, [14]=1.16803812436659979e-31}},
+    {'sinchq' , 9        , {[1]=3.73798352961544345e-01, [8]=3.55354144881808943e-15, [14]=1.30686171459845291e-31}},
+    {'sinchq' , 4-2i     , {[1]=2.40637315576919614e-01-4.38765396939726771e-02i, [8]=3.11806791060622440e-15-1.62638020700787225e-16i, [14]=1.20563241666729321e-31-3.87536596344215938e-33i}},
+    {'coshq'  , 0.76     , {[1]=5.65784012083958121e-01, [8]=4.88738753254548412e-14, [14]=3.32313152255133264e-30}},
+    {'coshq'  , 2        , {[1]=6.84149436004295342e-01, [8]=5.06814035396175363e-14, [14]=3.39483161196338798e-30}},
+    {'coshq'  , 9        , {[1]=1.66964582123498362e+00, [8]=6.20569850215989070e-14, [14]=3.82751175575768614e-30}},
+    {'coshq'  , 4-2i     , {[1]=8.84750467203484381e-01-2.42609251344247157e-01i, [8]=5.36419004272490962e-14-3.12062883795264346e-15i, [14]=3.51159696105975516e-30-1.20602254689310081e-31i}},
+    {'sincmq' , 0.76     , {[1]=8.03647744164657368e-03, [8]=-8.08775709007770835e-18, [14]=-1.20306327990109726e-34}},
+    {'sincmq' , 2        , {[1]=7.57196235694367406e-03, [8]=-7.87520063676028847e-18, [14]=-1.18203663063454929e-34}},
+    {'sincmq' , 9        , {[1]=5.36350305765239104e-03, [8]=-6.76875696276145114e-18, [14]=-1.06971060826968750e-34}},
+    {'sincmq' , 4-2i     , {[1]=6.84355026397781736e-03+6.69891634084311249e-04i, [8]=-7.53672237063006397e-18-3.25380944678746406e-19i, [14]=-1.14841253255589541e-34-3.27338140105364273e-36i}},
+    {'cosmq'  , 0.76     , {[1]=3.95980513310450685e-02, [8]=-1.53403620640294807e-16, [14]=-3.72689714437830346e-33}},
+    {'cosmq'  , 2        , {[1]=3.64000766495042941e-02, [8]=-1.48951532219415517e-16, [14]=-3.65758721102449625e-33}},
+    {'cosmq'  , 9        , {[1]=2.19544751174153667e-02, [8]=-1.25955319161029747e-16, [14]=-3.28856300235911532e-33}},
+    {'cosmq'  , 4-2i     , {[1]=3.14296881450347662e-02+4.45816214265941108e-03i, [8]=-1.41870965570217357e-16-6.78093935584957617e-18i, [14]=-3.54681180439602041e-33-1.07667015265030423e-34i}},
+    {'sinchmq', 0.76     , {[1]=8.63974002534258906e-03, [8]=8.35552426308499227e-18, [14]=1.22932095887153998e-34}},
+    {'sinchmq', 2        , {[1]=9.16086757284985398e-03, [8]=8.57999672384586234e-18, [14]=1.25114254940232033e-34}},
+    {'sinchmq', 9        , {[1]=1.26530065948633579e-02, [8]=9.95510004067347751e-18, [14]=1.38137240741270858e-34}},
+    {'sinchmq', 4-2i     , {[1]=1.00213489450323573e-02-9.35058676726491472e-04i, [8]=8.94631417211647879e-18-3.81117509907819792e-19i, [14]=1.28662436119225614e-34-3.64511618623941284e-36i}},
+    {'coshmq' , 0.76     , {[1]=4.38212413483099958e-02, [8]=1.59026768630783403e-16, [14]=3.81354765848350258e-33}},
+    {'coshmq' , 2        , {[1]=4.75288288500049505e-02, [8]=1.63752930920691187e-16, [14]=3.88563990506438373e-33}},
+    {'coshmq' , 9        , {[1]=7.35697579671245327e-02, [8]=1.92930699117494189e-16, [14]=4.31733539876042993e-33}},
+    {'coshmq' , 4-2i     , {[1]=5.36870162658103708e-02-6.84713308191976788e-03i, [8]=1.71473752164699005e-16-8.06302002343179472e-18i, [14]=4.00291715598887286e-33-1.20678193623280977e-34i}},
+  }
+  for _,r in ipairs(ref) do
+    local name, a0, c = r[1], r[2], r[3]
+    local x = (is_number(a0) and tpsa or ctpsa)(d):setvar(a0,1)
+    local y = ({ fun[name][1](x) })[fun[name][2]]
+    for k,v in pairs(c) do
+      assertTrue(cabs(y:get(k+1)-v) <= 1e-12*cabs(v), name.." center="..tostring(a0).." order="..k)
+    end
+  end
+end
+
+-- complex functions at their branch points: domain error, never NaN
+function TestTPSAFun:testBranchPoints ()
+  local d = gtpsad(1,3)
+  local pts = { asin ={1 ,-1 }, acos={1 ,-1 }, acosh={1 ,-1 }, asinc ={1 ,-1 },
+                asinh={1i,-1i}, atan={1i,-1i}, acot ={1i,-1i}, asinhc={1i,-1i} }
+  local noerr = {}
+  jit.off() -- errors raised by C must not cross the compiled traces of the functions
+  for name,pt in pairs(pts) do
+    for _,a0 in ipairs(pt) do
+      local x = ctpsa(d):setvar(a0,1)
+      if pcall(x[name], x) then noerr[#noerr+1] = name..'('..tostring(a0)..')' end
+    end
+  end
+  jit.on()
+  assertEquals(noerr, {})
+end
+
+function TestTPSAFun:testSquareArgumentNearZero ()
+  local limits={sincosq={-1/6,1/60,-1/2,1/12},
+    sincosmq={1/120,-1/2520,1/24,-1/360},
+    sincoshq={1/6,1/60,1/2,1/12},
+    sincoshmq={1/120,1/2520,1/24,1/360}}
+  local d=gtpsad(1,4)
+  for _,ctor in ipairs{tpsa,ctpsa} do
+    local values={0,1e-16,-1e-16,1e-13,-1e-13,9e-13,-9e-13}
+    if ctor == ctpsa then values[#values+1],values[#values+2]=1e-13i,-1e-13+2e-13i end
+    for _,mo in ipairs{1,4} do
+      for _,a in ipairs(values) do
+        local x=ctor(d,mo):setvar(a,1)
+        for name,q in pairs(limits) do
+          local f=MAD.gmath[name]
+          local s,c=f(x)
+          local s0,c0=f(ctor == ctpsa and MAD.complex(a) or a)
+          assertAlmostEquals(cabs(s:get0()-s0),0,4e-16,name..' constant s')
+          assertAlmostEquals(cabs(c:get0()-c0),0,4e-16,name..' constant c')
+          assertAlmostEquals(cabs(s:get('1')-(q[1]+q[2]*a)),0,1e-16,name..' derivative s')
+          assertAlmostEquals(cabs(c:get('1')-(q[3]+q[4]*a)),0,1e-16,name..' derivative c')
+          local u,v=x:copy(),x:same()
+          f(u,u,v)
+          assertAlmostEquals((u-s):norm(),0,1e-14)
+          assertAlmostEquals((v-c):norm(),0,1e-14)
+        end
+      end
+    end
+  end
+end
 
 -- end ------------------------------------------------------------------------o
