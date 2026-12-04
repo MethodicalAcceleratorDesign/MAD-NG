@@ -1,0 +1,522 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track maps tests: symplecticity, order of convergence, Lorentz force
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Provide regression test suites for the properties of the maps of the elements
+    of track, over the matrix of the directions and charges: sdir = +-1 (track
+    dir), edir = +-1 (sequence dir), charges +1, -1, +2, -3, particles and damaps,
+    Lua and C++ maps.
+  - Symplecticity: the 15 Poisson brackets of the map are those of the identity
+    at every order below the order of the damap (order 0 is the matrix).
+  - Order of convergence: the error against the number of slices follows the
+    order of the method (2, 4, 6, 8) for all the thick elements.
+  - Lorentz force: the bodies are the maps of the equations of motion in the
+    field, integrated by Runge-Kutta (MAD.rkint), independently of the maps.
+
+  Criteria (no tuned tolerance):
+  - Strengths are divided by |charge| in the order tests (same regime for all the
+    beams); the charge itself is checked by the Lorentz test.
+  - Brackets: residual of order o below eps times the order o of the square of
+    the sum of the |coefficients| of the gradients of the map, i.e. eps |R|^2 at
+    the order 0 (rounding of one product; the maps are compositions of several).
+    Control: a map with px scaled by 1+1e-12 fails.
+  - Order: errors e(n) of the map (order 2, all coefficients) for n = 1 to 16
+    slices against a reference (method 8, 32 slices) known within r (distance to
+    DKD, method 8, 64 slices); the errors above 100 r are used (1% on e, 0.03 on
+    the observed order). A symmetric scheme of order p has e(n) = a n^-p (1 + b
+    n^-2 + ...): the observed order q(n) = log2(e(n)/e(2n)) tends to p, not always
+    from one side (thick elseparator with multipoles backward, method 8: 8.50,
+    8.03, 7.91, 8.00). Checked on the finest slices: q rounds to p (|q - p| < 0.5).
+    The particle is the order 0 of the map for every method and slicing (rounding
+    of the n 2^(p/2+1) maps of the scheme).
+  - Lorentz: |map - RK| below the sum of the changes of both when their steps
+    are halved (each is 255 times its own error at the order 8), plus the rounding
+    of the RK steps, nstep eps |map|.
+
+  Remarks:
+  - Strengths are per unit charge: the force is charge times the field, the
+    direction of the sequence (edir) flips the magnetic force and the curvature,
+    not the electric force; tracking backward (sdir = -1) is the integration of
+    the same equations from the exit to the entry.
+  - Thick RF elements integrate the phase running in the body with Gauss-Legendre
+    kicks, their number depends on the length of the slice: the error is not a
+    power law of the number of slices. The order is checked with the Yoshida kicks
+    (option.nocavglk) and the Gauss-Legendre kicks are checked not less accurate.
+  - Not covered: maps with radiation, changenrj (not symplectic by design),
+    linmap, genmap (maps of the user), ackicker (depends on the turn).
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertTrue, assertEquals                                  in MAD.utest
+local track, beam, sequence, damap, element, option, rkint     in MAD
+local eps                                                       in MAD.constant
+local sqrt                                                      in MAD.gmath
+local fringe                                                    in element.flags
+local abs, max, log                                             in math
+
+local E = element
+
+-- matrix of the directions and charges -----------------------------------------o
+
+local beams
+local function getbeams ()
+  beams = beams or { beam { particle='proton'    , energy=2 },
+                     beam { particle='antiproton', energy=2 },
+                     beam { particle='utest_mp2', mass=3.7, charge= 2, energy=20 },
+                     beam { particle='utest_mm3', mass=10 , charge=-3, energy=50 } }
+  return beams
+end
+
+-- calls fun(ib, beam, edir, sdir, msg) over the matrix
+local function matrix_of (fun)
+  for ib,b in ipairs(getbeams()) do
+  for _,edir in ipairs{1,-1} do
+  for _,sdir in ipairs{1,-1} do
+    fun(ib, b, edir, sdir, string.format(' charge=%d edir=%d sdir=%d', b.charge, edir, sdir))
+  end end end
+end
+
+local names = {'x','px','y','py','t','pt'}
+
+-- distance of two maps: largest sum of the |differences| of the coefficients
+local function dist (a, b)
+  local d = 0
+  for i=1,6 do d = max(d, (a[i]-b[i]):norm()) end
+  return d
+end
+
+-- symplecticity ----------------------------------------------------------------o
+
+local mis = { dx=1e-4, dy=-2e-4, dz=1e-4, dtheta=1e-4, dphi=-2e-4, dpsi=3e-4 }
+
+-- maps of the elements; mth: body integrated by the method (checked for all methods and models)
+local maps = {
+  { 'drift'      , \-> E.drift       { l=1 } },
+  { 'sbend'      , \-> E.sbend       { l=2, angle=0.1 } },
+  { 'sbend_k1'   , \-> E.sbend       { l=2, angle=0.1, k1=0.03 }, mth=true },
+  { 'sbend_k2'   , \-> E.sbend       { l=2, angle=0.1, k1=0.03, k2=0.2, model='DKD' } },
+  { 'sbend_face' , \-> E.sbend       { l=2, angle=0.1, k1=0.03, e1=0.03, e2=0.02, h1=0.2, h2=-0.1,
+                                       hgap=0.03, fint=0.7, fintx=0.4, fringe=fringe.comb } },
+  { 'sbend_k0'   , \-> E.sbend       { l=2, angle=0.1, k0=0.052 } },
+  { 'rbend'      , \-> E.rbend       { l=2, angle=0.1 } },
+  { 'rbend_k1'   , \-> E.rbend       { l=2, angle=0.1, k1=0.02, fringe=fringe.comb }, mth=true },
+  { 'rbend_true' , \-> E.rbend       { l=2, angle=0.1, true_rbend=true, e1=0.01, e2=0.02, k1=0.01 } },
+  { 'quad'       , \-> E.quadrupole  { l=1, k1=0.4 }, mth=true },
+  { 'quad_dkd'   , \-> E.quadrupole  { l=1, k1=-0.4, k2=1, model='DKD', fringe=fringe.mult } },
+  { 'quad_skew'  , \-> E.quadrupole  { l=1, k1=0.3, k1s=0.2, fringe=fringe.comb } },
+  { 'quad_mult'  , \-> E.quadrupole  { l=1, k1=0.4, k3=5, knl={0,0,0.3}, ksl={0,0.01} }, mth=true },
+  { 'quad_k0'    , \-> E.quadrupole  { l=1, k0=0.01, k0s=-0.005, k1=0.4 }, mth=true },
+  { 'quad_angle' , \-> E.quadrupole  { l=1, angle=0.02, k1=0.4 }, mth=true },
+  { 'quad_fast'  , \-> E.quadrupole  { l=1, angle=0.02, k0=0.015, k1=0.4, fastmap=true,
+                                       straight_field=false }, fast=true },
+  { 'quad_qsad'  , \-> E.quadrupole  { l=1, k1=0.4, fringe=fringe.qsad, f1=0.05, f2=1e-4 } },
+  { 'quad_tilt'  , \-> E.quadrupole  { l=1, k1=0.4, tilt=0.3 } },
+  { 'quad_mis'   , \-> E.quadrupole  { l=1, k1=0.4, misalign=mis } },
+  { 'sext'       , \-> E.sextupole   { l=0.3, k2=3, k2s=1 }, mth=true },
+  { 'sext_fringe', \-> E.sextupole   { l=0.3, k2=3, k2s=1, fringe=fringe.mult } },
+  { 'octu'       , \-> E.octupole    { l=0.3, k3=30, k3s=-10 }, mth=true },
+  { 'deca'       , \-> E.decapole    { l=0.3, k4=300 } },
+  { 'dodeca'     , \-> E.dodecapole  { l=0.3, k5=3000 } },
+  { 'sol'        , \-> E.solenoid    { l=1, ks=0.3 } },
+  { 'sol_fringe' , \-> E.solenoid    { l=1, ks=0.3, fringe=fringe.solen } },
+  { 'sol_mult'   , \-> E.solenoid    { l=1, ks=0.3, knl={0.001,0.05,0.5}, ksl={0,0.02} }, mth=true },
+  { 'kicker'     , \-> E.kicker      { l=0.5, hkick=1e-4, vkick=-2e-4 } },
+  { 'kicker_thin', \-> E.kicker      { l=0, hkick=1e-4, vkick=-2e-4 } },
+  { 'tkicker'    , \-> E.tkicker     { l=0.5, hkick=1e-4, vkick=-2e-4, knl={0,0.01} }, mth=true },
+  { 'wiggler'    , \-> E.wiggler     { l=1, hkick=1e-3, vkick=-2e-3 }, mth=true },
+  { 'elsep'      , \-> E.elseparator { l=1, ex=5, ey=-3 } },
+  { 'elsep_mult' , \-> E.elseparator { l=1, ex=5, ey=-3, knl={0,0.1,2} }, mth=true },
+  { 'elsep_tilt' , \-> E.elseparator { l=1, ex=5, tilt=0.4 } },
+  { 'rfcav'      , \-> E.rfcavity    { l=0.5, volt=8, freq=400, lag=0.1 }, mth=true },
+  { 'rfcav_thin' , \-> E.rfcavity    { l=0, volt=8, freq=400, lag=0.1 } },
+  { 'rfcav_bess' , \-> E.rfcavity    { l=0.5, volt=8, freq=400, lag=0.1, n_bessel=3 } },
+  { 'rfcav_frng' , \-> E.rfcavity    { l=0.5, volt=8, freq=400, lag=0.1, fringe=fringe.rfcav } },
+  { 'rfcav_mult' , \-> E.rfcavity    { l=0.5, volt=8, freq=400, lag=0.1, knl={0,0.02}, ksl={0,0.01} } },
+  { 'rfmult'     , \-> E.rfmultipole { l=0.5, volt=2, freq=400, lag=0.1, knl={0,0.1,1}, ksl={0,0.02} },
+                                       mth=true },
+  { 'rfmult_thin', \-> E.rfmultipole { l=0, volt=2, freq=400, lag=0.1, knl={0,0.1,1}, ksl={0,0.02} } },
+  { 'crab'       , \-> E.crabcavity  { l=0.5, volt=2, freq=400, lag=0.1 }, mth=true },
+  { 'crab_thin'  , \-> E.crabcavity  { l=0, volt=2, freq=400, lag=0.1 } },
+  { 'mult'       , \-> E.multipole   { knl={0.01,0.02,0.3,5}, ksl={0,0.01,0.2} } },
+  { 'mult_angle' , \-> E.multipole   { knl={0.01,0.02,0.3}, ksl={0,0.01}, angle=0.01, lrad=0.5 } },
+  { 'mult_ksi'   , \-> E.multipole   { knl={0,0.02}, ksi=0.1, lrad=0.5 } },
+  { 'nllens'     , \-> E.nllens      { knll=1e-4, cnll=0.01, enabled=true } },
+  { 'beambeam'   , \-> E.beambeam    { sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11,
+                                       kckorbit=true, enabled=true } },
+  { 'wire'       , \-> E.wire        { l=0, current=100, l_phy=1, l_int=1, xma=0.01, yma=-0.005 } },
+  { 'xrotation'  , \-> E.xrotation   { angle=0.01 } },
+  { 'yrotation'  , \-> E.yrotation   { angle=-0.02 } },
+  { 'srotation'  , \-> E.srotation   { angle=0.3 } },
+  { 'translate'  , \-> E.translate   { dx=1e-3, dy=-2e-3, dz=0.01 } },
+  { 'changeref'  , \-> E.changeref   { dx=1e-3, dy=-2e-3, dz=0.01, dtheta=0.01, dphi=-0.02, dpsi=0.3 } },
+}
+
+local Xs = {x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=1e-5, pt=2e-4} -- orbit of the maps
+
+-- copy of t with the |coefficients|
+local function absc (t)
+  local r = t:copy()
+  for i=1,r:maxlen() do
+    if t:get(i) < 0 then r:set(i,-1,0) end
+  end
+  return r
+end
+
+-- largest residual of the 15 brackets over its rounding scale, per order below the order of M
+local function brackets (M)
+  local mo, G, res = M[1]:mord(), 0, {}
+  for i=1,6 do
+    local A = absc(M[i])
+    for k=1,6 do G = G + A:deriv(k) end
+  end
+  local S = G*G
+  for o=0,mo-1 do res[o] = 0 end
+  for i=1,6 do for j=i+1,6 do
+    local r = M[i]:poisbra(M[j],6) - (i%2 == 1 and j == i+1 and 1 or 0)
+    for o=0,mo-1 do res[o] = max(res[o], r:getord(o):norm()/(eps*S:getord(o):norm())) end
+  end end
+  return res
+end
+
+local function assertSymplectic (M, msg)
+  for o,r in pairs(brackets(M)) do
+    assertTrue(r < 1, string.format('%s: Poisson brackets, order %d: %.3g eps', msg, o, r))
+  end
+end
+
+local function map_of (elm, b, edir, sdir, mo, cm, opt)
+  local seq = sequence 'seq' { l=3, refer='entry', dir=edir, elm { at=0.5 } }
+  local cmd = { sequence=seq, beam=b, X0=mo > 0 and damap{nv=6, mo=mo}:set0(Xs) or
+                {x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt}, dir=sdir, cmap=cm, nslice=2,
+                save=false }
+  for k,v in pairs(opt or {}) do cmd[k] = v end
+  local _, m = track(cmd)
+  return m[1]
+end
+
+TestTrackMaps = {}
+
+-- all the maps over the matrix: brackets at the orders 0 to 2, Lua maps = C++ maps (all the
+-- coefficients), particle = order 0 of the damap
+function TestTrackMaps:testSymplectic ()
+  for _,c in ipairs(maps) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local out = {}
+      for i,cm in ipairs{false,true} do
+        local msg = c[1]..cfg..(cm and ' C++' or ' Lua')
+        local M = map_of(c[2](), b, edir, sdir, 3, cm)
+        assertSymplectic(M, msg)
+        -- fast map of the curved quadrupole: particles and maps of order 1 (order 3: body of the sbend)
+        local D = c.fast and map_of(c[2](), b, edir, sdir, 1, cm) or M
+        local p = map_of(c[2](), b, edir, sdir, 0, cm)
+        for j,k in ipairs(names) do
+          assertTrue(abs(p[k]-D[j]:get(1)) <= eps*(abs(Xs[k])+abs(p[k])), msg..': particle vs map, '..k)
+        end
+        out[i] = M
+      end
+      assertEquals(dist(out[1], out[2]), 0, c[1]..cfg..': Lua vs C++')
+    end)
+  end
+end
+
+-- bodies integrated by the method: symplectic for all the methods, models and slices
+function TestTrackMaps:testSymplecticMethods ()
+  local bms = getbeams()
+  for _,c in ipairs(maps) do if c.mth then
+    for _,ib in ipairs{1,4} do
+    for _,model in ipairs{'DKD','TKT'} do
+    for _,method in ipairs{2,4,6,8} do
+    for _,nslice in ipairs{1,3} do
+      local e = c[2]() ; e.method, e.model = method, model
+      local M = map_of(e, bms[ib], ib == 1 and 1 or -1, 1, 3, true, {nslice=nslice})
+      assertSymplectic(M, string.format('%s charge=%d %s method=%d nslice=%d', c[1], bms[ib].charge,
+                                        model, method, nslice))
+    end end end end
+  end end
+end
+
+-- control: a relative change of 1e-12 of px is seen (the criterion is not blind)
+function TestTrackMaps:testSymplecticControl ()
+  for _,name in ipairs{'drift','quad','sbend_k1','sol_mult','rfcav'} do
+    for _,c in ipairs(maps) do if c[1] == name then
+      local M = map_of(c[2](), getbeams()[1], 1, 1, 3, true)
+      assertSymplectic(M, name)
+      M[2] = M[2]*(1+1e-12)
+      assertTrue(brackets(M)[0] > 1, name..': not symplectic map not seen')
+    end end
+  end
+end
+
+-- order of convergence ---------------------------------------------------------o
+
+local Xc = {x=2e-2, px=-5e-3, y=1.5e-2, py=4e-3, t=0, pt=1e-3} -- large orbit (non-linear regime)
+local L  = 1.5
+
+-- thick elements, strengths times s (1/|charge|: same regime for all the beams, the charge itself is
+-- checked by the Lorentz test); exact: models with the exact map of the body; ulp: Lua and C++ maps apart
+-- by one rounding (TKT, method 8, 1 slice: one coefficient, 1.1e-19, 5 of the 16 cases of the matrix)
+local thick = {
+  { 'quad'      , \s -> E.quadrupole  { l=L, k1=0.25*s } },
+  { 'quad_skew' , \s -> E.quadrupole  { l=L, k1=0.25*s, k1s=0.1*s } },
+  { 'quad_k0'   , \s -> E.quadrupole  { l=L, k1=0.25*s, k0=0.02*s } },
+  { 'quad_mult' , \s -> E.quadrupole  { l=L, k1=0.25*s, k2=2*s } },
+  { 'quad_angle', \s -> E.quadrupole  { l=L, k1=0.25*s, angle=0.03, k0=0.03/L*s }, ulp=true },
+  { 'sext'      , \s -> E.sextupole   { l=L, k2=2*s } },
+  { 'octu'      , \s -> E.octupole    { l=L, k3=100*s } },
+  { 'deca'      , \s -> E.decapole    { l=L, k4=5000*s } },
+  { 'dodeca'    , \s -> E.dodecapole  { l=L, k5=2e5*s } },
+  { 'sbend'     , \s -> E.sbend       { l=L, angle=0.075, k0=0.075/L*s }, exact={TKT=true} },
+  { 'sbend_k1'  , \s -> E.sbend       { l=L, angle=0.075, k0=0.075/L*s, k1=0.25*s } },
+  { 'rbend'     , \s -> E.rbend       { l=L, angle=0.075, k0=0.075/L*s }, exact={TKT=true} },
+  { 'rbend_k1'  , \s -> E.rbend       { l=L, angle=0.075, k0=0.075/L*s, k1=0.25*s } },
+  { 'sol'       , \s -> E.solenoid    { l=L, ks=0.5*s }, exact={TKT=true, DKD=true} },
+  { 'sol_mult'  , \s -> E.solenoid    { l=L, ks=0.5*s, knl={0,0.3*s,2*s} } },
+  { 'kicker'    , \s -> E.kicker      { l=L, hkick=8e-2*s, vkick=-5e-2*s } },
+  { 'tkicker'   , \s -> E.tkicker     { l=L, hkick=5e-3*s, vkick=-3e-3*s, knl={0,0.3*s} } },
+  { 'wiggler'   , \s -> E.wiggler     { l=L, hkick=8e-2*s, vkick=-5e-2*s } },
+  { 'elsep'     , \s -> E.elseparator { l=L, ex=1*s, ey=-0.5*s }, exact={TKT=true, DKD=true} },
+  { 'elsep_mult', \s -> E.elseparator { l=L, ex=1*s, ey=-0.5*s, knl={0,0.3*s,2*s} } },
+}
+
+-- thick RF elements, phase 2 pi f l/(beta c) < 1 over the body
+local rf = {
+  { 'rfcav'     , \s -> E.rfcavity    { l=L, volt=300*s, freq=20, lag=0.1 } },
+  { 'rfcav_mult', \s -> E.rfcavity    { l=L, volt=300*s, freq=20, lag=0.1, knl={0,0.3*s} } },
+  { 'rfmult'    , \s -> E.rfmultipole { l=L, volt=30*s, freq=20, lag=0.1, knl={0,0.3*s,2*s} } },
+  { 'crab'      , \s -> E.crabcavity  { l=L, volt=30*s, freq=20, lag=0.1 } },
+}
+
+local slices = {1,2,4,8,16}
+
+-- map (order 2) or particle through the element alone, method and model of the element
+local function body (c, b, edir, sdir, model, method, nslice, cm, mo)
+  local e = c[2](1/abs(b.charge)) ; e.method, e.model = method, model -- the command method can be raised
+  local seq = sequence 'seq' { l=L, refer='entry', dir=edir, e { at=0 } }
+  local _, m = track { sequence=seq, beam=b, dir=sdir, nslice=nslice, fringe=false, cmap=cm, save=false,
+                       X0=mo == 0 and {x=Xc.x, px=Xc.px, y=Xc.y, py=Xc.py, t=Xc.t, pt=Xc.pt} or
+                          damap{nv=6, mo=mo or 2}:set0(Xc) }
+  return m[1]
+end
+
+local function orbit_dist (p, M)
+  local d = 0
+  for j,k in ipairs(names) do d = max(d, abs(p[k]-M[j]:get(1))) end
+  return d
+end
+
+local function order (e1, e2) return log(e1/e2)/log(2) end
+
+-- law of the errors e(n) of a scheme of order p against the slices; r: accuracy of the reference
+local function assertOrder (e, p, r, msg)
+  local k = 0
+  for i=1,#e do if e[i] >= 100*r then k = i else break end end
+  assertTrue(k >= 2, string.format('%s: errors at the level of the reference (%.1e, %.1e)', msg, e[1], e[2]))
+  local q = order(e[k-1], e[k])
+  assertTrue(abs(q-p) < 0.5, string.format('%s: observed order %.2f', msg, q))
+end
+
+-- errors of the map against the references, methods 2 to 8, both models; particle = order 0 of the map
+local function check_orders (c, b, edir, sdir, cfg)
+  local ref, ref2 = body(c, b, edir, sdir, 'TKT', 8, 32, true), body(c, b, edir, sdir, 'DKD', 8, 64, true)
+  local r = dist(ref, ref2)
+  for _,model in ipairs{'TKT','DKD'} do for _,p in ipairs{2,4,6,8} do
+    local msg = string.format('%s%s %s method=%d', c[1], cfg, model, p)
+    local e = {}
+    for i,n in ipairs(slices) do
+      local M, P = body(c, b, edir, sdir, model, p, n, true), body(c, b, edir, sdir, model, p, n, true, 0)
+      for j,k in ipairs(names) do
+        assertTrue(abs(P[k]-M[j]:get(1)) <= n*2^(p/2+1)*eps*(abs(Xc[k])+abs(P[k])), -- n 2^(p/2+1) maps
+                   string.format('%s nslice=%d: particle vs map, %s', msg, n, k))
+      end
+      e[i] = dist(M, ref)
+    end
+    if c.exact and c.exact[model] then -- exact body whatever the method and the slices
+      for i,n in ipairs(slices) do
+        assertTrue(e[i] < 100*r, string.format('%s nslice=%d: exact map, %.1e', msg, n, e[i]))
+      end
+    else
+      assertOrder(e, p, r, msg)
+    end
+  end end
+end
+
+function TestTrackMaps:testOrder ()
+  for _,c in ipairs(thick) do
+    matrix_of(function (ib, b, edir, sdir, cfg) check_orders(c, b, edir, sdir, cfg) end)
+  end
+end
+
+-- Lua maps = C++ maps (all the coefficients, particle) for all the methods and models, 1 slice
+function TestTrackMaps:testOrderLua ()
+  for _,c in ipairs(thick) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      for _,model in ipairs{'TKT','DKD'} do for _,p in ipairs{2,4,6,8} do
+        local msg = string.format('%s%s %s method=%d: Lua vs C++', c[1], cfg, model, p)
+        local ml, mc = body(c, b, edir, sdir, model, p, 1, false), body(c, b, edir, sdir, model, p, 1, true)
+        if c.ulp then assertTrue  (dist(ml, mc) <= eps*mc[1]:norm(), msg)
+        else          assertEquals(dist(ml, mc), 0, msg) end
+        local pl, pc = body(c, b, edir, sdir, model, p, 1, false, 0), body(c, b, edir, sdir, model, p, 1, true, 0)
+        for _,k in ipairs(names) do assertEquals(pl[k], pc[k], msg..', particle '..k) end
+      end end
+    end)
+  end
+end
+
+-- thick RF elements: order of the method with the Yoshida kicks, Gauss-Legendre kicks (default) not
+-- less accurate, Lua maps = C++ maps
+function TestTrackMaps:testOrderRF ()
+  local glk = option.nocavglk
+  local ok, err = pcall(function ()
+    for _,c in ipairs(rf) do
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        option.nocavglk = true
+        check_orders(c, b, edir, sdir, cfg..' Yoshida kicks')
+        local ref, ey, eg = body(c, b, edir, sdir, 'TKT', 8, 32, true), {}, {}
+        local r = dist(ref, body(c, b, edir, sdir, 'DKD', 8, 64, true))
+        for _,p in ipairs{2,4,6,8} do
+          for i,n in ipairs(slices) do ey[i] = dist(body(c, b, edir, sdir, 'TKT', p, n, true), ref) end
+          option.nocavglk = false
+          for i,n in ipairs(slices) do eg[i] = dist(body(c, b, edir, sdir, 'TKT', p, n, true), ref) end
+          local msg = string.format('%s%s method=%d', c[1], cfg, p)
+          assertEquals(dist(body(c, b, edir, sdir, 'TKT', p, 1, false), body(c, b, edir, sdir, 'TKT', p, 1, true)),
+                       0, msg..': Lua vs C++')
+          option.nocavglk = true
+          for i,n in ipairs(slices) do
+            assertTrue(eg[i] <= ey[i] + 100*r, string.format('%s nslice=%d: Gauss-Legendre kicks %.1e, Yoshida '..
+                                                             'kicks %.1e', msg, n, eg[i], ey[i]))
+          end
+        end
+      end)
+    end
+  end)
+  option.nocavglk = glk
+  assertTrue(ok, tostring(err))
+end
+
+-- Lorentz force ----------------------------------------------------------------o
+
+-- bodies and their fields per unit charge and reference momentum:
+-- kn, ks: straight multipoles, by + i bx = sum (kn + i ks) (x + i y)^n / n!
+-- h, k0, k1: curvature of the frame and field k0 + k1 x on the midplane
+-- bs: longitudinal field; ex, ey: electric field [MV/m]
+local fields = {
+  { 'quad'     , \-> E.quadrupole  { l=L, k1=0.25 }                     , kn={0,0.25}       , ks={} },
+  { 'quad_skew', \-> E.quadrupole  { l=L, k1=0.25, k1s=0.1 }            , kn={0,0.25}       , ks={0,0.1} },
+  { 'quad_k0'  , \-> E.quadrupole  { l=L, k1=0.25, k0=0.02, k0s=-0.01 } , kn={0.02,0.25}    , ks={-0.01} },
+  { 'quad_mult', \-> E.quadrupole  { l=L, k1=0.25, k2=2, k2s=-1 }       , kn={0,0.25,2}     , ks={0,0,-1} },
+  { 'sext'     , \-> E.sextupole   { l=L, k2=2, k2s=1 }                 , kn={0,0,2}        , ks={0,0,1} },
+  { 'octu'     , \-> E.octupole    { l=L, k3=100, k3s=-50 }             , kn={0,0,0,100}    , ks={0,0,0,-50} },
+  { 'deca'     , \-> E.decapole    { l=L, k4=5000 }                     , kn={0,0,0,0,5000} , ks={} },
+  { 'dodeca'   , \-> E.dodecapole  { l=L, k5=2e5 }                      , kn={0,0,0,0,0,2e5}, ks={} },
+  { 'kicker'   , \-> E.kicker      { l=L, hkick=8e-2, vkick=-5e-2 }     , kn={-8e-2/L}      , ks={-5e-2/L} },
+  { 'sbend'    , \-> E.sbend       { l=L, angle=0.075 }                 , h=0.075/L, k0=0.075/L, k1=0 },
+  { 'sbend_k1' , \-> E.sbend       { l=L, angle=0.075, k1=0.25 }        , h=0.075/L, k0=0.075/L, k1=0.25 },
+  { 'sbend_k0' , \-> E.sbend       { l=L, angle=0.075, k0=0.06, k1=0.25 }, h=0.075/L, k0=0.06  , k1=0.25 },
+  { 'sol'      , \-> E.solenoid    { l=L, ks=0.5 }                      , bs=0.5 },
+  { 'elsep'    , \-> E.elseparator { l=L, ex=1, ey=-0.5 }               , ex=1, ey=-0.5 },
+}
+
+-- derivative of the coordinates along s from the Lorentz force (px, py: kinetic momenta over the
+-- reference momentum, pt: kinetic energy in the electric field), charge q, beam b
+local function lorentz (c, q, edir, b)
+  local beta, h, f, ke = b.beta, (c.h or 0)*edir, q*edir, q*1e-3/b.pc
+  return function (s, z)
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+    local xp, yp, tp = px/pz, py/pz, (1/beta + pt)/pz
+    local r = z:same()
+    if c.ex then -- force q E (not flipped by edir), energy gain q E.dr
+      r[1], r[2] = xp, ke*c.ex*tp
+      r[3], r[4] = yp, ke*c.ey*tp
+      r[5], r[6] = 1/beta - tp, ke*(c.ex*xp + c.ey*yp)
+      return r
+    end
+    local bx, by, bs = 0, 0, c.bs or 0
+    if c.kn then -- Horner on (x + i y)
+      local n = max(#c.kn, #c.ks)
+      local re, im = c.kn[n] or 0, c.ks[n] or 0
+      for i=n-1,1,-1 do
+        re, im = (re*x - im*y)/i + (c.kn[i] or 0), (re*y + im*x)/i + (c.ks[i] or 0)
+      end
+      by, bx = re, im
+    elseif c.h then
+      -- field off the midplane from Maxwell in the curved frame, b0 = k0 + k1 x, hs = 1 + h x:
+      -- psi = sum_j (-1)^j y^(2j+1)/(2j+1)! D^j b0, D = dxx + h/hs dx, D hs^-m = m^2 h^2 hs^-(m+2)
+      local hs, d, yy = 1+h*x, c.k1*h/(1+h*x), y*y  -- d = D^j b0
+      local ty, tx = -yy/2, -y*yy/6                 -- (-1)^j y^(2j)/(2j)!, (-1)^j y^(2j+1)/(2j+1)!
+      by, bx = c.k0 + c.k1*x, c.k1*y
+      for j=1,4 do                                  -- (h y)^8 below the rounding
+        by = by + ty*d
+        bx = bx - tx*(2*j-1)*h*d/hs                 -- dx D^j b0 = -(2j-1) h/hs D^j b0
+        d  = d*((2*j-1)*h/hs)^2
+        ty, tx = -ty*yy/((2*j+1)*(2*j+2)), -tx*yy/((2*j+2)*(2*j+3))
+      end
+    end
+    local hs = 1 + h*x
+    r[1], r[2] = hs*xp, h*pz + hs*f*(yp*bs - by)
+    r[3], r[4] = hs*yp,        hs*f*(bx - xp*bs)
+    r[5], r[6] = 1/beta - hs*tp, 0*pt
+    return r
+  end
+end
+
+-- ends of the body: canonical to kinetic variables (sgn=1) and back (sgn=-1)
+-- solenoid: A = bs/2 (-y, x); electric field: potential -(ex x + ey y)
+local function ends (c, q, edir, b, z, sgn)
+  local r = z:copy()
+  if c.bs then
+    local a = sgn*q*edir*c.bs/2
+    r[2], r[4] = z[2] + a*z[3], z[4] - a*z[1]
+  elseif c.ex then
+    r[6] = z[6] + sgn*q*1e-3/b.pc*(c.ex*z[1] + c.ey*z[3])
+  end
+  return r
+end
+
+-- map of the body by Runge-Kutta (order 8), from the entry to the exit or back
+local function rkmap (c, b, edir, sdir, nstep)
+  local z = ends(c, b.charge, edir, b, damap{nv=6, mo=2}:set0(Xc), 1)
+  local s0, s1 = 0, L
+  if sdir < 0 then s0, s1 = L, 0 end
+  z = rkint.integrate(lorentz(c, b.charge, edir, b), s0, s1, z, {order=8, nstep=nstep})
+  return ends(c, b.charge, edir, b, z, -1)
+end
+
+-- maps (order 2, method 8) = Runge-Kutta of the Lorentz force in the field, over the matrix
+function TestTrackMaps:testLorentz ()
+  local nstep = 16
+  for _,c in ipairs(fields) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r1, r2 = rkmap(c, b, edir, sdir, nstep/2), rkmap(c, b, edir, sdir, nstep)
+      local m1, m2 = body(c, b, edir, sdir, 'TKT', 8, 8, true), body(c, b, edir, sdir, 'TKT', 8, 16, true)
+      local nrm = 0
+      for i=1,6 do nrm = max(nrm, m2[i]:norm()) end
+      local tol = dist(r1, r2) + dist(m1, m2) + nstep*eps*nrm
+      for _,cm in ipairs{true,false} do
+        local m = cm and m2 or body(c, b, edir, sdir, 'TKT', 8, 16, false)
+        local d = dist(m, r2)
+        assertTrue(d <= tol, string.format('%s%s %s: map vs Runge-Kutta %.1e, bound %.1e', c[1], cfg,
+                                           cm and 'C++' or 'Lua', d, tol))
+      end
+    end)
+  end
+end
+
+-- end ------------------------------------------------------------------------o
