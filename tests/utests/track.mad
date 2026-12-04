@@ -5488,6 +5488,78 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
   end end end
 end
 
+-- warnings "gradient integrated too coarsely" and "dipole kick integrated too coarsely": the code never changes
+-- nslice, the warning recommends the smallest number of equal slices that brings the element below the bound
+-- of the rule with one of the methods (kept in the flag wgrd of the command) and says where to set it: on the
+-- element (local) or on the command (global, its number is the minimum of all the elements). Checked: gradient,
+-- the number is ceil(phase/0.7); one slice less still warns; the number on the element or on the command does
+-- not, also for an element with a smaller nslice of its own; an element with its own weights is not helped
+-- by the command; dipole kick (0.1 rad, |k1| l^2 = 4): same number for the charges +1, -1, +2, -3 (strengths
+-- over the charge) and both tracking directions, the one of the opposite gradient for the reversed element,
+-- error of the matrix at this number below the bound 3e-5 of the rule (reference: method 8, 64 slices)
+function TestTrackReview:testCoarseNsliceAdvice ()
+  local track, sequence, beam, damap, element in MAD
+  local ffi = require 'ffi'
+  local ceil, sqrt in math
+  local bm = beam { particle='proton', energy=450 }
+  local function run (cls, e, c) -- recommended nslice (nil: no warning), matrix, number of warnings
+    local a = {at=0, fringe=0} ; for k,v in pairs(e) do a[k] = v end
+    local t = {sequence=sequence{l=a.l, refer='entry', dir=c and c.edir, element[cls](a)}, beam=c and c.beam or bm,
+               X0=damap{nv=6, mo=1}, save=false, dir=c and c.sdir, nslice=c and c.nslice}
+    local n = ffi.C.mad_warn_count
+    local _, m = track(t)
+    return m.wgrd, m[1]:get1(), ffi.C.mad_warn_count-n
+  end
+  local function with (e, k, v) local a = {} ; for i,x in pairs(e) do a[i] = x end ; a[k] = v ; return a end
+
+  -- gradient of the kicks, phase sqrt(|G| l) of the element: sbend with k1, sextupole at 1 mm (G = k2 rref)
+  for _,c in ipairs{ {'sbend', {l=1.5, angle=0.01, k1=0.25}, 0.75}, {'sbend', {l=1.5, angle=0.01, k1=-9}, 4.5},
+                     {'sbend', {l=1.5, angle=0.01, k1=0.9}, 1.5*sqrt(0.9)}, {'sextupole', {l=1, k2=2000}, sqrt(2)} } do
+    local cls, e, phi = c[1], c[2], c[3]
+    local msg = cls..' phase '..phi
+    local n, _, w = run(cls, e)
+    assertEquals(n, ceil(phi/0.7), msg)                                      -- 2, 7, 3, 3
+    assertEquals(w, 1, msg)
+    if n > 2 then assertEquals(run(cls, e, {nslice=n-1}), n, msg) end        -- one slice less: same advice
+    local n1, _, w1 = run(cls, e, {nslice=n})                                -- on the command (global)
+    assertTrue(n1 == nil, msg) ; assertEquals(w1, 0, msg)
+    assertTrue(run(cls, with(e, 'nslice', n)) == nil, msg)                   -- on the element (local)
+    assertTrue(run(cls, with(e, 'nslice', 1), {nslice=n}) == nil, msg)       -- command: minimum of all the elements
+  end
+  -- element with its own weights (longest slice 0.8: phase 1.14): number of equal slices, the command does not help
+  local e = {l=1.5, angle=0.01, k1=0.9, nslice={0.8, 0.1, 0.1}}
+  assertEquals(run('sbend', e), 3)
+  assertEquals(run('sbend', e, {nslice=3}), 3)
+  assertTrue(run('sbend', with(e, 'nslice', 3)) == nil)
+  assertEquals(run('sbend', with(e, 'nslice', false), {nslice={0.8, 0.1, 0.1}}), 3) -- weights of the command
+
+  -- dipole kick in a quadrupole (no method below the bound at 1 slice)
+  local beams = { bm, beam { particle='antiproton', energy=450 },
+                  beam { particle='utest_qnp2', mass=3.7, charge= 2, energy= 900 },
+                  beam { particle='utest_qnm3', mass=10 , charge=-3, energy=1350 } }
+  local nref = {[1]=3, [-1]=2} -- defocusing plane of the kick, focusing plane (reversed element)
+  for ib,b in ipairs(beams) do for _,edir in ipairs{1, -1} do for _,sdir in ipairs{1, -1} do
+    local q = b.charge
+    local e = {l=1, k1=-4/q, k0=0.1/q}
+    local c = {beam=b, edir=edir, sdir=sdir}
+    local msg = string.format('beam %d edir %d sdir %d', ib, edir, sdir)
+    local n = run('quadrupole', e, c)
+    assertEquals(n, nref[edir], msg)
+    local n1, mn, w1 = run('quadrupole', e, with(c, 'nslice', n))
+    assertTrue(n1 == nil, msg) ; assertEquals(w1, 0, msg)
+    local _, mr = run('quadrupole', with(with(e, 'method', 8), 'nslice', 64), c)
+    assertTrue((mn-mr):maxabs() < 3e-5, msg..' '..(mn-mr):maxabs())           -- measured: 7.6e-6, 5.8e-7
+  end end end
+  assertEquals(run('quadrupole', {l=1, k1=4, k0=0.1}), nref[-1])              -- opposite gradient
+  assertEquals(run('quadrupole', {l=1, k1=-4, k0=0.1}, {nslice=2}), 3)        -- one slice less: same advice
+  assertTrue(run('quadrupole', {l=1, k1=-4, k0=0.1, nslice=3}) == nil)        -- on the element (local)
+  assertTrue(run('quadrupole', {l=1, k1=-4, k0=0.1, nslice=1}, {nslice=3}) == nil) -- command: minimum of all
+  local e = {l=1, k1=-4, k0=0.05, nslice={0.8, 0.1, 0.1}}                     -- own weights: equal slices, local
+  assertEquals(run('quadrupole', e), 2)
+  assertEquals(run('quadrupole', e, {nslice=2}), 2)
+  assertTrue(run('quadrupole', with(e, 'nslice', 2)) == nil)
+end
+
 -- quadrupole with an angle: k0 = angle/l by default, as the bends (was 0: no dipole field, the particle
 -- left the curved reference). Reference: the reference orbit of a sector magnet with gradient is the
 -- axis, a particle on it stays on it; the explicit k0 gives the same map; k0 = 0 can still be asked

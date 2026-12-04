@@ -1302,7 +1302,23 @@ end
 local grdmax = { 0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7 }
 local rref   = 1e-3 -- reference amplitude [m] of the local gradient
 local kckmax = 1e-3 -- dipole kick [rad] per slice
-local grdelm, grdmth, grdnsl
+local grdwrn = { nslmax=1000 } -- last warning (elm, mth, nsl: not repeated), most slices tried (dip_choose)
+
+-- recommendation of the two warnings below (USER: the code never changes nslice, it recommends one and says
+-- where to set it): n, the smallest number of equal slices that brings this element below the bound with one
+-- of the methods. Where: on the element (local), or on the command (global: a number there is the minimum of
+-- slices of all the elements, see get_slicing); own: the element has its own weights, the command does not
+-- apply to it
+function grdwrn.advice (n, uneq, own)
+  local s = n and string.format("nslice=%d%s", n, uneq and " (equal slices)" or "")
+              or  string.format("more than %d slices", grdwrn.nslmax)
+  if own then
+    return "recommended for this element: "..s..", set on the element (local: its own slices replace the "
+         .."nslice of the command)"
+  end
+  return "recommended for this element: "..s..", set on the element (local) or on the command (global: at "
+       .."least as many slices for all the elements); value computed for this element only"
+end
 
 -- method from the dipole kick kck [rad] and the local gradient gl = |G l| [1/m] of the body
 local function grd_choose (elm, m, method, l, kck, gl)
@@ -1318,12 +1334,15 @@ local function grd_choose (elm, m, method, l, kck, gl)
   end
   method = 8
   if not m.wgrd then
-    m.wgrd = true
-    if not (grdelm == elm and grdmth == method and grdnsl == nsl) then
-      grdelm, grdmth, grdnsl = elm, method, nsl
+    local pht = sqrt(gl*fabs(l)) -- phase of the element: n equal slices with pht/n below the bound of method 8
+    local n = max(1, ceil(pht/grdmax[8])) ; while pht/n > grdmax[8] do n = n+1 end
+    m.wgrd = n -- flag of the command, holds the recommended nslice
+    if not (grdwrn.elm == elm and grdwrn.mth == method and grdwrn.nsl == nsl) then
+      grdwrn.elm, grdwrn.mth, grdwrn.nsl = elm, method, nsl
       warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for "
-         .."method %d (k1: local gradient of the kicks at %g m; first such element, reported once)",
-           elm.kind, elm.name, phi, grdmax[method], method, rref)
+         .."method %d (k1: local gradient of the kicks at %g m; first such element, reported once); %s",
+           elm.kind, elm.name, phi, grdmax[method], method, rref,
+           grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice))
     end
   end
   return method
@@ -1491,6 +1510,21 @@ local function dip_err (mth, k, h, lead, wa, wb, wc)
                 fabs(k*(cp*db-sp*da))), p2
 end
 
+-- first method from method with an error below grderr (th2: squared kick, the scale of dip_err), or nil, the
+-- smallest error and its method
+local function dip_best (method, u, wmx, bnd, wa, wb, wc, th2)
+  local emin, mmin = huge, method
+  for mth=method+method%2,8,2 do
+    local e, p2 = dip_err(mth, u, wmx, bnd, wa, wb, wc)
+    if bnd and wa then e = max(e, (dip_err(mth, u, wmx, bnd, wa, -wb, wc))) end -- any sign of the cross term
+    e = th2*e*(1 + 1.25*1.5^(mth-1)*th2*p2)
+    if mth == 4 then e = e + 0.0186*(wc or 1)^2*th2*th2*wmx^4 end
+    if e <= grderr then return mth end
+    if e < emin then emin, mmin = e, mth end -- strong gradient: the far kicks of 8 can be worse than 6
+  end
+  return nil, emin, mmin
+end
+
 -- p0: angle of the orbit at the entry of the body (quadrupole with angle: sin(angle/2), in x); second
 -- value: warning case
 local function dip_choose (elm, m, method, l, p0)
@@ -1509,31 +1543,30 @@ local function dip_choose (elm, m, method, l, p0)
   local q = k*b2 > 0 and (kn*(b*b-bs*bs) - 2*ks*b*bs)/(k*b2) or 0 -- 1: focusing, -1: defocusing
   if b2 == 0 and k > 0 then q = kn/k end                          -- no kick: plane of the angle (x)
   q = (1 - (chg*edir < 0 and -q or q))/2                          -- part of the kick in the defocusing plane
-  local bnd = wmx*nsl > 1+1e-12 or q > 1e-8 and q < 1-1e-8        -- unequal slices, tilted kick: bound
+  local uneq = wmx*nsl > 1+1e-12                                  -- unequal slices: bound
+  local bne  = q > 1e-8 and q < 1-1e-8                            -- tilted kick: bound
   local wa, wb, wc -- angle at the entry: p^2 over the largest of p0^2, theta^2 (scl)
   if p0 ~= 0 then
-    bnd = bnd or bs ~= 0 or ks ~= 0 -- angle and kick not in the same plane of the gradient: bound
+    bne = bne or bs ~= 0 or ks ~= 0 -- angle and kick not in the same plane of the gradient: bound
     local th = (b < 0 and -1 or 1)*chg*sqrt(b2)
     if th2 >= p0*p0 then wa, wb, wc = (p0/th)^2, -2*p0/th, 1
                     else wa, wb, wc = 1, -2*th/p0, (th/p0)^2 ; th2 = p0*p0 end
   end
-  if bnd or q > 0.5 then u = -u end
-  local emin, mmin = huge, method
-  for mth=method+method%2,8,2 do
-    local e, p2 = dip_err(mth, u, wmx, bnd, wa, wb, wc)
-    if bnd and wa then e = max(e, (dip_err(mth, u, wmx, bnd, wa, -wb, wc))) end -- any sign of the cross term
-    e = th2*e*(1 + 1.25*1.5^(mth-1)*th2*p2)
-    if mth == 4 then e = e + 0.0186*(wc or 1)^2*th2*th2*wmx^4 end
-    if e <= grderr then return mth end
-    if e < emin then emin, mmin = e, mth end -- strong gradient: the far kicks of 8 can be worse than 6
-  end
+  local bnd = uneq or bne
+  local mth, emin, mmin = dip_best(method, (bnd or q > 0.5) and -u or u, wmx, bnd, wa, wb, wc, th2)
+  if mth then return mth end
   if not m.wgrd then
-    m.wgrd = true
-    if not (grdelm == elm and grdmth == mmin and grdnsl == nsl) then
-      grdelm, grdmth, grdnsl = elm, mmin, nsl
+    local n, ue = nil, (bne or q > 0.5) and -u or u -- smallest number of equal slices with a method below grderr
+    for i=uneq and 1 or nsl+1,grdwrn.nslmax do
+      if dip_best(method, ue, 1/i, bne, wa, wb, wc, th2) then n = i break end
+    end
+    m.wgrd = n or true -- flag of the command, holds the recommended nslice
+    if not (grdwrn.elm == elm and grdwrn.mth == mmin and grdwrn.nsl == nsl) then
+      grdwrn.elm, grdwrn.mth, grdwrn.nsl = elm, mmin, nsl
       warn("%s '%s': dipole kick integrated too coarsely, error of the matrix %.2g > %.2g with method "
          .."%d, the best one (kick %.3g rad, |k1|*l^2 = %.3g, %d slice(s); first such element, reported "
-         .."once)", elm.kind, elm.name, emin, grderr, mmin, sqrt(b2)*fabs(chg), fabs(u), nsl)
+         .."once); %s", elm.kind, elm.name, emin, grderr, mmin, sqrt(b2)*fabs(chg), u, nsl,
+           grdwrn.advice(n, uneq, slc and elm.nslice))
     end
   end
   return mmin, true
