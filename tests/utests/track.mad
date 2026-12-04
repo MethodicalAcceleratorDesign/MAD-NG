@@ -4067,36 +4067,18 @@ function TestTrackReview:testQuadrupoleAngleExactBody ()
                     {{k1=-0.5, angle=26.4e-3}, 0.0425}, {{k1=-0.5, angle=26.8e-3}} } do
   local a = c[1]
   local mx = err(a)
-  if c[2] then -- method 2 kept: its kicks at the nodes of Simpson, error of the method 4
-    local m2, m4 = err(a, 2), err(a, 4)
-    assertTrue(math.abs(m2/a.angle^2/c[2]-1) < 5e-3, 'method 2 k1='..a.k1..' angle='..a.angle..' '..m2)
-    assertTrue(mx < m2/5 and mx < 1.2*m4, 'kicks of Simpson k1='..a.k1..' angle='..a.angle..' '..mx..' '..m2..' '..m4)
-  else assertTrue(mx < 1e-5, 'method 4 k1='..a.k1..' angle='..a.angle..' '..mx) end
+  if c[2] then assertTrue(math.abs(mx/a.angle^2/c[2]-1) < 5e-3, 'method 2 k1='..a.k1..' angle='..a.angle..' '..mx)
+          else assertTrue(mx < 1e-5, 'method 4 k1='..a.k1..' angle='..a.angle..' '..mx) end
  end
- -- limit of the angle: differences linear in the angle. The quadrupole without angle keeps its kick in the
- -- middle (non-paraxial drift p^4/8 only), the one with an angle has its kicks at the nodes of Simpson: the
- -- limit differs from the quadrupole without angle by the quadrature error of that kick (4.5e-13 on the orbit,
- -- 6.1e-9 on the matrix, here l = 3, amplitudes 1e-3) and is the quadrupole without angle of the method 4
- local o = {mo=1}
- local function dif (m1, m0)
+ -- limit of the angle: the quadrupole without angle (differences linear in the angle)
+ for _,ang in ipairs{1e-12, 1e-9} do
+  local o = {mo=1}
+  local m0 = run('quadrupole', {l=3, k1=0.01}, o)
+  local m1 = run('quadrupole', {l=3, k1=0.01, angle=ang, k0=ang/3}, o)
   local d0, d1 = 0, (m1:get1()-m0:get1()):maxabs()
   for _,v in ipairs(co) do d0 = math.max(d0, math.abs(m1[v]:get0()-m0[v]:get0())) end
-  return d0, d1
- end
- local m0 = run('quadrupole', {l=3, k1=0.01}, o)
- local mz = run('quadrupole', {l=3, k1=0.01, angle=1e-14, k0=1e-14/3}, o)
- local m4 = run('quadrupole', {l=3, k1=0.01, method=4}, o)
- for _,ang in ipairs{1e-12, 1e-9} do
-  local m1 = run('quadrupole', {l=3, k1=0.01, angle=ang, k0=ang/3}, o)
-  local d0, d1 = dif(m1, mz)
   assertTrue(d0 < 0.1*ang+1e-15, 'limit orbit angle='..ang..' '..d0)
   assertTrue(d1 < 3*ang+1e-15, 'limit matrix angle='..ang..' '..d1)
-  d0, d1 = dif(m1, m0)
-  assertTrue(d0 < 0.1*ang+1e-12, 'limit orbit, kick in the middle angle='..ang..' '..d0)  -- measured: 4.5e-13
-  assertTrue(d1 < 3*ang+1e-8  , 'limit matrix, kick in the middle angle='..ang..' '..d1) -- measured: 6.1e-9
-  d0, d1 = dif(m1, m4)
-  assertTrue(d0 < 0.1*ang+1e-13, 'limit orbit, method 4 angle='..ang..' '..d0)  -- measured: 1.1e-14
-  assertTrue(d1 < 3*ang+2e-10  , 'limit matrix, method 4 angle='..ang..' '..d1) -- measured: 9.2e-11
  end
 end
 
@@ -4167,13 +4149,8 @@ function TestTrackReview:testQuadrupoleDipoleExactMap ()
                     {{k1=0.5,k0=4.3e-2}, 2, 2, 0.01573}, {{k1=0.5,k0=4.45e-2}, 2, 4} } do
   local a, ns, mth, p = c[1], c[2], c[3], c[4]
   local th = a.k0 or a.k0s
-  if mth == 2 then -- method 2 kept: its kicks at the nodes of Simpson, error of the method 4
-    local e, e2, e4 = err(a, nil, ns), err(a, 2, ns), err(a, 4, ns)
-    assertTrue(math.abs(e2/th^2/p-1) < 5e-3, 'error '..p..' theta^2') -- next order: 0.3%
-    assertTrue(e < e2/5 and e < 1.2*e4, 'kicks of Simpson at '..th..' '..e..' '..e2..' '..e4)
-  else
-    assertEquals(err(a, nil, ns), err(a, mth, ns), 'method '..mth..' at '..th)
-  end
+  assertEquals(err(a, nil, ns), err(a, mth, ns), 'method '..mth..' at '..th)
+  if mth == 2 then assertTrue(math.abs(err(a, 2, ns)/th^2/p-1) < 5e-3, 'error '..p..' theta^2') end -- next order: 0.3%
   if mth == 4 then assertTrue(err(a, 2, ns) > 3e-5, 'method 2 above the error at '..th) end
  end
  -- no method below 3e-5 (1 slice, k1 l^2 = -4, 50 mrad): the best one with a warning, here 6 (2.5e-4; the
@@ -5418,11 +5395,10 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
   end end
 end
 
--- quadrupole with dipole terms or an angle (straight field), method 2 kept by the rule: its kicks (non-paraxial
--- terms along the bent orbit) at the nodes of Simpson (KMK[4]), error of the method 4 for 3 kicks; method set
--- by the element: kick in the middle. Directions, charges, particles and maps, C++ and Lua, radiation,
--- sub-element; reference: method 8, 16 slices
-function TestTrackReview:testQuadrupoleDipoleSimpson ()
+-- quadrupole with dipole terms or an angle (straight field), method of the rule (dip_method: 2 kept or 4):
+-- never less accurate than the method 2 set by the element, and tracked back to the entry. Directions,
+-- charges, particles and maps, C++ and Lua, radiation, sub-element; reference: method 8, 16 slices
+function TestTrackReview:testQuadrupoleDipoleDirections ()
   local track, sequence, beam, damap in MAD
   local quadrupole, marker in MAD.element
   local abs, max in math
@@ -5452,7 +5428,6 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
     end
     return t
   end
-  local worst = {[0]=0, 0, 0}
   for ib,bm in ipairs(beams) do
   for _,edir in ipairs{1, -1} do for _,sdir in ipairs{1, -1} do
   for mo=0,2 do for _,cmap in ipairs{true, false} do
@@ -5462,11 +5437,9 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
                ang=k.ang}
     local msg = string.format(' case %d beam %d edir %d sdir %d order %d %s', ic, ib, edir, sdir, mo, cmap and 'C++' or 'Lua')
     local u, r = run(c, {}), run(c, {method=8, nslice=16})
-    local eu, e2, e4 = merr(u, r, mo), merr(run(c, {method=2}), r, mo), merr(run(c, {method=4}), r, mo)
+    local eu, e2 = merr(u, r, mo), merr(run(c, {method=2}), r, mo)
     for o=0,mo do
-      assertTrue(eu[o] <= e2[o] and eu[o] <= 1.5*e4[o]+1e-15,
-                 string.format('accuracy at the order %d%s: %.1e, method 2 %.1e, method 4 %.1e', o, msg, eu[o], e2[o], e4[o]))
-      if e2[o] > 1e-14 then worst[o] = max(worst[o], eu[o]/e2[o]) end
+      assertTrue(eu[o] <= e2[o], string.format('accuracy at the order %d%s: %.1e, method 2 %.1e', o, msg, eu[o], e2[o]))
     end
     c.X0 = u
     local b, x0, d = run(c, {dir=-sdir}), X, 0
@@ -5474,16 +5447,14 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
     for _,v in ipairs(co) do for i=1,len(u) do d = max(d, abs(get(b,v,i)-get(x0,v,i))) end end
     assertTrue(d < 1e-13, 'tracked back'..msg..' '..d)
   end end end end end end
-  assertTrue(worst[1] < 0.05 and worst[2] < 0.05, 'error over the one of the method 2') -- measured: 0.013 (orbit: 0.68)
-  -- radiation (by slice: its error leads, 3e-4 here, the same for both) and sub-element (measured without
-  -- radiation: orbit 2.7e-10 against 6.1e-8 for the method 2, matrix 3.6e-8 against 7.7e-6)
+  -- radiation (by slice: its error leads, 3e-4 here) and sub-element
   for _,rad in ipairs{'damping', false} do for _,sub in ipairs{false, true} do for mo=0,1 do
     if rad or sub then
       local c = {mo=mo, bm=beam { particle='positron', pc=182.5 }, k1=-0.161, k0=2.07e-2, rad=rad, sub=sub}
       local u, r = run(c, {}), run(c, {method=8, nslice=16})
       local eu, e2 = merr(u, r, mo), merr(run(c, {method=2}), r, mo)
       local msg = string.format(' radiation %s sub-element %s order %d', tostring(rad), tostring(sub), mo)
-      for o=0,mo do assertTrue(eu[o] <= (rad and 1.01 or 0.1)*e2[o], 'accuracy at the order '..o..msg..' '..eu[o]..' '..e2[o]) end
+      for o=0,mo do assertTrue(eu[o] <= e2[o], 'accuracy at the order '..o..msg..' '..eu[o]..' '..e2[o]) end
     end
   end end end
 end
