@@ -5285,17 +5285,26 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     for mo=0,2 do
       local c = {mo=mo, cmap=cmap}
       local msg = ' order '..mo..(cmap and ' C++' or ' Lua')
-      local f, s = run(c, {fast=true, method=mo == 2 and 4 or 2}), run(c, {fast=false})
-      assertTrue (not same(f, s)              , 'distinct paths'..msg)
-      assertTrue (same(run(c, {}), f)         , 'fast map taken'..msg)
-      assertTrue (same(run(c, {fast=true}), f), 'method of the order'..msg)
+      local f, s = run(c, {fast=true, method=4}), run(c, {fast=false})
+      assertTrue (not same(f, s)     , 'distinct paths'..msg)
+      assertTrue (same(run(c, {}), f), 'fast map taken, method 4 at every order'..msg)
+      assertTrue (same(run(c, {fast=true}), run(c, {fast=true, method=mo == 2 and 4 or 2})), 'fast map asked'..msg)
+      assertTrue (mo == 2 or not same(run(c, {fast=true}), f), 'fast map asked, method 2'..msg)
+      c.cmth = 4
+      assertTrue (same(run(c, {}), f), 'method 4 of the command'..msg)
       for k,v in pairs{ k1=0.02, ang=0.2, k1s=1e-3, k2=0.1, cmth=6 } do
         local c = {mo=mo, cmap=cmap, [k]=v}
         assertTrue(same(run(c, {}), run(c, {fast=false})), 'sbend for '..k..msg)
       end
-      local c = {mo=mo, cmap=cmap, k1=0.2} -- sbend at the method 6
-      assertTrue(same(run(c, {}), run(c, {fast=mo < 2, method=mo < 2 and 2 or nil})), 'k1 = 0.2'..msg)
-      assertTrue(mo == 2 or not same(run(c, {}), run(c, {fast=false}))              , 'k1 = 0.2, paths'..msg)
+      c = {mo=mo, cmap=cmap, cmth=3}
+      assertTrue(same(run(c, {}), run(c, {fast=false})), 'sbend for an odd method'..msg)
+      c = {mo=mo, cmap=cmap, k1=0.2} -- sbend at the method 6: method 2 only, not accurate at 10 mrad
+      assertTrue(same(run(c, {}), run(c, {fast=false})), 'k1 = 0.2, 10 mrad'..msg)
+      c.ang = 1e-4
+      assertTrue(same(run(c, {}), run(c, {fast=true, method=2})), 'k1 = 0.2, 0.1 mrad'..msg)
+      c = {mo=mo, cmap=cmap, k1=0.48, ang=1e-4} -- method 2 before the method 4
+      assertTrue(same(run(c, {}), run(c, {fast=true, method=2})), 'k1 = 0.48, 0.1 mrad'..msg)
+      c = {mo=mo, cmap=cmap}
       assertTrue(same(run(c, {method=2}), run(c, {fast=false, method=2})), 'sbend for a method set'..msg)
     end
     local c = {mo=3, cmap=cmap}
@@ -5303,16 +5312,35 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     assertTrue(same(run(c, {}), s) and same(run(c, {fast=true}), s), 'sbend at the order 3')
     for mo=1,2 do -- parameters: order of the variables
       c = {mo=mo, np=1, cmap=cmap}
-      assertTrue(same(run(c, {}), run(c, {fast=true, method=2*mo})), 'parameters, variables of order '..mo)
+      assertTrue(same(run(c, {}), run(c, {fast=true, method=4}))   , 'parameters, variables of order '..mo)
       assertTrue(not same(run(c, {}), run(c, {fast=false}))        , 'parameters, not the sbend, order '..mo)
     end
     c = {mo=3, np=1, cmap=cmap}
     assertTrue(same(run(c, {}), run(c, {fast=false})), 'parameters, variables of order 3: sbend')
   end
 
-  -- 2. accuracy when taken
-  local ntk = {0, 0}
-  for mo=1,2 do
+  do -- choice kept by element, followed when its inputs change
+    local e   = quadrupole { at=0, l=1, angle=0.01, k1=0.48, fringe=0, straight_field=false }
+    local seq = sequence { l=1, refer='entry', e }
+    local function trk () local _, m = track { sequence=seq, beam=bp, X0=X, save=false } return m[1] end
+    local f = run({}, {fast=true, method=4})
+    assertTrue(same(trk(), f) and same(trk(), f)             , 'choice kept')
+    e.k1 = 0.02
+    assertTrue(same(trk(), run({k1=0.02}, {fast=false}))     , 'choice followed, k1')
+    e.k1, e.angle = 0.48, 0.2
+    assertTrue(same(trk(), run({ang=0.2}, {fast=false}))     , 'choice followed, angle')
+    e.angle = 1e-4
+    assertTrue(same(trk(), run({ang=1e-4}, {fast=true, method=2})), 'choice followed, method')
+    e.angle, e.nslice = 0.01, 3
+    assertTrue(same(trk(), run({}, {nslice=3}))              , 'choice followed, slices')
+    assertTrue(same(trk(), run({}, {fast=false, nslice=3}))  , 'choice followed, slices, sbend')
+    e.nslice = nil
+    assertTrue(same(trk(), f)                                , 'choice followed, back')
+  end
+
+  -- 2. accuracy when taken, same choice at every order
+  local ntk = {[0]=0, 0, 0}
+  for mo=0,2 do
   for _,phi in ipairs{0.3, 0.51, 0.69} do for _,l in ipairs{0.5, 2.2} do
   for _,ang in ipairs{1e-3, 1e-2, 5e-2, 0.2} do for _,sg in ipairs{1, -1} do
     local c = {mo=mo, l=l, k1=sg*(phi/l)^2, ang=ang}
@@ -5327,7 +5355,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
       ntk[mo] = ntk[mo]+1
     end
   end end end end end
-  assertEquals(ntk, {32, 14}) -- of 48 per order
+  assertEquals({ntk[0], ntk[1], ntk[2]}, {14, 14, 14}) -- of 48 per order
 
   -- 3. directions and charges
   local beams = { bp, beam { particle='antiproton', energy=450 },
@@ -5340,7 +5368,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     local c = {mo=mo, cmap=cmap, bm=bm, edir=edir, sdir=sdir, k1=0.48/abs(q), k0=0.01/q}
     local msg = string.format(' beam %d edir %d sdir %d order %d %s', ib, edir, sdir, mo, cmap and 'C++' or 'Lua')
     local u = run(c, {})
-    assertTrue(same(u, run(c, {fast=true})), 'fast map taken'..msg)
+    assertTrue(same(u, run(c, {fast=true, method=4})), 'fast map taken'..msg)
     local r = run(c, {method=8, nslice=32})
     local eu, es = merr(u, r, mo), merr(run(c, {fast=false}), r, mo)
     for o=0,mo do assertTrue(eu[o] <= es[o], 'accuracy at the order '..o..msg) end

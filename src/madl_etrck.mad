@@ -1561,14 +1561,21 @@ end
 
 -- automatic choice of the fast map of the curved quadrupole (quadrupole with angle and curved field, fastmap
 -- not set) against the body of the sbend (USER: at least as accurate as the sbend at each tracked order, and
--- faster). mf: method of the fast map, 2 for the particles and the maps of order 1, 4 for the maps of order 2
--- (the maps of higher order take the sbend: no method is both). Order of the variables: the terms with
--- parameters follow (USER: they are used indirectly, e.g. the Jacobian of match, no need of accuracy at any
--- cost; measured at the order 1, 10 mrad, k1 = 0.48, against 3e-4 for the sbend: knob on k1 8e-7, on k0 4e-3).
+-- faster). Returns the method of the fast map, the first of the method of the command and 4 that is both
+-- (nil: sbend); the maps of order above 2 take the sbend (no method is both). Order of the variables: the
+-- terms with parameters follow (USER: they are used indirectly, e.g. the Jacobian of match, no need of
+-- accuracy at any cost). Same map for the particles and the maps of order 1 and 2: the second order is asked
+-- whatever the order tracked, it holds the chromaticity, read from maps of order 1 at two momenta as well.
+-- Measured, rings of 200 elements, l = 1, angle 2 pi/200, twiss with chrom, errors of q1, q2, dq1, dq2
+-- against method 8, 8 slices: k1 = +-0.5: sbend (method 8) 2e-3, 2e-3, 7e-3, 1e-2; fast map method 2 1e-9,
+-- 2e-7, 1e-4, 5e-2 (vertical chromaticity: curvature terms x py^2, x y^2 by one kick); method 4 1e-9, 1e-9,
+-- 2e-4, 4e-5. k1 = +-0.2: sbend (method 6) 2e-3, 3e-3, 3e-3, 6e-3; method 2 3e-9, 3e-7, 1e-4, 1e-1; method 4
+-- 1e-9, 1e-9, 1e-4, 1e-5 but slower than the sbend. 6000 elements, 1 mrad, k1 = +-0.25, method 2 taken:
+-- 2e-6, 7e-7, 1e-2, 8e-4 against 0.15, 0.15, 0.43, 0.44 for the sbend (method 6).
 -- - speed: one step of the fast map costs 2 to 3 steps of the sbend (matrix at the momentum of each particle,
 --   curvature kicks): taken only two methods below the one ms of the sbend (grd_method: 6 for a phase of the
 --   gradient above 0.18 per slice, 8 above 0.5), ms - mf >= 4: method 2 against 8, 2.2 to 3.8 times faster;
---   4 against 8, 1.5 times; 2 against 6, 2 times for 100 particles, 1.2 for a map of order 1.
+--   4 against 8, 1.3 to 1.9 times; 2 against 6, 2 times for 100 particles, 1.2 for a map of order 1.
 -- - accuracy: the fast map is exact for the quadratic part of H (dipole, gradient, dispersion, at the momentum
 --   of the particle). Its kicks hold V = h k1 (x^3/3 - x y^2/2) (field of the curved multipoles beyond the
 --   gradient), h x p^2/2 (kinetic curvature) and p^4/8 (drift). To first order in V the error of the map is the
@@ -1594,34 +1601,54 @@ end
 --   bound, phi^ms is the order of the splitting) and ms/2 times for its second order (chromatic derivative,
 --   phi^2 ~ 1/(1+delta)); both independent of the angle.
 -- No skew term and no multipole beyond the gradient (other terms in the kicks, see grd_method).
--- Cost when the sbend is kept: 0.3 to 0.4 us per element (multipoles read twice), 5 to 8% for one particle,
--- below 2% for a map of order 1; a memory of the choice by element brings nothing measurable.
+-- Cost when the sbend is kept: set-up of the quadrupole before the one of the sbend, and the rule; the choice
+-- is kept by element while its inputs are the same (as dip_method). Per element, x64, one particle and map of
+-- order 1, before the rule -> with it: 13.0 -> 12.7 us and 35.1 -> 35.4 (k1 = 0.2, 10 mrad), 11.2 -> 12.0
+-- and 18.4 -> 20.8 (k1 = 0.02); without the memory 13.9, 39.5, 10.7, 22.4.
 -- Checked against the tracking: TestTrackReview.testQuadrupoleFastMapAuto
-function quadh_auto (elm, m, mf, l, angle, mo)
-  if elm.method or not grdmax[m.method] or mf > 4 then return false end
-  local nmul, knl, ksl, beam in m
-  if nmul ~= 2 or fchk(ksl[1], 0) or fchk(ksl[2], 0) then return false end
+local function quadh_choose (elm, m, mf, l, ang, k0l, k1l, chg)
   local nsl, wmx, slc = get_slicing(elm, m, 1) -- slices of the whole body, wmx: largest weight
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
-  local al, ang, k0l, k1l, chg = fabs(l), fval(angle), fval(knl[1]), fval(knl[2]), beam.charge
+  local al  = fabs(l)
   local w2  = fabs(chg)*al*(wmx*wmx)
   local phi = sqrt(fabs(k1l)*w2)                 -- phase of the sbend (grd_method)
   local ms  = 4 ; while ms < 8 and phi > grdmax[ms] do ms = ms+2 end -- method of the sbend
-  if ms - mf < 4 then return false end
+  if ms - mf < 4 then return end
   local es  = grderr*(phi/grdmax[ms])^ms
   local u   = max(fabs(k1l + ang/l*k0l), fabs(k1l))*w2
   local pb  = fabs(k0l*chg - ang) + fabs(ang)*dpref -- kick of the dipole term left by the curvature
   local th, a, w = fabs(ang)*wmx, (rref + pb*al/2)/(al*wmx), sqrt(u)
-  local p   = a*w + pb
-  local r1  = max(fabs(dip_rre(mf,    -u)), fabs(dip_rre(mf,    u)))
-  local r2  = max(fabs(dip_rre(mf,  -4*u)), fabs(dip_rre(mf,  4*u)))
-  local r3  = max(fabs(dip_rre(mf,  -9*u)), fabs(dip_rre(mf,  9*u)))
-  local r4  = max(fabs(dip_rre(mf, -16*u)), fabs(dip_rre(mf, 16*u)))
-  local R3, R4 = (3*r1 + r3)/4, (4*r2 + r4)/8
-  local ps, e2, e4 = pb*wmx, dipmom[mf][1], dipmom[mf][2]
-  local eb  = ps*(th*(2.5*e2 + u*(0.75*e2 + 3.2*e4)) + ps*(1.5*e2 + 2*u*e4)) -- driven orbit
-  if not (th*(a + p + 2*a*u)*R3 + 1.5*(p*p)*R4 + eb <= es) then return false end
-  return mo < 2 or th*(1 + u)*R3 + 1.5*p*R4 <= ms/2*es
+  local p, ps = a*w + pb, pb*wmx
+  for mf=mf,min(4,ms-4),2 do
+    local r1 = max(fabs(dip_rre(mf,    -u)), fabs(dip_rre(mf,    u)))
+    local r2 = max(fabs(dip_rre(mf,  -4*u)), fabs(dip_rre(mf,  4*u)))
+    local r3 = max(fabs(dip_rre(mf,  -9*u)), fabs(dip_rre(mf,  9*u)))
+    local r4 = max(fabs(dip_rre(mf, -16*u)), fabs(dip_rre(mf, 16*u)))
+    local R3, R4 = (3*r1 + r3)/4, (4*r2 + r4)/8
+    local e2, e4 = dipmom[mf][1], dipmom[mf][2]
+    local eb = ps*(th*(2.5*e2 + u*(0.75*e2 + 3.2*e4)) + ps*(1.5*e2 + 2*u*e4)) -- driven orbit
+    if th*(a + p + 2*a*u)*R3 + 1.5*(p*p)*R4 + eb <= es and th*(1 + u)*R3 + 1.5*p*R4 <= ms/2*es then
+      return mf
+    end
+  end
+end
+
+local quahmem = setmetatable({}, {__mode='k'}) -- choice kept by element while its inputs are the same
+
+function quadh_auto (elm, m, mf, l, angle)
+  if elm.method or not grdmax[m.method] or mf > 4 or mf%2 ~= 0 then return end
+  local nmul, knl, ksl, nslc, beam in m
+  if nmul ~= 2 or fchk(ksl[1], 0) or fchk(ksl[2], 0) then return end
+  local ang, k0l, k1l, chg, ns = fval(angle), fval(knl[1]), fval(knl[2]), beam.charge, elm.nslice or m.nslice
+  local c = type(l) == 'number' and type(ns) == 'number' and quahmem[elm]
+  if c and c[1] == mf and c[2] == l and c[3] == ang and c[4] == k0l and c[5] == k1l and c[6] == chg and
+     c[7] == ns and c[8] == nslc then return c[9] or nil end
+  local mth = quadh_choose(elm, m, mf, l, ang, k0l, k1l, chg)
+  if c ~= false then
+    if not c then c = table.new(9,0) ; quahmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9] = mf, l, ang, k0l, k1l, chg, ns, nslc, mth or false
+  end
+  return mth
 end
 
 end -- do
@@ -1842,8 +1869,8 @@ end
 -- faces (e1 or e2 false), DKD: as an rbend.
 -- Quadrupole with angle and curved field (straight_field=false): body of the sbend (track_sbend), or fast map
 -- (exact map of the quadratic part, curvature in the kicks) for the particles and the maps up to the order 2:
--- fastmap=true asks for it, false never, not set: taken when faster and at least as accurate (quadh_auto);
--- method 4 at least for the order 2
+-- fastmap=true asks for it (method 4 at least for the order 2), false never, not set: taken when faster and
+-- at least as accurate, with its method (quadh_auto)
 local function track_quadrupole (elm, m)
   local angle, e1, e2 in elm
   local bent = fabs(angle) > minang and elm.straight_field and (elm.model or m.model) ~= 'DKD'
@@ -1919,10 +1946,12 @@ local function track_quadrupole (elm, m)
   if exact and not straight and (bent or not no_dip) then
     method = dip_method(elm, m, method, l, bent and sin(angle/2))
   end
-  if mo then -- curved quadrupole, fast map: method of the order, automatic choice
-    if mo >= 2 and not elm.method and grdmax[method] and method < 4 then method = 4 end
-    if elm.fastmap == nil and not quadh_auto(elm, m, method, l, angle, mo) then
-      return track_sbend(elm, m)
+  if mo then -- curved quadrupole, fast map: automatic choice and method, or asked (method 4 at the order 2)
+    if elm.fastmap == nil then
+      method = quadh_auto(elm, m, method, l, angle)
+      if not method then return track_sbend(elm, m) end
+    elseif mo >= 2 and not elm.method and grdmax[method] and method < 4 then
+      method = 4
     end
   end
 
