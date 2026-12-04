@@ -28,8 +28,11 @@ return function ()
       targets[#targets+1]={bpm='b'..cell,source=source,plane=3-source,parameter=4,
         value=real(integral(\u -> R.green(o,s,u,3-source)*response(u,source),.5,1.3,{a}))/.8}
     end end
+    -- exact map of the quadrupole with its dipole terms (knl/ksl, 967962d2): the parametric terms
+    -- carry no integration error, every method and nslice gives the double Green integrals to
+    -- roundoff (measured <= 40 ulp of the largest coefficient; tolerance 1e-13 relative, ~450 ulp)
+    local scale=0;for _,row in ipairs(targets) do scale=math.max(scale,math.abs(row.value)) end
     for _,method in ipairs{2,4} do
-      local previous,previous_values
       for _,nslice in ipairs{1,2,4} do
         local x=C.knobs({'h','v','k','j'},2,2);local seq=C.sequence(opt)
         seq:remove(nil,\e -> e.name=='qf0')
@@ -45,18 +48,13 @@ return function ()
           end
         end
         seq:install(parts)
-        local tw=C.twiss(opt,{sequence=seq,X0=x,method=method});local peak,values=0,{}
-        for i,row in ipairs(targets) do
+        local tw=C.twiss(opt,{sequence=seq,X0=x,method=method});local peak=0
+        for _,row in ipairs(targets) do
           local map=assert(tw.rows[row.bpm],'missing overlap BPM').a
           local mono=row.parameter<=2 and C.mono(4,row.source) or C.mono(4,row.source,row.parameter)
           local native=map[row.plane==1 and 'x' or 'y']:get(mono)
-          values[i]=native;peak=math.max(peak,math.abs(native-row.value))
+          peak=math.max(peak,C.near(native,row.value,1e-13*scale,'overlapping-source exact integration'))
         end
-        if previous then C.near(math.log(previous/peak)/math.log(2),method,.2,'overlapping-source integration order') end
-        if nslice==4 then for i,value in ipairs(values) do
-          C.near((2^method*value-previous_values[i])/(2^method-1),targets[i].value,peak*.03,'overlapping-source Richardson limit')
-        end end
-        previous,previous_values=peak,values
         if C.overlap_observer then C.overlap_observer(case,method,nslice,peak) end
         print(string.format('OVERLAP case=%d method=%d nslice=%d remainder=%.6g',case,method,nslice,peak))
       end

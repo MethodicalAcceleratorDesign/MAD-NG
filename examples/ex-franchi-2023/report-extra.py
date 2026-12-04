@@ -246,8 +246,9 @@ def main():
 
     for case,title in [('distributed-generators','Distributed thick generators'),('overlapping-sources','Coincident / partially overlapping source integrals')]:
         source=figures/(case+'-cpp.tsv');lua=figures/(case+'-lua.tsv')
+        yrange='[1e-16:1e-8]' if case=='overlapping-sources' else '[1e-7:*]' # overlapping: exact map, roundoff
         commands=['set multiplot layout 2,1 title '+quoted(title)+' font ",12" margins 0.14,0.97,0.10,0.91 spacing 0.10,0.12',
-                  'set logscale xy','set xrange [0.8:5]','set yrange [1e-7:*]','set xtics ("1" 1,"2" 2,"4" 4)',
+                  'set logscale xy','set xrange [0.8:5]','set yrange '+yrange,'set xtics ("1" 1,"2" 2,"4" 4)',
                   'set format y "10^{%L}"','set xlabel "nslice (convergence check at fixed physical model)"',
                   'set ylabel "Maximum absolute coefficient remainder"']
         for lattice in [1,2]:
@@ -366,7 +367,7 @@ def main():
         '22: the paper B77 differs from the native LHC by 3.42e-6 (f1001); the native bend body, bend edges and kinetic coupling of the nominal closed orbit, derived from the exact Hamiltonians, account for it to 3e-11. '
         '23: the full generator is predicted by the paper sources plus the same native terms. '
         '24: joint magnetic and instrument reconstruction; indices 1-6 are normal and 7-12 skew integrated quadrupole errors [1/m], 13-24 BPM gains, 25-30 BPM rolls [rad], 31-32 corrector gains, and 33-36 corrector rolls [rad]. One corrector gain per plane is fixed; heterogeneous weights and inverse-weight noise are used. '
-        '25: distributed generators and overlapping source integrals converge at the stated integration orders; nslice is used solely to verify convergence. '
+        '25: distributed generators converge at the stated integration orders; overlapping source integrals are exact to roundoff at every nslice (exact quadrupole map with dipole terms); nslice is used solely to verify convergence. '
         '26: symmetric corrector probes cancel the first-order sextupole bias. '
         '27: off-energy ORM/dispersion and chromatic beta/phase systems reconstruct four sextupole errors; the curved-sector control uses the full canonical Hamiltonian. '
         'Data remain unfiltered; a 10^-16 display floor is used only for logarithmic plots.')

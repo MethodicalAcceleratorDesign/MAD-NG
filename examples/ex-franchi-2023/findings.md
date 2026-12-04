@@ -169,9 +169,12 @@ Richardson extrapolation removes the leading integration term.
 `overlapping-sources` checks the finite-corrector/quadrupole double Green integral
 for coincident and partially overlapping supports. The mixed normal and skew
 responses use native parametric Twiss. The quadrature is split at the overlap
-boundaries and at the Green-function diagonal. It confirms both integration
-orders and the extrapolated limit. nslice is used solely to test convergence
-at a fixed physical model, not as a change to the default integration strategy.
+boundaries and at the Green-function diagonal. Since 967962d2 the quadrupole
+map is exact in its dipole terms (knl/ksl): the remainder at 1/2/4 slices,
+method 2, went from 1.24/0.308/0.0770 (order 2.007, as in v1.2.0) to
+3.2e-13/4.0e-13/3.7e-13, so the order and Richardson checks became noise. Each
+coefficient is now checked against its double integral for both methods and
+nslice 1, 2, 4, at 1e-13 of the largest coefficient (measured at most 8.6e-15).
 
 `paper-integrals` additionally transcribes the main focusing/defocusing/drift
 expressions and the four orthogonal-dispersion terms of C33/C34, checking their
