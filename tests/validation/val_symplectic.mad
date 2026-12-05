@@ -1,0 +1,177 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: symplecticity of the maps
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figure of the validation of the symplecticity of
+    the maps, from the cases and the measures of the unit tests testSymplectic,
+    testSymplecticMethods and testSymplecticControl (utests/trackmaps.mad).
+
+  Physics:
+  - Without radiation, the motion of a particle in the fields of an element
+    derives from a Hamiltonian H(x, px, y, py, t, pt; s). The flow of a
+    Hamiltonian system is a symplectic map: its Jacobian matrix M at any point
+    obeys M^T J M = J, i.e. the final coordinates z_i, as functions of the
+    initial ones, have the Poisson brackets of the coordinates themselves:
+    [x, px] = [y, py] = [t, pt] = 1, the 12 others 0 (15 pairs i < j).
+  - This is what conserves the volume of the phase space (Liouville) and the
+    invariants of Poincare: a map that is not symplectic damps or excites the
+    beam artificially, turn after turn. Stability studies over many turns,
+    normal forms and invariants rest on it.
+  - A damap carries the Taylor expansion of the map around the orbit, so each
+    bracket is itself a series in the initial coordinates. Its order 0 is the
+    condition on the matrix at the orbit; its order o is the o-th derivative of
+    the condition around the orbit, i.e. the condition on the non-linear terms
+    of the map of degree up to o+1. The bracket takes one derivative: a map of
+    order n gives the brackets up to the order n-1.
+  - The integrators of the bodies compose exact flows of parts of H (drifts,
+    kicks, matrices): each is symplectic, so is the product, for every method,
+    model and number of slices, whatever the accuracy of the scheme. The
+    symplecticity is then a matter of rounding only, and a residual above the
+    rounding is a defect of the map (a term missing, a pair of variables that
+    is not canonical).
+
+  Criterion (derived, nothing tuned):
+  - A bracket is the sum over the 3 planes of the products of two derivatives
+    of the map. Each product of coefficients is rounded at eps times its size,
+    and the coefficients are themselves the result of the products of the
+    composed maps. With G the sum of the 36 derivatives of the map taken with
+    the |coefficients| (no cancellation), the residual of the order o is below
+    eps times the order o of G^2: residual / (eps |G^2|_o) < 1.
+  - Control: the same map with px scaled by 1 + 1e-12 has [x, px] = 1 + 1e-12,
+    a residual of 4500 eps, 20 to 30 times the bound of the maps of the control,
+    and must fail: the criterion is not blind.
+
+  Output:
+  - symplectic.csv           one line per map: largest residual over its
+                             rounding scale at the orders 0, 1, 2 over the matrix
+                             (sdir, edir, charges +1, -1, +2, -3, Lua and C++)
+  - symplectic.pdf (.png)    the same against the index of the map in the table
+  - symplectic_methods.csv   bodies integrated by the method: largest residual
+                             for the models DKD and TKT, the methods 2 to 8
+  - symplectic_control.csv   residual of the maps and of the maps with px scaled
+  - symplectic_matrix.csv    checks per cell of the matrix
+  - <name>.ctx.rst           context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_symplectic.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+
+-- all the maps over the matrix -------------------------------------------------------o
+
+local stat, mat = {}, V.matrix()
+R.report.symplectic = function (c, b, edir, sdir, cm, res)
+  local s = stat[c[1]]
+  if not s then s = { n=0, [0]=0, 0, 0 } ; stat[c[1]] = s end
+  s.n = s.n+1
+  for o=0,2 do s[o] = max(s[o], res[o]) end
+  mat:add(b, edir, sdir, max(res[0], res[1], res[2]))
+end
+
+T:testSymplectic() -- an assertion that fails stops the script
+R.report.symplectic = nil
+
+local rows, nc, r0, r1, r2 = {}, 0, {}, {}, {}
+for i,c in ipairs(R.maps) do
+  local s = stat[c[1]]
+  rows[i] = { c[1], V.kind(c), s.n, s[0], s[1], s[2] }
+  nc, r0[i], r1[i], r2[i] = nc+s.n, s[0], s[1], s[2]
+end
+V.csv('symplectic', {'map', 'element', 'checks', 'order 0', 'order 1', 'order 2'}, rows)
+mat:write('symplectic_matrix')
+
+local idx, one = {}, {}
+for i=1,#rows do idx[i], one[i] = i, 1 end
+V.figure('symplectic', { x=V.vec(idx), log='y', xrange={0, #rows+1}, yrange={1e-4, 10},
+  curves={ { y=V.vec(r0, 1e-4), label='order 0 (matrix)', style='points' },
+           { y=V.vec(r1, 1e-4), label='order 1'         , style='points' },
+           { y=V.vec(r2, 1e-4), label='order 2'         , style='points' },
+           { y=V.vec(one)     , label='bound'           , style='lines'  } },
+  title='Poisson brackets of the maps: largest residual over the rounding scale',
+  xlabel='map (index in the table)', ylabel='residual / (eps |G^2|)' })
+
+-- bodies integrated by the method ------------------------------------------------------o
+
+local mth, nm = {}, 0
+R.report.methods = function (c, b, model, method, nslice, res)
+  local k = c[1]..' '..model
+  local s = mth[k] ; if not s then s = {} ; mth[k] = s end
+  s[method] = max(s[method] or 0, res[0], res[1], res[2])
+  nm = nm+1
+end
+
+T:testSymplecticMethods()
+R.report.methods = nil
+
+rows = {}
+for _,c in ipairs(R.maps) do if c.mth then
+  for _,model in ipairs{'DKD', 'TKT'} do
+    local s = mth[c[1]..' '..model]
+    rows[#rows+1] = { c[1], V.kind(c), model, s[2], s[4], s[6], s[8] }
+  end
+end end
+V.csv('symplectic_methods', {'map', 'element', 'model', 'method 2', 'method 4', 'method 6', 'method 8'}, rows)
+
+-- control ------------------------------------------------------------------------------o
+
+T:testSymplecticControl()
+
+rows = {}
+for _,name in ipairs{'drift', 'quad', 'sbend_k1', 'sol_mult', 'rfcav'} do
+  for _,c in ipairs(R.maps) do if c[1] == name then
+    local m = R.map_of(c[2](), R.beams()[1], 1, 1, 3, true)
+    local a = R.brackets(m)[0]
+    m[2] = m[2]*(1+1e-12)
+    rows[#rows+1] = { name, V.kind(c), a, R.brackets(m)[0] }
+  end end
+end
+V.csv('symplectic_control', {'map', 'element', 'order 0', 'order 0, px scaled by 1 + 1e-12'}, rows)
+
+-- contexts -----------------------------------------------------------------------------o
+
+local setup = [[
+Each element alone in a sequence of 3 m, 2 slices, damap of order 3 around the orbit x = 1e-3, px = -2e-4,
+y = 5e-4, py = 1e-4, t = 1e-5, pt = 2e-4. Measure: for each order o = 0, 1, 2, the largest over the 15 Poisson
+brackets [z_i, z_j], i < j, of the sum of the |coefficients| of the order o of the residual (bracket minus its
+value for the identity), divided by its rounding scale eps |G^2|_o, G being the sum of the 36 derivatives of the
+map with the |coefficients|; the map is symplectic to the rounding when the measure is below 1. ]]
+
+V.ctx('symplectic', setup..string.format([[
+Method and model of the element by default. Largest measure over the matrix: %s, Lua and C++ maps (equal for all
+the coefficients): %d maps, %d checks. The figure shows the three columns against the index of the map in the
+table; a measure of zero is drawn on the lower edge.]], V.cells, #R.maps, nc))
+
+V.ctx('symplectic_methods', setup..string.format([[
+Bodies integrated by the method: models DKD and TKT, methods 2, 4, 6, 8, 1 and 3 slices, charge +1 (edir = +1) and
+charge -3 (edir = -1), sdir = +1, C++ maps. Largest measure over the orders, the slices and the charges: %d
+checks.]], nm))
+
+V.ctx('symplectic_control', setup..[[
+Proton, sdir = edir = +1, C++ maps, order 0: the map, then the same map with px scaled by 1 + 1e-12, which is not
+symplectic and must have a measure above 1.]])
+
+V.ctx('symplectic_matrix', setup..string.format([[
+Number of checks of the maps (Lua and C++) and largest measure per cell of the matrix: %s.]], V.cells))
+
+V.close()
+print(string.format('symplectic: %d maps, %d checks, %d checks of the methods -> %s', #R.maps, nc, nm, V.dir))

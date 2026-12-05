@@ -1,7 +1,7 @@
 --[=[
  o-----------------------------------------------------------------------------o
  |
- | Track maps tests: symplecticity, order of convergence, Lorentz force, knobs
+ | Track maps tests: symplecticity, order, Lorentz force, knobs, directions
  |
  | Methodical Accelerator Design - Copyright CERN 2016+
  | Support: http://cern.ch/mad  - mad at cern.ch
@@ -33,6 +33,15 @@
     compared with the finite differences of the same map tracked with numbers,
     for every numeric attribute at its value and at zero, where the code has
     shortcuts (a term of zero value is skipped) and singular forms (k/l, a/b1).
+  - Directions and charges: three identities of the motion, for all the maps.
+    Reversal: the equations of motion are reversible, tracking backward (sdir =
+    -1) from the exit is the inverse map: backward of forward is the identity.
+    Charge: the force is q (E + v x B), so the map depends on the charge and on
+    the fields through their product only: a particle of charge q in fields k is
+    a particle of charge +1 (same mass and energy) in fields q k. Direction of
+    the sequence: an element of a sequence of direction -1 is the element with
+    its curvatures and its magnetic and RF strengths of opposite sign in a
+    sequence of direction +1 (definition of edir, the same for every term).
 
   Criteria (no tuned tolerance):
   - Strengths are divided by |charge| in the order tests (same regime for all the
@@ -69,6 +78,15 @@
     The method is set on the elements (4): the rules choosing it from the values
     of the strengths would change the integrator between a0 and a0 +- h, and the
     test is about the derivative, not the integrator (order tests).
+  - Directions and charges: the two sides of an identity are two computations
+    of the same map, apart by their rounding only. A coefficient of a composed
+    map is a sum of products of the derivatives of its factors, each rounded at
+    eps: distance (sum of the |differences| of the coefficients, order 3) below
+    eps |G^2|, G the sum of the 36 derivatives of the map with the
+    |coefficients|, the scale of the brackets. For the reversal, the inverse of a
+    symplectic matrix M is -J M^T J: the backward map has the derivatives of the
+    forward map, G^2 is the product of both. Control: px of the forward map, or
+    the strengths of one side, scaled by 1 + 1e-10 fail.
 
   Remarks:
   - Strengths are per unit charge: the force is charge times the field, the
@@ -85,6 +103,15 @@
     of a body field (exl, ksi: field kl/l), lrad of a thin solenoid or of a
     multipole with angle (ksi/lrad, knl[1]^2/lrad), frequency of a cavity, both
     kicks of a wiggler (direction of the field).
+  - Direction of the sequence: angle, e1, e2, the rotations about x and y
+    (xrotation, yrotation, dtheta and dphi of changeref), the strengths k, ks,
+    knl, ksl, the kicks, volt, the current of the wire and knll are flipped;
+    h1, h2, the tilt, the rotation about s, the translations, the misalignments,
+    the electric field of the separator and npart of beambeam are not.
+  - Thin multipole with an angle: its weak focusing term is knl[1]^2/lrad for
+    every charge, where the short sector bend and the Lorentz force give
+    q knl[1] angle/lrad. The charge identity is checked for |q| = 1 only for
+    this map (kq), where the two forms agree in the identity.
   - Not covered: maps with radiation, changenrj (not symplectic by design; its
     knob is covered), linmap, genmap (maps of the user), ackicker (depends on
     the turn). Knobs: fint, fintx, hgap at zero (the fringe of finite gap has a
@@ -127,6 +154,10 @@ local function matrix_of (fun)
 end
 
 local names = {'x','px','y','py','t','pt'}
+
+-- hooks of the data scripts (tests/validation): called with the measures of the tests, the tables and
+-- the figures of the manual are made of the numbers checked here
+local report = {}
 
 -- distance of two maps: largest sum of the |differences| of the coefficients
 local function dist (a, b)
@@ -188,7 +219,7 @@ local maps = {
   { 'crab'       , \-> E.crabcavity  { l=0.5, volt=2, freq=400, lag=0.1 }, mth=true },
   { 'crab_thin'  , \-> E.crabcavity  { l=0, volt=2, freq=400, lag=0.1 } },
   { 'mult'       , \-> E.multipole   { knl={0.01,0.02,0.3,5}, ksl={0,0.01,0.2} } },
-  { 'mult_angle' , \-> E.multipole   { knl={0.01,0.02,0.3}, ksl={0,0.01}, angle=0.01, lrad=0.5 } },
+  { 'mult_angle' , \-> E.multipole   { knl={0.01,0.02,0.3}, ksl={0,0.01}, angle=0.01, lrad=0.5 }, kq=true },
   { 'mult_ksi'   , \-> E.multipole   { knl={0,0.02}, ksi=0.1, lrad=0.5 } },
   { 'nllens'     , \-> E.nllens      { knll=1e-4, cnll=0.01, enabled=true } },
   { 'beambeam'   , \-> E.beambeam    { sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11,
@@ -229,9 +260,11 @@ local function brackets (M)
 end
 
 local function assertSymplectic (M, msg)
-  for o,r in pairs(brackets(M)) do
+  local res = brackets(M)
+  for o,r in pairs(res) do
     assertTrue(r < 1, string.format('%s: Poisson brackets, order %d: %.3g eps', msg, o, r))
   end
+  return res
 end
 
 local function map_of (elm, b, edir, sdir, mo, cm, opt)
@@ -255,7 +288,8 @@ function TestTrackMaps:testSymplectic ()
       for i,cm in ipairs{false,true} do
         local msg = c[1]..cfg..(cm and ' C++' or ' Lua')
         local M = map_of(c[2](), b, edir, sdir, 3, cm)
-        assertSymplectic(M, msg)
+        local res = assertSymplectic(M, msg)
+        if report.symplectic then report.symplectic(c, b, edir, sdir, cm, res) end
         -- fast map of the curved quadrupole: particles and maps of order 1 (order 3: body of the sbend)
         local D = c.fast and map_of(c[2](), b, edir, sdir, 1, cm) or M
         local p = map_of(c[2](), b, edir, sdir, 0, cm)
@@ -279,8 +313,9 @@ function TestTrackMaps:testSymplecticMethods ()
     for _,nslice in ipairs{1,3} do
       local e = c[2]() ; e.method, e.model = method, model
       local M = map_of(e, bms[ib], ib == 1 and 1 or -1, 1, 3, true, {nslice=nslice})
-      assertSymplectic(M, string.format('%s charge=%d %s method=%d nslice=%d', c[1], bms[ib].charge,
-                                        model, method, nslice))
+      local res = assertSymplectic(M, string.format('%s charge=%d %s method=%d nslice=%d', c[1],
+                                                    bms[ib].charge, model, method, nslice))
+      if report.methods then report.methods(c, bms[ib], model, method, nslice, res) end
     end end end end
   end end
 end
@@ -380,6 +415,7 @@ local function check_orders (c, b, edir, sdir, cfg)
       end
       e[i] = dist(M, ref)
     end
+    if report.order then report.order(c, b, edir, sdir, model, p, e, r, c.exact and c.exact[model], cfg) end
     if c.exact and c.exact[model] then -- exact body whatever the method and the slices
       for i,n in ipairs(slices) do
         assertTrue(e[i] < 100*r, string.format('%s nslice=%d: exact map, %.1e', msg, n, e[i]))
@@ -431,6 +467,7 @@ function TestTrackMaps:testOrderRF ()
           assertEquals(dist(body(c, b, edir, sdir, 'TKT', p, 1, false), body(c, b, edir, sdir, 'TKT', p, 1, true)),
                        0, msg..': Lua vs C++')
           option.nocavglk = true
+          if report.glk then report.glk(c, b, edir, sdir, p, eg, ey, r) end
           for i,n in ipairs(slices) do
             assertTrue(eg[i] <= ey[i] + 100*r, string.format('%s nslice=%d: Gauss-Legendre kicks %.1e, Yoshida '..
                                                              'kicks %.1e', msg, n, eg[i], ey[i]))
@@ -545,6 +582,7 @@ function TestTrackMaps:testLorentz ()
       for _,cm in ipairs{true,false} do
         local m = cm and m2 or body(c, b, edir, sdir, 'TKT', 8, 16, false)
         local d = dist(m, r2)
+        if report.lorentz then report.lorentz(c, b, edir, sdir, cm, d, tol, dist(r1, r2), dist(m1, m2)) end
         assertTrue(d <= tol, string.format('%s%s %s: map vs Runge-Kutta %.1e, bound %.1e', c[1], cfg,
                                            cm and 'C++' or 'Lua', d, tol))
       end
@@ -718,6 +756,10 @@ local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref)
                                                  msg, e1, e2, rnd))
   end
   if ref then for k=1,6 do itg = max(itg, abs(rr[k]-ref[k])) end end -- other integrator
+  if report.knob then
+    report.knob(c, key, v, b, edir, sdir, { dd=dd, tr=tr, rnd=rnd, itg=itg, dmx=dmx, dlc=dlc, h=h, fwd=fwd,
+                                            glk=ref ~= nil })
+  end
   assertTrue(dd <= tr + rnd + itg, string.format('%s: DA vs finite differences %.1e, truncation %.1e, rounding '
                                  ..'%.1e, integrator %.1e, derivative %.1e', msg, dd, tr, rnd, itg, dmx))
   return dmx > tr + rnd + itg, rr, (tr + rnd + itg)/dmx
@@ -754,6 +796,131 @@ function TestTrackMaps:testKnobs ()
   end
   assertTrue(2*ne > n, string.format('knobs with a measured effect: %d of %d', ne, n)) -- not blind
 end
+
+-- directions and charges ---------------------------------------------------------o
+
+-- attributes: fields (force q k), then those flipped by the direction of the sequence
+local FQ = 'k0 k0s k1 k1s k2 k2s k3 k3s k4 k5 ks ksi hkick vkick volt current knll'
+local FC = FQ..' npart ex ey'
+local FE = FQ..' angle e1 e2 dtheta dphi'
+
+-- element of the case c with its attributes of the list keys, knl and ksl times f
+local function scaled (c, keys, f)
+  local e, t = c[2](), {}
+  for k in keys:gmatch('%S+') do
+    local v = e[k] ; if type(v) == 'number' and v ~= 0 then t[k] = f*v end -- defaults (k0) made explicit
+  end
+  for _,k in ipairs{'knl','ksl'} do
+    local v = e[k]
+    if type(v) == 'table' and #v > 0 then
+      local r = {} ; for i,x in ipairs(v) do r[i] = f*x end ; t[k] = r
+    end
+  end
+  for k,v in pairs(t) do e[k] = v end
+  return e
+end
+
+-- rounding scale of the coefficients of a map composed of maps: eps |G^2|
+local function gscale (M)
+  local G = 0
+  for i=1,6 do
+    local A = absc(M[i])
+    for k=1,6 do G = G + A:deriv(k) end
+  end
+  return eps*(G*G):norm()
+end
+
+-- beams of the matrix with the charge +1 (same mass and energy)
+local beams1
+local function getbeams1 ()
+  if not beams1 then
+    beams1 = {}
+    for i,b in ipairs(getbeams()) do
+      beams1[i] = beam { particle='utest_one'..i, mass=b.mass, charge=1, energy=b.energy }
+    end
+  end
+  return beams1
+end
+
+local function reversal (c, b, edir, cm, f) -- distance of backward of forward to the identity, scale
+  local F = map_of(c[2](), b, edir, 1, 3, cm)
+  local s = gscale(F)
+  if f then F[2] = F[2]*f end
+  return dist(map_of(c[2](), b, edir, -1, 3, cm, {X0=F}), damap{nv=6, mo=3}:set0(Xs)), s
+end
+
+local function charge (c, ib, edir, sdir, cm, f) -- charge q, fields k vs charge +1, fields q k
+  local b = getbeams()[ib]
+  local M = map_of(c[2](), b, edir, sdir, 3, cm)
+  return dist(M, map_of(scaled(c, FC, b.charge*(f or 1)), getbeams1()[ib], edir, sdir, 3, cm)), gscale(M)
+end
+
+local function seqdir (c, b, sdir, cm, f) -- sequence of direction -1 vs flipped element, direction +1
+  local M = map_of(c[2](), b, -1, sdir, 3, cm)
+  return dist(M, map_of(scaled(c, c[1] == 'srotation' and FQ or FE, -(f or 1)), b, 1, sdir, 3, cm)), gscale(M)
+end
+
+-- backward of forward = identity, all the maps, charges, directions of the sequence, Lua and C++
+function TestTrackMaps:testReversal ()
+  for _,c in ipairs(maps) do
+    for ib,b in ipairs(getbeams()) do for _,edir in ipairs{1,-1} do for _,cm in ipairs{true,false} do
+      local d, s = reversal(c, b, edir, cm)
+      if report.reversal then report.reversal(c, b, edir, 1, cm, d/s) end
+      assertTrue(d <= s, string.format('%s charge=%d edir=%d %s: backward of forward %.1e, rounding %.1e',
+                                       c[1], b.charge, edir, cm and 'C++' or 'Lua', d, s))
+    end end end
+  end
+end
+
+-- charge q in fields k = charge +1 in fields q k, all the maps over the matrix, Lua and C++
+function TestTrackMaps:testCharge ()
+  for _,c in ipairs(maps) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      if c.kq and abs(b.charge) ~= 1 then return end
+      for _,cm in ipairs{true,false} do
+        local d, s = charge(c, ib, edir, sdir, cm)
+        if report.charge then report.charge(c, b, edir, sdir, cm, d/s) end
+        assertTrue(d <= s, string.format('%s%s %s: charge q vs fields q k %.1e, rounding %.1e', c[1], cfg,
+                                         cm and 'C++' or 'Lua', d, s))
+      end
+    end)
+  end
+end
+
+-- sequence of direction -1 = flipped element in a sequence of direction +1, all the maps, Lua and C++
+function TestTrackMaps:testSequenceDir ()
+  for _,c in ipairs(maps) do
+    for ib,b in ipairs(getbeams()) do for _,sdir in ipairs{1,-1} do for _,cm in ipairs{true,false} do
+      local d, s = seqdir(c, b, sdir, cm)
+      if report.seqdir then report.seqdir(c, b, -1, sdir, cm, d/s) end
+      assertTrue(d <= s, string.format('%s charge=%d sdir=%d %s: direction of the sequence %.1e, rounding %.1e',
+                                       c[1], b.charge, sdir, cm and 'C++' or 'Lua', d, s))
+    end end end
+  end
+end
+
+-- control: a relative change of 1e-10 of px or of the strengths is seen (the criteria are not blind)
+function TestTrackMaps:testDirectionsControl ()
+  for _,name in ipairs{'quad','sbend_k1','sol_mult','rfcav','elsep_mult'} do
+    for _,c in ipairs(maps) do if c[1] == name then
+      local b = getbeams()[1]
+      local d, s = reversal(c, b, 1, true, 1+1e-10)
+      assertTrue(d > s, name..': backward of a wrong forward map not seen')
+      d, s = charge(c, 4, 1, 1, true, 1+1e-10)
+      assertTrue(d > s, name..': wrong fields not seen (charge)')
+      d, s = seqdir(c, b, 1, true, 1+1e-10)
+      assertTrue(d > s, name..': wrong fields not seen (direction of the sequence)')
+    end end
+  end
+end
+
+-- access of the data scripts (tests/validation) to the cases, to the maps and to the measures of the tests
+TestTrackMaps._val = {
+  report=report, beams=getbeams, dist=dist, slices=slices, body=body, rkmap=rkmap, orbit=Xs, orbit_c=Xc,
+  brackets=brackets, map_of=map_of, reversal=reversal, charge=charge, seqdir=seqdir,
+  maps=maps, thick=thick, rf=rf, fields=fields,
+  knobs=knobs, knob_run=knob_run, knob_map=knob_map, knob_key=knob_key, knob_val=knob_val, knob_nmap=knmp,
+}
 
 -- control: the uncertainty of the differences is below 1e-5 of the derivative of the main strengths, a
 -- derivative wrong by 1e-5 is seen (the criterion is not blind)

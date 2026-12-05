@@ -1,0 +1,129 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: common tools of the data scripts
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - The data scripts val_<chapter>.mad run the unit tests of utests/trackmaps.mad
+    with hooks on their measures and write the tables and the figures of the part
+    Validation of the manual: the numbers of the manual are those checked by the
+    tests, a test that fails stops the script (no table from a failed test).
+  - For a result <name>, in the output directory (first argument of the script,
+    default ../../doc/refman/source/val):
+      <name>.csv       table, first line = names of the columns
+      <name>.pdf .png  figure
+      <name>.ctx.rst   context (caption): version, setup, reference, criterion
+    (each table and each figure has its context).
+  - This module: output directory, access to the tests, csv, context, figures,
+    count of the checks per cell of the matrix of the directions and charges.
+
+  Usage: cd tests/validation ; mad val_all.mad [outdir]   (or one val_<chapter>.mad)
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local plot, vector in MAD
+local max      in math
+
+local M = { dir = MAD.env.arg[1] or '../../doc/refman/source/val' }
+
+os.execute('mkdir -p "'..M.dir..'"')
+
+MAD.strict { TestTrackMaps=true } -- global of the unit tests
+package.path = '../utests/?.mad;'..package.path
+require 'trackmaps'
+
+M.test = TestTrackMaps      -- the tests
+M.val  = TestTrackMaps._val -- their cases, maps and hooks
+
+-- kind of the element of a case { name, constructor, ... }
+function M.kind (c) return c[2](1).kind end
+
+-- table: head = names of the columns, rows = lists of strings (quoted) and numbers
+function M.csv (name, head, rows)
+  local f = assert(io.open(M.dir..'/'..name..'.csv', 'w'))
+  local function line (r)
+    local t = {}
+    for i,v in ipairs(r) do t[i] = type(v) == 'number' and string.format('%.3g', v) or '"'..tostring(v)..'"' end
+    f:write(table.concat(t, ','), '\n')
+  end
+  line(head) ; for _,r in ipairs(rows) do line(r) end
+  f:close()
+end
+
+-- context of a result: version and commit of the code that made it, then the text
+local stamp
+function M.ctx (name, text)
+  if not stamp then
+    local p = io.popen('git rev-parse --short HEAD 2> /dev/null ; '
+                     ..'git diff --quiet HEAD -- ../../src ../utests . 2> /dev/null || echo modified')
+    local c, m = p:read('*l'), p:read('*l') ; p:close()
+    stamp = string.format('MAD-NG %s (commit %s%s). ', MAD.env.version, c or 'unknown', m and ', modified' or '')
+  end
+  local f = assert(io.open(M.dir..'/'..name..'.ctx.rst', 'w'))
+  f:write(stamp, (text:gsub('%s+', ' ')), '\n')
+  f:close()
+end
+
+-- the matrix of the directions and charges, for the contexts
+M.cells = 'track direction sdir = +1, -1, sequence direction edir = +1, -1, charges +1, -1 (2 GeV), +2 (mass '
+        ..'3.7 GeV, 20 GeV), -3 (mass 10 GeV, 50 GeV)'
+
+-- checks per cell of the matrix: charge, edir, sdir; r = measure over its bound
+function M.matrix ()
+  local cells, order = {}, {}
+  local m = {}
+  function m:add (b, edir, sdir, r)
+    local k = string.format('%d %d %d', b.charge, edir, sdir)
+    local c = cells[k]
+    if not c then c = { b.charge, edir, sdir, 0, 0 } ; cells[k] = c ; order[#order+1] = c end
+    c[4], c[5] = c[4]+1, max(c[5], r)
+  end
+  function m:write (name)
+    M.csv(name, {'charge', 'edir', 'sdir', 'checks', 'largest measure / bound'}, order)
+  end
+  return m
+end
+
+-- figure <name>.pdf and <name>.png: curves = { { y=vector, label=, style= }, ... } against x
+-- (titles without '_', a subscript for gnuplot)
+-- log = 'xy' (default) or 'y'
+function M.figure (name, t)
+  local data, ys, legend, styles = { x=t.x }, {}, {}, {}
+  for i,c in ipairs(t.curves) do
+    local k = 'y'..i
+    data[k], ys[i], legend[k], styles[k] = c.y, k, c.label, c.style or 'linespoints'
+  end
+  local log = t.log or 'xy'
+  local pro = 'set logscale '..log..'\nset format y "10^{%L}"\n'
+            ..(log == 'xy' and 'set format x "10^{%L}"\n' or '')..(t.prolog or '')
+  for _,ext in ipairs{'.pdf', '.png'} do
+    plot { data=data, x1y1={x=ys}, output=M.dir..'/'..name..ext, prolog=pro, title=t.title:gsub('_', ' '),
+           xlabel=t.xlabel, ylabel=t.ylabel, legend=legend, styles=styles, legendpos=t.legendpos or 'right top',
+           xrange=t.xrange, yrange=t.yrange }
+  end
+end
+
+-- vector of the values of the list t, zeros raised to the floor (log scale)
+function M.vec (t, floor)
+  local v = vector(#t)
+  for i=1,#t do v[i] = max(t[i], floor or 1e-99) end
+  return v
+end
+
+-- gnuplot closes the last file
+function M.close () MAD.gplot:write('set output\n') end
+
+return M

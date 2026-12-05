@@ -1,0 +1,194 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: derivatives of the maps with respect to knobs
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figures of the validation of the knobs, from the
+    cases and the measures of the unit test (utests/trackmaps.mad, testKnobs):
+    the numbers of the manual are those checked by the test.
+
+  Physics:
+  - The map of an element is a function z_f = M(z; a) of the coordinates z and
+    of its attributes a (length, angle, strengths, voltage, offsets...). A knob
+    is an attribute a = a0 + p, with p a parameter of the damap: the arithmetic
+    of the truncated power series carries p through every operation of the map,
+    the result is the Taylor expansion of M in (z, p). Its first order in p is
+    dz_f/da at a0, obtained without any step and exact to the rounding. This is
+    what matching (Jacobian), response matrices and parametric optics rely on.
+  - The same map tracked with the numbers a0 + h gives an independent estimate
+    of the derivative, with no series for the knob: D(h) = (z(a0+h) - z(a0-h))/2h.
+    Taylor: D(h) = dz/da + c2 h^2 + c4 h^4 + .. (even in h), so the error of D
+    falls as h^2 until the rounding e of z, divided by the step, takes over: e/h.
+    One Richardson step, R(h) = (4 D(h/2) - D(h))/3, removes the h^2 term: error
+    in h^4, rounding 3 e/h.
+  - A knob of zero value is where the maps have shortcuts (a term of zero value
+    is not computed) and singular forms (k/l, atan(b u)/b, modulus and angle of
+    a null field): the derivative exists when the map continues analytically
+    through zero (a length of zero is the limit of the thick element), and the
+    test checks it there.
+
+  Criterion (derived, nothing tuned):
+  - the h^2 law is checked before use: |D(h/2) - D(h/4)| <= |D(h) - D(h/2)|/2;
+  - |dz/dp - R(h/2)| <= |R(h) - R(h/2)| + 6 e/h: the first term is the measured
+    truncation of R(h), 16 times the one of R(h/2) on the h^4 law; e = n eps zs
+    with n = 32 maps at most in the sequence and zs the largest of |z| and of
+    the path length l/beta, whose differences make t;
+  - lengths at zero have one side: forward differences from the order 0 of the
+    map with the knob, two Richardson steps, rounding 60 e/h;
+  - Lua and C++ maps give the same derivative within n eps |dz/dp|.
+
+  Output:
+  - knobs_coverage.csv     one line per element case: knobs, checks over the
+                           matrix (sdir, edir, charges +1, -1, +2, -3), checks
+                           with a derivative above the bound, largest ratios to
+                           the bounds
+  - knobs_zero_length.csv  lengths as knobs of zero value: derivative, distance
+                           to the forward differences, bound
+  - knobs_law_<case>_<knob>.csv .pdf (.png)  error of D(h) and R(h) against the
+                           step, log-log, with the slopes 2 and 4 and the
+                           rounding bound
+  - knobs_matrix.csv       checks per cell of the matrix
+  - <name>.ctx.rst         context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_knobs.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local damap     in MAD
+local eps       in MAD.constant
+local abs, max  in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+local nmap = R.knob_nmap
+
+-- measures of the unit test over the matrix --------------------------------------------o
+
+-- RF elements are checked twice (Yoshida kicks, then Gauss-Legendre kicks): counted once
+local stat, zero, zord, mat = {}, {}, {}, V.matrix()
+R.report.knob = function (c, key, v, b, edir, sdir, r)
+  local s = stat[c[1]]
+  if not s then s = { keys={}, n=0, ne=0, rb=0, rl=0 } ; stat[c[1]] = s end
+  local tol = r.tr + r.rnd + r.itg
+  s.rb = max(s.rb, r.dd/tol)
+  mat:add(b, edir, sdir, r.dd/tol)
+  if r.glk then return end
+  s.n = s.n+1 ; s.keys[key..'='..v] = true
+  if r.dmx > tol then s.ne = s.ne+1 end
+  if r.dmx > 0 then s.rl = max(s.rl, r.dlc/(nmap*eps*r.dmx)) end
+  if r.fwd then -- length of zero value: cell of the largest ratio to the bound
+    local k = c[1]..' '..key
+    local z = zero[k]
+    if not z then z = { c[1], c[2], key, 0, 0, 0, 0, r=-1 } ; zero[k] = z ; zord[#zord+1] = z end
+    z[4] = z[4]+1
+    if r.dd/tol > z.r then z.r, z[5], z[6], z[7] = r.dd/tol, r.dmx, r.dd, tol end
+  end
+end
+
+T:testKnobs() -- an assertion that fails stops the script: no table from a failed test
+R.report.knob = nil
+
+local rows, tn, tc, te = {}, 0, 0, 0
+for i,c in ipairs(R.knobs) do
+  local s, nk = stat[c[1]], 0
+  for _ in pairs(s.keys) do nk = nk+1 end
+  rows[i] = { c[1], c[2], nk, s.n, s.ne, s.rb, s.rl }
+  tn, tc, te = tn+nk, tc+s.n, te+s.ne
+end
+V.csv('knobs_coverage', {'case', 'element', 'knobs', 'checks', 'checks with a derivative above the bound',
+                         'largest |DA - FD| / bound', 'largest |Lua - C++| / (n eps |d|)'}, rows)
+V.csv('knobs_zero_length', {'case', 'element', 'knob', 'checks', '|dz/dp|', '|DA - FD|', 'bound'}, zord)
+mat:write('knobs_matrix')
+
+-- contexts -----------------------------------------------------------------------------o
+
+local setup = [[
+Each element alone in a sequence of 3 m, 2 slices, method 4 set on the thick elements (same integrator for the
+values of the attribute and of the differences), orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4, t = 1e-5,
+pt = 2e-4. Knob: attribute = value + p, p parameter of a damap of order 1; DA is the first order in p of the
+tracked map (largest over the 6 coordinates), FD the same derivative by finite differences of the same map
+tracked with numbers. ]]
+
+V.ctx('knobs_coverage', setup..string.format([[
+FD: Richardson value R(h/2) of the centred differences, h = 1e-3 of the value (1e-4 at zero), forward differences
+for a length at zero. Bound: measured truncation |R(h) - R(h/2)| plus the rounding 6 n eps zs / h (n = 32 maps, zs
+the largest of |z| and of the path length l/beta). Each numeric attribute is a knob at its value and at zero.
+Checks over the matrix: %s, Lua and C++ maps; RF elements with the Yoshida kicks and with the Gauss-Legendre
+kicks. Totals: %d knobs in %d element cases, %d checks, %d with a derivative above the bound (the others are
+derivatives that vanish or are below the uncertainty of the differences).]], V.cells, tn, #rows, tc, te))
+
+V.ctx('knobs_zero_length', setup..string.format([[
+Lengths (l, lrad, l_phy, l_int) as knobs of zero value: the map is continued through the length zero, the
+derivative is compared with the forward differences F(h) = (z(h) - z(0))/h, z(0) being the order 0 of the map with
+the knob, two Richardson steps, h = 1e-3 m. Bound: measured truncation plus the rounding 60 n eps zs / h. For each
+knob, the cell of the matrix where |DA - FD| / bound is the largest: %s.]], V.cells))
+
+V.ctx('knobs_matrix', setup..string.format([[
+Number of checks (RF elements: with the Yoshida kicks and with the Gauss-Legendre kicks) and largest
+|DA - FD| / bound per cell of the matrix: %s.]], V.cells))
+
+-- law of the finite differences against the step: proton, sdir = edir = +1, C++ maps ---o
+
+local laws = { {'quad', 'k1'}, {'sbend_0', 'angle'}, {'rfcav_0', 'volt'}, {'sol', 'ks'} }
+local b = R.beams()[1]
+
+for _,l in ipairs(laws) do
+  local c ; for _,k in ipairs(R.knobs) do if k[1] == l[1] then c = k end end
+  local a, i = R.knob_key(l[2])
+  local v = R.knob_val(c[3], a, i)
+  local X = R.knob_map()
+  local m, d, zs = R.knob_run(c, a, i, v+X.p, X, b, 1, 1, true), {}, 3/b.beta
+  for k=1,6 do d[k] = m[k]:get{0,0,0,0,0,0,1} end
+  local function D (h)
+    local p = R.knob_run(c, a, i, v+h, damap{nv=6, mo=1}:set0(R.orbit), b, 1, 1, true)
+    local q = R.knob_run(c, a, i, v-h, damap{nv=6, mo=1}:set0(R.orbit), b, 1, 1, true)
+    local r = {}
+    for k=1,6 do r[k] = (p[k]:get0()-q[k]:get0())/(2*h) ; zs = max(zs, abs(p[k]:get0())) end
+    return r
+  end
+  local s0, n = max(abs(v), 1), 19
+  local hv, ed, er, bd, s2, s4, rows = {}, {}, {}, {}, {}, {}, {}
+  for j=1,n do
+    local h = s0*10^(-(j+1)/2)
+    local d1, d2 = D(h), D(h/2)
+    local e1, e2 = 0, 0
+    for k=1,6 do e1, e2 = max(e1, abs(d1[k]-d[k])), max(e2, abs((4*d2[k]-d1[k])/3-d[k])) end
+    hv[j], ed[j], er[j] = h, e1, e2
+  end
+  for j=1,n do -- slopes through the errors at the largest step, rounding of R(h): 3 e/h
+    bd[j], s2[j], s4[j] = 3*nmap*eps*zs/hv[j], ed[1]*(hv[j]/hv[1])^2, er[1]*(hv[j]/hv[1])^4
+    rows[j] = { hv[j], ed[j], er[j], bd[j] }
+  end
+  local name = string.format('knobs_law_%s_%s', c[1], l[2])
+  V.csv(name, {'h', '|D(h) - DA|', '|R(h) - DA|', 'rounding bound 3 e/h'}, rows)
+  V.figure(name, { x=V.vec(hv), xrange={hv[n]/2, hv[1]*2}, yrange={1e-16, 1}, legendpos='left bottom',
+    curves={ { y=V.vec(ed, 1e-18), label='D(h), centred' }, { y=V.vec(er, 1e-18), label='R(h), Richardson' },
+             { y=V.vec(s2, 1e-18), label='slope 2', style='lines' }, { y=V.vec(s4, 1e-18), label='slope 4', style='lines' },
+             { y=V.vec(bd), label='rounding bound 3 e/h', style='lines' } },
+    title=string.format('%s, knob %s = %g + p: finite differences vs DA', c[1], l[2], v),
+    xlabel='step h', ylabel='largest error of dz/dp over the 6 coordinates' })
+  V.ctx(name, setup..string.format([[
+Case %s (%s), knob %s = %g + p, proton, 2 GeV, sdir = edir = +1, C++ maps%s. Distance to DA of the centred
+difference D(h) = (z(a + h) - z(a - h))/2h and of its Richardson value R(h) = (4 D(h/2) - D(h))/3 against the
+step: slope 2 and slope 4 from the largest step, down to the rounding of the tracked coordinates divided by the
+step, bound 3 e/h with e = n eps zs (n = 32 maps, zs = %.2g).]], c[1], c[2], l[2], v,
+    c.rf and ', Gauss-Legendre kicks' or '', zs))
+end
+
+V.close()
+print(string.format('knobs: %d cases, %d knobs, %d checks, %d with a measured derivative -> %s', #rows, tn, tc, te, V.dir))

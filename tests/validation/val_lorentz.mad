@@ -1,0 +1,148 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: maps of the bodies vs the Lorentz force
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the table and the figures of the validation of the maps of the bodies
+    against the equations of motion in their fields, from the cases and the
+    measures of the unit test testLorentz (utests/trackmaps.mad).
+
+  Physics:
+  - Symplecticity and order of convergence are properties of a map alone: a
+    map can have both and still be the map of another field (a wrong sign, a
+    factor, a missing term of curvature). What the map must be is the solution
+    of the equation of Newton and Lorentz, dp/dt = q (E + v x B), in the field
+    of the element.
+  - The test writes this equation from first principles, with s as independent
+    variable in the frame of the element (curvature h, hs = 1 + h x), with the
+    kinetic momenta over the reference momentum and pz = sqrt(1 + 2 pt/beta +
+    pt^2 - px^2 - py^2):
+      x'  = hs px/pz               px' = h pz + hs q (y' bs - by)
+      y'  = hs py/pz               py' =        hs q (bx - x' bs)
+      t'  = 1/beta - hs (1/beta + pt)/pz
+      pt' = q (ex x' + ey y')      (work of the electric field)
+    The fields are those of the definition of the strengths: straight
+    multipoles by + i bx = sum (kn + i ks) (x + i y)^n / n!, field k0 + k1 x on
+    the midplane of a sector bend continued off the midplane by the equations
+    of Maxwell in the curved frame, longitudinal field of the solenoid, uniform
+    electric field of the separator. The charge q multiplies the force, the
+    direction of the sequence (edir) flips the magnetic field and the
+    curvature, not the electric force; tracking backward (sdir = -1) integrates
+    the same equations from the exit to the entry.
+  - The equations are integrated by a Runge-Kutta method of order 8 (MAD.rkint)
+    on a damap of order 2: orbit, matrix and second order terms. This
+    integrator shares nothing with the maps: no Hamiltonian, no canonical
+    momenta (the test converts them at the ends where they differ: vector
+    potential of the solenoid, potential of the separator), no splitting, no
+    symplectic scheme.
+
+  Criterion (derived, nothing tuned):
+  - Both solutions are of order 8: halving the step divides the error by 2^8,
+    so the change of a solution when its step is halved is 255 times the error
+    that is left. |map - RK| is bounded by the sum of the two changes (map: 8
+    to 16 slices, RK: 8 to 16 steps) plus the rounding of the RK steps,
+    16 eps |map|.
+
+  Output:
+  - lorentz.csv            one line per body: largest |map - RK| over its bound
+                           over the matrix (sdir, edir, charges +1, -1, +2, -3,
+                           Lua and C++), with the terms of the bound
+  - lorentz_<case>.pdf (.png)  |map - RK| against the slices of the map for the
+                           methods 2 to 8: the maps converge to the solution of
+                           the Lorentz equation at the order of the method
+  - lorentz_matrix.csv     checks per cell of the matrix
+  - <name>.ctx.rst           context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_lorentz.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+local slices = R.slices
+
+-- bodies over the matrix ---------------------------------------------------------------o
+
+local stat, mat, nchk = {}, V.matrix(), 0
+R.report.lorentz = function (c, b, edir, sdir, cm, d, tol, drk, dmap)
+  local s = stat[c[1]] ; if not s then s = { n=0, r=-1 } ; stat[c[1]] = s end
+  s.n, nchk = s.n+1, nchk+1
+  if d/tol > s.r then s.r, s.d, s.tol, s.drk, s.dmap = d/tol, d, tol, drk, dmap end
+  mat:add(b, edir, sdir, d/tol)
+end
+
+T:testLorentz() -- an assertion that fails stops the script
+R.report.lorentz = nil
+
+local rows = {}
+for i,c in ipairs(R.fields) do
+  local s = stat[c[1]]
+  rows[i] = { c[1], V.kind(c), s.n, s.r, s.d, s.tol, s.drk, s.dmap }
+end
+V.csv('lorentz', {'body', 'element', 'checks', 'largest |map - RK| / bound', '|map - RK|', 'bound',
+                  'change of the RK, 8 to 16 steps', 'change of the map, 8 to 16 slices'}, rows)
+mat:write('lorentz_matrix')
+
+local setup = [[
+Bodies alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3, y = 1.5e-2,
+py = 4e-3, t = 0, pt = 1e-3. Reference: Runge-Kutta of order 8 (MAD.rkint) of the equations of motion written
+from the Lorentz force in the field of the element (straight multipoles, sector bend with gradient continued off
+the midplane by the equations of Maxwell in the curved frame, solenoid, electric field), kinetic momenta, the same
+damap as state. Distance: largest over the 6 coordinates of the sum of the |differences| of all the coefficients.
+]]
+
+-- figures: maps of the methods 2 to 8 against the slices, vs RK; proton, sdir = edir = +1 -o
+
+local b = R.beams()[1]
+for _,name in ipairs{'quad_mult', 'octu', 'sbend_k1', 'sol'} do
+  local c ; for _,k in ipairs(R.fields) do if k[1] == name then c = k end end
+  local rk  = R.rkmap(c, b, 1, 1, 32)
+  local drk = R.dist(rk, R.rkmap(c, b, 1, 1, 16))
+  local curves, x, fl = {}, {}, {}
+  for i,n in ipairs(slices) do x[i], fl[i] = n, max(drk, 1e-18) end
+  for _,p in ipairs{2, 4, 6, 8} do
+    local e = {}
+    for i,n in ipairs(slices) do e[i] = R.dist(R.body(c, b, 1, 1, 'TKT', p, n, true), rk) end
+    curves[#curves+1] = { y=V.vec(e, 1e-18), label='method '..p }
+  end
+  curves[#curves+1] = { y=V.vec(fl), label='change of the RK, 16 to 32 steps', style='lines' }
+  V.figure('lorentz_'..name, { x=V.vec(x), curves=curves, xrange={0.7, 24}, yrange={1e-17, 10},
+           legendpos='left bottom', prolog='set xtics (1, 2, 4, 8, 16)\nset format x "%g"\n',
+           title=name..', model TKT: map vs Runge-Kutta of the Lorentz force',
+           xlabel='slices of the map', ylabel='distance of the maps (order 2)' })
+  V.ctx('lorentz_'..name, setup..string.format([[
+Body %s, proton, 2 GeV, sdir = edir = +1, C++ maps: distance of the maps of the methods 2, 4, 6, 8, model TKT,
+to the Runge-Kutta with 32 steps, against the slices of the map. The Runge-Kutta changes by %.1e from 16 to 32
+steps.]], name, drk))
+end
+
+-- contexts -----------------------------------------------------------------------------o
+
+V.ctx('lorentz', setup..string.format([[
+Map: method 8, model TKT, 16 slices. Runge-Kutta: 16 steps. Bound: change of the RK from 8 to 16 steps plus change
+of the map from 8 to 16 slices (each 255 times the error left, at the order 8) plus the rounding 16 eps |map|. For
+each body, the cell of the matrix where |map - RK| / bound is the largest: %s, Lua and C++ maps: %d bodies, %d
+checks.]], V.cells, #R.fields, nchk))
+
+V.ctx('lorentz_matrix', setup..string.format([[
+Number of checks (Lua and C++ maps) and largest |map - RK| / bound per cell of the matrix: %s.]], V.cells))
+
+V.close()
+print(string.format('lorentz: %d bodies, %d checks -> %s', #R.fields, nchk, V.dir))

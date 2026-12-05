@@ -1,0 +1,221 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: order of convergence of the integration methods
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figures of the validation of the order of the
+    methods 2, 4, 6, 8 for the thick elements, from the cases and the measures
+    of the unit tests testOrder and testOrderRF (utests/trackmaps.mad).
+
+  Physics:
+  - The Hamiltonian of a body is split in two parts with known flows, H = A + B:
+    drift and kick of the field (model DKD), or the map of the linear body
+    (matrix of the quadrupole, sector bend, solenoid) and the kick of the rest
+    (model TKT). One slice of length h of the method 2 is the symmetric product
+    S2(h) = exp(h/2 :A:) exp(h :B:) exp(h/2 :A:).
+  - Baker-Campbell-Hausdorff: S2(h) = exp(h :A + B: + h^3 :E3: + h^5 :E5: + ..),
+    the flow of H plus error terms made of nested brackets of A and B. Only odd
+    powers appear because the product is symmetric, S2(h) S2(-h) = 1.
+  - Yoshida: the symmetric product S2(x1 h) S2(x0 h) S2(x1 h) with 2 x1 + x0 = 1
+    and 2 x1^3 + x0^3 = 0 has no h^3 term, it is a method of order 4; the same
+    construction on the order 4 gives the order 6, then 8 (methods 4, 6, 8).
+  - A method of order p has a local error in h^(p+1) per slice, so over a body
+    of length L cut in n slices, h = L/n, the error of the map is
+    e(n) = a n^-p (1 + b n^-2 + ..): doubling the slices divides the error by
+    2^p, and the error terms that follow are in even powers of 1/n (symmetry).
+    A wrong coefficient of a scheme does not make it diverge: it lowers its
+    order (most often to 2), which only the law of the error reveals.
+  - When the body has a closed form (sector bend and rectangular bend without
+    gradient, solenoid, electrostatic separator), there is nothing to split: the
+    map is exact for any method and number of slices.
+  - Thick RF elements: the kick depends on the time of flight in the body, the
+    phase runs with s. The kicks are placed at Gauss-Legendre nodes, their number
+    chosen from the phase advance per slice so that the quadrature is exact to
+    the rounding: this number changes with the slices, so the error is not a
+    power law of n. The order is checked with the kicks of the Yoshida schemes
+    (option.nocavglk), and the Gauss-Legendre kicks are checked not less accurate.
+
+  Criterion (derived, nothing tuned):
+  - Reference: method 8, model TKT, 32 slices; its accuracy r is its distance to
+    another scheme of similar accuracy (method 8, model DKD, 64 slices).
+  - Observed order q(n) = log2(e(n)/e(2n)) on the finest slices with e >= 100 r:
+    the reference then changes e by 1% at most and q by 2 * 0.01/ln 2 = 0.03.
+  - The orders of symmetric schemes are even: q must round to p, |q - p| < 0.5.
+    From the law, q(n) - p = log2((1 + b/n^2)/(1 + b/4n^2)), within 0.5 when
+    the next error term b/n^2 is between -0.36 and +0.64 of the leading one
+    (asymptotic regime); a scheme of order p - 2 or p + 2 is 2 away.
+  - Exact maps: e(n) < 100 r for all n.
+  - The particle is the order 0 of the map within the rounding of the
+    n 2^(p/2+1) maps of the scheme.
+
+  Output:
+  - convergence.csv           one line per element, model and method: smallest
+                              and largest observed order over the matrix (sdir,
+                              edir, charges +1, -1, +2, -3), or exact map
+  - convergence_<case>.pdf (.png)  error against the slices, log-log, with the
+                              lines of slope -p and the floor 100 r
+  - convergence_rf.csv        thick RF elements: errors with the Gauss-Legendre
+                              kicks and with the Yoshida kicks
+  - convergence_matrix.csv    checks per cell of the matrix
+  - <name>.ctx.rst           context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_convergence.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local option          in MAD
+local abs, max, min, log in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+local slices = R.slices
+
+-- observed orders over the matrix ------------------------------------------------------o
+
+local stat, mat, nchk = {}, V.matrix(), 0
+R.report.order = function (c, b, edir, sdir, model, p, e, r, exact)
+  local k = c[1]..' '..model..' '..p
+  local s = stat[k] ; if not s then s = { n=0, qmin=1e9, qmax=-1e9, emax=0 } ; stat[k] = s end
+  s.n, nchk = s.n+1, nchk+1
+  if exact then
+    local m = 0
+    for i=1,#e do m = max(m, e[i]/r) end
+    s.emax = max(s.emax, m)
+    mat:add(b, edir, sdir, m/100)
+  else
+    local j = 0
+    for i=1,#e do if e[i] >= 100*r then j = i else break end end
+    local q = log(e[j-1]/e[j])/log(2)
+    s.qmin, s.qmax = min(s.qmin, q), max(s.qmax, q)
+    mat:add(b, edir, sdir, abs(q-p)/0.5)
+  end
+end
+
+local erf = {}
+R.report.glk = function (c, b, edir, sdir, p, eg, ey)
+  for i,n in ipairs(slices) do
+    local k = c[1]..' '..p..' '..n
+    local s = erf[k] ; if not s then s = { 0, 0 } ; erf[k] = s end
+    s[1], s[2] = max(s[1], eg[i]), max(s[2], ey[i])
+  end
+end
+
+T:testOrder() ; T:testOrderRF() -- an assertion that fails stops the script
+R.report.order, R.report.glk = nil, nil
+
+local rows = {}
+local function add (list, kicks)
+  for _,c in ipairs(list) do
+    for _,model in ipairs{'TKT', 'DKD'} do for _,p in ipairs{2, 4, 6, 8} do
+      local s = stat[c[1]..' '..model..' '..p]
+      local ex = c.exact and c.exact[model]
+      rows[#rows+1] = { c[1]..kicks, V.kind(c), model, p, s.n, ex and 'exact' or s.qmin, ex and 'exact' or s.qmax,
+                        ex and s.emax or '' }
+    end end
+  end
+end
+add(R.thick, '') ; add(R.rf, ' (Yoshida kicks)')
+V.csv('convergence', {'case', 'element', 'model', 'method', 'checks', 'smallest observed order',
+                      'largest observed order', 'exact map: largest error / r'}, rows)
+mat:write('convergence_matrix')
+
+rows = {}
+for _,c in ipairs(R.rf) do for _,p in ipairs{2, 4, 6, 8} do for _,n in ipairs(slices) do
+  local s = erf[c[1]..' '..p..' '..n]
+  rows[#rows+1] = { c[1], V.kind(c), p, n, s[1], s[2] }
+end end end
+V.csv('convergence_rf', {'case', 'element', 'method', 'slices', 'error, Gauss-Legendre kicks',
+                         'error, Yoshida kicks'}, rows)
+
+local setup = [[
+Each element alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3,
+y = 1.5e-2, py = 4e-3, t = 0, pt = 1e-3 (non-linear regime), strengths divided by |charge|. Error e(n): distance
+(largest over the 6 coordinates of the sum of the |differences| of all the coefficients) of the map with n slices
+to the reference. ]]
+
+-- figures: error against the slices, proton, sdir = edir = +1, C++ maps -----------------o
+
+local b = R.beams()[1]
+
+local function case_of (list, name)
+  for _,c in ipairs(list) do if c[1] == name then return c end end
+end
+
+local function figure (name, c, model, title)
+  local ref = R.body(c, b, 1, 1, 'TKT', 8, 32, true)
+  local r   = R.dist(ref, R.body(c, b, 1, 1, 'DKD', 8, 64, true))
+  local curves, x, fl = {}, {}, {}
+  for i,n in ipairs(slices) do x[i], fl[i] = n, 100*r end
+  for _,p in ipairs{2, 4, 6, 8} do
+    local e, j = {}, 0
+    for i,n in ipairs(slices) do e[i] = R.dist(R.body(c, b, 1, 1, model, p, n, true), ref) end
+    for i=1,#e do if e[i] >= 100*r then j = i else break end end
+    curves[#curves+1] = { y=V.vec(e, 1e-18), label='method '..p }
+    if j >= 2 then -- line of slope -p through the last point used
+      local g = {} ; for i,n in ipairs(slices) do g[i] = e[j]*(slices[j]/n)^p end
+      curves[#curves+1] = { y=V.vec(g, 1e-18), label='slope -'..p, style='lines' }
+    end
+  end
+  curves[#curves+1] = { y=V.vec(fl, 1e-18), label='100 r (reference)', style='lines' }
+  V.figure(name, { x=V.vec(x), curves=curves, xrange={0.7, 24}, yrange={1e-17, 1e-1}, legendpos='left bottom',
+                   prolog='set xtics (1, 2, 4, 8, 16)\nset format x "%g"\nset key maxrows 5\n',
+                   title=title, xlabel='slices', ylabel='distance of the maps (order 2) to the reference' })
+  V.ctx(name, setup..string.format([[
+%s. Proton, 2 GeV, sdir = edir = +1, C++ maps. Reference: method 8, model TKT, 32 slices; r = %.1e is its
+accuracy, its distance to the method 8, model DKD, 64 slices. Lines of slope -p through the last point with
+e >= 100 r, used for the observed order of the method p.]], title, r))
+end
+
+local figs = { {'quad', 'TKT'}, {'quad', 'DKD'}, {'sext', 'DKD'}, {'sbend_k1', 'TKT'}, {'sol_mult', 'TKT'},
+               {'elsep_mult', 'TKT'}, {'sol', 'TKT'} }
+for _,f in ipairs(figs) do
+  figure(string.format('convergence_%s_%s', f[1], f[2]:lower()), case_of(R.thick, f[1]), f[2],
+         string.format('%s, model %s: error against the slices', f[1], f[2]))
+end
+
+local glk = option.nocavglk
+option.nocavglk = true
+figure('convergence_rfcav_yoshida', case_of(R.rf, 'rfcav'), 'TKT', 'rfcav, model TKT, Yoshida kicks: error against the slices')
+option.nocavglk = false
+figure('convergence_rfcav_glk', case_of(R.rf, 'rfcav'), 'TKT', 'rfcav, model TKT, Gauss-Legendre kicks: error against the slices')
+option.nocavglk = glk
+
+-- contexts -----------------------------------------------------------------------------o
+
+local ref = [[
+Reference: method 8, model TKT, 32 slices; r is its accuracy, its distance to the method 8, model DKD, 64 slices.
+]]
+
+V.ctx('convergence', setup..ref..string.format([[
+Observed order: log2(e(n)/e(2n)) on the two finest slicings among n = 1, 2, 4, 8, 16 with e >= 100 r; a method of
+order p must give an order that rounds to p. Exact maps (closed form of the body): e(n) < 100 r for all n, the
+last column gives the largest e/r. Smallest and largest over the matrix: %s, C++ maps; Lua maps equal to the C++
+maps for all the coefficients at 1 slice (one rounding apart for the quadrupole with angle): %d checks. Thick RF
+elements (20 MHz): kicks of the Yoshida schemes (option.nocavglk).]], V.cells, nchk))
+
+V.ctx('convergence_rf', setup..ref..string.format([[
+Thick RF elements, 20 MHz, model TKT, C++ maps: error e(n) with the Gauss-Legendre kicks (default) and with the
+kicks of the Yoshida schemes (option.nocavglk), each the largest over the matrix: %s. The number of
+Gauss-Legendre kicks follows the phase advance per slice: the error is not a power law of the slices.]], V.cells))
+
+V.ctx('convergence_matrix', setup..ref..string.format([[
+Number of checks and largest measure over bound, |q - p| / 0.5 for the observed order q of the method p and
+e / 100 r for the exact maps, per cell of the matrix: %s.]], V.cells))
+
+V.close()
+print(string.format('convergence: %d cases, %d checks -> %s', #R.thick + #R.rf, nchk, V.dir))
