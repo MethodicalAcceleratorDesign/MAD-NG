@@ -503,6 +503,7 @@ end
 
 local Xc = {x=2e-2, px=-5e-3, y=1.5e-2, py=4e-3, t=0, pt=1e-3} -- large orbit (non-linear regime)
 local L  = 1.5
+local pcb = \b -> b and b.pc or 1 -- pc of the beam (no beam: the kind of the case)
 
 -- thick elements, strengths times s (1/|charge|: same regime for all the beams, the charge itself is
 -- checked by the Lorentz test); exact: models with the exact map of the body; ulp: Lua and C++ maps apart
@@ -528,11 +529,20 @@ local thick = {
   { 'sext_angle', \s -> E.sextupole   { l=L, k2=2*s, angle=0.03, k0=0.03/L*s } },
   { 'sol'       , \s -> E.solenoid    { l=L, ks=0.5*s }, exact={TKT=true, DKD=true} },
   { 'sol_mult'  , \s -> E.solenoid    { l=L, ks=0.5*s, knl={0,0.3*s,2*s} } },
-  { 'kicker'    , \s -> E.kicker      { l=L, hkick=8e-2*s, vkick=-5e-2*s } },
+  { 'kicker'    , \s -> E.kicker      { l=L, hkick=8e-2*s, vkick=-5e-2*s }, unif=true },
   { 'tkicker'   , \s -> E.tkicker     { l=L, hkick=5e-3*s, vkick=-3e-3*s, knl={0,0.3*s} } },
-  { 'wiggler'   , \s -> E.wiggler     { l=L, hkick=8e-2*s, vkick=-5e-2*s } },
+  { 'wiggler'   , \s -> E.wiggler     { l=L, hkick=8e-2*s, vkick=-5e-2*s }, unif=true },
   { 'elsep'     , \s -> E.elseparator { l=L, ex=1*s, ey=-0.5*s }, exact={TKT=true, DKD=true} },
   { 'elsep_mult', \s -> E.elseparator { l=L, ex=1*s, ey=-0.5*s, knl={0,0.3*s,2*s} } },
+  { 'hkicker'   , \s -> E.hkicker     { l=L, kick=8e-2*s }, unif=true },
+  { 'vkicker'   , \s -> E.vkicker     { l=L, kick=-8e-2*s }, unif=true },
+  -- kicks of the AC kickers (0.3 volt sin(2 pi lag) q/pc) and of the wire (1/r) times pc: same regime
+  { 'hackicker' , \s,b -> E.hackicker { l=L, volt=0.28*pcb(b)*s, freq=0.1, lag=0.1, ramp={-1,0,10,20} },
+                  unif=true },
+  { 'vackicker' , \s,b -> E.vackicker { l=L, volt=-0.45*pcb(b)*s, freq=0.1, lag=0.1, ramp={-1,0,10,20} },
+                  unif=true },
+  { 'wire'      , \s,b -> E.wire      { l=L, current=1e3*pcb(b)*s, l_phy=L, l_int=L, xma=0.01, yma=-0.005,
+                                        kckorbit=true } },
 }
 
 -- thick RF elements, phase 2 pi f l/(beta c) < 1 over the body
@@ -547,7 +557,7 @@ local slices = {1,2,4,8,16}
 
 -- map (order 2) or particle through the element alone, method and model of the element
 local function body (c, b, edir, sdir, model, method, nslice, cm, mo)
-  local e = c[2](1/abs(b.charge)) ; e.method, e.model = method, model -- the command method can be raised
+  local e = c[2](1/abs(b.charge), b) ; e.method, e.model = method, model -- the command method can be raised
   local seq = sequence 'seq' { l=L, refer='entry', dir=edir, e { at=0 } }
   local _, m = track { sequence=seq, beam=b, dir=sdir, nslice=nslice, fringe=false, cmap=cm, save=false,
                        X0=mo == 0 and {x=Xc.x, px=Xc.px, y=Xc.y, py=Xc.py, t=Xc.t, pt=Xc.pt} or
@@ -572,17 +582,20 @@ local function assertOrder (e, p, r, msg)
   assertTrue(abs(q-p) < 0.5, string.format('%s: observed order %.2f', msg, q))
 end
 
--- errors of the map against the references, methods 2 to 8, both models; particle = order 0 of the map
-local function check_orders (c, b, edir, sdir, cfg)
+-- errors of the map against the references, methods 2 to 8 (or the named schemes of order 2), both models;
+-- particle = order 0 of the map
+local yoshida = { {2,2}, {4,4}, {6,6}, {8,8} } -- method, order
+local function check_orders (c, b, edir, sdir, cfg, meths)
   local ref, ref2 = body(c, b, edir, sdir, 'TKT', 8, 32, true), body(c, b, edir, sdir, 'DKD', 8, 64, true)
   local r = dist(ref, ref2)
-  for _,model in ipairs{'TKT','DKD'} do for _,p in ipairs{2,4,6,8} do
-    local msg = string.format('%s%s %s method=%d', c[1], cfg, model, p)
+  for _,model in ipairs{'TKT','DKD'} do for _,mp in ipairs(meths or yoshida) do
+    local p, q = mp[1], mp[2]
+    local msg = string.format('%s%s %s method=%s', c[1], cfg, model, tostring(p))
     local e = {}
     for i,n in ipairs(slices) do
       local M, P = body(c, b, edir, sdir, model, p, n, true), body(c, b, edir, sdir, model, p, n, true, 0)
       for j,k in ipairs(names) do
-        assertTrue(abs(P[k]-M[j]:get(1)) <= n*2^(p/2+1)*eps*(abs(Xc[k])+abs(P[k])), -- n 2^(p/2+1) maps
+        assertTrue(abs(P[k]-M[j]:get(1)) <= n*2^(q/2+1)*eps*(abs(Xc[k])+abs(P[k])), -- n 2^(q/2+1) maps
                    string.format('%s nslice=%d: particle vs map, %s', msg, n, k))
       end
       e[i] = dist(M, ref)
@@ -593,7 +606,7 @@ local function check_orders (c, b, edir, sdir, cfg)
         assertTrue(e[i] < 100*r, string.format('%s nslice=%d: exact map, %.1e', msg, n, e[i]))
       end
     else
-      assertOrder(e, p, r, msg)
+      assertOrder(e, q, r, msg)
     end
   end end
 end
@@ -601,6 +614,34 @@ end
 function TestTrackMaps:testOrder ()
   for _,c in ipairs(thick) do
     matrix_of(function (ib, b, edir, sdir, cfg) check_orders(c, b, edir, sdir, cfg) end)
+  end
+end
+
+-- named schemes of order 2 (simple: DKD2, collim: KMK2, teapot2, teapot3, teapot4: kicks of
+-- [Burkhardt13]): law in nslice^-2, both models; uniform field (unif: kickers, AC kickers, wiggler poles):
+-- px is linear along the body, the drifts of the teapot schemes, fractions (1/6, 4/6, 1/6), (1/8, 3/8, 3/8,
+-- 1/8), (1/10, 4/15, 4/15, 4/15, 1/10) between equal kicks, integrate x' = f(px(s)) by the rules of Simpson,
+-- of 3/8 and a 5 points rule, exact for the cubics: order 4 (simple: trapezoid, collim: midpoint, order 2);
+-- simple = method 2 bit for bit (same scheme), Lua = C++
+local named = { 'simple', 'collim', 'teapot2', 'teapot3', 'teapot4' }
+function TestTrackMaps:testOrderNamed ()
+  for _,c in ipairs(thick) do
+    local meths = {}
+    for i,p in ipairs(named) do meths[i] = {p, c.unif and p:sub(1,6) == 'teapot' and 4 or 2} end
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      check_orders(c, b, edir, sdir, cfg, meths)
+      for _,model in ipairs{'TKT','DKD'} do
+        local msg = string.format('%s%s %s', c[1], cfg, model)
+        assertEquals(dist(body(c, b, edir, sdir, model, 'simple', 2, true), body(c, b, edir, sdir, model, 2, 2, true)),
+                     0, msg..': simple vs method 2')
+        for _,p in ipairs(named) do
+          local ml = body(c, b, edir, sdir, model, p, 2, false)
+          local mc = body(c, b, edir, sdir, model, p, 2, true)
+          if c.ulp then assertTrue  (dist(ml, mc) <= eps*mc[1]:norm(), msg..' '..p..': Lua vs C++')
+          else          assertEquals(dist(ml, mc), 0, msg..' '..p..': Lua vs C++') end
+        end
+      end
+    end)
   end
 end
 
@@ -1765,6 +1806,74 @@ function TestTrackMaps:testEquivalenceControl ()
     local e = thin_err(c, b, -1, -1, true, 1+1e-2)
     assertTrue(order(e[#e-1], e[#e]) < 0.5, c[1]..': wrong thin element not seen')
   end end
+end
+
+-- integration schemes = their thin lens construction: the drifts and the kicks of a scheme (fractions d and
+-- k of a slice) built with the implicit drifts and thin multipoles of a sequence, the straight multipoles in
+-- DKD (sextupole, octupole), 1 and 3 slices, over the matrix, particle and maps Lua and C++: the same map
+-- within the rounding (independent code: kick of the body against the thin multipole, exact drift of the
+-- body against the implicit drift); control: the kicks of the construction times 1 + 1e-10 are seen
+-- (the methods 4 to 8 of Yoshida have drifts of negative fractions, no positions in a sequence: their order
+-- in testOrder)
+local schemes = {
+  { 'simple' , d={1/2, 1/2}, k={1} },
+  { 2        , d={1/2, 1/2}, k={1} },
+  { 'collim' , d={0, 1, 0} , k={1/2, 1/2} },
+  { 'teapot2', d={1/6, 4/6, 1/6}, k={1/2, 1/2} },
+  { 'teapot3', d={1/8, 3/8, 3/8, 1/8}, k={1/3, 1/3, 1/3} },
+  { 'teapot4', d={1/10, 4/15, 4/15, 4/15, 1/10}, k={1/4, 1/4, 1/4, 1/4} },
+}
+local mulk = { -- name, element, index of knl, strength
+  { 'sext', \s -> E.sextupole { l=L, k2=2*s }  , 3, 2   },
+  { 'octu', \s -> E.octupole  { l=L, k3=100*s }, 4, 100 },
+}
+local function scheme_thin (c, sc, n, s, edir, f)
+  local seq, j = { l=L+1, refer='entry', dir=edir }, 0
+  for i=0,n-1 do
+    local pos = 0.5 + i*L/n
+    for m=1,#sc.k do
+      pos = pos + sc.d[m]*L/n
+      local knl = {} ; for q=1,c[3] do knl[q] = 0 end
+      knl[c[3]] = c[4]*s*L/n*sc.k[m]*f
+      j = j+1 ; seq[j] = E.multipole ('k'..j) { at=pos, knl=knl }
+    end
+  end
+  return sequence 'sthin' (seq)
+end
+local function scheme_thick (c, sc, n, s, edir)
+  local e = c[2](s) ; e.model, e.method, e.nslice = 'DKD', sc[1], n
+  return sequence 'sthick' { l=L+1, refer='entry', dir=edir, e { at=0.5 } }
+end
+local function scheme_run (seq, b, sdir, cm, mo)
+  local X0 = mo > 0 and damap{nv=6, mo=mo}:set0(Xc) or {x=Xc.x, px=Xc.px, y=Xc.y, py=Xc.py, t=Xc.t, pt=Xc.pt}
+  local _, m = track { sequence=seq, beam=b, dir=sdir, cmap=cm, save=false, fringe=false, X0=X0 }
+  return m[1]
+end
+local function scheme_dist (c, sc, n, b, edir, sdir, f)
+  local s, r = 1/abs(b.charge), 0
+  local M = scheme_run(scheme_thick(c, sc, n, s, edir), b, sdir, true, 2)
+  local g = gscale(M)
+  for _,cm in ipairs{true,false} do
+    r = max(r, dist(scheme_run(scheme_thick(c, sc, n, s, edir), b, sdir, cm, 2),
+                    scheme_run(scheme_thin(c, sc, n, s, edir, f), b, sdir, cm, 2))/g)
+  end
+  local p, q = scheme_run(scheme_thick(c, sc, n, s, edir), b, sdir, false, 0),
+               scheme_run(scheme_thin(c, sc, n, s, edir, f), b, sdir, false, 0)
+  for _,k in ipairs(names) do r = max(r, abs(p[k]-q[k])/g) end
+  return r
+end
+function TestTrackMaps:testSchemeThin ()
+  for _,c in ipairs(mulk) do for _,sc in ipairs(schemes) do for _,n in ipairs{1,3} do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r = scheme_dist(c, sc, n, b, edir, sdir, 1)
+      assertTrue(r <= 1, string.format('%s%s method=%s nslice=%d: thin construction %.2f rounding', c[1], cfg,
+                                       tostring(sc[1]), n, r))
+    end)
+  end end end
+  for _,sc in ipairs(schemes) do -- control
+    local r = scheme_dist(mulk[1], sc, 1, getbeams()[4], -1, 1, 1+1e-10)
+    assertTrue(r > 1, string.format('method=%s: wrong kicks not seen (%.2f)', tostring(sc[1]), r))
+  end
 end
 
 -- access of the data scripts (tests/validation) to the cases, to the maps and to the measures of the tests
