@@ -1301,7 +1301,7 @@ inline void esept_thick (cflw<M> &m, num_t lw, int is)
   mdump(1);
 }
 
-// thin limit of esept_thick at first order in volt
+// thin kick of esept_thick at first order in volt, paraxial (pz = 1+delta), see esept_kick in madl_dynmap.mad
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline void esept_kick (cflw<M> &m, num_t lw, int is)
 {

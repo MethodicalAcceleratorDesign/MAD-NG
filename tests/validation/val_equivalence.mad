@@ -1,0 +1,328 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: equivalences of constructions of the same motion
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figure of the validation of the misalignments, of
+    the sub-elements, of the assemblies and of the thin limits of the thick
+    elements, from the cases and the measures of the unit tests
+    testMisalignPatches, testRayContinuity, testSubelemPieces, testSubelemZero,
+    testSubelemNested, testAssembly, testThickThin and testEquivalenceControl
+    (utests/trackmaps.mad).
+
+  Physics:
+  - Misalignment. A misalignment (dx, dy, dz, dtheta, dphi, dpsi) moves the
+    element as a rigid body: its frame is the nominal entry frame composed with
+    the rotation R = Ry(dtheta) Rx(-dphi) Rz(dpsi) and the translation T. The
+    particle enters the moved element through the patch (T, R) and leaves it
+    through the patch that brings it back to the nominal exit frame: with B =
+    (Ve, We) the frame of the exit of the body in the frame of its entry, the
+    exit patch is B^-1 (T, R)^-1 B. The same motion is obtained by tracking the
+    element between two changeref elements with these patches; the frames are
+    built here by an independent 3x3 frame algebra from the nominal frames of
+    survey. The equality holds for every element (tilt, curvature, fringes,
+    thin elements, RF).
+  - Ray continuity. A patch changes the frame, not the particle: the global ray
+    of the particle, point V + W (x, y, 0) and direction W (px, py, pz)/|.|
+    with the frames (V, W) of survey and the coordinates of track, is the same
+    before and after each patch of a misalignment and of a patch element.
+  - Sub-elements. Sub-elements (markers, thin multipoles, thick elements) are
+    tracked inside their parent, in its frame (after its misalignment, its tilt
+    and its entry fringe; the tilt of the parent adds to theirs). The parent is
+    therefore the line of its pieces between the sub-elements: lengths, angle
+    and integrated strengths shared by the fractions of the length, fringes at
+    its two ends only (the internal fringes of the pieces killed: the bend
+    fringe has terms without face angle), the sub-elements at their positions
+    with the tilt of the parent. A misaligned parent is the assembly of its
+    pieces with the same misalignment (rigid body). The rows saved at the
+    sub-elements are those of the pieces. Sub-elements of zero strength split
+    the body into steps: with one slice per step, the element is the element in
+    as many slices (the steps are the slices), RF included. Nested sub-elements
+    are rejected.
+  - Assemblies. An assembly is flattened into its content between two markers;
+    its misalignment moves the content as one rigid body. The element of
+    nominal entry frame F inside the assemblies 1 (outer) to n, of nominal
+    entry frames Fk and misalignments Mk, is moved by G = G1 .. Gn, Gk = Fk Mk
+    Fk^-1 (motion in the global frame): its misalignment in its own frame is
+    F^-1 G F, composed with its own misalignment. The flattened sequence with
+    these misalignments has the map of the assembly: the drifts between the
+    elements move with them in the assembly and stay nominal in the flattened
+    sequence, which is the same free motion between the same planes. The
+    identities of the directions and of the charge hold for the assemblies.
+  - Thin limit. The thick element of length l with the integrated strength K
+    fixed tends to its thin element (one kick between two drifts of l/2) as l
+    goes to 0. The thin line is the Strang splitting of the body: its error is
+    K^2 l {V,{V,A}} + K l^2 {A,{A,V}} (A the drift, V the potential of the
+    kick), of orders 1 and 2 in l; the observed order lies between 1 and 2, and
+    a wrong thin element leaves an error independent of l. Singular limits: the
+    solenoid focuses as K^2/l and the electrostatic separator has the potential
+    K x/l inside (map coefficients of order n in x growing as K^n l^(1-n)): no
+    thin element is their limit at fixed K (their thin elements are the
+    expansions for a small K; the thin separator kick is also paraxial).
+
+  Criterion (derived, nothing tuned):
+  - The two constructions are two computations of the same map, apart by their
+    rounding: distance of the maps (order 3, largest over the 6 coordinates of
+    the sum of the |differences| of the coefficients) and of the particles
+    below eps |G^2|, G the sum of the 36 derivatives of the map with the
+    |coefficients| (as for the directions and charges).
+  - Ray continuity: each coordinate of the point and of the direction is a sum
+    of k = 3 rounded products at each of the stages (survey patch, frame times
+    vector, track patch), on both sides: distance of the second point to the
+    first ray below 6 (k+1) eps max(1, |V|), difference of the directions below
+    6 (k+1) eps.
+  - Thin limit: observed order log2(e(l)/e(l/2)) on the two finest lengths in
+    ]0.5, 2.5[, errors above 100 times the rounding of the thick map.
+  - Controls: a misalignment, the strength of the parent of the pieces, the
+    misalignments of the flattened assembly, or x after the patches scaled by
+    1 + 1e-10, and a thin element scaled by 1 + 1e-2, must fail.
+
+  Output:
+  - equiv_misalign.csv          one line per map: misaligned element vs patches,
+                                ray across the patches (point, direction)
+  - equiv_subelem.csv           one line per parent and configuration
+  - equiv_subzero.csv           one line per thick map
+  - equiv_assembly.csv          one line per assembly and check
+  - equiv_thin.csv              errors of the thin elements against the length
+  - equiv_thin_order.csv        observed orders on the finest lengths
+  - equiv_thin.pdf (.png)       errors against the length
+  - equiv_control.csv           measures of the controls
+  - equiv_matrix.csv            checks per cell of the matrix
+  - <name>.ctx.rst              context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_equivalence.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max, min, log in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+
+local mat, cnt = V.matrix(), {}
+local function count (k) cnt[k] = (cnt[k] or 0)+1 end
+local function upd (t, k, v) t[k] = max(t[k] or 0, v) end
+
+-- misalignment and ray continuity -------------------------------------------------------o
+
+local smis, sray = {}, {}
+R.report.misalign = function (c, b, edir, sdir, cm, r)
+  upd(smis, c[1], r) ; count('misalign') ; mat:add(b, edir, sdir, r)
+end
+R.report.ray = function (c, b, edir, sdir, cm, dp, dd)
+  local s = sray[c[1]] or {0, 0} ; sray[c[1]] = s
+  s[1], s[2] = max(s[1], dp), max(s[2], dd) ; count('ray') ; mat:add(b, edir, sdir, max(dp, dd)/24)
+end
+T:testMisalignPatches() ; T:testRayContinuity() -- an assertion that fails stops the script
+
+local rows = {}
+for _,c in ipairs(R.maps) do
+  if smis[c[1]] or sray[c[1]] then
+    rows[#rows+1] = { c[1], V.kind(c), smis[c[1]] or '', sray[c[1]][1], sray[c[1]][2] }
+  end
+end
+V.csv('equiv_misalign', {'map', 'element', 'misaligned vs patches / (eps |G^2|)', 'ray: point / eps',
+                         'ray: direction / eps'}, rows)
+
+-- sub-elements ----------------------------------------------------------------------------o
+
+local ssub, ozero = {}, {}
+R.report.subelem = function (p, mis, straight, b, edir, sdir, cm, r)
+  local k = p[1]..(mis and ' misaligned' or '')..(straight and ' straight' or '')
+  upd(ssub, k, r) ; count('subelem') ; mat:add(b, edir, sdir, r)
+end
+R.report.subzero = function (c, b, edir, sdir, cm, r)
+  upd(ozero, c[1], r) ; count('subzero') ; mat:add(b, edir, sdir, r)
+end
+T:testSubelemPieces() ; T:testSubelemZero() ; T:testSubelemNested()
+
+rows = {}
+local subs_of = { [false]='marker, thin multipole, thick kicker', [true]='marker, thin multipole, thick sbend' }
+for _,p in ipairs(R.parents) do
+  for _,v in ipairs{ {false,false}, {true,false}, p.curved and {false,true} or nil } do
+    local k = p[1]..(v[1] and ' misaligned' or '')..(v[2] and ' straight' or '')
+    local sub = (p.curved and not v[2]) and subs_of[true] or subs_of[false]
+    rows[#rows+1] = { p[1], p[2].kind, v[1] and 'assembly of the pieces' or 'pieces', sub,
+                      p[3].tilt and 'no (tilted)' or 'yes', ssub[k] }
+  end
+end
+V.csv('equiv_subelem', {'parent', 'element', 'equivalent', 'sub-elements', 'rows compared',
+                        'distance / (eps |G^2|)'}, rows)
+
+rows = {}
+for _,c in ipairs(R.maps) do
+  if ozero[c[1]] then rows[#rows+1] = { c[1], V.kind(c), ozero[c[1]] } end
+end
+V.csv('equiv_subzero', {'map', 'element', 'distance / (eps |G^2|)'}, rows)
+
+-- assemblies ------------------------------------------------------------------------------o
+
+local sasm = {}
+R.report.assembly = function (a, mis, b, edir, sdir, cm, kind, r)
+  local k = a[1]..'|'..kind..'|'..tostring(mis)
+  upd(sasm, k, r) ; count('assembly') ; mat:add(b, edir, sdir, r)
+end
+T:testAssembly()
+
+rows = {}
+local checks = { {'flattened', false, 'flattened sequence'}, {'flattened', true, 'flattened sequence'},
+                 {'charge', true, 'charge q vs fields q k'}, {'seqdir', true, 'direction of the sequence'},
+                 {'reversal', true, 'backward of forward'} }
+for _,a in ipairs(R.assemblies) do
+  for _,ck in ipairs(checks) do
+    rows[#rows+1] = { a[1], ck[2] and 'yes' or 'no', ck[3], sasm[a[1]..'|'..ck[1]..'|'..tostring(ck[2])] }
+  end
+end
+V.csv('equiv_assembly', {'assembly', 'misaligned', 'check', 'distance / rounding scale'}, rows)
+
+-- thin limit ------------------------------------------------------------------------------o
+
+local ethin, qthin, rthin = {}, {}, {}
+R.report.thin = function (c, b, edir, sdir, cm, e, r)
+  local t = ethin[c[1]] or {} ; ethin[c[1]] = t
+  for i=1,#e do t[i] = max(t[i] or 0, e[i]) end
+  local q = log(e[#e-1]/e[#e])/log(2)
+  local s = qthin[c[1]] or {1e9, -1e9} ; qthin[c[1]] = s
+  s[1], s[2] = min(s[1], q), max(s[2], q)
+  upd(rthin, c[1], r) ; count('thin') ; mat:add(b, edir, sdir, 0)
+end
+T:testThickThin()
+
+rows = {}
+local orows, curves = {}, {}
+local lv = V.vec(R.lthin)
+for _,c in ipairs(R.thin) do
+  for i,l in ipairs(R.lthin) do rows[#rows+1] = { i == 1 and c[1] or '', l, ethin[c[1]][i] } end
+  orows[#orows+1] = { c[1], qthin[c[1]][1], qthin[c[1]][2], rthin[c[1]] }
+  curves[#curves+1] = { y=V.vec(ethin[c[1]]), label=c[1], style='linespoints' }
+end
+V.csv('equiv_thin', {'element', 'length [m]', 'largest error'}, rows)
+V.csv('equiv_thin_order', {'element', 'smallest observed order', 'largest observed order',
+                           'rounding of the thick map'}, orows)
+
+V.figure('equiv_thin', { x=lv, curves=curves, legendpos='right bottom',
+  title='Thick element of length l at fixed integrated strength vs its thin element',
+  xlabel='length l [m]', ylabel='distance of the maps (order 3)' })
+
+-- control ------------------------------------------------------------------------------o
+
+T:testEquivalenceControl()
+
+local crow, b, f = {}, R.beams()[4], 1+1e-10
+for _,c in ipairs(R.maps) do if c[1] == 'sbend_face' or c[1] == 'quad_tilt' or c[1] == 'mult' then
+  local sm, se = R.mis_pair(c, -1, R.misT, f)
+  crow[#crow+1] = { c[1], 'misalignment times 1 + 1e-10', R.seq_dist(sm, se, b, -1, true), 1 }
+  local dp = R.ray_jumps(c, b, -1, -1, true, f)
+  crow[#crow+1] = { c[1], 'x after the patches times 1 + 1e-10', dp, 24 }
+end end
+for _,p in ipairs(R.parents) do if p[1] == 'quad' or p[1] == 'sbend' then
+  crow[#crow+1] = { p[1], 'k1 of the parent times 1 + 1e-10', R.pieces_dist(p, b, -1, -1, true, R.misT, false, f), 1 }
+end end
+crow[#crow+1] = { 'nested', 'flattened misalignments times 1 + 1e-10',
+                  R.seq_dist(R.asm_seq(R.assemblies[3], -1, 1, 1, true),
+                             R.asm_flat(R.assemblies[3], -1, 1, 1, true, f), b, -1, true), 1 }
+for _,c in ipairs(R.thin) do if c[1] == 'quad' or c[1] == 'rfcav' then
+  local e = R.thin_err(c, b, -1, -1, true, 1+1e-2)
+  crow[#crow+1] = { c[1], 'thin element times 1 + 1e-2: observed order', log(e[#e-1]/e[#e])/log(2), 0.5 }
+end end
+V.csv('equiv_control', {'case', 'perturbation', 'measure', 'bound (must be exceeded, order: below)'}, crow)
+
+mat:write('equiv_matrix')
+
+-- contexts -----------------------------------------------------------------------------o
+
+local orbit = 'damap of order 3 around the orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4, t = 1e-5, pt = 2e-4 '
+            ..'and the particle on this orbit'
+local measure = [[
+Measure: distance of the two constructions (largest over the 6 coordinates of the sum of the |differences| of
+all the coefficients, and largest difference of the particles) divided by the rounding scale eps |G^2|, G being
+the sum of the 36 derivatives of the map with the |coefficients|; the two constructions are the same motion to
+the rounding when the measure is below 1. ]]
+local matrix = 'Over the matrix: '..V.cells..', Lua and C++ maps. '
+
+V.ctx('equiv_misalign', string.format([[
+Each element alone in a sequence of its length, 2 slices, misalignment dx = 1e-3, dy = -2e-3, dz = 3e-3 m,
+dtheta = 4e-3, dphi = -5e-3, dpsi = 6e-3 rad, %s. Misaligned vs patches: the misaligned element against the
+element between the changeref of the misalignment and the changeref of the exit closure B^-1 A^-1 B, B the
+frame of the exit of the body from survey, built by an independent frame algebra (%d checks; patch elements
+excluded, quad_mis replaced by quad). %s Ray: the global ray of the particle from the frames of survey and the
+coordinates of track, rows before and after the entry patch and the exit patch of the misalignment (before and
+after the patch for the patch elements): distance of the second point to the first ray over max(1, |V|) and
+difference of the unit directions, in units of eps, bound 6 (k+1) = 24 for k = 3 terms per coordinate (%d
+checks). %s]], orbit, cnt.misalign, measure, cnt.ray, matrix))
+
+V.ctx('equiv_subelem', string.format([[
+Parent of length 2 m, method 4, model TKT, 2 slices, with a marker at 0.2, a thin multipole (knl = {1e-3, 0.02,
+0.3}, ksl = {0, 0.01}, tilt 0.1) at 0.5 and a thick element on [0.7, 0.8] (fractions of the length): a kicker in
+a straight parent, an sbend of the same curvature in a curved parent, or the straight kicker in a curved parent
+(not misaligned). Against the parent cut in four pieces at the sub-elements, angle and integrated strengths
+times the fractions, entry face on the first piece and exit face on the last, internal fringes killed, the
+sub-elements with the tilt of the parent added; misaligned parent (as for the elements) against the assembly of
+its pieces with the same misalignment. Rows compared: coordinates saved at the sub-elements (untilted parents).
+%s; %d checks. %s %s]], orbit, cnt.subelem, measure, matrix))
+
+V.ctx('equiv_subzero', string.format([[
+Each thick element alone in a sequence of 3 m, method 4: a marker, a multipole of zero strength and a marker at
+1/4, 1/2 and 3/4 of the length, one slice per step, against the element in 4 slices (wiggler: sub-elements at
+0.2, 0.5, 0.7 at the boundaries of its 10 poles, one slice against one slice per pole). %s; %d checks. %s %s]],
+  orbit, cnt.subzero, measure, matrix))
+
+V.ctx('equiv_assembly', string.format([[
+Sequence of 5 m: straight assembly (quadrupole tilted, multipole) at 0.5 m of length 1.5 m; curved assembly
+(sbend of angle 0.05 with faces and fringes, itself misaligned, marker, sextupole) at 1.8 m of length 2.1 m;
+nested: the curved assembly misaligned inside the straight one of length 3.5 m. Misalignments of the assemblies
+dx = 1e-3, dy = -2e-3, dz = 3e-3 m, dtheta = 4e-3, dphi = -5e-3, dpsi = 6e-3 rad (inner: dx = -2e-3, dy = 1e-3,
+dz = -1e-3 m, dtheta = -3e-3, dphi = 2e-3, dpsi = -4e-3 rad). Flattened sequence: the content without the
+assemblies, each element with the misalignment F^-1 G F M from the nominal frames of survey. Charge: charge q
+against charge +1 (same mass and energy) with the fields times q; direction of the sequence: edir = -1 against
+the content with its curvatures, faces and magnetic strengths flipped in edir = +1; backward of forward against
+the identity (scale eps |G^2| of the forward map). %s; %d checks. %s %s]], orbit, cnt.assembly, measure, matrix))
+
+local thin_setup = string.format([[
+Thick element of length l = 0.2 to 0.0125 m with its integrated strengths fixed (method 8, 4 slices, fringes off)
+against its thin element at l/2 between two drifts, strengths times 1/|charge|, %s. Distance of the maps (order
+3, largest over the 6 coordinates of the sum of the |differences| of the coefficients), largest over the matrix
+(%s; %d checks of the observed order). ]], orbit, V.cells..', Lua and C++ maps', cnt.thin)
+
+V.ctx('equiv_thin', thin_setup..[[
+Strengths: quadrupole k1 l = 0.2, k1s l = 0.05; sextupole k2 l = 1, k2s l = 0.5; octupole k3 l = 10; decapole
+k4 l = 100; kickers 1e-3, -2e-3 rad (tkicker with knl = {0, 0.1}); RF elements at 200 MHz, lag 0.1, volt 8 MV
+(cavity), 2 MV (rfmultipole with knl = {0, 0.1, 1}, crab cavity). The solenoid and the electrostatic separator
+have no thin limit at fixed integrated strength (singular: focusing K^2/l, potential K x/l).]])
+
+V.ctx('equiv_thin_order', thin_setup..[[
+Observed order log2(e(0.025)/e(0.0125)) over the matrix; the bound is ]0.5, 2.5[ (orders 1 and 2 of the
+two terms of the error of the Strang splitting, K^2 l {V,{V,A}} and K l^2 {A,{A,V}}; RF elements between
+the two). Rounding of the thick map: largest of its distance in 4 and 8 slices and of eps |G^2|; the errors must
+be above 100 times it.]])
+
+V.ctx('equiv_control', [[
+Controls (charge -3, edir = sdir = -1, C++ maps): the misalignment of the element scaled by 1 + 1e-10 against
+the patches built from the nominal one; x of the rows after the patches scaled by 1 + 1e-10 (ray continuity);
+k1 of the parent with sub-elements scaled by 1 + 1e-10 against its pieces (misaligned); the misalignments of the
+flattened nested assembly scaled by 1 + 1e-10; the strengths of the thin element scaled by 1 + 1e-2 (observed
+order below 0.5: an error independent of l). Each measure must exceed its bound (the order must stay below
+0.5).]])
+
+V.ctx('equiv_matrix', matrix..[[
+Number of checks and largest measure over its bound per cell of the matrix (misalignments, ray continuity,
+sub-elements, assemblies; the thin limits are counted with a measure 0, their criterion is the observed order).]])
+
+V.close()
+print(string.format('equivalence: %d + %d + %d + %d + %d + %d checks -> %s', cnt.misalign, cnt.ray, cnt.subelem,
+                    cnt.subzero, cnt.assembly, cnt.thin, V.dir))
