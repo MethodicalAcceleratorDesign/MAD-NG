@@ -53,14 +53,28 @@ local function is_thin (l)
   return l < minlen and (is_number(l) or not fchk(l, minlen))
 end
 
--- strength per unit length k of an element whose length is a knob of zero value: an integrated
--- strength kl over this length has no field (kl/l), no continuation of the thick element
-local function zl_str (elm, nam, kl, k)
+-- element whose length is a knob of zero value (zlk):
+-- str: its strength per unit length k; an integrated strength kl over this length has no field (kl/l),
+--      no continuation of the thick element
+-- frng: its fringe fields take the field per unit length from the integrated strengths (knl/l, volt/l),
+--      undefined here; asked for the element they are an error, not dropped (the derivative with respect
+--      to the length holds them); ok_: flags of the fringes with their own strength (solenoid)
+local zlk = {}
+function zlk.str (elm, nam, kl, k)
   if fchk(kl, 0) then
     errorf("invalid %s '%s': integrated strength %s with a length knob of zero value "
          .."(strength per unit length expected)", elm.kind, elm.name, nam)
   end
   return k
+end
+function zlk.frng (elm, m, ok_)
+  local f = fcut(m.fringe, elm.fringe)
+  if ok_ then f = MAD.gfunc.fclr(f, ok_) end
+  if f ~= 0 and not (elm.kill_ent_fringe and elm.kill_exi_fringe) then
+    errorf("invalid %s '%s': fringe fields with a length knob of zero value "
+         .."(field per unit length undefined)", elm.kind, elm.name)
+  end
+  return fnil
 end
 
 local getanbnr in require("madl_curvmul")
@@ -1239,8 +1253,13 @@ local function track_multipole (elm, m)
 
   local knl, ksl in m
 
-  if fabs(lrad) == 0 and fabs(ksi) > 0 then -- lrad as a knob of zero value too (ksi/lrad)
+  if fabs(lrad) == 0 and fchk(ksi, 0) then -- lrad or ksi as knobs of zero value too (ksi/lrad)
     errorf("thin solenoid '%s' defines strength with zero lrad", elm.name)
+  end
+
+  if fchk(angle, minang) and not is_number(lrad) and fabs(lrad) < minlen then
+    errorf("invalid multipole '%s': angle with lrad as a knob of zero value (weak focusing "
+         .."knl[1]^2/lrad undefined)", elm.name)
   end
 
   m.lrad, m.ksi = lrad, ksi or 0
@@ -2092,7 +2111,7 @@ function track_strexgen (elm, m) -- see fwd decl
   else
     method = grd_method(elm, m, method, l, 2, true) -- minimum method: multipoles, strong kick
     inter, thick, kick, fringe = DKD[method], strex_drift, strex_kick, strex_fringe
-    if l < minlen then fringe = fnil end -- length knob of zero value: no field per unit length (knl/l)
+    if l < minlen then fringe = zlk.frng(elm, m) end -- length knob of zero value
   end
 
   if m.cmap then
@@ -2386,11 +2405,11 @@ local function track_solenoid (elm, m)
       local kq = fval(ksi)*m.beam.charge/2
       method = grd_method(elm, m, method, l, 2, nil, nil, kq*kq/fabs(l))
     end
-    m.ks = zl and zl_str(elm, 'ksi', ksi0, ks) or ksi/l
+    m.ks = zl and zlk.str(elm, 'ksi', ksi0, ks) or ksi/l
     local sfrng = elm.sol_fringe or elm.m1 ~= 0 or elm.m2 ~= 0 or elm.p0 ~= 0 or elm.s0 ~= 0 -- else hard edge (identity)
     thick, kick, fringe = solen_thick, strex_kick, sfrng and solen_fringe or strex_fringe
   end
-  if zl and fringe == strex_fringe then fringe = fnil end -- no field per unit length of the multipoles (knl/l)
+  if zl and fringe == strex_fringe then fringe = zlk.frng(elm, m, MAD.dynmap.fringe.solen) end
 
   if m.cmap then
     if m.cmap == 't' and not (is_number(l) and is_number(ksi)) then
@@ -2442,7 +2461,7 @@ local function track_eseptum (elm, m)
   if not knob and not fchk(sqrt(exl^2 + eyl^2)/(thin and 1 or l), minvolt) then
     thick = thin and strex_kick or strex_drift
   elseif zl then -- fields per unit length (no exl/l)
-    m.eex, m.eey = zl_str(elm, 'exl', exl0, ex)*1e-3, zl_str(elm, 'eyl', eyl0, ey)*1e-3
+    m.eex, m.eey = zlk.str(elm, 'exl', exl0, ex)*1e-3, zlk.str(elm, 'eyl', eyl0, ey)*1e-3
     thick = esept_thick
   else -- Cartesian fields (Lua and C++), knobs included, even with a zero nominal field
     m.eex, m.eey = exl*1e-3/(thin and 1 or l), eyl*1e-3/(thin and 1 or l)
@@ -2463,7 +2482,7 @@ local function track_eseptum (elm, m)
   local track = is_nil(elm[1]) and trackelm or tracksub
   if thin
   then track(elm, m, inter, thick, fnil, fnil)
-  else track(elm, m, inter, thick, strex_kick, zl and fnil or strex_fringe) -- zl: no knl/l
+  else track(elm, m, inter, thick, strex_kick, zl and zlk.frng(elm, m) or strex_fringe)
   end
   m.eex, m.eey = false, false
 end
@@ -2565,7 +2584,7 @@ local function track_rfcavgen (elm, m, crab)
   end
   local kick   = m.nmul+m.nbsl == 0 and rfcav_kick or rfcav_kickn
   local thick  = thin and kick or strex_drift
-  local fringe = l < minlen and fnil or rfcav_fringe -- zero length: no field per unit length (volt/l)
+  local fringe = thin and fnil or l < minlen and zlk.frng(elm, m) or rfcav_fringe -- zero length: no volt/l
 
   if m.cmap then
     if m.cmap == 't' and not (is_number(l) and

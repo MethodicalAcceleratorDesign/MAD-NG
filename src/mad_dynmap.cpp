@@ -1885,11 +1885,18 @@ inline void qsad_fringe (cflw<M> &m, num_t lw)
   if (!(fchk(m.f1    , minstr) || fchk(m.f2    , minstr))) return;
 
   mdump(0);
-  P b2  = sqrt(sqr(R(m.knl[1]))+sqr(R(m.ksl[1])))/R(m.el)*m.edir;
+  P b2 = R(m.knl[1])/R(m.el)*m.edir;
+  P a (b2); a = 0.;
+  if (mad::fabs(m.knl[1]) < minstr && mad::fabs(m.ksl[1]) < minstr &&
+      !(fchk(m.knl[1], 0.0) && fchk(m.ksl[1], 0.0))) {
+    // gradient as a knob of zero value: signed strength in its plane, regular at zero
+    if (!fchk(m.knl[1], 0.0)) { b2 = R(m.ksl[1])/R(m.el)*m.edir; a = -M_PI_4; }
+  } else {
+    b2 = sqrt(sqr(R(m.knl[1]))+sqr(R(m.ksl[1])))/R(m.el)*m.edir;
+    a  = -0.5*atan2(R(m.ksl[1]), R(m.knl[1]));
+  }
   P bf1 = -abs(R(m.f1))*R(m.f1)*b2/24;   // order of the Lua map
   P bf2 =               R(m.f2)     *b2*m.sdir;
-
-  P a  = -0.5*atan2(R(m.ksl[1]), R(m.knl[1]));
   P ca = cos(a), sa = sin(a);
 
   // Lee-Whiting formula, E. Forest ch 13.2.3, eq 13.33
