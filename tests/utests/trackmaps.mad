@@ -437,6 +437,68 @@ function TestTrackMaps:testSymplecticControl ()
   end
 end
 
+-- integration choices of the elements ------------------------------------------o
+
+-- kinds that read the attributes model and method (thick elements), and the thick elements of these
+-- kinds missing in maps
+local intg_kinds = { sbend=1, rbend=1, quadrupole=1, sextupole=1, octupole=1, decapole=1, dodecapole=1,
+  solenoid=1, wiggler=1, tkicker=1, kicker=1, hkicker=1, vkicker=1, rfcavity=1, rfmultipole=1,
+  crabcavity=1, elseparator=1, wire=1, hackicker=1, vackicker=1 }
+local intg_extra = {
+  { 'hkicker'   , \-> E.hkicker   { l=0.5, kick=1e-4 } },
+  { 'vkicker'   , \-> E.vkicker   { l=0.5, kick=-2e-4 } },
+  { 'wire_thick', \-> E.wire      { l=1, current=100, l_phy=1, l_int=1, xma=0.01, yma=-0.005 } },
+  { 'hackicker' , \-> E.hackicker { l=0.5, volt=1, freq=0.1, lag=0.1 } },
+  { 'vackicker' , \-> E.vackicker { l=0.5, volt=1, freq=0.1, lag=0.1 } },
+}
+local function intg_list ()
+  local l = {}
+  for _,c in ipairs(maps) do local e = c[2]() ; if intg_kinds[e.kind] and e.l > 0 then l[#l+1] = c end end
+  for _,c in ipairs(intg_extra) do l[#l+1] = c end
+  return l
+end
+
+-- the model and the method of an element win over those of the command (same map whatever the command
+-- values, all the maps); invalid values of an element are named errors, as those of the command
+function TestTrackMaps:testElementIntegration ()
+  local bad = { {model='KMK'}, {model='GLK'}, {model='foo'}, {method=0}, {method=2.5}, {method=9},
+                {method=12}, {method='foo'} }
+  for _,c in ipairs(intg_list()) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      for _,cm in ipairs{false,true} do
+        for _,mm in ipairs{ {'DKD',4}, {'TKT','teapot3'} } do
+          local function elm () local e = c[2]() ; e.model, e.method = mm[1], mm[2] ; return e end
+          local M1 = map_of(elm(), b, edir, sdir, 2, cm, {model='TKT', method=2})
+          local M2 = map_of(elm(), b, edir, sdir, 2, cm, {model=mm[1], method=mm[2]})
+          assertEquals(dist(M1, M2), 0, string.format('%s%s%s: element %s %s', c[1], cfg,
+                                                      cm and ' C++' or ' Lua', mm[1], mm[2]))
+        end
+      end
+    end)
+    for _,v in ipairs(bad) do
+      local e = c[2]() ; for k,x in pairs(v) do e[k] = x end
+      local k, x = next(v)
+      local ok, err = pcall(map_of, e, getbeams()[1], 1, 1, 0, false)
+      local msg = string.format("invalid integration %s '%s' of %s", k, tostring(x), e.kind)
+      assertTrue(not ok and tostring(err):find(msg, 1, true) ~= nil, c[1]..': '..msg..' expected, got '..
+                 tostring(err))
+    end
+  end
+end
+
+-- control: the choice of the element has an effect (methods 2 and 4 differ), so the equality above is
+-- not blind
+function TestTrackMaps:testElementIntegrationControl ()
+  for _,c in ipairs(intg_list()) do
+    if c[1] == 'quad' or c[1] == 'sbend_k1' or c[1] == 'wire_thick' or c[1] == 'rfcav' then
+      local function elm (k) local e = c[2]() ; e.method = k ; return e end
+      local b = getbeams()[1]
+      local d = dist(map_of(elm(2), b, 1, 1, 2, true), map_of(elm(4), b, 1, 1, 2, true))
+      assertTrue(d > 0, c[1]..': methods 2 and 4 give the same map')
+    end
+  end
+end
+
 -- order of convergence ---------------------------------------------------------o
 
 local Xc = {x=2e-2, px=-5e-3, y=1.5e-2, py=4e-3, t=0, pt=1e-3} -- large orbit (non-linear regime)

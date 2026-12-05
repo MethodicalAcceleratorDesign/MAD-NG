@@ -115,6 +115,23 @@ local getanbnr in require("madl_curvmul")
 local thinonly, thickonly, driftonly, DKD, TKT, KMK, GLK           in MAD.symint
 local get_slicing                                                  in MAD.symint
 
+-- integration model and method of the element, else of the command (checked by track): the values
+-- set on the element are checked here (same choices as the command)
+local function elm_intg (elm, m)
+  local model, method = elm.model, elm.method
+  if model == nil and method == nil then return m.model, m.method end
+  model, method = model or m.model, method or m.method
+  if model ~= 'DKD' and model ~= 'TKT' then
+    errorf("invalid integration model '%s' of %s '%s' (DKD or TKT expected)",
+           tostring(model), elm.kind, elm.name)
+  end
+  if not DKD[method] then
+    errorf("invalid integration method '%s' of %s '%s' (1 to 8, 'simple', 'collim', 'teapot2', "..
+           "'teapot3' or 'teapot4' expected)", tostring(method), elm.kind, elm.name)
+  end
+  return model, method
+end
+
 -- dynamic maps ---------------------------------------------------------------o
 
 -- frames in assembly
@@ -1871,8 +1888,7 @@ local function track_sbend (elm, m, e1_, e2_)
            elm.kind, elm.name, fval(m.e1), fval(m.e2))
   end
 
-  local model  = elm.model   or m.model
-  local method = elm.method  or m.method
+  local model, method = elm_intg(elm, m)
   local snmul  = elm.secnmul or m.secnmul or -1
   local inter, thick, kick
 
@@ -1976,8 +1992,7 @@ local function track_rbend (elm, m)
 
   adj_mult(elm, m)
 
-  local model  = elm.model  or m.model
-  local method = elm.method or m.method
+  local model, method = elm_intg(elm, m)
   local inter, thick, kick
 
   -- weak field: the exact body is regular (map of Sagan below bend_kmin, dynmap)
@@ -2097,8 +2112,7 @@ local function track_quadrupole (elm, m)
 
   adj_mult(elm, m)
 
-  local model  = elm.model   or m.model
-  local method = elm.method  or m.method
+  local model, method = elm_intg(elm, m)
   local no_k1  = not fchk(knl[2], minstr)
   local no_k1s = not fchk(ksl[2], minstr)
   local no_ang = not fchk(angle , minang) -- curvature (fastmap)
@@ -2198,8 +2212,7 @@ function track_strexgen (elm, m) -- see fwd decl
 
   adj_mult(elm, m)
 
-  local model  = elm.model  or m.model
-  local method = elm.method or m.method
+  local model, method = elm_intg(elm, m)
   local inter, thick, kick, fringe
 
   if is_thin(l) then
@@ -2377,8 +2390,7 @@ local function track_wiggler (elm, m)
     m.xflw = xflw_wiggler
   end
 
-  local model  = elm.model  or m.model
-  local method = elm.method or m.method
+  local model, method = elm_intg(elm, m)
   method = grd_method(elm, m, method, l/npole, 2, true) -- strong poles, multipoles
   local inter0 = symint[model][method]
   local nw, np = #wpole, npole
@@ -2470,7 +2482,7 @@ local function track_solenoid (elm, m)
   get_mult(elm, m) ; adj_mult(elm, m)
 
   local l, ks, ksi, lrad in elm
-  local model = elm.model or m.model
+  local model, method = elm_intg(elm, m)
 
   if elm.kill_body then l = elm.lrad end
 
@@ -2490,7 +2502,6 @@ local function track_solenoid (elm, m)
   local zl  = l < minlen -- length knob of zero value
   local ksi0, ksi = ksi, ksi + ks*l
   local no_ksi = not fchk(ksi, minstr)
-  local method = elm.method or m.method
   local thick, kick, fringe
 
   if no_ksi then
@@ -2573,8 +2584,9 @@ local function track_eseptum (elm, m)
 
   -- multipoles: Yoshida as the other thick elements, order of the method in the slices (the kicks
   -- at the nodes of Boole around the exact map, KMK, are of order 2 whatever the method)
+  local _, method = elm_intg(elm, m) -- the model is not used (exact body)
   local inter = thin and thinonly or m.nmul == 0 and thickonly or
-                TKT[grd_method(elm, m, elm.method or m.method, l, 2)] -- phase of the gradient
+                TKT[grd_method(elm, m, method, l, 2)] -- phase of the gradient
   local track = is_nil(elm[1]) and trackelm or tracksub
   if thin
   then track(elm, m, inter, thick, fnil, fnil)
@@ -2651,10 +2663,13 @@ local function track_rfcavgen (elm, m, crab)
     for i=1,nmul do knl[i], ksl[i] = pc*knl[i], pc*ksl[i] end
   end
 
-  local method = elm.method or m.method
+  local _, method = elm_intg(elm, m)
   local thin = is_thin(l) -- a length knob of zero value has a body (drifts, kicks of the integrated voltage)
   if not thin and (fchk(m.volt, 0) or m.nmul > 0) then method = rf_method(elm, m, method, l) end
-  local inter  = thin and thinonly or GLK[method]
+  -- Gauss-Legendre kicks for the orders (1 to 8); the named schemes (simple, collim, teapot) are taken
+  -- as they are, with kicks without phase in the body (as option.nocavglk)
+  local glk    = GLK[method]
+  local inter  = thin and thinonly or glk or TKT[method]
 
   -- pc and beta of the beam for the kicks (deferred attributes, evaluated at each access): once
   -- per pass, cleared at the end (the kicks fall back on the beam)
@@ -2673,7 +2688,7 @@ local function track_rfcavgen (elm, m, crab)
       local kn, ks = knl[i], ksl[i]
       ka = ka + (is_number(kn) and abs(kn) or kn:norm()) + (is_number(ks) and abs(ks) or ks:norm())
     end
-    m.glth   = (elm.no_cavity_totalpath or option.nocavglk) and 0 or
+    m.glth   = (elm.no_cavity_totalpath or option.nocavglk or not glk) and 0 or
                twopi*fabs(m.freq*l)/(beta*clight)
     m.glka   = fabs(m.beam.charge)*ka/pc
     m.__glk  = m.__glk or {}
@@ -2725,8 +2740,7 @@ local function track_wire (elm, m)
   m.current    = is_table(current) and current or {current}
   m.nwire      = #m.current
 
-  local model  = elm.model  or m.model
-  local method = elm.method or m.method
+  local model, method = elm_intg(elm, m)
   local inter, thick, kick
 
   if is_thin(l) then
@@ -2838,8 +2852,7 @@ local function track_ackicker (elm, m)
     ackick = m.vscl ~= 0 and acdip_kick or fnil
   end
 
-  local model  = elm.model  or m.model
-  local method = elm.method or m.method
+  local model, method = elm_intg(elm, m)
   local inter, thick, kick
 
   if l < minlen then
