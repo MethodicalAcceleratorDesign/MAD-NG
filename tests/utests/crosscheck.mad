@@ -263,25 +263,54 @@ end
 -- angle 2 pi q n of turn n (same averages; the area of the polygon of the points would carry an
 -- error of order (2pi/N)^2). dq/dJ = (q(J) - q0)/J extrapolated to J=0 from J = 2e-7, 1e-7
 -- (linear in J, slope anhx20/2), the other plane at J = 1e-14; q0 tracked at J = 1e-14 in both
--- planes. Criterion |r - ref| <= |r - f(J/2)| + 2 delta/(J/2), delta the deviation of q0 from
+-- planes. Criterion |r - ref| <= |r - f(J/2)| + |r - r(N/2)| + 2 delta/(J/2), r(N/2) the same
+-- estimate from the first N/2 turns of the same tracking (truncation of the averages, error
+-- estimate of the N/2 turns, larger than the one of N), delta the deviation of q0 from
 -- the tune of twiss (rounding of the tracking at tiny amplitude). sdir=-1: the one-turn map is the
 -- inverse, the rotation and the coefficients change sign; angle steps taken in (-pi, pi] (signed
 -- fractional tunes, |q| < 1/2 in this ring). The first order formula of the thin octupole, k3l beta^2/(32 pi), differs by
--- 1.6e-3 relative (no kinematic terms): reported in the measures, not a criterion.
+-- 1.6e-3 relative (no kinematic terms): reported in the measures, not a criterion. Second order:
+-- slope of (q(J) - q0)/J against J from J = 8e-7, 4e-7 against anhx20/2 (normal form of order 6),
+-- error estimate the difference with the slope from 4e-7, 2e-7, rounding 2 delta/J over the step.
 function TestCrossCheck:testDetuning ()
   local k3l, N, M = 50, 1000, 5
-  local w = {}
-  for n=0,N do local t = (n+1)/(N+2) ; w[n] = exp(-1/(t*(1-t))) end
-  local sw = 0 for n=0,N do sw = sw + w[n] end
+  local W = {} -- weights of the averages over the turns 0..Nn, for Nn = N and N/2
+  for _,Nn in ipairs{N, N/2} do
+    local w, sw = {}, 0
+    for n=0,Nn do local t = (n+1)/(Nn+2) ; w[n] = exp(-1/(t*(1-t))) ; sw = sw + w[n] end
+    W[Nn] = { w=w, sw=sw }
+  end
   local function sfrac (q) return q - (q < 0 and math.ceil(q) or math.floor(q)) end -- signed fraction
+  -- rotation number and action from the normalized coordinates z of the turns 0..Nn
+  local function avg (z, Nn)
+    local w, sw, s = W[Nn].w, W[Nn].sw, 0
+    local a0 = math.atan2(z[1][2], z[1][1])
+    for n=1,Nn do
+      local a1 = math.atan2(z[n+1][2], z[n+1][1])
+      s, a0 = s + w[n]*((a0-a1+pi)%(2*pi)-pi), a1
+    end
+    local q, A = s/(sw-w[0])/(2*pi), 0
+    for m=-M,M do -- c_m = average of z e^{-i m phi_n}, phi_n = 2 pi q n (rotation by recurrence)
+      local cr, ci, cp, sp, c1, s1 = 0, 0, 1, 0, cos(m*2*pi*q), sin(m*2*pi*q)
+      for n=0,Nn do
+        local zr, zi = z[n+1][1], z[n+1][2]
+        cr, ci = cr + w[n]*(zr*cp + zi*sp), ci + w[n]*(zi*cp - zr*sp)
+        cp, sp = cp*c1 - sp*s1, sp*c1 + cp*s1
+      end
+      A = A + m*(cr^2 + ci^2)/sw^2
+    end
+    return q, abs(A)
+  end
   for _,c in ipairs(cases(pbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {oct=k3l})
     local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
     local bt, al = {tw.beta11[1], tw.beta22[1]}, {tw.alfa11[1], tw.alfa22[1]}
-    local _, mf = track { sequence=seq, beam=bm, dir=sdir, mapdef=4, info=0 }
+    local _, mf = track { sequence=seq, beam=bm, dir=sdir, mapdef=6, info=0 } -- order 6: anhx20
     local nf = normal(mf[1]) ; nf:analyse('anh')
-    local function rot (Jx, Jy) -- rotation numbers and actions of the two planes
+    -- rotation numbers and actions of the two planes, r[i] = { q={qx,qy}, J={Jx,Jy} } over N (i=1)
+    -- and N/2 (i=2) turns of the same tracking
+    local function rot (Jx, Jy)
       local x0, y0 = sqrt(Jx*bt[1]), sqrt(Jy*bt[2])
       local X = {x0, -al[1]*x0/bt[1], y0, -al[2]*y0/bt[2], 0, 0}
       local Z = { {}, {} } -- normalized coordinates of the turns 0..N
@@ -294,45 +323,43 @@ function TestCrossCheck:testDetuning ()
       nrm(X)
       track { sequence=seq, beam=bm, dir=sdir, X0=X, nturn=N, save=false, info=0,
         atexit = function (e, m) if e.name == '$end' then local p = m[1] ; nrm{p.x, p.px, p.y, p.py} end end }
-      local q, J = {}, {}
-      for k=1,2 do
-        local z, s = Z[k], 0
-        for n=1,N do
-          local a0, a1 = math.atan2(z[n][2], z[n][1]), math.atan2(z[n+1][2], z[n+1][1])
-          s = s + w[n]*((a0-a1+pi)%(2*pi)-pi)
-        end
-        q[k] = s/(sw-w[0])/(2*pi)
-        local A = 0
-        for m=-M,M do
-          local cr, ci = 0, 0
-          for n=0,N do
-            local ph = m*2*pi*q[k]*n
-            local cp, sp = cos(ph), sin(ph)
-            local zr, zi = z[n+1][1], z[n+1][2]
-            cr, ci = cr + w[n]*(zr*cp + zi*sp), ci + w[n]*(zi*cp - zr*sp) -- z e^{-i m phi}
-          end
-          A = A + m*(cr^2 + ci^2)/sw^2
-        end
-        J[k] = abs(A)
+      local r = {}
+      for i,Nn in ipairs{N, N/2} do
+        r[i] = { q={}, J={} }
+        for k=1,2 do r[i].q[k], r[i].J[k] = avg(Z[k], Nn) end
       end
-      return q, J
+      return r
     end
     local Jt = 1e-14
-    local q0 = rot(Jt, Jt)
-    local dl = max(abs(q0[1]-sfrac(tw.q1)), abs(q0[2]-sfrac(tw.q2)))
+    local r0 = rot(Jt, Jt)
+    local dl = max(abs(r0[1].q[1]-sfrac(tw.q1)), abs(r0[1].q[2]-sfrac(tw.q2)))
     local bo = {tw.oc.beta11, tw.oc.beta22}
+    -- f = (q(J) - q0)/J and J for the amplitudes Jl, over N (i=1) and N/2 (i=2) turns
+    local function slopes (Jl, pj, pq)
+      local f, Js = { {}, {} }, { {}, {} }
+      for k,J in ipairs(Jl) do
+        local r = rot(pj == 1 and J or Jt, pj == 2 and J or Jt)
+        for i=1,2 do f[i][k], Js[i][k] = (r[i].q[pq]-r0[i].q[pq])/r[i].J[pj], r[i].J[pj] end
+      end
+      return f, Js
+    end
     for _,d in ipairs{ {'anhx10', 1, 1, nf:anhx{1,0},  sdir*k3l*bo[1]^2/(32*pi)},
                        {'anhx01', 2, 1, nf:anhx{0,1}, -sdir*k3l*bo[1]*bo[2]/(16*pi)},
                        {'anhy01', 2, 2, nf:anhy{0,1},  sdir*k3l*bo[2]^2/(32*pi)} } do
       local nam, pj, pq, ref, ana = table.unpack(d)
-      local f, Js = {}, {}
-      for k,J in ipairs{2e-7, 1e-7} do
-        local q, Ja = rot(pj == 1 and J or Jt, pj == 2 and J or Jt)
-        f[k], Js[k] = (q[pq]-q0[pq])/Ja[pj], Ja[pj]
-      end
-      local r = (Js[1]*f[2]-Js[2]*f[1])/(Js[1]-Js[2])
-      check('testDetuning', nam, cs, r, ref, abs(r-f[2]) + 2*dl/Js[2])
+      local f, Js = slopes({2e-7, 1e-7}, pj, pq)
+      local r = {}
+      for i=1,2 do r[i] = (Js[i][1]*f[i][2]-Js[i][2]*f[i][1])/(Js[i][1]-Js[i][2]) end
+      check('testDetuning', nam, cs, r[1], ref, abs(r[1]-f[1][2]) + abs(r[1]-r[2]) + 2*dl/Js[1][2])
       record('testDetuning', {nam..' (first order formula)', cs, ana, ref, abs(ana-ref), 0})
+      if nam == 'anhx10' then -- second order: slope of f against J, from J = 8e-7, 4e-7 and 4e-7, 2e-7
+        local g, Jg = slopes({8e-7, 4e-7}, 1, 1)
+        local s = {}
+        for i=1,2 do s[i] = (g[i][1]-g[i][2])/(Jg[i][1]-Jg[i][2]) end
+        local s2 = (g[1][2]-f[1][1])/(Jg[1][2]-Js[1][1])
+        check('testDetuning', 'anhx20/2', cs, s[1], nf:anhx{2,0}/2,
+              abs(s[1]-s2) + abs(s[1]-s[2]) + (2*dl/Jg[1][1] + 2*dl/Jg[1][2])/(Jg[1][1]-Jg[1][2]))
+      end
     end
   end
 end
