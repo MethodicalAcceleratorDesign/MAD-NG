@@ -56,10 +56,28 @@ end
 -- element whose length is a knob of zero value (zlk):
 -- str: its strength per unit length k; an integrated strength kl over this length has no field (kl/l),
 --      no continuation of the thick element
--- frng: its fringe fields take the field per unit length from the integrated strengths (knl/l, volt/l),
---      undefined here; asked for the element they are an error, not dropped (the derivative with respect
---      to the length holds them); ok_: flags of the fringes with their own strength (solenoid)
-local zlk = {}
+-- frng: its fringe fields take the field per unit length from the integrated strengths (knl/l), 0/0
+--      here. Reformulated (USER: the knobs work at zero when the analytic continuation exists): the
+--      fringes of a thick multipolar element take its strengths per unit length (k0..k5 and skew,
+--      regular in l), provided its thin multipoles (knl, ksl, dknl, dksl) are the numbers zero; an
+--      integrated part has no field per unit length: error, not dropped (the derivative with respect
+--      to the length holds the fringes). Without multipoles the fringes have no field term (faces
+--      only): plain strex_fringe. ok_: flags of the fringes with their own strength (solenoid)
+local zlk = {} -- zlk.fringe: fringes with the strengths per unit length (defined after cfringe)
+zlk.kstr = { -- strengths per unit length added to knl[i], ksl[i] times l/(i-1)! by the tracking
+  quadrupole = { {1,'k0','k0s'}, {2,'k1','k1s'}, {3,'k2','k2s'} },
+  sextupole  = { {3,'k2','k2s'} },
+  octupole   = { {4,'k3','k3s'} },
+  decapole   = { {5,'k4','k4s'} },
+  dodecapole = { {6,'k5','k5s'} },
+}
+function zlk.thin0 (elm) -- the thin multipoles are absent or the numbers zero
+  for _,a in ipairs{'knl', 'ksl', 'dknl', 'dksl'} do
+    local t = elm[a]
+    for i=1,#t do local v = t[i] ; if not (is_number(v) and v == 0) then return false end end
+  end
+  return true
+end
 function zlk.str (elm, nam, kl, k)
   if fchk(kl, 0) then
     errorf("invalid %s '%s': integrated strength %s with a length knob of zero value "
@@ -70,11 +88,24 @@ end
 function zlk.frng (elm, m, ok_)
   local f = fcut(m.fringe, elm.fringe)
   if ok_ then f = MAD.gfunc.fclr(f, ok_) end
-  if f ~= 0 and not (elm.kill_ent_fringe and elm.kill_exi_fringe) then
-    errorf("invalid %s '%s': fringe fields with a length knob of zero value "
-         .."(field per unit length undefined)", elm.kind, elm.name)
+  if f == 0 or elm.kill_ent_fringe and elm.kill_exi_fringe then return fnil end
+  local fsx = MAD.gfunc.fclr(f, MAD.dynmap.fringe.combqs) == 0 -- fringes of strex_fringe only
+  if fsx and m.nmul == 0 then return MAD.dynmap.strex_fringe end -- no field term (knl/l not evaluated)
+  local ks = zlk.kstr[elm.kind]
+  if not (fsx and ks and zlk.thin0(elm)) then
+    errorf("invalid %s '%s': fringe fields with a length knob of zero value (field per unit length "
+         .."undefined: %s over a zero length)", elm.kind, elm.name,
+           fsx and "integrated multipoles" or "integrated field of the fringe (volt)")
   end
-  return fnil
+  local zk, zs = {}, {}
+  local scl = elm.ktap ~= 0 and m.radiate and 1+elm.ktap or 1 -- tapering as in adj_mult
+  for i=1,m.nmul do zk[i], zs[i] = 0, 0 end
+  for _,s in ipairs(ks) do
+    local i = s[1]
+    if i <= m.nmul then zk[i], zs[i] = (elm[s[2]] or 0)*scl/fact(i-1), (elm[s[3]] or 0)*scl/fact(i-1) end
+  end
+  m.zknl, m.zksl = zk, zs
+  return zlk.fringe
 end
 
 local getanbnr in require("madl_curvmul")
@@ -823,6 +854,24 @@ local function cfringe (elm, m, dir, frng)
 
   maps[m.cmap][frng](xflw_(m), dir)
 end
+
+-- fringes of a length knob of zero value (zlk.frng): the strengths per unit length and el = 1 in
+-- place of knl/l (0/0) during the fringe, Lua and C++ maps (same data copied), restored after
+function zlk.fringe (elm, m, dir)
+  local knl, ksl, el = m.knl, m.ksl, m.el
+  m.knl, m.ksl, m.el = m.zknl, m.zksl, 1
+  if m.cmap and elm.is_thick then
+    local c = xflw(m)
+    cpy_mult(m, c) ; c.el = xcpy(c.el, 1)
+    cfringe(elm, m, dir, strex_fringe)
+    m.knl, m.ksl, m.el = knl, ksl, el
+    cpy_mult(m, c) ; c.el = xcpy(c.el, el)
+  else
+    strex_fringe(elm, m, dir)
+    m.knl, m.ksl, m.el = knl, ksl, el
+  end
+end
+for _,t in pairs(maps) do t[zlk.fringe] = zlk.fringe end -- a Lua function: cfringe calls it
 
 -- element tracking -----------------------------------------------------------o
 
@@ -2411,8 +2460,8 @@ local function track_solenoid (elm, m)
     thick, kick, fringe = strex_drift, strex_kick , strex_fringe
   else
     if m.nmul >= 1 then -- multipoles around the exact map (focusing (ks/2)^2)
-      local kq = fval(ksi)*m.beam.charge/2
-      method = grd_method(elm, m, method, l, 2, nil, nil, kq*kq/fabs(l))
+      local kq = fval(ksi)*m.beam.charge/2 -- kq = 0: no focusing, also for a length knob of zero value
+      method = grd_method(elm, m, method, l, 2, nil, nil, kq ~= 0 and kq*kq/fabs(l) or 0) -- (not 0/0)
     end
     m.ks = zl and zlk.str(elm, 'ksi', ksi0, ks) or ksi/l
     local sfrng = elm.sol_fringe or elm.m1 ~= 0 or elm.m2 ~= 0 or elm.p0 ~= 0 or elm.s0 ~= 0 -- else hard edge (identity)
