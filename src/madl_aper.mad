@@ -30,7 +30,7 @@ local M = {}
 
 local abs, sin, cos, huge in math
 
-local _C, vector                     in MAD
+local _C, vector, warn               in MAD
 local is_number, is_damap, is_matrix in MAD.typeid
 local ffalse                         in MAD.gfunc
 local errorf, printf                 in MAD.utility
@@ -70,6 +70,10 @@ local function aperframe (elm, ap)
   return tilt or elm.aper_tilt or 0, xoff or aoff and aoff[1] or 0, yoff or aoff and aoff[2] or 0
 end
 
+-- damaps out of the domain of a function already reported (lostpar, chk_dnan in madl_track.mad),
+-- one message per damap and track command (reset by track)
+M.dnanrep = setmetatable({}, {__mode='k'})
+
 local function lostpar (elm, mflw, i, islc)
   local npar, clw, spos, ds, sdir, turn, info, debug in mflw
   local lw = (islc<0 and 0.5*(1+sdir)-islc%2 or clw)*sdir
@@ -102,6 +106,17 @@ local function lostpar (elm, mflw, i, islc)
       printf(", T=%s, etot=%s", tostring(mflw.T), tostring(elm.totalpath))
     end
     io.write("\n")
+  end
+
+  -- damap out of the domain of a function in this element (NaN coordinates as a particle, see
+  -- chk_dnan in madl_track.mad): message naming the element and the cause, once per damap
+  if is_damap(m) and _C.mad_tpsa_dcnt ~= 0 and not M.dnanrep[m] then
+    local v = m.x:get0()+m.px:get0()+m.y:get0()+m.py:get0()+m.t:get0()+m.pt:get0()
+    if v ~= v then
+      M.dnanrep[m] = true
+      warn("track: damap #%d lost in '%s' at %.3f m (turn %d): out of the domain of a function, %s",
+           m.id or i, elm.name, s, turn, require'ffi'.string(_C.mad_tpsa_dmsg))
+    end
   end
 
   -- information saved in lost particle/damap, and its row in the mtable (track)

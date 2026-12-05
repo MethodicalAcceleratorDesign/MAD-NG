@@ -55,6 +55,16 @@ struct tpsa_ {  // warning: must be identical to LuaJIT def (see mad_gtpsa.mad)
 
 // --- helpers ----------------------------------------------------------------o
 
+// domain error of a function: an error, or when mad_tpsa_dnan is set, the result c is NaN (as for a
+// number) and the message of the first one is kept in mad_tpsa_dmsg (track: the damap is then lost
+// as a particle with NaN coordinates, see madl_track.mad)
+#define ensure_dom(cond,c,...) \
+  do { if (__builtin_expect(!(cond),0)) { \
+    ensure(mad_tpsa_dnan, __VA_ARGS__); \
+    if (!mad_tpsa_dcnt++) snprintf(mad_tpsa_dmsg, sizeof mad_tpsa_dmsg, __VA_ARGS__); \
+    FUN(setval)(c,NAN); return; \
+  } } while (0)
+
 // loop to scan non-zero homogeneous polynomials (doesn't include coef[0]!)
 #define TPSA_SCAN(  ...)   MKNAME(TPSA_SCAN_ ,NARG(__VA_ARGS__))(__VA_ARGS__)
 #define TPSA_SCAN_O(...)   MKNAME(TPSA_SCAN_O,NARG(__VA_ARGS__))(__VA_ARGS__)

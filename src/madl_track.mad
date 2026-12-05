@@ -34,6 +34,7 @@ Notes about directions and quantities:
 local io, type, setmetatable, assert, ffi in _G
 
 local min, max in math
+local ffistr = require 'ffi'.string
 
 local command, element, mtable, damap, tpsa, symint, warn, _C in MAD
 local is_beam, is_sequence, is_boolean, is_number,
@@ -909,6 +910,62 @@ local function is_dynmflw (a)
   return type(a) == "table" and a.__trck == _id
 end
 
+-- damaps out of the domain of a function (sqrt, asin, 1/x, ...): the TPSA functions give NaN as for a
+-- particle (USER: the damap is lost as a particle, with a message naming the element and the cause, MAD
+-- does not stop); the aperture check loses it and names the cause (lostpar, madl_aper.mad); without
+-- aperture check, each such damap is reported once here, not lost (as a particle with NaN)
+local function chk_dnan (elm, mflw)
+  local dnanrep = MAD.aperture.dnanrep -- damaps reported
+  for i=1,mflw.npar do
+    local m = mflw[i]
+    if is_damap(m) and not dnanrep[m] then
+      local v = m.x:get0()+m.px:get0()+m.y:get0()+m.py:get0()+m.t:get0()+m.pt:get0()
+      if v ~= v then
+        dnanrep[m] = true
+        warn("track: damap #%d out of the domain of a function in '%s' (turn %d), %s: NaN coordinates "
+           .."as a particle, %s", m.id or i, elm.name, mflw.turn, ffistr(_C.mad_tpsa_dmsg),
+           mflw.aper and "lost at the next aperture check" or "not lost (no aperture check)")
+      end
+    end
+  end
+  _C.mad_tpsa_dcnt = 0
+end
+
+-- elements tracking loop
+local function run (mflw)
+  local ie, el
+  repeat
+    -- retrieve information
+    local s0, eidx, sequ, sdir, __sitr in mflw
+    local iter, state in __sitr
+    local ti = sequ.__cycle and sequ:index_of(sequ.__cycle) or sequ:index(sdir)
+    local ret = nil ; ie = nil
+
+    -- dynamic tracking
+    for ei,elm,spos,ds in iter, state, eidx do
+      if ei == ti and not is_implicit(elm) and state.cycle ~= false then -- skip cycle closing
+        mflw.turn = mflw.turn+1
+        mflw.ntap = mflw.ntap+1
+      end
+
+      mflw.name, mflw.eidx, mflw.spos, mflw.ds, mflw.clw =
+       elm.name,      ei  ,   s0+spos,      ds,      0
+      ret = elm:track(mflw)
+      mflw.nstep = mflw.nstep-1
+
+      -- damaps out of the domain of a function in this element
+      if _C.mad_tpsa_dcnt ~= 0 then chk_dnan(elm, mflw) end
+
+      -- check remaining number of elements and particles/damaps to track
+      if ret or mflw.nstep == 0 or mflw.npar == 0 then
+        ie, el = ei, elm ; break
+      end
+    end
+  until ret ~= "restart_si"
+
+  return ie, el
+end
+
 local function exec (self)
   local mflw
 
@@ -931,32 +988,14 @@ local function exec (self)
   -- check number of elements to track
   if mflw.nstep == 0 then return mtbl, mflw end
 
-  local ie, el
-  repeat
-    -- retrieve information
-    local s0, eidx, sequ, sdir, __sitr in mflw
-    local iter, state in __sitr
-    local ti = sequ.__cycle and sequ:index_of(sequ.__cycle) or sequ:index(sdir)
-    local ret = nil ; ie = nil
-
-    -- dynamic tracking
-    for ei,elm,spos,ds in iter, state, eidx do
-      if ei == ti and not is_implicit(elm) and state.cycle ~= false then -- skip cycle closing
-        mflw.turn = mflw.turn+1
-        mflw.ntap = mflw.ntap+1
-      end
-
-      mflw.name, mflw.eidx, mflw.spos, mflw.ds, mflw.clw =
-       elm.name,      ei  ,   s0+spos,      ds,      0
-      ret = elm:track(mflw)
-      mflw.nstep = mflw.nstep-1
-
-      -- check remaining number of elements and particles/damaps to track
-      if ret or mflw.nstep == 0 or mflw.npar == 0 then
-        ie, el = ei, elm ; break
-      end
-    end
-  until ret ~= "restart_si"
+  -- the TPSA functions give NaN instead of a domain error while tracking (see run), restored after
+  -- and on errors
+  local dnan = _C.mad_tpsa_dnan
+  _C.mad_tpsa_dnan, _C.mad_tpsa_dcnt = 1, 0
+  for k in pairs(MAD.aperture.dnanrep) do MAD.aperture.dnanrep[k] = nil end
+  local ok, ie, el = pcall(run, mflw)
+  _C.mad_tpsa_dnan = dnan
+  if not ok then error(ie, 0) end
 
   -- store number of particles/damaps lost
   if mtbl then mtbl.lost = mflw.tpar - mflw.npar end

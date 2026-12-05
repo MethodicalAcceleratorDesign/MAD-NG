@@ -264,7 +264,7 @@ FUN(div) (const T *a, const T *b, T *c)  // c = a/b, b0 != 0
   ensure(IS_COMPAT(a,b,c), "incompatibles GTPSA (descriptors differ)");
 
   NUM b0 = b->coef[0];
-  ensure(b0 != 0, "invalid domain div(.,"FMT")", VAL(b0));
+  ensure_dom(b0 != 0, c, "invalid domain div(.,"FMT")", VAL(b0));
 
   // Detect amplification risk from higher-order terms (orders 1+).
   // If found, attempt cancellation; fall back to Taylor on failure.

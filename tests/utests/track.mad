@@ -1156,6 +1156,50 @@ function TestTrackBack:testAperture ()
   end
 end
 
+-- damap out of the domain of a function (USER: lost as a particle, with a message naming the element
+-- and the cause, MAD does not stop): px = 1.1, pz^2 < 0 in the first drift; the TPSA functions give NaN
+-- as for a particle: lost at the aperture check, kept with NaN without it (as the particle), one warning;
+-- the other damap is unchanged; the TPSA domain errors are back after track, also after an error
+function TestTrackBack:testDamapDomainLost ()
+  local _C, damap, tpsa in MAD
+  local assertFalse in MAD.utest
+  local bm = beam { particle='proton', energy=3 }
+  local Xb, Xg = {0,1.1,0,0,0,0}, {1e-3,-2e-4,5e-4,1e-4,0,1e-4}
+  local function dm (X) return damap{nv=6, mo=2}:set0(X) end
+  local function byid (mf, id) for i=1,mf.tpar do if mf[i].id == id then return mf[i] end end end
+  for _,edir in ipairs{1,-1} do
+    local seq = sequence { l=3, refer='entry', dir=edir, drift 'd1' { at=0, l=1 },
+                           quadrupole 'q' { at=1, l=1, k1=0.1 }, drift 'd2' { at=2, l=1 } }
+    for _,sdir in ipairs{1,-1} do for _,cm in ipairs{false,true} do for _,aper in ipairs{true,false} do
+      local msg = string.format('edir %d sdir %d %s aper %s', edir, sdir, cm and 'C++' or 'Lua', tostring(aper))
+      local _, r = track { sequence=seq, beam=bm, X0={ dm(Xg) }, dir=sdir, cmap=cm, save=false, info=0 }
+      local w = _C.mad_warn_count
+      local _, m = track { sequence=seq, beam=bm, X0={ dm(Xb), dm(Xg) }, dir=sdir, cmap=cm, aper=aper,
+                           save=false, info=0 }
+      assertEquals(_C.mad_warn_count-w, 1, msg..': warnings')
+      assertEquals(_C.mad_tpsa_dnan, 0, msg..': domain errors back')
+      local _, p = track { sequence=seq, beam=bm, X0={ Xb, Xg }, dir=sdir, cmap=cm, aper=aper, save=false, info=0 }
+      assertEquals(m.tpar-m.npar, aper and 1 or 0, msg..': damaps lost')
+      assertEquals(p.tpar-p.npar, aper and 1 or 0, msg..': particles lost')
+      local b, g, pb = byid(m, 1), byid(m, 2), byid(p, 1)
+      assertEquals(b.status == 'lost', aper, msg..': status of the damap')
+      assertEquals(pb.status == 'lost', aper, msg..': status of the particle')
+      if not aper then
+        local v = b.x:get0()+b.px:get0()+b.y:get0()+b.py:get0()+b.t:get0()+b.pt:get0()
+        assertTrue(v ~= v, msg..': damap with NaN')
+        v = pb.x+pb.px+pb.y+pb.py+pb.t+pb.pt
+        assertTrue(v ~= v, msg..': particle with NaN')
+      end
+      for k=1,6 do assertEquals((g[k]-r[1][k]):norm(), 0, msg..': other damap') end
+    end end end
+  end
+  local X = damap{nv=6, mo=1, np=1, po=1, pn={'p'}}
+  local seq = sequence { l=3, refer='entry', sbend 'b' { at=0.5, l=0+X.p, angle=0.1 } }
+  assertFalse(pcall(track, { sequence=seq, beam=bm, X0=X, save=false }))
+  assertEquals(_C.mad_tpsa_dnan, 0, 'domain errors back after an error in track')
+  assertFalse(pcall(\ -> tpsa():set0(-1):sqrt()))
+end
+
 function TestTrackBack:testThinWireZeroContribution ()
   local wire in element
   local damap in MAD
