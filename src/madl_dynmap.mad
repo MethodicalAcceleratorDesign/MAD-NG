@@ -89,7 +89,7 @@ local minlen, minang, minstr, clight, qelect, pi, twopi, mu0     in MAD.constant
 local printf                                                     in MAD.utility
 local fnil                                                       in MAD.gfunc
 
-local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin,
+local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin, asinc,
       atan, atan2, sinc, fval, fabs, fchk,
       sincosq, sincoshq, sincosmq, sincoshmq, cplx, real, imag   in MAD.gmath
 
@@ -385,11 +385,14 @@ function M.sync_cbeam (m)
       samebeam = false ; break
     end
   end
+  -- reference energy as a knob (changenrj with dnrj a TPSA): the C/C++ flows hold numbers, Lua maps
+  if not (is_number(beam.pc) and is_number(beam.beta)) then samebeam = false end
   if not samebeam then
     m.cmap, m.lcmap, m.xflw = false, nil, fnil
     if m.__sdat then
       m.__sdat.cmap, m.__sdat.lcmap, m.__sdat.xflw = false, nil, fnil
     end
+    if not is_number(beam.pc) then return false end
   end
   if not (m.tflw or m.pflw) then return samebeam end
   for _,f in ipairs{ m.tflw or false, m.pflw or false,
@@ -2104,8 +2107,12 @@ function M.wigl_fringe (elm, m, lw_, pole_) -- [FRINGE_DIPOLE] at a pole face   
 
   m.atdebug(elm, m, 'wigl_fringe:0')
 
-  local kn, a = knl[1], -atan2g(ksl[1], knl[1])
-  knl[1] = sqrt((kn*kn) + (ksl[1]*ksl[1]))
+  local kn, ks, a = knl[1], ksl[1]
+  if fabs(kn) < minang and fabs(ks) < minang and not fchk(kn, 0) then
+    a, knl[1] = -pi/2, ks -- vertical field as a knob of zero value: signed strength, regular at zero
+  else
+    a, knl[1] = -atan2g(ks, kn), sqrt((kn*kn) + (ks*ks))
+  end
   srot(elm, m,  a)
   bend_fringe(elm, m, m.sdir*lw)
   srot(elm, m, -a)
@@ -2272,10 +2279,11 @@ end
 
 function bend_wedge (elm, m, lw_, e) -- [WEDGE] see also [sr]bend_thick       -- checked
   if not fchk(e, minang) then return end
-  if fabs(m.knl[1]) < minang then return yrotation(elm,m,m.sdir,-e) end -- k0 l: angle
+  if not fchk(m.knl[1], minang) then return yrotation(elm,m,m.sdir,-e) end -- k0 l: angle
   m.atdebug(elm, m, 'bend_wedge:0')
 
   local el, sdir, edir, knl, beam in m
+  local  reg = fabs(knl[1]) < minang -- field knob of zero value: regular form of atan2(b1 u, v)/b1
   local   k0 = knl[1]/el*edir
   local   b1 = k0*beam.charge
   local beta = beam.beta
@@ -2297,6 +2305,11 @@ function bend_wedge (elm, m, lw_, e) -- [WEDGE] see also [sr]bend_thick       --
     local  da = cu*pzs + su*npx
     local dxs
     if not fchk(b1, 0) then dxs = x*sa/cu -- field-free plane intersection
+    elseif reg then -- atan(z)/z = asinc(z r) r, r = 1/sqrt(1+z^2), z = b1 u/v
+      local uv = x*sa*(da+pzy)/(da*(pzs+cu))
+      local z  = b1*uv
+      local r  = 1/sqrt(1 + (z*z))
+      dxs = uv*asinc(z*r)*r
     else dxs = atan2(b1*x*sa*(da+pzy), da*(pzs+cu))/b1 end
 
     m[i].x  = x*(ca + (px*s2a + (sa*sa)*(pz+pzx))/(pzs + cu))

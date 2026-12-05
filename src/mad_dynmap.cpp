@@ -443,7 +443,7 @@ inline void strex_drift (cflw<M> &m, num_t lw, int is)
   if (!fchk(l, minlen)) return;
 
   mdump(0);
-  P ld = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
+  P ld = (fchk(m.eld, 0.0) ? R(m.eld) : R(m.el))*lw;
 
   FOR(i,m.npar) {
     M p(m,i);
@@ -616,7 +616,7 @@ inline void bend_thick_ds (cflw<M> &m, num_t lw, int is)
 {                                              (void)is;
   mdump(0);
   P L     = R(m.el)*lw;
-  P ld    = (fval(m.eld) ? R(m.eld) : R(m.el))*lw; // length of the reference (true rbend: arc)
+  P ld    = (fchk(m.eld, 0.0) ? R(m.eld) : R(m.el))*lw; // length of the reference (true rbend: arc)
   P g     = R(m.eh)*m.edir;
   P theta = g*L;
   P k0q   = R(m.knl[0])/R(m.el)*m.edir*m.charge;
@@ -745,7 +745,7 @@ inline void rbend_thick (cflw<M> &m, num_t lw, int is)
   if (mad::fabs(R(m.knl[0]))*std::abs(lw*m.charge) < rbend_kmin) return bend_thick_ds<M>(m, lw, is);
 
   mdump(0);
-  P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
+  P ld   = (fchk(m.eld, 0.0) ? R(m.eld) : R(m.el))*lw;
   P k0q  = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
   P k0lq = R(m.knl[0])*lw*m.charge*m.edir; // order of the Lua map
 
@@ -779,7 +779,7 @@ inline void rbend_thick_ds (cflw<M> &m, num_t lw, int is)
 
   mdump(0);
   P l    = R(m.el)*lw;
-  P ld   = (fval(m.eld) ? R(m.eld) : R(m.el))*lw;
+  P ld   = (fchk(m.eld, 0.0) ? R(m.eld) : R(m.el))*lw;
   P k0q  = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
   P k0lq = R(m.knl[0])*(lw    * m.edir*m.charge);
 
@@ -916,7 +916,7 @@ inline void quad_shift (cflw<M> &m, P &x0, P &y0)
 template <typename M, typename P=M::P, typename R=M::R>
 inline void quad_tref (cflw<M> &m, num_t lw)
 {
-  if (!fval(m.eld) || m.T) return;
+  if (!fchk(m.eld, 0.0) || m.T) return;
   P d = (R(m.eld)-R(m.el))*(lw/m.beta);
   FOR(i,m.npar) { M p(m,i); p.t += d; }
 }
@@ -1602,7 +1602,7 @@ inline void mad8_wedge (cflw<M> &m, num_t lw, const V &e)
 template <typename M, typename P=M::P, typename R=M::R, typename V>
 inline void bend_ptch (cflw<M> &m, num_t lw, const V &a)
 {                                  (void)lw;
-  if (!fval(a) || !fval(m.elc)) return;
+  if (!fchk(a, 0.0) || !fchk(m.elc, 0.0)) return; // knobs of zero value: computed
 
   P dx = R(m.elc)*sin(m.sdir*m.edir*a/2);
 
@@ -1616,7 +1616,8 @@ template <typename M, typename T=M::T, typename P=M::P, typename R=M::R, typenam
 inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
 {                                   (void)lw;
   if (!fchk(e, minang)) return;
-  if (mad::fabs(m.knl[0]) < minang) return yrotation<M>(m,m.sdir,-e); // k0 l: angle
+  if (!fchk(m.knl[0], minang)) return yrotation<M>(m,m.sdir,-e); // k0 l: angle
+  bool reg = mad::fabs(m.knl[0]) < minang; // field knob of zero value: regular form of atan2(b1 u, v)/b1
 
   mdump(0);
   P b1 = R(m.knl[0])/R(m.el)*(m.edir*m.charge);
@@ -1633,8 +1634,16 @@ inline void bend_wedge (cflw<M> &m, num_t lw, const V &e)
     T  cu = pz*ca - p.px*sa;
     T  su = p.px*ca + pz*sa;
     T  da = cu*pzs + su*npx;
-    T dxs = !m.charge ? p.x*sa/cu // field-free plane intersection
-                     : atan2(b1*p.x*sa*(da+pzy), da*(pzs+cu))/b1;
+    T dxs = p.x*sa/cu; // field-free plane intersection
+    if (m.charge) {
+      if (reg) { // atan(z)/z = asinc(z r) r, r = 1/sqrt(1+z^2), z = b1 u/v
+        T uv = p.x*sa*(da+pzy)/(da*(pzs+cu));
+        T  z = b1*uv;
+        T  r = 1/sqrt(1 + sqr(z));
+        dxs = uv*asinc(z*r)*r;
+      } else
+        dxs = atan2(b1*p.x*sa*(da+pzy), da*(pzs+cu))/b1;
+    }
 
     p.x  *= ca + (p.px*s2a + sqr(sa)*(pz+pzx))/(pzs + cu);
     p.px  = npx;
@@ -2017,8 +2026,8 @@ inline void strex_fringe (cflw<M> &m, num_t lw)
 {
   mdump(0);
   bool p =  m.pdir == lw;
-  P    a = !m.pdir*(0.5*(fval(m.ehd) ? R(m.ehd) : R(m.eh))*
-                        (fval(m.eld) ? R(m.eld) : R(m.el)) - R(m.e));
+  P    a = !m.pdir*(0.5*(fchk(m.ehd, 0.0) ? R(m.ehd) : R(m.eh))*
+                        (fchk(m.eld, 0.0) ? R(m.eld) : R(m.el)) - R(m.e));
 
   if (m.sdir*lw == 1) { // 'forward entry' or 'backward exit'
     yrotation<M> (m, m.sdir,-R(m.e)  );
@@ -2053,12 +2062,20 @@ inline void wigl_fringe (cflw<M> &m, num_t lw)
   if (!fchk(m.ksl[0], minang)) { bend_fringe<M>(m, m.sdir*lw); return; }
 
   mdump(0);
-  P a = -atan2(R(m.ksl[0]), R(m.knl[0]));
-  P k = sqrt(sqr(R(m.knl[0])) + sqr(R(m.ksl[0])));
-  P b = -a;
-  srotation  <M>(m, a);
-  bend_fringe<M>(m, m.sdir*lw, k);
-  srotation  <M>(m, b);
+  if (mad::fabs(m.knl[0]) < minang && mad::fabs(m.ksl[0]) < minang && !fchk(m.knl[0], 0.0)) {
+    P a = 0*R(m.ksl[0]) - M_PI_2; // vertical field as a knob of zero value: signed strength, regular at zero
+    P b = -a;
+    srotation  <M>(m, a);
+    bend_fringe<M>(m, m.sdir*lw, R(m.ksl[0]));
+    srotation  <M>(m, b);
+  } else {
+    P a = -atan2(R(m.ksl[0]), R(m.knl[0]));
+    P k = sqrt(sqr(R(m.knl[0])) + sqr(R(m.ksl[0])));
+    P b = -a;
+    srotation  <M>(m, a);
+    bend_fringe<M>(m, m.sdir*lw, k);
+    srotation  <M>(m, b);
+  }
   mdump(1);
 }
 
