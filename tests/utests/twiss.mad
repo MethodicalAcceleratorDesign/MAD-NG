@@ -2805,3 +2805,35 @@ function TestTwiss:testTwissBeamRef ()
   assertEquals(t1.__beam, b1) -- beam of the command, not the current seq.beam
   assertEquals(t2.__beam, b2)
 end
+
+-- phase advance of a slice above half a turn: the nearest-turn rule loses one turn. In an uncoupled
+-- plane (A without x-y coupling at both ends, planes not exchanged) the phase advances by sdir times the
+-- integral of 1/beta > 0, a step of the opposite sign is seen and warned once per command; coupled modes
+-- can have steps of both signs and are not warned (no false warning)
+function TestTwiss:testPhaseLostTurnWarn ()
+  local C  = require'ffi'.C
+  local E  = MAD.element
+  local bm = MAD.beam { particle='proton', energy=2 }
+  local function run (mk, nslice, sdir)
+    local seq = MAD.sequence 'seq' (mk())
+    local n = C.mad_warn_count
+    local tw = MAD.twiss { sequence=seq, beam=bm, nslice=nslice, dir=sdir, implicit=false, coupling=true, info=0,
+                           X0=MAD.beta0{beta11=2, beta22=3, alfa11=0.5, alfa22=-0.3} }
+    return C.mad_warn_count-n, tw.mu1[#tw], tw.mu2[#tw]
+  end
+  local quad  = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1= 1, at=0.5 } } -- sqrt(k1) l = 4 > pi
+  local quadd = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1=-1, at=0.5 } } -- vertical plane
+  local tilt  = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1= 1, tilt=0.3, at=0.5 } }
+  local sol   = \-> { l=5, refer='entry', E.solenoid   's' { l=4, ks= 2, at=0.5 } }
+  for _,sdir in ipairs{1,-1} do
+    for _,mk in ipairs{quad, quadd} do
+      local n1, a1, b1 = run(mk, 1, sdir) -- one turn lost, warned once
+      local n8, a8, b8 = run(mk, 8, sdir) -- below half a turn per slice: exact, no warning
+      assertEquals(n1, 1) ; assertEquals(n8, 0)
+      assertTrue(math.abs(math.abs((a8-a1)+(b8-b1))-1) < 1e-12) -- one turn in one of the planes
+    end
+    for _,mk in ipairs{tilt, sol} do -- coupled: not warned (a turn is lost with one slice)
+      assertEquals((run(mk, 1, sdir)), 0) ; assertEquals((run(mk, 8, sdir)), 0)
+    end
+  end
+end
