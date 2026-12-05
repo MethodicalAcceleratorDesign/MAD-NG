@@ -132,7 +132,10 @@
     (xrotation, yrotation, dtheta and dphi of changeref), the strengths k, ks,
     knl, ksl, the kicks, volt, the current of the wire and knll are flipped;
     h1, h2, the tilt, the rotation about s, the translations, the misalignments,
-    the electric field of the separator and npart of beambeam are not.
+    the electric field of the separator and npart of beambeam are not. h1, h2:
+    curvature of the face with respect to the body, invariant in the mirror
+    x -> -x that flips angle, e1, e2 and k0 as edir = -1 does (proof and bit
+    for bit check in testFaceCurvatureMirror).
   - Not covered: maps with radiation, changenrj (not symplectic by design; its
     knob is covered), linmap, genmap (maps of the user), ackicker (depends on
     the turn). Knobs: derivatives of fint, fintx, hgap at zero (none, see
@@ -890,7 +893,8 @@ end
 
 -- directions and charges ---------------------------------------------------------o
 
--- attributes: fields (force q k), then those flipped by the direction of the sequence
+-- attributes: fields (force q k), then those flipped by the direction of the sequence (h1, h2 are not:
+-- testFaceCurvatureMirror)
 local FQ = 'k0 k0s k1 k1s k2 k2s k3 k3s k4 k5 ks ksi hkick vkick volt current knll'
 local FC = FQ..' npart ex ey'
 local FE = FQ..' angle e1 e2 dtheta dphi'
@@ -987,6 +991,47 @@ function TestTrackMaps:testSequenceDir ()
                                        c[1], b.charge, sdir, cm and 'C++' or 'Lua', d, s))
     end end end
   end
+end
+
+-- pole face curvatures h1, h2 under the direction of the sequence (USER 2026-12-05: settled by a physical
+-- principle). The curved face adds the sliver of dipole field between the straight and the curved face,
+-- of length h x^2/2 (to first order a thin sextupole k0 h): h is the curvature with respect to the body
+-- (convex > 0), a property of the iron, while e1, e2 are measured with respect to the sense of the
+-- curvature (e = angle/2: parallel faces for both signs of angle). Mirror x -> -x (exact symmetry, B
+-- pseudovector: By'(x,y) = -By(-x,y)): angle, e1, e2, k0, k2, k1s flip, k1 and h are kept, and the map is
+-- P M P, P flipping x and px. edir = -1 flips angle, e1, e2 and k0 as the mirror (testSequenceDir), hence
+-- keeps h: the element of edir = -1 is P M P of the element of edir = 1 with k1 flipped (pure dipole: its
+-- mirror image). Checked bit for bit (sbend e1 /= e2, h1 /= h2, fint /= fintx, hgap; all the charges,
+-- sdir +-1, Lua and C++): the sign flips are exact in floating point. Control: h flipped in the mirror
+-- image gives errors of 0.8 to 2 (half of it for h = 0). Strengths times 1/|charge| (same regime for all
+-- the beams: unscaled, the damap of charge -3 is lost and the comparisons would be blind)
+function TestTrackMaps:testFaceCurvatureMirror ()
+  local function map (a, edir, sdir, b, cm, mirror)
+    local X = damap{nv=6, mo=3}
+    if mirror then X.x, X.px = -X.x, -X.px end
+    local e = {at=0} ; for k,v in pairs(a) do e[k] = v end
+    local seq = sequence { l=a.l, refer='entry', dir=edir, element.sbend 'b' (e) }
+    local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, cmap=cm, save=false }
+    assertTrue(m.npar == 1, string.format('damap lost: charge=%d edir=%d sdir=%d', b.charge, edir, sdir))
+    if mirror then m[1].x, m[1].px = -m[1].x, -m[1].px end
+    return m[1]
+  end
+  local function with (t, u) local r = {} ; for k,v in pairs(t) do r[k] = v end
+                                           for k,v in pairs(u) do r[k] = v end ; return r end
+  for ib,b in ipairs(getbeams()) do for _,sdir in ipairs{1,-1} do for _,cm in ipairs{true,false} do
+    local s = 1/abs(b.charge)
+    local E = { l=2, angle=0.1, k0=0.05*s, k1=0.03*s, k2=0.5*s, k1s=0.01*s, e1=0.03, e2=0.02, h1=0.2,
+                h2=-0.1, fint=0.4, fintx=0.3, hgap=0.03 }
+    local Em = with(E, {angle=-E.angle, k0=-E.k0, k2=-E.k2, k1s=-E.k1s, e1=-E.e1, e2=-E.e2}) -- mirror image
+    local Ew = with(Em, {h1=-E.h1, h2=-E.h2})                                    -- control: h flipped
+    local D  = with(E, {k1=0, k2=0, k1s=0})                                      -- pure dipole
+    local msg = string.format(' charge=%d sdir=%d %s', b.charge, sdir, cm and 'C++' or 'Lua')
+    local M = map(E, 1, sdir, b, cm)
+    assertTrue(dist(map(Em, 1, sdir, b, cm, true), M) == 0, 'mirror image'..msg)
+    assertTrue(dist(map(Ew, 1, sdir, b, cm, true), M) > 0.1, 'control: h flipped not seen'..msg)
+    assertTrue(dist(map(E, -1, sdir, b, cm), map(with(E, {k1=-E.k1}), 1, sdir, b, cm, true)) == 0, 'edir'..msg)
+    assertTrue(dist(map(D, -1, sdir, b, cm), map(D, 1, sdir, b, cm, true)) == 0, 'pure dipole'..msg)
+  end end end
 end
 
 -- control: a relative change of 1e-10 of px or of the strengths is seen (the criteria are not blind)
