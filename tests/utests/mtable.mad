@@ -4550,7 +4550,8 @@ function TestMTable:testWriteReadLogrange ()
 end
 
 -- columns not written by write (table, cdata other than complex, range, logrange) and header fields
--- written as %? (tostring, read fails on such a file): one warning per write with their names and types
+-- written as %? (tostring, read back as strings: testWriteReadUnknownType): one warning per write with
+-- their names and types
 -- (USER 2026-12-05, was silent); those whose name starts with _ (private binary cdata in the slots)
 -- silently. Checked: tpsa, matrix and table columns and a matrix header field warned once, _x and _hm
 -- not; the tables of twiss (coupling, chrom, savemap), track (damap, savemap) and survey: no warning
@@ -4565,7 +4566,7 @@ function TestMTable:testWriteNotWrittenWarn ()
   t = t + {1, X.x, X.px, matrix(2), {1,2}} + {2, X.y, X.py, matrix(2), {3}}
   local fnam = rundir('notwritten.tfs')
   assertEquals(nwarn(\-> t:write(fnam)), 1)
-  local f = assert(io.open(fnam)) ; local s = f:read('*a') ; f:close() -- not read back (header %?)
+  local f = assert(io.open(fnam)) ; local s = f:read('*a') ; f:close()
   assertEquals(s:match('\n%* ([^\n]-)%s*\n'), 'a')                    -- only the column a written
   local p = mtable 'tnp' { 'a', '_x' } + {1, X.x} + {2, X.y}
   assertEquals(nwarn(\-> p:write(fnam)), 0)
@@ -4577,6 +4578,36 @@ function TestMTable:testWriteNotWrittenWarn ()
   local tr = track { sequence=seq, beam=bm, X0=X, savemap=true }
   local sv = survey { sequence=seq }
   for _,m in ipairs{tw, tr, sv} do assertEquals(nwarn(\-> m:write(fnam)), 0, m.type) end
+end
+
+-- values of unsupported type written by tostring as type %? (header field; column values, e.g. functions,
+-- quoted: one token) are read back as strings with one warning per read naming them, the rest of the
+-- file read normally (USER 2026-12-05: read failed on the whole file); private names (_) silently.
+-- Checked: header matrix hm and column of functions f warned once at write and once at read, _hp and _p
+-- not; the other header fields and columns (number, nil then number, string with a space) identical
+function TestMTable:testWriteReadUnknownType ()
+  local matrix in MAD
+  local is_string in MAD.typeid
+  local ffi = require 'ffi'
+  local function nwarn (f) local n = ffi.C.mad_warn_count ; f() ; return ffi.C.mad_warn_count - n end
+  local t = mtable 'tuk' { 'a', 'f', 'u', 's', '_p', hm=matrix(2), hn=3, hs='ab', _hp=matrix(1) }
+  t.header = {'name', 'hm', 'hn', 'hs', '_hp'}
+  t = t + {1, print, nil, "x y", math.cos} + {2, math.sin, 3, "z", nil}
+  local fnam, u = rundir('unknowntype.tfs')
+  assertEquals(nwarn(\-> t:write(fnam)), 1)
+  assertEquals(nwarn(function() u = mtable:read(fnam) end), 1)
+  assertEquals({u.name, u.hn, u.hs, u:nrow(), u:ncol()}, {'tuk', 3, 'ab', 2, 5})
+  local f = assert(io.open(fnam)) ; local s = f:read('*a') ; f:close() -- as written (tostring of the module)
+  assertEquals({u.hm, u._hp}, {s:match('\n@ hm%s+%%%?%s+([^\n]-)\n'), s:match('\n@ _hp%s+%%%?%s+([^\n]-)\n')})
+  assertTrue(is_string(u.hm) and #u.hm > 0)
+  assertEquals({u.a[1], u.a[2], u.u[1], u.u[2], u.s[1], u.s[2]}, {1, 2, nil, 3, 'x y', 'z'})
+  assertEquals({u.f[1], u.f[2], u._p[1], u._p[2]}, {tostring(print), tostring(math.sin), tostring(math.cos), nil})
+  local p = mtable 'tukp' { 'a', '_p', _hp=matrix(1) } + {1, print} + {2, nil}
+  p.header = {'name', '_hp'}
+  assertEquals(nwarn(\-> p:write(fnam)), 0)
+  assertEquals(nwarn(function() u = mtable:read(fnam) end), 0)
+  assertEquals({u._p[1], u.a[2]}, {tostring(print), 2})
+  assertTrue(is_string(u._hp) and #u._hp > 0)
 end
 
 function TestMTable:testIndexOfSharedElem () -- element present twice
