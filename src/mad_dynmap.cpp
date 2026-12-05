@@ -339,7 +339,8 @@ inline void misalignexi (cflw<M> &m)
   vec3<P> Ve(pr), T(pr), V(pr), Tb(pr);
   mat3<P> We(pr), Rm(pr), A(pr), Rb(pr);
 
-  // (Ve,We): body of the assembly (sref included) or chord and angle of the element
+  // (Ve,We): body frame given (assembly with its sref, element with sub-elements changing its body: tilt
+  // included) or chord and angle of the element
   if (m.asmb) {
     FOR(i,3) Ve.a[i] = m.Va[i];
     FOR(i,9) We.a[i] = m.Wa[i];
@@ -363,10 +364,10 @@ inline void misalignexi (cflw<M> &m)
     mat_roty(We, emang);
   }
 
-  // tilt: conjugation by Rz(tilt)
+  // tilt: conjugation by Rz(tilt), included in a body frame given
   P t(pr);
   t = R(m.tlt); // x-y roll: no edir
-  if (fchk(t, minang)) {
+  if (!m.asmb && fchk(t, minang)) {
     mat3<P> Rt(pr);
     mat_rotz (Rt, t);
     mat_mulv (V , Rt, Ve);

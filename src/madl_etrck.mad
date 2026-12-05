@@ -109,7 +109,6 @@ function zlk.frng (elm, m, ok_)
 end
 
 local getanbnr in require("madl_curvmul")
-local vec, mat in require("madl_tmat")
 
 -- integrator schemes ---------------------------------------------------------o
 
@@ -795,8 +794,10 @@ local function cmisalign (elm, m, dir)
     c.mang = xcpy(c.mang, m.mang or 0)
   end
 
-  if elm.kind == 'assembly' and dir < 0 then -- exit closure: body frame (numbers only, else Lua maps)
-    local Ve, We = asmframe(m)
+  local isasm = elm.kind == 'assembly'
+  if dir < 0 and (isasm or m.algn.Vb) then -- exit closure: body frame (numbers only, else Lua maps)
+    local Ve, We
+    if isasm then Ve, We = asmframe(m) else Ve, We = m.algn.Vb, m.algn.Wb end -- sub-elements: tilt included
     for i=1,3 do if not is_number(Ve[i]) then return misalign(elm, m, dir) end end
     for i=1,9 do if not is_number(We[i]) then return misalign(elm, m, dir) end end
     local c = xflw(m)
@@ -1029,6 +1030,11 @@ local function tracksub (elm, m, inter, thick, thin, fringe)
 
   check_subelem(elm, nil, m.el)
 
+  if alg then -- exit closure on the actual body when the sub-elements change it (as survey)
+    local subgeo, subframe in MAD.geomap
+    if subgeo(elm, m.mang) then alg.Vb, alg.Wb = subframe(elm, m) end
+  end
+
   m:xflw (false)
   atentry(elm, m, sdir, slc[1])
   mis    (elm, m, sdir)
@@ -1179,21 +1185,12 @@ end
 local xflw_dft -- fwd decl
 
 -- body frame (Va,Wa) of an assembly: track has no global frame (V,W). (Va,Wa) are
--- propagated through the body by the survey element maps, applied to a survey
--- mflow (same fields as survey's make_mflow) where (V,W) are (Va,Wa); it is
--- created at first use, nothing is saved nor tracked.
+-- propagated through the body by the survey element maps, applied to a geometry
+-- flow (MAD.geomap.geoflow, sub-elements included as in survey) where (V,W) are
+-- (Va,Wa); it is created at first use, nothing is saved nor tracked.
 
 local function make_geoflow (m)
-  local sequ = m.sequ
-  local geo = {
-    sequ=sequ, sdir=1, edir=sequ.dir, eidx=0, sidx=0,
-    redo=false, nslc=1, nslice=1, implicit=false, misalign=false, nosub=true, nomis=true,
-    debug=0, usrdef={__asmref=true},
-    atentry=fnil, atslice=fnil, atexit=fnil, atdebug=fnil,
-    el=0, tlt=0, ang=0, clw=0, nsl=0,
-  }
-  geo.V, geo.W = vec(), mat()
-  geo._Ve, geo._We, geo._U = vec(), mat(), vec()
+  local geo = MAD.geomap.geoflow(m.sequ, m.sequ.dir)
   m.__geo = geo
   return geo
 end

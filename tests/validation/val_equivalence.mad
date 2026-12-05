@@ -47,7 +47,12 @@
     its two ends only (the internal fringes of the pieces killed: the bend
     fringe has terms without face angle), the sub-elements at their positions
     with the tilt of the parent. A misaligned parent is the assembly of its
-    pieces with the same misalignment (rigid body). The rows saved at the
+    pieces with the same misalignment (rigid body), also when a thick
+    sub-element has another curvature than its curved parent: the body is then
+    not the nominal arc and the exit closure of the misalignment takes the
+    actual body (survey of the content), in survey and in track; the survey of
+    the misaligned parent ends on the nominal frame and the ray is continuous
+    across its patches. The rows saved at the
     sub-elements are those of the pieces. Sub-elements of zero strength split
     the body into steps: with one slice per step, the element is the element in
     as many slices (the steps are the slices), RF included. Nested sub-elements
@@ -61,7 +66,9 @@
     these misalignments has the map of the assembly: the drifts between the
     elements move with them in the assembly and stay nominal in the flattened
     sequence, which is the same free motion between the same planes. The
-    identities of the directions and of the charge hold for the assemblies.
+    identities of the directions and of the charge hold for the assemblies, and
+    their survey ends on the nominal frame (also with a curved parent whose
+    sub-elements change its body).
   - Thin limit. The thick element of length l with the integrated strength K
     fixed tends to its thin element (one kick between two drifts of l/2) as l
     goes to 0. The thin line is the Strang splitting of the body: its error is
@@ -149,12 +156,24 @@ end
 R.report.subzero = function (c, b, edir, sdir, cm, r)
   upd(ozero, c[1], r) ; count('subzero') ; mat:add(b, edir, sdir, r)
 end
-T:testSubelemPieces() ; T:testSubelemZero() ; T:testSubelemNested()
+local sclo = {}
+R.report.subclose = function (p, straight, edir, sdir, r)
+  local k = p[1]..(straight and ' straight' or '')
+  local s = sclo[k] or {0, 0, 0} ; sclo[k] = s
+  s[1] = max(s[1], r) ; count('subclose')
+end
+R.report.subray = function (p, straight, b, edir, sdir, cm, dp, dd)
+  local k = p[1]..(straight and ' straight' or '')
+  local s = sclo[k] or {0, 0, 0} ; sclo[k] = s
+  s[2], s[3] = max(s[2], dp), max(s[3], dd) ; count('subray') ; mat:add(b, edir, sdir, max(dp, dd)/24)
+end
+T:testSubelemPieces() ; T:testSubelemZero() ; T:testSubelemNested() ; T:testSubelemClosure()
 
 rows = {}
 local subs_of = { [false]='marker, thin multipole, thick kicker', [true]='marker, thin multipole, thick sbend' }
 for _,p in ipairs(R.parents) do
-  for _,v in ipairs{ {false,false}, {true,false}, p.curved and {false,true} or nil } do
+  for _,v in ipairs{ {false,false}, {true,false}, p.curved and {false,true} or nil,
+                                                  p.curved and {true ,true} or nil } do
     local k = p[1]..(v[1] and ' misaligned' or '')..(v[2] and ' straight' or '')
     local sub = (p.curved and not v[2]) and subs_of[true] or subs_of[false]
     rows[#rows+1] = { p[1], p[2].kind, v[1] and 'assembly of the pieces' or 'pieces', sub,
@@ -163,6 +182,17 @@ for _,p in ipairs(R.parents) do
 end
 V.csv('equiv_subelem', {'parent', 'element', 'equivalent', 'sub-elements', 'rows compared',
                         'distance / (eps |G^2|)'}, rows)
+
+rows = {}
+for _,p in ipairs(R.parents) do
+  for _,straight in ipairs{ false, p.curved or nil } do
+    local s = sclo[p[1]..(straight and ' straight' or '')]
+    local sub = (p.curved and not straight) and subs_of[true] or subs_of[false]
+    rows[#rows+1] = { p[1], p[2].kind, sub, s[1], s[2], s[3] }
+  end
+end
+V.csv('equiv_subclose', {'parent', 'element', 'sub-elements', 'survey exit vs nominal / eps',
+                         'ray: point / eps', 'ray: direction / eps'}, rows)
 
 rows = {}
 for _,c in ipairs(R.maps) do
@@ -175,14 +205,15 @@ V.csv('equiv_subzero', {'map', 'element', 'distance / (eps |G^2|)'}, rows)
 local sasm = {}
 R.report.assembly = function (a, mis, b, edir, sdir, cm, kind, r)
   local k = a[1]..'|'..kind..'|'..tostring(mis)
-  upd(sasm, k, r) ; count('assembly') ; mat:add(b, edir, sdir, r)
+  upd(sasm, k, r) ; count('assembly') ; mat:add(b, edir, sdir, kind == 'survey' and r/24 or r)
 end
 T:testAssembly()
 
 rows = {}
 local checks = { {'flattened', false, 'flattened sequence'}, {'flattened', true, 'flattened sequence'},
                  {'charge', true, 'charge q vs fields q k'}, {'seqdir', true, 'direction of the sequence'},
-                 {'reversal', true, 'backward of forward'} }
+                 {'reversal', true, 'backward of forward'},
+                 {'survey', true, 'survey: exit vs nominal frame / eps'} }
 for _,a in ipairs(R.assemblies) do
   for _,ck in ipairs(checks) do
     rows[#rows+1] = { a[1], ck[2] and 'yes' or 'no', ck[3], sasm[a[1]..'|'..ck[1]..'|'..tostring(ck[2])] }
@@ -270,11 +301,20 @@ V.ctx('equiv_subelem', string.format([[
 Parent of length 2 m, method 4, model TKT, 2 slices, with a marker at 0.2, a thin multipole (knl = {1e-3, 0.02,
 0.3}, ksl = {0, 0.01}, tilt 0.1) at 0.5 and a thick element on [0.7, 0.8] (fractions of the length): a kicker in
 a straight parent, an sbend of the same curvature in a curved parent, or the straight kicker in a curved parent
-(not misaligned). Against the parent cut in four pieces at the sub-elements, angle and integrated strengths
+(its body is not the nominal arc). Against the parent cut in four pieces at the sub-elements, angle and integrated strengths
 times the fractions, entry face on the first piece and exit face on the last, internal fringes killed, the
 sub-elements with the tilt of the parent added; misaligned parent (as for the elements) against the assembly of
 its pieces with the same misalignment. Rows compared: coordinates saved at the sub-elements (untilted parents).
 %s; %d checks. %s %s]], orbit, cnt.subelem, measure, matrix))
+
+V.ctx('equiv_subclose', string.format([[
+The misaligned parents with sub-elements of the previous table (same misalignment). Survey: exit frame of the
+survey of the misaligned parent (misalign = true) against the survey of the parent without misalignment, edir
+and sdir = +1, -1 (%d checks): the exit closure restores the nominal frame of the actual body; largest
+difference of V over max(1, |V|) and of W, in units of eps. Ray: the global ray of the particle from the frames
+of survey and the coordinates of track, rows before and after the entry and the exit patches of the
+misalignment of the parent, in units of eps (%d checks); bound 24 for both. %s. %s]], cnt.subclose, cnt.subray,
+  orbit, matrix))
 
 V.ctx('equiv_subzero', string.format([[
 Each thick element alone in a sequence of 3 m, method 4: a marker, a multipole of zero strength and a marker at
@@ -285,13 +325,17 @@ Each thick element alone in a sequence of 3 m, method 4: a marker, a multipole o
 V.ctx('equiv_assembly', string.format([[
 Sequence of 5 m: straight assembly (quadrupole tilted, multipole) at 0.5 m of length 1.5 m; curved assembly
 (sbend of angle 0.05 with faces and fringes, itself misaligned, marker, sextupole) at 1.8 m of length 2.1 m;
-nested: the curved assembly misaligned inside the straight one of length 3.5 m. Misalignments of the assemblies
+nested: the curved assembly misaligned inside the straight one of length 3.5 m; with sub-elements: the
+quadrupole and a misaligned sbend (l = 1.2 m, angle 0.06) with a straight kicker (l = 0.24 m at 0.4) and a thin
+multipole with an angle (2e-3 at 0.8) as sub-elements, then the sextupole, in an assembly at 0.5 m of length
+3.3 m. Misalignments of the assemblies
 dx = 1e-3, dy = -2e-3, dz = 3e-3 m, dtheta = 4e-3, dphi = -5e-3, dpsi = 6e-3 rad (inner: dx = -2e-3, dy = 1e-3,
 dz = -1e-3 m, dtheta = -3e-3, dphi = 2e-3, dpsi = -4e-3 rad). Flattened sequence: the content without the
 assemblies, each element with the misalignment F^-1 G F M from the nominal frames of survey. Charge: charge q
 against charge +1 (same mass and energy) with the fields times q; direction of the sequence: edir = -1 against
 the content with its curvatures, faces and magnetic strengths flipped in edir = +1; backward of forward against
-the identity (scale eps |G^2| of the forward map). %s; %d checks. %s %s]], orbit, cnt.assembly, measure, matrix))
+the identity (scale eps |G^2| of the forward map); survey: exit frame of the survey of the misaligned assembly
+against the nominal one, in units of eps, bound 24. %s; %d checks. %s %s]], orbit, cnt.assembly, measure, matrix))
 
 local thin_setup = string.format([[
 Thick element of length l = 0.2 to 0.0125 m with its integrated strengths fixed (method 8, 4 slices, fringes off)
@@ -314,7 +358,9 @@ be above 100 times it.]])
 V.ctx('equiv_control', [[
 Controls (charge -3, edir = sdir = -1, C++ maps): the misalignment of the element scaled by 1 + 1e-10 against
 the patches built from the nominal one; x of the rows after the patches scaled by 1 + 1e-10 (ray continuity);
-k1 of the parent with sub-elements scaled by 1 + 1e-10 against its pieces (misaligned); the misalignments of the
+k1 of the parent with sub-elements scaled by 1 + 1e-10 against its pieces (misaligned, also with the straight
+kicker in the sbend); angle of the nominal parent scaled by 1 + 1e-10 against the survey of the misaligned one;
+x of the rows after the patches of the parent scaled by 1 + 1e-10; the misalignments of the
 flattened nested assembly scaled by 1 + 1e-10; the strengths of the thin element scaled by 1 + 1e-2 (observed
 order below 0.5: an error independent of l). Each measure must exceed its bound (the order must stay below
 0.5).]])
@@ -324,5 +370,5 @@ Number of checks and largest measure over its bound per cell of the matrix (misa
 sub-elements, assemblies; the thin limits are counted with a measure 0, their criterion is the observed order).]])
 
 V.close()
-print(string.format('equivalence: %d + %d + %d + %d + %d + %d checks -> %s', cnt.misalign, cnt.ray, cnt.subelem,
-                    cnt.subzero, cnt.assembly, cnt.thin, V.dir))
+print(string.format('equivalence: %d + %d + %d + %d + %d + %d + %d + %d checks -> %s', cnt.misalign, cnt.ray,
+                    cnt.subelem, cnt.subzero, cnt.subclose, cnt.subray, cnt.assembly, cnt.thin, V.dir))

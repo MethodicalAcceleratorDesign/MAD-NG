@@ -46,7 +46,9 @@ local abs in math
 local sin, fchk in MAD.gmath
 
 local _C                 in MAD
+local fnil               in MAD.gfunc
 local minlen, minang     in MAD.constant
+local vec, mat           in require("madl_tmat")
 
 -- patches --------------------------------------------------------------------o
 
@@ -182,6 +184,57 @@ function M.changenrj (elm, m)
   -- N/A for survey
 end
 
+-- geometry flows -------------------------------------------------------------o
+
+-- flow of the survey element maps in a local frame (V,W) of 3-vectors and 3x3
+-- matrices of numbers or tpsa (madl_tmat), started at (0,I) by the caller: no
+-- table, no misalignment, sub-elements included (survey's mflow fields).
+-- Used for the body frames of the assemblies and of the elements with
+-- sub-elements, which survey and track take from the actual geometry.
+
+function M.geoflow (sequ, edir)
+  local geo = {
+    sequ=sequ, sdir=1, edir=edir, eidx=0, sidx=0, spos=0, ds=0,
+    redo=false, nslc=1, nslice=1, implicit=false, misalign=false, nomis=true,
+    debug=0, usrdef={__asmref=true},
+    atentry=fnil, atslice=fnil, atexit=fnil, atdebug=fnil,
+    el=0, tlt=0, ang=0, clw=0, nsl=0,
+  }
+  geo.V, geo.W = vec(), mat():eye()
+  geo._Ve, geo._We, geo._U = vec(), mat(), vec()
+  geo.__sdat = setmetatable({ -- sub-elements (fields of survey's __sdat)
+    sidx=0, el=0, tlt=0, ang=0, clw=0,
+    elc=0, eld=false, e1=false, e2=false, ex=false, ez=false,
+  }, {__index=geo})
+  return geo
+end
+
+-- the body of an element of angle ang is not its nominal arc (or line) when a
+-- sub-element has an angle, or a length in a curved element (the sub-element
+-- replaces the arc on its length: a straight thick sub-element shortens the
+-- bend); its body killed, none
+function M.subgeo (elm, ang)
+  if elm.kill_body then return false end
+  local crv = fchk(ang, minang)
+  for i=1,#elm do
+    local e = elm[i]
+    if fchk(e.angle, minang) or crv and fchk(e.l, minlen) then return true end
+  end
+  return false
+end
+
+-- exit frame (Ve,We) of the body of the element in its entry frame (tilt
+-- included): survey of the element and its sub-elements in the geometry flow
+-- (copies, numbers or tpsa)
+function M.subframe (elm, m)
+  local geo = m.__geob
+  if not geo then geo = M.geoflow(m.sequ, m.edir) ; m.__geob = geo end
+  geo.sequ, geo.edir, geo.eidx, geo.clw = m.sequ, m.edir, m.eidx, 0
+  geo.V:zeros() ; geo.W:eye()
+  elm:survey(geo)
+  return geo.V:copy(), geo.W:copy()
+end
+
 -- misalignments --------------------------------------------------------------o
 
 function M.misassment (m)
@@ -242,6 +295,10 @@ local function misalignexi (elm, m)
   if elm.kind == 'assembly' then
     _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, _Va._dat, _Wa._dat,
                      tlt, rot and _R._dat or nil, _T._dat)
+  elseif algn.Vb then -- body of the sub-elements (subframe, tilt included)
+    _Ve:fill(algn.Vb) ; _We:fill(algn.Wb)
+    _C.mad_mat_rtbar(_Rb._dat, _Tb._dat, _Ve._dat, _We._dat,
+                     0, rot and _R._dat or nil, _T._dat)
   elseif straight or abs(tlt) < minang then
     if straight then
       ex, ez, mang = 0, el, 0

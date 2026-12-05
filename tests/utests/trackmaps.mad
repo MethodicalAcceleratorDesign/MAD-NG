@@ -61,16 +61,22 @@
     element with sub-elements (marker, tilted thin multipole, thick element) is
     the element cut in pieces at the sub-elements (fringes at its ends only,
     tilt of the parent added to the sub-elements), the misaligned element is
-    the assembly of its pieces with the same misalignment, the rows of the
-    sub-elements are those of the pieces; sub-elements of zero strength with
-    one slice per step are the element in as many slices (all the thick maps,
-    RF included); nested sub-elements are rejected. Assemblies (straight,
-    curved, nested, with an element misaligned in it): the assembly is the
-    flattened sequence; its misalignment moves the content as a rigid body, the
-    element of nominal entry F in the assemblies k of nominal entries Fk and
-    misalignments Mk has the misalignment F^-1 G F M, G = G1 .. Gn, Gk = Fk Mk
-    Fk^-1, M its own; the reversal, charge and direction identities hold for
-    the misaligned assemblies. Thick to thin: the thick element of length l ->
+    the assembly of its pieces with the same misalignment, also when the thick
+    sub-element has another curvature than its curved parent (the body is not
+    the nominal arc: the exit closure takes the actual body, as survey), the
+    rows of the sub-elements are those of the pieces; the survey of the
+    misaligned parent ends on the nominal frame and the ray is continuous
+    across its patches; sub-elements of zero strength with one slice per step
+    are the element in as many slices (all the thick maps, RF included);
+    nested sub-elements are rejected. Assemblies (straight, curved, nested,
+    with an element misaligned in it, with a curved parent whose sub-elements,
+    straight thick and thin with an angle, change its body): the assembly is
+    the flattened sequence; its misalignment moves the content as a rigid body,
+    the element of nominal entry F in the assemblies k of nominal entries Fk
+    and misalignments Mk has the misalignment F^-1 G F M, G = G1 .. Gn, Gk = Fk
+    Mk Fk^-1, M its own; the reversal, charge and direction identities hold for
+    the misaligned assemblies; their survey ends on the nominal frame. Thick to
+    thin: the thick element of length l ->
     0 at fixed integrated strength K converges to its thin element between two
     drifts of l/2 (Strang splitting: error K^2 l {V,{V,A}} + K l^2 {A,{A,V}}).
 
@@ -196,13 +202,7 @@
     above), cnll of nllens and sigx, sigy of beambeam at zero (singular fields),
     orders above 1, knobs of the beam and of the initial conditions.
     Equivalences: the RF elements cut in pieces (the phase runs in the body,
-    the pieces are other cavities; sub-elements of zero strength instead); a
-    thick sub-element of another curvature than its misaligned curved parent
-    (straight kicker in a misaligned sbend): the exit closure of the
-    misalignment takes the nominal body of the parent (angle over l) while the
-    survey and the track without misalignment take the actual geometry, a
-    defect reported to the user (not tested until decided); the same case
-    without misalignment is covered.
+    the pieces are other cavities; sub-elements of zero strength instead).
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -1248,28 +1248,25 @@ local function ray (F, b, p)
   return P, d
 end
 
--- ray continuity across the patches of the misaligned element (rows -1 -> -3 at the entry, -4 -> -2 at the
--- exit) or across the patch element (-1 -> -2): largest distance of the second point to the first ray over
--- max(1, |V|), largest difference of the directions, both over eps, and the number of pairs; f: the track
--- rows after the patches with x scaled by f (control)
-local function ray_jumps (c, b, edir, sdir, cm, f)
-  local l = c[2]().l or 0
-  local seq = sequence 'sray' { l=l, refer='entry', dir=edir, c[2]() 'b' { at=0, misalign=misT } }
+-- ray continuity across the patches of the misaligned element nm of seq (rows -1 -> -3 at the entry, -4 ->
+-- -2 at the exit) or across the patch element (-1 -> -2): largest distance of the second point to the first
+-- ray over max(1, |V|), largest difference of the directions, both over eps, and the number of pairs; f:
+-- the track rows after the patches with x scaled by f (control)
+local function ray_seq (seq, nm, pairs_, b, sdir, cm, f, tag)
   local sv = survey { sequence=seq, misalign=true, save='atall', observe=0 }
   local fr = {}
-  for i=1,#sv do if sv.ename[i] == 'b' then fr[sv.slc[i]] = frm_row(sv, i) end end
+  for i=1,#sv do if sv.ename[i] == nm then fr[sv.slc[i]] = frm_row(sv, i) end end
   local _, tt = seq_run(seq, b, sdir, cm, 0, {save='atall', observe=0})
   local p = {}
-  for i=1,#tt do if tt.ename[i] == 'b' then
+  for i=1,#tt do if tt.ename[i] == nm then
     local s = tt.slc[i]
     p[s] = {x=tt.x[i], px=tt.px[i], y=tt.y[i], py=tt.py[i], pt=tt.pt[i]}
     if f and (s == -3 or s == -2) then p[s].x = p[s].x*f end
   end end
   local dp, dd, n = 0, 0, 0
-  local pairs_ = patches[c[1]] and {{-1,-2}} or {{-1,-3}, {-4,-2}}
   for _,q in ipairs(pairs_) do
     local F1, F2, p1, p2 = fr[q[1]], fr[q[2]], p[q[1]], p[q[2]]
-    assertTrue((F1 and F2 and p1 and p2) ~= nil, string.format('%s: rows %d, %d missing', c[1], q[1], q[2]))
+    assertTrue((F1 and F2 and p1 and p2) ~= nil, string.format('%s: rows %d, %d missing', tag, q[1], q[2]))
     local P1, d1 = ray(F1, b, p1)
     local P2, d2 = ray(F2, b, p2)
     local D = {P2[1]-P1[1], P2[2]-P1[2], P2[3]-P1[3]}
@@ -1280,6 +1277,12 @@ local function ray_jumps (c, b, edir, sdir, cm, f)
     n = n+1
   end
   return dp/eps, dd/eps, n
+end
+
+local function ray_jumps (c, b, edir, sdir, cm, f)
+  local l = c[2]().l or 0
+  local seq = sequence 'sray' { l=l, refer='entry', dir=edir, c[2]() 'b' { at=0, misalign=misT } }
+  return ray_seq(seq, 'b', patches[c[1]] and {{-1,-2}} or {{-1,-3}, {-4,-2}}, b, sdir, cm, f, c[1])
 end
 
 -- the ray of the particle is continuous across the patches of the misalignments (survey frames and track
@@ -1322,11 +1325,12 @@ local function subs (p, straight)
            s3 }
 end
 
--- parent with its sub-elements; f: k1 of the parent scaled by f (control)
-local function parent_seq (p, edir, mis, straight, f)
+-- parent with its sub-elements; f, fa: k1, angle of the parent scaled by f, fa (controls)
+local function parent_seq (p, edir, mis, straight, f, fa)
   local a = { l=LS, misalign=mis, method=4, model='TKT' }
   for i=3,5 do for k,v in pairs(p[i]) do a[k] = v end end
   if a.k1 then a.k1 = a.k1*(f or 1) end
+  if a.angle then a.angle = a.angle*(fa or 1) end
   local P = p[2] 'P' (a)
   for i,s in ipairs(subs(p, straight)) do P[i] = s end
   return sequence 'spar' { l=LS, refer='entry', dir=edir, P { at=0 } }
@@ -1398,7 +1402,8 @@ end
 -- misalignment; rows of the sub-elements = exits of the pieces; over the matrix, Lua and C++
 function TestTrackMaps:testSubelemPieces ()
   for _,p in ipairs(parents) do
-    for _,v in ipairs{ {false,false}, {misT,false}, p.curved and {false,true} or nil } do
+    for _,v in ipairs{ {false,false}, {misT,false}, p.curved and {false,true} or nil,
+                                                    p.curved and {misT ,true} or nil } do
       local mis, straight = v[1], v[2]
       matrix_of(function (ib, b, edir, sdir, cfg)
         for _,cm in ipairs{true,false} do
@@ -1407,6 +1412,53 @@ function TestTrackMaps:testSubelemPieces ()
           assertTrue(r <= 1, string.format('%s%s%s%s %s: sub-elements vs pieces %.2f rounding', p[1],
                                            mis and ' misaligned' or '', straight and ' straight sub-element' or '',
                                            cfg, cm and 'C++' or 'Lua', r))
+        end
+      end)
+    end
+  end
+end
+
+-- exit frame of the survey of the misaligned parent (misalign=true) vs the parent without misalignment:
+-- the exit closure restores the nominal frame of the actual body (survey of the content); largest
+-- difference of V over max(1,|V|) and of W, over eps; fa: angle of the nominal parent scaled by fa
+-- (control)
+local function exit_dist (sm, sn, sdir)
+  local tm = survey { sequence=sm, misalign=true, dir=sdir }
+  local tn = survey { sequence=sn, dir=sdir }
+  local F, G = frm_row(tm, #tm), frm_row(tn, #tn)
+  local d, s = 0, max(1, abs(G.V[1]), abs(G.V[2]), abs(G.V[3]))
+  for i=1,3 do
+    d = max(d, abs(F.V[i]-G.V[i])/s)
+    for j=1,3 do d = max(d, abs(F.W[i][j]-G.W[i][j])) end
+  end
+  return d/eps
+end
+local function subsurvey_dist (p, edir, sdir, straight, fa)
+  return exit_dist(parent_seq(p, edir, misT, straight), parent_seq(p, edir, false, straight, nil, fa), sdir)
+end
+
+-- misaligned parent with sub-elements (the thick one of the same or of another curvature): the exit
+-- closure of survey restores the nominal frame of the actual body (edir, sdir +-1), the ray of the
+-- particle is continuous across the patches of the misalignment (survey frames, track coordinates) over
+-- the matrix, Lua and C++
+function TestTrackMaps:testSubelemClosure ()
+  for _,p in ipairs(parents) do
+    for _,straight in ipairs{ false, p.curved or nil } do
+      local tag = p[1]..(straight and ' straight sub-element' or '')
+      for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local r = subsurvey_dist(p, edir, sdir, straight)
+        if report.subclose then report.subclose(p, straight, edir, sdir, r) end
+        assertTrue(r <= 24, string.format('%s edir=%d sdir=%d: survey exit of the misaligned parent %.1f eps',
+                                          tag, edir, sdir, r))
+      end end
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        for _,cm in ipairs{true,false} do
+          local seq = parent_seq(p, edir, misT, straight)
+          local dp, dd = ray_seq(seq, 'P', {{-1,-3}, {-4,-2}}, b, sdir, cm, nil, tag)
+          if report.subray then report.subray(p, straight, b, edir, sdir, cm, dp, dd) end
+          local msg = string.format('%s%s %s: ray across the patches', tag, cfg, cm and 'C++' or 'Lua')
+          assertTrue(dp <= 24, string.format('%s, point %.1f eps', msg, dp))
+          assertTrue(dd <= 24, string.format('%s, direction %.1f eps', msg, dd))
         end
       end)
     end
@@ -1454,6 +1506,13 @@ end
 -- assemblies: content, fields times f (charge), curvatures, faces and magnetic strengths times g (direction
 -- of the sequence), positions in the sequence
 local misB = { dx=-2e-3, dy=1e-3, dz=-1e-3, dtheta=-3e-3, dphi=2e-3, dpsi=-4e-3 }
+-- curved parent with sub-elements changing its body: straight thick, thin with an angle
+local function asm_parent (f, g)
+  local e = E.sbend 'ap' { at=1.8, l=1.2, angle=0.06*g, k0=0.05*f*g, k1=0.02*f*g, misalign=mis }
+  e[1] = E.kicker    'apk' { sat=0.4, l=0.24, hkick=1e-4*f*g, vkick=-2e-4*f*g }
+  e[2] = E.multipole 'apm' { sat=0.8, angle=2e-3*g, knl={2e-3*f*g, 0.01*f*g} }
+  return e
+end
 local asm_elems = {
   aq = \f,g -> E.quadrupole 'aq' { at=1  , l=0.5, k1=0.4*f*g, k1s=0.1*f*g, tilt=0.3 },
   am = \f,g -> E.multipole  'am' { at=1.7, knl={1e-3*f*g, 0.02*f*g}, ksl={0, 0.01*f*g} },
@@ -1461,12 +1520,14 @@ local asm_elems = {
                                    fringe=fringe.comb, hgap=0.03, fint=0.5, misalign=mis },
   ak = \f,g -> E.marker     'ak' { at=3.2 },
   as = \f,g -> E.sextupole  'as' { at=3.4, l=0.3, k2=3*f*g, k2s=f*g },
+  ap = asm_parent,
 }
 -- name, structure: assembly {name, at, l, misalignment, content}, element names
 local assemblies = {
   { 'straight', { 'A', 0.5, 1.5, misT, 'aq', 'am' } },
   { 'curved'  , { 'A', 1.8, 2.1, misT, 'ab', 'ak', 'as' } },
   { 'nested'  , { 'A', 0.5, 3.5, misT, 'aq', 'am', { 'B', 1.8, 2.1, misB, 'ab', 'ak', 'as' } } },
+  { 'subelem' , { 'A', 0.5, 3.3, misT, 'aq', 'ap', 'as' } },
 }
 
 -- sequence of the assembly a (nested assemblies), misalignments on (mis) or off
@@ -1526,6 +1587,12 @@ function TestTrackMaps:testAssembly ()
   local b1 = getbeams1()
   for _,a in ipairs(assemblies) do
     matrix_of(function (ib, b, edir, sdir, cfg)
+      if ib == 1 then -- survey: the exit closure of the misaligned assembly restores the nominal frame
+        local r = exit_dist(asm_seq(a, edir, 1, 1, true), asm_seq(a, edir, 1, 1, false), sdir)
+        if report.assembly then report.assembly(a, true, b, edir, sdir, false, 'survey', r) end
+        assertTrue(r <= 24, string.format('assembly %s edir=%d sdir=%d: survey exit of the misaligned assembly %.1f eps',
+                                          a[1], edir, sdir, r))
+      end
       for _,cm in ipairs{true,false} do
         local msg = string.format('assembly %s%s %s', a[1], cfg, cm and 'C++' or 'Lua')
         for _,mis in ipairs{false,true} do
@@ -1622,6 +1689,12 @@ function TestTrackMaps:testEquivalenceControl ()
   end end
   for _,p in ipairs(parents) do if p[1] == 'quad' or p[1] == 'sbend' then
     assertTrue(pieces_dist(p, b, -1, -1, true, misT, false, 1+1e-10) > 1, p[1]..': wrong pieces not seen')
+  end end
+  for _,p in ipairs(parents) do if p[1] == 'sbend' then
+    assertTrue(pieces_dist(p, b, -1, -1, true, misT, true, 1+1e-10) > 1, p[1]..': wrong pieces not seen')
+    assertTrue(subsurvey_dist(p, -1, -1, true, 1+1e-10) > 24, p[1]..': wrong survey exit not seen')
+    local dp = ray_seq(parent_seq(p, -1, misT, true), 'P', {{-1,-3}, {-4,-2}}, b, -1, true, 1+1e-10, p[1])
+    assertTrue(dp > 24, p[1]..': wrong ray of the parent not seen')
   end end
   local r = seq_dist(asm_seq(assemblies[3], -1, 1, 1, true), asm_flat(assemblies[3], -1, 1, 1, true, 1+1e-10),
                      b, -1, true)
