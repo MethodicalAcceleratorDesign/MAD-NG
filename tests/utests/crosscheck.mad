@@ -262,16 +262,19 @@ end
 -- on a torus); action J = |sum_m m |c_m|^2| from the Fourier coefficients c_m of z against the
 -- angle 2 pi q n of turn n (same averages; the area of the polygon of the points would carry an
 -- error of order (2pi/N)^2). dq/dJ = (q(J) - q0)/J extrapolated to J=0 from J = 2e-7, 1e-7
--- (linear in J, slope anhx20/2), the other plane at J = 1e-14; q0 tracked at J = 1e-14 in both
--- planes. Criterion |r - ref| <= |r - f(J/2)| + |r - r(N/2)| + 2 delta/(J/2), r(N/2) the same
--- estimate from the first N/2 turns of the same tracking (truncation of the averages, error
--- estimate of the N/2 turns, larger than the one of N), delta the deviation of q0 from
--- the tune of twiss (rounding of the tracking at tiny amplitude). sdir=-1: the one-turn map is the
--- inverse, the rotation and the coefficients change sign; angle steps taken in (-pi, pi] (signed
--- fractional tunes, |q| < 1/2 in this ring). The first order formula of the thin octupole, k3l beta^2/(32 pi), differs by
--- 1.6e-3 relative (no kinematic terms): reported in the measures, not a criterion. Second order:
--- slope of (q(J) - q0)/J against J from J = 8e-7, 4e-7 against anhx20/2 (normal form of order 6),
--- error estimate the difference with the slope from 4e-7, 2e-7, rounding 2 delta/J over the step.
+-- (linear in J, slope anhx20/2), the other plane at J = 1e-14; q0 = tunes of the FD Jacobian of
+-- tracked particles in the ring without the octupole (testTunes; the rotation number tracked at a tiny amplitude carries a
+-- rounding bias of 1e-11, measured, i.e. 1e-4 on dq/dJ at J = 1e-7). Criterion |r - ref| <=
+-- |r - f(J/2)| + |r - r(N/2)| + 2 delta/(J/2), r(N/2) the same estimate from the first N/2 turns
+-- of the same tracking (truncation of the averages, error estimate of the N/2 turns, larger than
+-- the one of N), delta the error estimate of q0 (Richardson and rounding, as testTunes).
+-- sdir=-1: the one-turn map is the inverse, the rotation and the coefficients change sign; angle
+-- steps taken in (-pi, pi] (signed fractional tunes, |q| < 1/2 in this ring). The first order
+-- formula of the thin octupole, k3l beta^2/(32 pi), differs by 1.6e-3 relative (no kinematic
+-- terms): reported in the measures, not a criterion. Second order: slopes of (q(J) - q0)/J
+-- against J from J = 4e-6, 2e-6 and 2e-6, 1e-6 (larger: the error of q0 enters as 1/J^2), = anhx20/2 + anhx30/6 (Ja + Jb), extrapolated
+-- linearly to Ja + Jb = 0, against anhx20/2 (normal form of order 6); error estimate the
+-- difference with the second slope, rounding 2 delta/J over the steps.
 function TestCrossCheck:testDetuning ()
   local k3l, N, M = 50, 1000, 5
   local W = {} -- weights of the averages over the turns 0..Nn, for Nn = N and N/2
@@ -280,7 +283,6 @@ function TestCrossCheck:testDetuning ()
     for n=0,Nn do local t = (n+1)/(Nn+2) ; w[n] = exp(-1/(t*(1-t))) ; sw = sw + w[n] end
     W[Nn] = { w=w, sw=sw }
   end
-  local function sfrac (q) return q - (q < 0 and math.ceil(q) or math.floor(q)) end -- signed fraction
   -- rotation number and action from the normalized coordinates z of the turns 0..Nn
   local function avg (z, Nn)
     local w, sw, s = W[Nn].w, W[Nn].sw, 0
@@ -330,16 +332,23 @@ function TestCrossCheck:testDetuning ()
       end
       return r
     end
-    local Jt = 1e-14
-    local r0 = rot(Jt, Jt)
-    local dl = max(abs(r0[1].q[1]-sfrac(tw.q1)), abs(r0[1].q[2]-sfrac(tw.q2)))
+    -- q0: signed tunes of the FD Jacobian of tracked particles (testTunes) in the same ring without
+    -- the thin octupole (no linear part; with it, the FD at the step h carries its detuning), error
+    -- estimate dl
+    local Jt, q0, dl, s0 = 1e-14, {}, 0, ring(edir, bm.charge, {})
+    local f1, f2 = jtunes(jac4(s0, bm, sdir, {0,0,0,0,0,0}, 1e-4)), jtunes(jac4(s0, bm, sdir, {0,0,0,0,0,0}, 5e-5))
+    for p,qn in ipairs{'q1','q2'} do
+      local r = (4*f2[p]-f1[p])/3
+      q0[p] = r > 0.5 and r-1 or r
+      dl = max(dl, abs(r-f2[p]) + rnd(#s0, 5e-5)/(2*pi*abs(sin(2*pi*tw[qn]))))
+    end
     local bo = {tw.oc.beta11, tw.oc.beta22}
     -- f = (q(J) - q0)/J and J for the amplitudes Jl, over N (i=1) and N/2 (i=2) turns
     local function slopes (Jl, pj, pq)
       local f, Js = { {}, {} }, { {}, {} }
       for k,J in ipairs(Jl) do
         local r = rot(pj == 1 and J or Jt, pj == 2 and J or Jt)
-        for i=1,2 do f[i][k], Js[i][k] = (r[i].q[pq]-r0[i].q[pq])/r[i].J[pj], r[i].J[pj] end
+        for i=1,2 do f[i][k], Js[i][k] = (r[i].q[pq]-q0[pq])/r[i].J[pj], r[i].J[pj] end
       end
       return f, Js
     end
@@ -352,13 +361,19 @@ function TestCrossCheck:testDetuning ()
       for i=1,2 do r[i] = (Js[i][1]*f[i][2]-Js[i][2]*f[i][1])/(Js[i][1]-Js[i][2]) end
       check('testDetuning', nam, cs, r[1], ref, abs(r[1]-f[1][2]) + abs(r[1]-r[2]) + 2*dl/Js[1][2])
       record('testDetuning', {nam..' (first order formula)', cs, ana, ref, abs(ana-ref), 0})
-      if nam == 'anhx10' then -- second order: slope of f against J, from J = 8e-7, 4e-7 and 4e-7, 2e-7
-        local g, Jg = slopes({8e-7, 4e-7}, 1, 1)
-        local s = {}
-        for i=1,2 do s[i] = (g[i][1]-g[i][2])/(Jg[i][1]-Jg[i][2]) end
-        local s2 = (g[1][2]-f[1][1])/(Jg[1][2]-Js[1][1])
-        check('testDetuning', 'anhx20/2', cs, s[1], nf:anhx{2,0}/2,
-              abs(s[1]-s2) + abs(s[1]-s[2]) + (2*dl/Jg[1][1] + 2*dl/Jg[1][2])/(Jg[1][1]-Jg[1][2]))
+      if nam == 'anhx10' then -- second order: slopes s1 (J = 4e-6, 2e-6), s2 (2e-6, 1e-6) of f against J,
+        -- = anhx20/2 + anhx30/6 (Ja + Jb): extrapolated linearly in Ja + Jb to 0, rs = 2 s2 - s1
+        local g, J = slopes({4e-6, 2e-6, 1e-6}, 1, 1)
+        local rs, s2 = {}
+        for i=1,2 do
+          local s1, sb = (g[i][1]-g[i][2])/(J[i][1]-J[i][2]), (g[i][2]-g[i][3])/(J[i][2]-J[i][3])
+          rs[i] = 2*sb - s1
+          if i == 1 then s2 = sb end
+        end
+        local J1 = J[1]
+        local e1 = (2*dl/J1[1] + 2*dl/J1[2])/(J1[1]-J1[2]) -- rounding of s1, s2
+        local e2 = (2*dl/J1[2] + 2*dl/J1[3])/(J1[2]-J1[3])
+        check('testDetuning', 'anhx20/2', cs, rs[1], nf:anhx{2,0}/2, abs(rs[1]-s2) + abs(rs[1]-rs[2]) + 2*e2 + e1)
       end
     end
   end
