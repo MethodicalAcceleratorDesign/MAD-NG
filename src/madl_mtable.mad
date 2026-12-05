@@ -1623,7 +1623,14 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
                 if is_number (v) then v = num2str(v)
             elseif is_string (v) then v = string.format("%q", v)
             elseif is_complex(v) then v = MAD.tostring(v) -- numfmt (Lua tostring has 14 digits)
-            elseif is_nil(v) or is_boolean(v) or isa_range(v) then v = tostring(v)
+            elseif isa_range(v) then
+              -- The column type describes its first cell. Mark a range of the other kind,
+              -- since both kinds otherwise print the same start..stop[..step].
+              local logarithmic = is_logrange(v)
+              local tag = logarithmic ~= is_logrange(cols[i][1])
+              v = tostring(v)
+              if tag then v = (logarithmic and 'logrange(' or 'range(')..v:gsub('%s+', '')..')' end
+            elseif is_nil(v) or is_boolean(v) then v = tostring(v)
             else -- type %? (e.g. function): tostring quoted (one token), read back as a string
               if not nwv[-i] then -- column seen (negative keys: not in the list)
                 nwv[-i] = true
@@ -1758,8 +1765,16 @@ local function read (tbl, filnam_)
       errorf("invalid row format (%d missing columns, line %d)", row.n-ncol, ln)
     end
     for i=1,ncol do -- convert to number or to boolean or remove quotes (if any)
-      local r = clog[i] and tologrange(row[i]) or tonumber(row[i]) or tocomplex(row[i]) or
-                torange (row[i]) or toboolean(row[i])
+      local v = row[i]
+      local r = tonumber(v)
+      if r == nil then
+        if v:sub(1,9) == 'logrange(' and v:sub(-1) == ')' then
+          r = tologrange(v:sub(10,-2))
+        elseif v:sub(1,6) == 'range(' and v:sub(-1) == ')' then
+          r = torange(v:sub(7,-2))
+        end
+        r = r or clog[i] and tologrange(v) or tocomplex(v) or torange(v) or toboolean(v)
+      end
       if is_nil(r) and row[i] ~= 'nil' then
         r = strquote(row[i])
         if cunk[i] then -- once per column
