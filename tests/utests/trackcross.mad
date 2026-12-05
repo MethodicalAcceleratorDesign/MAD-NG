@@ -24,9 +24,13 @@
     directions and charges: sdir = +-1, edir = +-1, charges +1, -1, +2, -3, and
     the three flows (particle in Lua, damap in Lua, damap in C++), off momentum
     (pt of the orbit 2e-4).
+  - The kinds of drift (collimator, instrument, monitor, hmonitor, vmonitor,
+    placeholder; thick and thin) in every context: the drift of the same
+    length in the same context, bit for bit; maps with a knob (np = 1) in the
+    orbit and in the length (testDriftKnob).
   - Each context changes the map of each case, except where the physics
-    predicts an invariance, then checked (testContextEffect): the crossing is
-    not blind.
+    predicts an invariance, then checked (testContextEffect, the kinds of drift
+    as the drift, thick, or the marker, thin): the crossing is not blind.
   - Position of a sub-element as a knob (sat = s0 + p): order 0 and derivative
     (testSatKnob).
   - Attributes of the elements (zero or false by default), each over the kinds
@@ -62,6 +66,9 @@
     that do not read it (RF, separator, AC kickers, wire): DKD = TKT exactly.
   - Knob: the derivative of the map with respect to the position of a
     sub-element (DA) is the limit of the finite differences (Richardson).
+  - The kinds of drift are drifts (same track function): equal to the drift of
+    the same length bit for bit; a length knob has no effect (positions fixed,
+    the next implicit drift is shorter by the same amount).
   - Attributes (equivalences): the bend fringe depends on fint*hgap only
     (fint, fintx, hgap scaled by 0.6, 0.6, 5/3); a killed fringe removes the
     fringe terms of its face (fint at the entry, fintx at the exit; both:
@@ -215,6 +222,19 @@ local cases = {
   { 'wire'       , 'wire'       , with(wire_ , { l=1 }) }, -- kckorbit false: particles skip the wire
   { 'wire_korb'  , 'wire'       , with(wire_ , { l=1, kckorbit=true }) },
   { 'drift'      , 'drift'      , { l=1 } },
+  -- kinds of drift (T2): the drift of the same length, bit for bit
+  { 'collim'     , 'collimator' , { l=1 } },
+  { 'instr'      , 'instrument' , { l=1 } },
+  { 'monit'      , 'monitor'    , { l=1 } },
+  { 'hmonit'     , 'hmonitor'   , { l=1 } },
+  { 'vmonit'     , 'vmonitor'   , { l=1 } },
+  { 'placeh'     , 'placeholder', { l=1 } },
+  { 'collim_thin', 'collimator' , { l=0 } },
+  { 'instr_thin' , 'instrument' , { l=0 } },
+  { 'monit_thin' , 'monitor'    , { l=0 } },
+  { 'hmonit_thin', 'hmonitor'   , { l=0 } },
+  { 'vmonit_thin', 'vmonitor'   , { l=0 } },
+  { 'placeh_thin', 'placeholder', { l=0 } },
   -- thin
   { 'quad_thin'  , 'quadrupole' , { l=0, knl={0,0.3}, ksl={0,0.05} } },
   { 'sext_thin'  , 'sextupole'  , { l=0, knl={0,0,3} } },
@@ -247,9 +267,12 @@ local cases = {
 }
 
 local patch  = { xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 }
+local dlike  = { collimator=1, instrument=1, monitor=1, hmonitor=1, vmonitor=1, placeholder=1 } -- kinds of drift
+local isdrift = \c -> c[2] == 'drift' or dlike[c[2]] ~= nil
 local nofld  = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 }
 local nofrng = { hackicker=1, vackicker=1, wire=1, multipole=1, nllens=1, beambeam=1, drift=1, marker=1,
                  xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 }
+for k in pairs(dlike) do nofld[k], nofrng[k] = 1, 1 end -- as the drift
 local own    = { wiggler=1, hackicker=1, vackicker=1, wire=1 } -- model and nslice set by the element
 local nomodel = { sextupole=1, octupole=1, decapole=1, dodecapole=1, solenoid=1, tkicker=1, kicker=1, hkicker=1,
                   vkicker=1, rfcavity=1, rfmultipole=1, crabcavity=1, elseparator=1, hackicker=1, vackicker=1,
@@ -365,9 +388,9 @@ local ctxs = {
   misalign  = { skip=\c -> patch[c[2]] and 'J5', extra={misalign=mis} },
   nslice    = { skip=\c -> not thick(c) and 'J1', opt={nslice=3} }, -- command: at least nslice slices
   nslicew   = { skip=\c -> not thick(c) and 'J1', extra={nslice={0.25,0.4,0.35}} }, -- not at pole boundaries
-  dkd       = { skip=\c -> J(not thick(c) or c[2] == 'drift', 'J1') or J(own[c[2]], 'J13'), opt={model='DKD'},
+  dkd       = { skip=\c -> J(not thick(c) or isdrift(c), 'J1') or J(own[c[2]], 'J13'), opt={model='DKD'},
                 model=\c,x -> (x, {model='TKT'}) },
-  elm_model = { skip=\c -> J(not thick(c) or c[2] == 'drift', 'J1'), extra=\c -> {model=omdl(c)},
+  elm_model = { skip=\c -> J(not thick(c) or isdrift(c), 'J1'), extra=\c -> {model=omdl(c)},
                 model=\c,x -> (with(x, {extra={model=omdl(c) == 'DKD' and 'TKT' or 'DKD'}}), nil) },
   fringe    = { skip=fskip, extra=frng },
   nofringe  = { skip=fskip, extra=frng, opt={fringe=false}, ref=nofringe_ref, refopt={} },
@@ -557,6 +580,13 @@ local function cross (c, x, bs, ib, edir, sdir, f)
     local d = dist(Z[3], run(sq(c, edir, 1, 1, x2), b, sdir, true, MO, with(opt, o2)))
     chk('DKD = TKT', d == 0 and 0 or 2*s) -- same code: bit for bit
   end
+  if dlike[c[2]] then -- kinds of drift: the drift of the same length in the same context, bit for bit
+    local cd = { c[1], 'drift', with(c[3], {l=c[3].l*f}) } -- length times f (control)
+    for i,fl in ipairs(flows) do
+      local d = rdist(Z[i], run(sq(cd, edir, 1, 1, x), b, sdir, fl[2], fl[3], opt))
+      chk('= drift', d == 0 and 0 or 2*s)
+    end
+  end
   return r
 end
 
@@ -646,11 +676,13 @@ function TestTrackCross:testControl ()
                      {'quad','changedir'}, {'quad','kill_ent'}, {'sbend','radiate'}, {'sol','nofringe'},
                      {'sbend','edge'}, {'sbend','edge_kent'}, {'sbend','edge_kexi'}, {'quad','edge_kill'},
                      {'sext','frngmax'}, {'quad','dknl'}, {'sbend','secnmul'}, {'sol','ksi'}, {'kicker','kcorr'},
-                     {'rfcav','harmon'}, {'sbend','ktap'} } do
+                     {'rfcav','harmon'}, {'sbend','ktap'}, {'collim','base'} } do
     local c ; for _,k in ipairs(cases) do if k[1] == v[1] then c = k end end
     local x = ctxs[v[2]]
     local r = cross(c, x, beamset(x.beams or 'base'), 4, -1, 1, 1+1e-10)
-    for _,k in ipairs{'charge', 'direction', x.rad and 'charge' or 'reversal', x.ref and 'equivalence' or 'charge'} do
+    local ks = {'charge', 'direction', x.rad and 'charge' or 'reversal', x.ref and 'equivalence' or 'charge'}
+    if dlike[c[2]] then ks = {'= drift', 'reversal'} end -- no strength: the length of the drift (= drift)
+    for _,k in ipairs(ks) do
       assertTrue((r[k] or 0) > 1, string.format('%s %s: %s with wrong strengths not seen (%.2f)', v[1], v[2], k,
                                                 r[k] or 0))
     end
@@ -696,7 +728,8 @@ function TestTrackCross:testContextEffect ()
         local N = run(plain(c, -1, 1, 1, y), bs[ib], 1, true, MO, y.opt)
         r = max(r, dist(M, N)/gscale(N))
       end
-      local inv = all_inv[name] or invariant[name] and invariant[name][c[1]] or
+      local key = dlike[c[2]] and (thick(c) and 'drift' or 'marker') or c[1] -- kinds of drift
+      local inv = all_inv[name] or invariant[name] and invariant[name][key] or
                   (name == 'dkd' or name == 'elm_model') and nomodel[c[2]] or
                   name == 'nofringe' and E[c[2]].fringe == 0
       if inv then assertTrue(r <= 1, string.format('%s %s: invariance %.2f rounding', c[1], name, r))
@@ -724,7 +757,7 @@ function TestTrackCross:testSatKnob ()
     return seq1(P, edir)
   end
   local h, n = 1e-3, 0
-  for _,c in ipairs(cases) do if thick(c) and c[2] ~= 'drift' and c[1] ~= 'wire' then -- wire: wire_korb
+  for _,c in ipairs(cases) do if thick(c) and not isdrift(c) and c[1] ~= 'wire' then -- wire: wire_korb
     option.nocavglk = rfk[c[2]] and true or glk
     for ib,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
       local cfg = string.format('%s sat knob charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
@@ -760,6 +793,30 @@ function TestTrackCross:testSatKnob ()
     option.nocavglk = glk
   end end
   assertTrue(n > 0, 'sat knob: no case')
+end
+
+-- maps with a knob (np = 1) through the kinds of drift, over the matrix, Lua and C++: the parameter in the
+-- orbit (px + p) and in the length of the element (l + p, no effect on the map: positions fixed, the next
+-- implicit drift is shorter by p); the kinds of drift = the drift, bit for bit; the knob is carried
+function TestTrackCrossAttr:testDriftKnob ()
+  local bs, n = beamset 'base', 0
+  for _,c in ipairs(cases) do if dlike[c[2]] then
+    for _,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s knob charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      local Z = {}
+      for _,cm in ipairs{true,false} do for _,k in ipairs{c[2], 'drift'} do
+        local X = damap{nv=6, mo=MO, np=1, po=1, pn={'p'}}:set0(Xs)
+        X.px = X.px + X.p
+        Z[#Z+1] = run(seq1(E[k] 'e' { l=c[3].l+X.p }, edir), b, sdir, cm, MO, nil, X)
+      end end
+      assertTrue(dist(Z[1], Z[2]) == 0, cfg..': not the drift (C++)')
+      assertTrue(dist(Z[3], Z[4]) == 0, cfg..': not the drift (Lua)')
+      assertTrue(dist(Z[1], Z[3]) <= gscale(Z[1]), cfg..': Lua vs C++')
+      assertTrue(abs(Z[1][1]:get{0,0,0,0,0,0,1}) > 1, cfg..': knob not carried') -- dx/dp: length of the line
+      n = n+1
+    end end end
+  end end
+  assertTrue(n > 0, 'drift knob: no case')
 end
 
 -- zero length of the elements whose curvature or field direction is singular, thin solenoid in TKT (DKD
