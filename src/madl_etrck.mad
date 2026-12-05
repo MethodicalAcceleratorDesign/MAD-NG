@@ -1136,12 +1136,36 @@ local function track_marker (elm, m)
   trackmrk(elm, m)
 end
 
+-- the tilt and the misalignments of a patch are ignored (a change of frame has no body), computation
+-- unchanged; USER (2026-12-05, Q1): warning once per command (first such element), not repeated on the
+-- next commands for the same element (kind and name) and attributes
+local ptwrn = {} -- last warning (kind, name, attributes), one local (limit of 200 locals)
+function ptwrn.nz (a)
+  return a and (fchk(a.dx     or 0, minlen) or fchk(a.dy   or 0, minlen) or fchk(a.dz   or 0, minlen) or
+                fchk(a.dtheta or 0, minang) or fchk(a.dphi or 0, minang) or fchk(a.dpsi or 0, minang))
+end
+function ptwrn.ign (elm, m)
+  if m.wpt then return end
+  local nz, sub, a = ptwrn.nz, m.sidx ~= 0, {}
+  if fchk(elm.tilt or 0, minang)                          then a[#a+1] = "tilt"                end
+  if nz(elm.misalign)                                     then a[#a+1] = "misalign"            end
+  if not sub and nz(m.sequ:align(m.eidx))                 then a[#a+1] = "placement (sequence)" end
+  if not sub and m.misalign and nz(m.sequ:ealign(m.eidx)) then a[#a+1] = "misalignment error (sequence)" end
+  if #a == 0 then return end
+  m.wpt, a = true, table.concat(a, ', ') -- flag of the command
+  if ptwrn.knd == elm.kind and ptwrn.nam == elm.name and ptwrn.att == a then return end
+  ptwrn.knd, ptwrn.nam, ptwrn.att = elm.kind, elm.name, a
+  warn("%s '%s': patch with %s, ignored (a change of frame has no body; first such element, reported once)",
+       elm.kind, elm.name, a)
+end
+
 local function xflw_rot (m, clr)
   local c = xflw(m)
   c.ang = xcpy(c.ang, clr and 0 or m.ang) -- no leak to the next elements
 end
 
 local function track_rotation (elm, m, rot)
+  ptwrn.ign(elm, m)
   m.ang = elm.angle
 
   if m.cmap then
@@ -1162,6 +1186,7 @@ local function xflw_trn (m, clr)
 end
 
 local function track_translate (elm, m)
+  ptwrn.ign(elm, m)
   m.dx, m.dy, m.dz = elm.dx, elm.dy, elm.dz
 
   if m.cmap then
@@ -1188,6 +1213,7 @@ local function xflw_cref (m, clr)
 end
 
 local function track_changeref (elm, m)
+  ptwrn.ign(elm, m)
   m.dx  , m.dy  , m.dz  = elm.dx    , elm.dy  , elm.dz
   m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
 
@@ -1204,6 +1230,7 @@ local function track_changeref (elm, m)
 end
 
 local function track_changenrj (elm, m)
+  ptwrn.ign(elm, m)
   m.dnrj = elm.dnrj -- read by the map (it was never set)
   trackone(elm, m, thinonly, changenrj)
   m.dnrj = nil
@@ -2791,8 +2818,10 @@ local function track_bbeam (elm, m)
   if not elm.enabled then return track_marker(elm, m) end
   m.el = 0 -- thin (length of the misalignment)
 
-  local kick = elm.bb6D and bbeam_kick6D or bbeam_kick
-  trackelm(elm, m, thinonly, kick, fnil, fnil)
+  if elm.bb6D then -- bbeam_kick6D: not implemented (refman)
+    errorf("invalid beambeam '%s': bb6D (6D synchro-beam kick) not yet implemented", elm.name)
+  end
+  trackelm(elm, m, thinonly, bbeam_kick, fnil, fnil)
 end
 
 local function track_nllens (elm, m)
@@ -2952,6 +2981,6 @@ E.xrotation  :set_methods {track = \e,m -> track_rotation(e,m,xrotation)}
 E.yrotation  :set_methods {track = \e,m -> track_rotation(e,m,yrotation)}
 E.srotation  :set_methods {track = \e,m -> track_rotation(e,m,srotation)}
 E.changenrj  :set_methods {track = track_changenrj}
-E.changedir  :set_methods {track = \e,m -> trackone(e,m,thinonly,changedir)}
+E.changedir  :set_methods {track = \e,m -> do ptwrn.ign(e,m) ; trackone(e,m,thinonly,changedir) end}
 
 -- end ------------------------------------------------------------------------o

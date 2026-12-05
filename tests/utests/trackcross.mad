@@ -39,6 +39,8 @@
     dksl, k0s, secnmul, straight_field, ksi, wpole, chkck, cvkck, dpx, dpy, the
     RF attributes (knorm, n_bessel, no_cavity_totalpath, pnl, psl, harmon),
     ktap with radiation.
+  - Misalignments held by the sequence (seq:misalign, placements and errors) of
+    the elements and of the assemblies, plain and nested.
 
   Theory (the criteria of TestTrackMaps, extended to the contexts):
   - Symplecticity: the maps without radiation are symplectic (Poisson brackets).
@@ -82,6 +84,14 @@
     radiation: the transverse strengths times 1 + ktap (magnets, kickers,
     wiggler, multipoles, RF multipoles and deflecting voltage of the crab
     cavity), not the accelerating voltage.
+  - Misalignments of the sequence: the placement ('place', always used) and the
+    error ('error', with misalign=true only) = the attribute misalign of the
+    same values; the attribute takes precedence over the placement and is
+    summed with the error component by component (refman, Misalignment). The
+    same values reach the same code: equal bit for bit ((0+a)+b = a+b). The
+    error without misalign=true is ignored (= base). Assemblies: the
+    misalignments of the sequence on the entry of the assembly (nested: of
+    both) = its attribute misalign, bit for bit.
 
   Criteria (no tuned tolerance):
   - The two sides of an identity or of an equivalence are two computations of
@@ -102,8 +112,10 @@
     no object.
   - J4: no field, no radiation (drift, marker, patches).
   - J5: the misalignment and the tilt of a patch are ignored (USER, Q1:
-    warning once per command); in a misaligned assembly the patch moves with
-    the content (identities checked, no flattened reference).
+    warning once per command, testPatchIgnoredWarn): the tilt, misalign and
+    sequence misalignment contexts check the patch = the patch without them,
+    bit for bit; in a misaligned assembly the patch moves with the content
+    (identities checked, no flattened reference).
   - J13: the element sets its model ('DKD') by default (wiggler, AC kickers,
     wire): the model of the command is not read (the model of the element is
     crossed with the matrix in the context elm_model).
@@ -157,7 +169,7 @@
 -- locals ---------------------------------------------------------------------o
 
 local assertTrue                                   in MAD.utest
-local track, beam, sequence, damap, element, option in MAD
+local track, survey, beam, sequence, damap, element, option in MAD
 local eps, emass, clight                           in MAD.constant
 local is_damap                                     in MAD.typeid
 local abs, max                                     in math
@@ -382,10 +394,13 @@ local frng  = { fringe=31, frngmax=6 }
 -- name, skip (nil: applicable, else the justification), sequence, reference (refopt: its options of track),
 -- extra attributes, options of track, beams, model (the same context with the other model: no effect for
 -- the kinds nomodel)
+-- J5: the tilt and the misalignment of a patch are ignored: the patch without them, bit for bit
+local patref = \c,edir,f,g -> seq1(elm(c, f, g), edir)
+local nopat  = \c -> not patch[c[2]]
 local ctxs = {
   base      = { },
-  tilt      = { skip=\c -> patch[c[2]] and 'J5', extra={tilt=0.3} },
-  misalign  = { skip=\c -> patch[c[2]] and 'J5', extra={misalign=mis} },
+  tilt      = { extra={tilt=0.3}, ref=patref, noref=nopat, exact=true },
+  misalign  = { extra={misalign=mis}, ref=patref, noref=nopat, exact=true },
   nslice    = { skip=\c -> not thick(c) and 'J1', opt={nslice=3} }, -- command: at least nslice slices
   nslicew   = { skip=\c -> not thick(c) and 'J1', extra={nslice={0.25,0.4,0.35}} }, -- not at pole boundaries
   dkd       = { skip=\c -> J(not thick(c) or isdrift(c), 'J1') or J(own[c[2]], 'J13'), opt={model='DKD'},
@@ -506,6 +521,30 @@ ctxs.harmon    = { skip=only(rfk, 'J21'), extra={freq=0, harmon=2}, ref=harm_ref
 ctxs.ktap      = { skip=\c -> J(nofld[c[2]], 'J4') or J(norad[c[2]], 'J15'), opt={radiate=true}, rad=true,
                    beams='rad', cmod=radcase, extra={ktap=0.01}, ref=ktap_ref }
 
+-- misalignments held by the sequence (seq:misalign): placements ('place', always used) and errors ('error',
+-- used with misalign=true) = the attribute misalign of the same values; the attribute takes precedence over
+-- the placement, the errors are added component by component (refman, Misalignment); the same values reach
+-- the same code, the maps are equal bit for bit (exact: (0+a)+b = a+b); an error without misalign=true is
+-- ignored (= base); the assembly (entry s[2], nested: s[3]) as its attribute misalign
+local mis2 = { dx=-3e-4, dy=1e-4, dz=-2e-4, dtheta=2e-4, dphi=1e-4, dpsi=-1e-4 }
+local missum = {} ; for k,v in pairs(mis) do missum[k] = v + mis2[k] end
+local function seqmis (c, edir, f, g, x)
+  local s = (x.asm and assembly or plain)(c, edir, f, g, x)
+  for _,m in ipairs(x.smis) do s:misalign(m[1], m[2], s[m[3] or 2]) end
+  return s
+end
+local misref = \m -> \c,edir,f,g -> seq1(elm(c, f, g, not patch[c[2]] and {misalign=m} or nil), edir) -- J5
+ctxs.seq_place = { seq=seqmis, smis={{'place', mis}}, opt={misalign=false}, ref=misref(mis), exact=true }
+ctxs.seq_error = { seq=seqmis, smis={{'error', mis}}, ref=misref(mis), exact=true }
+ctxs.seq_eoff  = { seq=seqmis, smis={{'error', mis}}, opt={misalign=false}, ref=attr_ref({}), exact=true }
+ctxs.seq_sum   = { seq=seqmis, smis={{'place', mis}, {'error', mis2}}, ref=misref(missum), exact=true }
+ctxs.seq_prec  = { seq=seqmis, extra={misalign=mis}, smis={{'place', misB}, {'error', mis2}}, ref=misref(missum),
+                   exact=true }
+ctxs.asm_smis  = { seq=seqmis, asm=true, smis={{'error', misA}}, exact=true,
+                   ref=\c,e,f,g -> assembly(c, e, f, g, {misA=misA}) }
+ctxs.asm_snmis = { seq=seqmis, asm=true, nest=true, smis={{'place', misA}, {'error', misB, 3}}, exact=true,
+                   ref=\c,e,f,g -> assembly(c, e, f, g, {misA=misA, misB=misB, nest=true}) }
+
 -- map (mo > 0) or particle (mo = 0) through the sequence seq, misalignments on
 local function run (seq, b, sdir, cm, mo, opt, X0)
   local cmd = { sequence=seq, beam=b, dir=sdir, cmap=cm, save=false, misalign=true,
@@ -556,7 +595,8 @@ local function cross (c, x, bs, ib, edir, sdir, f)
   for i,fl in ipairs(flows) do
     local cm, mo = fl[2], fl[3]
     if x.ref and not (x.noref and x.noref(c)) then
-      chk('equivalence', rdist(Z[i], run(x.ref(c, edir, f, 1, x, b), b, sdir, cm, mo, x.refopt or opt)))
+      local d = rdist(Z[i], run(x.ref(c, edir, f, 1, x, b), b, sdir, cm, mo, x.refopt or opt))
+      chk('equivalence', x.exact and (d == 0 and 0 or 2*s) or d) -- exact: same code, bit for bit
     end
     if x.rad then -- charge -q in fields -k
       chk('charge', rdist(Z[i], run(S(edir, -f), bs.neg[ib], sdir, cm, mo, opt)))
@@ -619,6 +659,11 @@ TestTrackCross = {}
 function TestTrackCross:testBase      () crossing 'base'       end
 function TestTrackCross:testTilt      () crossing 'tilt'       end
 function TestTrackCross:testMisalign  () crossing 'misalign'   end
+function TestTrackCross:testSeqPlace  () crossing 'seq_place'  end
+function TestTrackCross:testSeqError  () crossing 'seq_error'  end
+function TestTrackCross:testSeqErrOff () crossing 'seq_eoff'   end
+function TestTrackCross:testSeqSum    () crossing 'seq_sum'    end
+function TestTrackCross:testSeqPrec   () crossing 'seq_prec'   end
 function TestTrackCross:testTotalpath () crossing 'totalpath'  end
 function TestTrackCross:testBetaSmall () crossing 'beta_small' end
 function TestTrackCross:testBetaOne   () crossing 'beta_one'   end
@@ -643,6 +688,8 @@ function TestTrackCrossSub:testAssembly  () crossing 'assembly'  end
 function TestTrackCrossSub:testAsmNested () crossing 'asm_nest'  end
 function TestTrackCrossSub:testAsmMis    () crossing 'asm_mis'   end
 function TestTrackCrossSub:testAsmNMis   () crossing 'asm_nmis'  end
+function TestTrackCrossSub:testAsmSMis   () crossing 'asm_smis'  end
+function TestTrackCrossSub:testAsmSNMis  () crossing 'asm_snmis' end
 function TestTrackCrossSub:testChangedir () crossing 'changedir' end
 
 TestTrackCrossRad = {}
@@ -669,6 +716,54 @@ function TestTrackCrossAttr:testDpxy     () crossing 'dpxy'      end
 function TestTrackCrossAttr:testRFattr   () crossing 'rfattr'    end
 function TestTrackCrossAttr:testHarmon   () crossing 'harmon'    end
 
+-- J5: the tilt and the misalignments of a patch are ignored (= the patch, bit for bit, in the crossings) with
+-- a warning once per command (first such element: two such patches and 3 turns, one warning), not repeated
+-- on the next command for the same element and attributes; none for the error without misalign=true, nor
+-- for a zero tilt or misalignment; changedir and changenrj as the patches; survey: the same warnings, the
+-- frames of the patch without them, bit for bit
+function TestTrackCross:testPatchIgnoredWarn ()
+  local C, n = require'ffi'.C, 0
+  local b = beamset('base').beams[1]
+  local function nwarn (s, mf, sv)
+    local w = C.mad_warn_count
+    if sv then survey { sequence=s, nturn=3, misalign=mf }
+    else track { sequence=s, beam=b, nturn=3, save=false, misalign=mf, X0={x=1e-3, px=0, y=0, py=0, t=0, pt=0} }
+    end
+    return C.mad_warn_count - w
+  end
+  local function sframes (s)
+    local t, r = survey { sequence=s, misalign=true }, {}
+    for _,k in ipairs{'x','y','z','theta','phi','psi'} do r[#r+1] = t[k][#t] end
+    return table.concat(r, ' ')
+  end
+  local function pseq (k, a, smis)
+    n = n+1 -- new name: no memory of the previous tests
+    local s = sequence 'sx' { l=3, refer='entry', E[k] ('w'..n) (with(a)), E[k] ('v'..n) (with(a)),
+                              E.quadrupole 'q' { at=2, l=0.5, k1=0.1 } }
+    if smis then s:misalign(smis, mis, s[2]) ; s:misalign(smis, mis, s[3]) end
+    return s
+  end
+  local pat = { xrotation={angle=1e-3}, yrotation={angle=1e-3}, srotation={angle=0.1}, translate={dx=1e-3},
+                changeref={dx=1e-3, dpsi=0.1}, changedir={}, changenrj={dnrj=0} }
+  for k,a in pairs(pat) do
+    a.at = 0.5
+    for _,v in ipairs{ {'tilt', {tilt=0.1}}, {'misalign', {misalign=mis}}, {'place', nil, 'place'},
+                       {'error', nil, 'error'} } do
+      local s = pseq(k, with(a, v[2]), v[3])
+      for _,sv in ipairs{false, true} do
+        local cmd = k..' '..v[1]..(sv and ' survey' or ' track')
+        assertTrue(nwarn(s, true, sv) == 1, cmd..': one warning per command')
+        assertTrue(nwarn(s, true, sv) == 0, cmd..': not repeated for the same element')
+      end
+      assertTrue(sframes(s) == sframes(pseq(k, a)), k..' '..v[1]..': survey of the patch without it')
+    end
+    for _,sv in ipairs{false, true} do
+      assertTrue(nwarn(pseq(k, a, 'error'), false, sv) == 0, k..': error without misalign=true, no warning')
+      assertTrue(nwarn(pseq(k, with(a, {tilt=0, misalign={dx=0}})), true, sv) == 0, k..': zero, no warning')
+    end
+  end
+end
+
 -- controls: the strengths of the second side scaled by 1 + 1e-10 (px of the forward map for the reversal)
 -- are seen by every criterion of identity and equivalence (the criteria are not blind)
 function TestTrackCross:testControl ()
@@ -676,7 +771,8 @@ function TestTrackCross:testControl ()
                      {'quad','changedir'}, {'quad','kill_ent'}, {'sbend','radiate'}, {'sol','nofringe'},
                      {'sbend','edge'}, {'sbend','edge_kent'}, {'sbend','edge_kexi'}, {'quad','edge_kill'},
                      {'sext','frngmax'}, {'quad','dknl'}, {'sbend','secnmul'}, {'sol','ksi'}, {'kicker','kcorr'},
-                     {'rfcav','harmon'}, {'sbend','ktap'}, {'collim','base'} } do
+                     {'rfcav','harmon'}, {'sbend','ktap'}, {'collim','base'}, {'quad','seq_prec'},
+                     {'sbend','asm_snmis'} } do
     local c ; for _,k in ipairs(cases) do if k[1] == v[1] then c = k end end
     local x = ctxs[v[2]]
     local r = cross(c, x, beamset(x.beams or 'base'), 4, -1, 1, 1+1e-10)
@@ -697,10 +793,18 @@ end
 -- field invariant in edir (changedir: drift, marker, srotation, translate, beambeam), the model of the kinds
 -- nomodel (checked bit for bit in the crossing), the default fringe of the wiggler (bend, its only fringe),
 -- fringe off = no fringe for the kinds of fringe 0 by default and for the solenoid (hard edge: identity in
--- canonical variables), assemblies without misalignment (= content)
+-- canonical variables), assemblies without misalignment (= content), tilt and misalignment of a patch (J5:
+-- ignored, checked bit for bit in the crossing)
+local pinv = \t -> with(t, { xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 })
 local invariant = {
-  tilt      = { drift=1, marker=1, sol_thin=1, rfcav_thin=1 },
-  misalign  = { drift=1, marker=1 },
+  tilt      = pinv{ drift=1, marker=1, sol_thin=1, rfcav_thin=1 },
+  misalign  = pinv{ drift=1, marker=1 },
+  seq_place = pinv{ drift=1, marker=1 },
+  seq_error = pinv{ drift=1, marker=1 },
+  seq_sum   = pinv{ drift=1, marker=1 },
+  seq_prec  = pinv{ drift=1, marker=1 },
+  asm_smis  = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 },
+  asm_snmis = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 },
   nslice    = { drift=1 },
   nslicew   = { drift=1 },
   fringe    = { wiggler=1 },
@@ -716,7 +820,7 @@ local invariant = {
   secnmul   = { sbend=1, rbend=1 }, -- 12 = the automatic degree (converged field)
   dpxy      = { wire=1, wire_thin=1 }, -- kckorbit false: the compensated orbit kick is not applied
 }
-local all_inv = { assembly=1, asm_nest=1 }
+local all_inv = { assembly=1, asm_nest=1, seq_eoff=1 } -- seq_eoff: error without misalign=true (= base)
 function TestTrackCross:testContextEffect ()
   local bs, n = beamset('base').beams, 0
   for name,x in pairs(ctxs) do if name ~= 'base' and not x.beams then
@@ -834,6 +938,12 @@ function TestTrackCross:testThinSingular ()
   local ok, err = pcall(track, { sequence=seq, beam=b, save=false })
   assertTrue(not ok and tostring(err):find("thin solenoid 'z' defines strength with zero lrad", 1, true) ~= nil,
              'multipole with ksi and no lrad: '..tostring(err))
+  -- 6D beam-beam kick: not implemented (refman), named error
+  seq = sequence 'sx' { l=3, refer='entry', E.beambeam 'z' { enabled=true, bb6D=true, sigx=1e-3, sigy=1e-3,
+                                                            at=1 } }
+  ok, err = pcall(track, { sequence=seq, beam=b, save=false })
+  assertTrue(not ok and tostring(err):find("beambeam 'z': bb6D (6D synchro-beam kick) not yet implemented", 1,
+             true) ~= nil, 'beambeam bb6D: '..tostring(err))
 end
 
 TestTrackCross._val = { cases=cases, ctxs=ctxs, beamset=beamset, cross=cross, report=report, plainseq=plain, run=run }

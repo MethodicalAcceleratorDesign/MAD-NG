@@ -279,18 +279,44 @@ local function track_marker (elm, m)
   trackmrk(elm, m)
 end
 
+-- the tilt and the misalignments of a patch are ignored (a change of frame has no body), as in track;
+-- USER (2026-12-05, Q1): warning once per command (first such element), not repeated on the next
+-- commands for the same element (kind and name) and attributes
+local ptwrn = {} -- last warning (kind, name, attributes)
+function ptwrn.nz (a)
+  return a and (fchk(a.dx     or 0, minlen) or fchk(a.dy   or 0, minlen) or fchk(a.dz   or 0, minlen) or
+                fchk(a.dtheta or 0, minang) or fchk(a.dphi or 0, minang) or fchk(a.dpsi or 0, minang))
+end
+function ptwrn.ign (elm, m)
+  if m.wpt then return end
+  local nz, mis, a = ptwrn.nz, not m.nomis and m.sidx == 0, {}
+  if fchk(elm.tilt or 0, minang)                          then a[#a+1] = "tilt"                end
+  if not m.nomis and nz(elm.misalign)                     then a[#a+1] = "misalign"            end
+  if mis and nz(m.sequ:align(m.eidx))                     then a[#a+1] = "placement (sequence)" end
+  if mis and m.misalign and nz(m.sequ:ealign(m.eidx))     then a[#a+1] = "misalignment error (sequence)" end
+  if #a == 0 then return end
+  m.wpt, a = true, table.concat(a, ', ') -- flag of the command
+  if ptwrn.knd == elm.kind and ptwrn.nam == elm.name and ptwrn.att == a then return end
+  ptwrn.knd, ptwrn.nam, ptwrn.att = elm.kind, elm.name, a
+  warn("%s '%s': patch with %s, ignored (a change of frame has no body; first such element, reported once)",
+       elm.kind, elm.name, a)
+end
+
 local function track_rotation (elm, m, rot)
+  ptwrn.ign(elm, m)
   m.ang = elm.angle
   trackone(elm, m, thinonly, rot)
   m.ang = 0
 end
 
 local function track_translate (elm, m)
+  ptwrn.ign(elm, m)
   m.dx, m.dy, m.dz = elm.dx, elm.dy, elm.dz
   trackone(elm, m, thinonly, translate)
 end
 
 local function track_changeref (elm, m)
+  ptwrn.ign(elm, m)
   m.dx  , m.dy  , m.dz  = elm.dx    , elm.dy  , elm.dz
   m.dthe, m.dphi, m.dpsi = elm.dtheta, elm.dphi, elm.dpsi
   trackone(elm, m, thinonly, changeref)
@@ -581,7 +607,7 @@ E.translate     :set_methods {survey = track_translate}
 E.xrotation     :set_methods {survey = \e,m -> track_rotation(e,m,xrotation)}
 E.yrotation     :set_methods {survey = \e,m -> track_rotation(e,m,yrotation)}
 E.srotation     :set_methods {survey = \e,m -> track_rotation(e,m,srotation)}
-E.changenrj     :set_methods {survey = \e,m -> trackone(e,m,thinonly,changenrj)}
-E.changedir     :set_methods {survey = \e,m -> trackone(e,m,thinonly,changedir)}
+E.changenrj     :set_methods {survey = \e,m -> do ptwrn.ign(e,m) ; trackone(e,m,thinonly,changenrj) end}
+E.changedir     :set_methods {survey = \e,m -> do ptwrn.ign(e,m) ; trackone(e,m,thinonly,changedir) end}
 
 -- end ------------------------------------------------------------------------o
