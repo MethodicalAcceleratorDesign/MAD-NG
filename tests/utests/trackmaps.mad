@@ -1,7 +1,7 @@
 --[=[
  o-----------------------------------------------------------------------------o
  |
- | Track maps tests: symplecticity, order, Lorentz force, knobs, directions
+ | Track maps tests: symplecticity, order, Lorentz, thin bend, knobs, directions
  |
  | Methodical Accelerator Design - Copyright CERN 2016+
  | Support: http://cern.ch/mad  - mad at cern.ch
@@ -26,6 +26,13 @@
     order of the method (2, 4, 6, 8) for all the thick elements.
   - Lorentz force: the bodies are the maps of the equations of motion in the
     field, integrated by Runge-Kutta (MAD.rkint), independently of the maps.
+  - Thin bend: n thin multipoles with angle a/n, knl[1] = k0 l/n, lrad = l/n,
+    between drifts of l/2n, are the Strang splitting of the sector bend of
+    length l, angle a and field k0 (exact map): the drift in the curved frame
+    is split into the straight drift and the rotation of the frame, the field
+    over the curved frame q k0 (1 + h x) into the kick and the weak focusing
+    q k0 h x = q knl[1] angle/lrad x. The thin line converges to the sector
+    bend at the order 2, for k0 different from h and for every charge.
   - Knobs: the map of an element is a function z_f = M(z; a) of the coordinates
     and of its attributes a. With a = a0 + p, p a parameter of the damap, the
     tracking returns the expansion of M in p by the arithmetic of the map itself
@@ -62,6 +69,14 @@
   - Lorentz: |map - RK| below the sum of the changes of both when their steps
     are halved (each is 255 times its own error at the order 8), plus the rounding
     of the RK steps, nstep eps |map|.
+  - Thin bend: a symmetric splitting has a local error in l^3, the line of n
+    slices e(n) = a n^-2 (1 + b n^-2 + ..): observed order log2(e(n)/e(2n)) on
+    the finest slices must round to 2 (|q - 2| < 0.5), errors used above 100 r,
+    r the rounding of the exact map (distance of the sector bend in 1 and 2
+    slices). A term missing or wrong, e.g. the weak focusing without the charge,
+    leaves an error independent of n (q near 0). Control: k0 of the sector bend
+    scaled by 1 + 1e-3 is seen. The particle is the order 0 of the map within
+    the rounding of the 3n maps of the line; Lua = C++ for all the coefficients.
   - Knobs: centred difference D(h) = (z(a0+h) - z(a0-h))/2h = dz/da + c2 h^2 +
     c4 h^4 + .. (even in h), Richardson R(h) = (4 D(h/2) - D(h))/3 = dz/da +
     O(h^4). The law is checked before use, |D(h/2) - D(h/4)| <= |D(h) - D(h/2)|/2
@@ -108,10 +123,6 @@
     knl, ksl, the kicks, volt, the current of the wire and knll are flipped;
     h1, h2, the tilt, the rotation about s, the translations, the misalignments,
     the electric field of the separator and npart of beambeam are not.
-  - Thin multipole with an angle: its weak focusing term is knl[1]^2/lrad for
-    every charge, where the short sector bend and the Lorentz force give
-    q knl[1] angle/lrad. The charge identity is checked for |q| = 1 only for
-    this map (kq), where the two forms agree in the identity.
   - Not covered: maps with radiation, changenrj (not symplectic by design; its
     knob is covered), linmap, genmap (maps of the user), ackicker (depends on
     the turn). Knobs: fint, fintx, hgap at zero (the fringe of finite gap has a
@@ -219,7 +230,7 @@ local maps = {
   { 'crab'       , \-> E.crabcavity  { l=0.5, volt=2, freq=400, lag=0.1 }, mth=true },
   { 'crab_thin'  , \-> E.crabcavity  { l=0, volt=2, freq=400, lag=0.1 } },
   { 'mult'       , \-> E.multipole   { knl={0.01,0.02,0.3,5}, ksl={0,0.01,0.2} } },
-  { 'mult_angle' , \-> E.multipole   { knl={0.01,0.02,0.3}, ksl={0,0.01}, angle=0.01, lrad=0.5 }, kq=true },
+  { 'mult_angle' , \-> E.multipole   { knl={0.01,0.02,0.3}, ksl={0,0.01}, angle=0.01, lrad=0.5 } },
   { 'mult_ksi'   , \-> E.multipole   { knl={0,0.02}, ksi=0.1, lrad=0.5 } },
   { 'nllens'     , \-> E.nllens      { knll=1e-4, cnll=0.01, enabled=true } },
   { 'beambeam'   , \-> E.beambeam    { sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11,
@@ -590,6 +601,68 @@ function TestTrackMaps:testLorentz ()
   end
 end
 
+-- thin bend -------------------------------------------------------------------o
+
+local TB = { l=1, a=0.02, k0=0.015, nmax=32 } -- k0 differs from the curvature h = a/l
+
+-- map (order 2) or particle of the sector bend (n = 0, exact map, k0 times f, ns slices) or of the line of
+-- n thin bends
+local function thinbend (b, edir, sdir, n, cm, mo, f, ns)
+  local l, a, k0 = TB.l, TB.a, TB.k0
+  local seq
+  if n == 0 then
+    seq = sequence 'seq' { l=l, refer='entry', dir=edir,
+                           E.sbend { l=l, angle=a, k0=k0*(f or 1), model='TKT', at=0 } }
+  else
+    local t = { l=l, refer='entry', dir=edir }
+    for j=1,n do
+      t[j] = E.multipole { knl={k0*l/n}, angle=a/n, lrad=l/n, at=(j-0.5)*l/n }
+    end
+    seq = sequence 'seq' (t)
+  end
+  local _, m = track { sequence=seq, beam=b, dir=sdir, cmap=cm, fringe=false, save=false, nslice=ns or 1,
+                       X0=mo == 0 and {x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt} or
+                          damap{nv=6, mo=2}:set0(Xs) }
+  return m[1]
+end
+
+-- errors of the lines of 1 to nmax slices against the sector bend, its rounding r
+local function thinbend_err (b, edir, sdir, f)
+  local ref = thinbend(b, edir, sdir, 0, true, 2, f)
+  local r   = dist(ref, thinbend(b, edir, sdir, 0, true, 2, f, 2)) -- exact map in 1 and 2 slices
+  local e, ns = {}, {}
+  local n = 1
+  while n <= TB.nmax do ns[#ns+1], e[#e+1] = n, dist(thinbend(b, edir, sdir, n, true, 2), ref) ; n = 2*n end
+  return e, ns, r
+end
+
+-- line of thin bends = Strang splitting of the sector bend: order 2 over the matrix, particles and damaps,
+-- Lua and C++
+function TestTrackMaps:testThinBend ()
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local e, ns, r = thinbend_err(b, edir, sdir)
+    if report.thinbend then report.thinbend(b, edir, sdir, e, ns, r) end
+    assertOrder(e, 2, r, 'thin bend'..cfg)
+    for _,n in ipairs{1, 4} do
+      local M, P = thinbend(b, edir, sdir, n, true, 2), thinbend(b, edir, sdir, n, true, 0)
+      for j,k in ipairs(names) do
+        assertTrue(abs(P[k]-M[j]:get(1)) <= 3*n*eps*(abs(Xs[k])+abs(P[k])),
+                   string.format('thin bend%s nslice=%d: particle vs map, %s', cfg, n, k))
+      end
+      assertEquals(dist(M, thinbend(b, edir, sdir, n, false, 2)), 0,
+                   string.format('thin bend%s nslice=%d: Lua vs C++', cfg, n))
+    end
+  end)
+end
+
+-- control: a field of the sector bend wrong by 1e-3 is seen (the line does not converge to it)
+function TestTrackMaps:testThinBendControl ()
+  local b = getbeams()[4]
+  local e, ns, r = thinbend_err(b, 1, 1, 1+1e-3)
+  local q = order(e[#e-1], e[#e])
+  assertTrue(abs(q-2) >= 0.5, string.format('thin bend: wrong field not seen, observed order %.2f', q))
+end
+
 -- knobs ------------------------------------------------------------------------o
 
 local BND  = 'angle k0 k0s k1 k1s k2 k2s knl[1] knl[2] knl[3] ksl[2] dknl[2] ktap e1 e2 h1 h2 tilt'
@@ -876,7 +949,6 @@ end
 function TestTrackMaps:testCharge ()
   for _,c in ipairs(maps) do
     matrix_of(function (ib, b, edir, sdir, cfg)
-      if c.kq and abs(b.charge) ~= 1 then return end
       for _,cm in ipairs{true,false} do
         local d, s = charge(c, ib, edir, sdir, cm)
         if report.charge then report.charge(c, b, edir, sdir, cm, d/s) end
@@ -918,6 +990,7 @@ end
 TestTrackMaps._val = {
   report=report, beams=getbeams, dist=dist, slices=slices, body=body, rkmap=rkmap, orbit=Xs, orbit_c=Xc,
   brackets=brackets, map_of=map_of, reversal=reversal, charge=charge, seqdir=seqdir,
+  thinbend=thinbend, thinbend_err=thinbend_err, TB=TB,
   maps=maps, thick=thick, rf=rf, fields=fields,
   knobs=knobs, knob_run=knob_run, knob_map=knob_map, knob_key=knob_key, knob_val=knob_val, knob_nmap=knmp,
 }

@@ -538,9 +538,10 @@ inline void strex_kickhs (cflw<M> &m, num_t lw, int is)
       p.px -= wchg*by;
       p.py += wchg*bx;
 
-      // field curvature
+      // field curvature: thin limit of the sector bend, px' = h pz - q k0 (1 + h x), the field over the
+      // curved frame focuses by q k0 h x: q knl[1] angle/lrad (edir flips both the field and the curvature)
       if (rot && fchk(m.lrad, minlen))
-        p.px -= lw*sqr(R(m.knl[0]))/R(m.lrad)*p.x;
+        p.px -= (wchg*m.edir)*(R(m.knl[0])*R(m.mang)/R(m.lrad))*p.x;
     }
 
     if (m.sdir == 1) strex_kicks(m, lw, p);

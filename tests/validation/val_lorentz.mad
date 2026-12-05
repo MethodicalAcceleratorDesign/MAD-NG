@@ -1,7 +1,7 @@
 --[=[
  o-----------------------------------------------------------------------------o
  |
- | Validation data: maps of the bodies vs the Lorentz force
+ | Validation data: maps vs the Lorentz force, thin bend vs sector bend
  |
  | Methodical Accelerator Design - Copyright CERN 2016+
  | Support: http://cern.ch/mad  - mad at cern.ch
@@ -19,6 +19,9 @@
   - Write the table and the figures of the validation of the maps of the bodies
     against the equations of motion in their fields, from the cases and the
     measures of the unit test testLorentz (utests/trackmaps.mad).
+  - Write the table and the figure of the validation of the thin bend (thin
+    multipole with angle) against the exact map of the sector bend, from the
+    unit tests testThinBend and testThinBendControl.
 
   Physics:
   - Symplecticity and order of convergence are properties of a map alone: a
@@ -49,12 +52,29 @@
     potential of the solenoid, potential of the separator), no splitting, no
     symplectic scheme.
 
+  - Thin bend: the line of n thin multipoles with angle a/n, knl[1] = k0 l/n,
+    lrad = l/n between drifts of l/2n is the Strang splitting of the sector
+    bend of length l, angle a, field k0, whose map is exact (no integrator):
+    the drift in the curved frame, -(1 + h x) pz, is split into the straight
+    drift and the rotation of the frame by the angle; the force of the field
+    over the curved frame, q k0 (1 + h x), into the kick q knl[1] and the
+    weak focusing q knl[1] angle/lrad x. The thin line must converge to the
+    sector bend at the order 2 for every field and charge: a term of the thin
+    bend that is not the exact limit (its weak focusing without the charge,
+    or with knl[1]^2 for knl[1] different from the angle) leaves an error
+    independent of n.
+
   Criterion (derived, nothing tuned):
   - Both solutions are of order 8: halving the step divides the error by 2^8,
     so the change of a solution when its step is halved is 255 times the error
     that is left. |map - RK| is bounded by the sum of the two changes (map: 8
     to 16 slices, RK: 8 to 16 steps) plus the rounding of the RK steps,
     16 eps |map|.
+  - Thin bend: a symmetric splitting has a local error in l^3, the line of n
+    slices e(n) = a n^-2 (1 + b n^-2 + ..): the observed order log2(e(n)/e(2n))
+    on the finest slices must round to 2, errors used above 100 r, r the
+    rounding of the exact map (sector bend in 1 and 2 slices). Control: the
+    field of the sector bend scaled by 1 + 1e-3 makes the order fall to 0.
 
   Output:
   - lorentz.csv            one line per body: largest |map - RK| over its bound
@@ -64,6 +84,10 @@
                            methods 2 to 8: the maps converge to the solution of
                            the Lorentz equation at the order of the method
   - lorentz_matrix.csv     checks per cell of the matrix
+  - lorentz_thinbend.csv   thin bend: errors at 1 and 32 slices, rounding of the
+                           reference, observed orders, per cell of the matrix
+  - lorentz_thinbend_law.pdf (.png)  error of the thin line against the slices for
+                           the four charges, with the slope -2
   - <name>.ctx.rst           context of each table and figure (caption)
 
   Usage: cd tests/validation ; mad val_lorentz.mad [outdir]
@@ -108,6 +132,50 @@ the midplane by the equations of Maxwell in the curved frame, solenoid, electric
 damap as state. Distance: largest over the 6 coordinates of the sum of the |differences| of all the coefficients.
 ]]
 
+-- thin bend vs sector bend over the matrix ---------------------------------------------o
+
+local tb, TB = {}, R.TB
+R.report.thinbend = function (b, edir, sdir, e, ns, r)
+  local q = {}
+  for i=1,#e-1 do q[i] = math.log(e[i]/e[i+1])/math.log(2) end
+  tb[#tb+1] = { b.charge, edir, sdir, e[1], e[#e], r, q[1], q[#q], e=e, ns=ns }
+end
+T:testThinBend() ; T:testThinBendControl() -- an assertion that fails stops the script
+R.report.thinbend = nil
+V.csv('lorentz_thinbend', {'charge', 'edir', 'sdir', 'e(1)', string.format('e(%d)', TB.nmax), 'r',
+                           'observed order, 1 to 2 slices', string.format('observed order, %d to %d slices',
+                           TB.nmax/2, TB.nmax)}, tb)
+
+local curves, x = {}, {}
+for i,n in ipairs(tb[1].ns) do x[i] = n end
+for _,t in ipairs(tb) do if t[2] == 1 and t[3] == 1 then
+  curves[#curves+1] = { y=V.vec(t.e, 1e-18), label=string.format('charge %+d', t[1]) }
+end end
+local g, e1 = {}, tb[#tb].e
+for i,n in ipairs(x) do g[i] = e1[#e1]*(x[#x]/n)^2 end
+curves[#curves+1] = { y=V.vec(g), label='slope -2', style='lines' }
+V.figure('lorentz_thinbend_law', { x=V.vec(x), curves=curves, xrange={0.7, 48}, yrange={1e-8, 1e-2},
+         legendpos='left bottom', prolog='set xtics (1, 2, 4, 8, 16, 32)\nset format x "%g"\n',
+         title='thin bends vs sector bend: error against the slices',
+         xlabel='slices of the thin line', ylabel='distance of the maps (order 2)' })
+
+local tbsetup = string.format([[
+Sector bend of length %g m, angle %g, field k0 = %g /m (different from the curvature angle/l), model TKT (exact
+map), no fringe fields, against the line of n thin multipoles with angle angle/n, knl[1] = k0 l/n, lrad = l/n,
+at the centres of n drifts of l/n; damap of order 2 around the orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4,
+t = 1e-5, pt = 2e-4. Error e(n): distance (largest over the 6 coordinates of the sum of the |differences| of all
+the coefficients) of the line of n slices to the sector bend, n = 1, 2, 4, .., %d; r: distance of the sector bend
+in 1 and 2 slices (rounding of the exact map). Observed order: log2(e(n)/e(2n)), it must round to 2 on the finest
+slices (Strang splitting). ]], TB.l, TB.a, TB.k0, TB.nmax)
+
+V.ctx('lorentz_thinbend', tbsetup..string.format([[
+Per cell of the matrix: %s, C++ maps; Lua maps equal to the C++ maps for all the coefficients and particles equal
+to the order 0 of the maps at 1 and 4 slices. Control: the field of the sector bend scaled by 1 + 1e-3 (charge -3)
+makes the observed order fall to 0.]], V.cells))
+V.ctx('lorentz_thinbend_law', tbsetup..[[
+Track direction sdir = +1, sequence direction edir = +1, charges +1, -1 (2 GeV), +2 (mass 3.7 GeV, 20 GeV), -3
+(mass 10 GeV, 50 GeV), C++ maps; slope -2 through the last point of the charge -3.]])
+
 -- figures: maps of the methods 2 to 8 against the slices, vs RK; proton, sdir = edir = +1 -o
 
 local b = R.beams()[1]
@@ -145,4 +213,4 @@ V.ctx('lorentz_matrix', setup..string.format([[
 Number of checks (Lua and C++ maps) and largest |map - RK| / bound per cell of the matrix: %s.]], V.cells))
 
 V.close()
-print(string.format('lorentz: %d bodies, %d checks -> %s', #R.fields, nchk, V.dir))
+print(string.format('lorentz: %d bodies, %d checks, thin bend %d cells -> %s', #R.fields, nchk, #tb, V.dir))
