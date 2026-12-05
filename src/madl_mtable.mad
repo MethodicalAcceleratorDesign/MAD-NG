@@ -30,7 +30,7 @@ local type, getmetatable, setmetatable, assert, error, pcall, rawequal in _G
 
 local min, max, ceil, floor in math
 
-local object, vector, cvector, toboolean, tocomplex, torange, option, env in MAD
+local object, vector, cvector, toboolean, tocomplex, torange, logrange, option, env in MAD
 
 local round                                                       in MAD.gmath
 local bind1st, bind2st                                            in MAD.gfunc
@@ -39,7 +39,7 @@ local strtrim, strsplit, strbracket, strquote, strsplitall,
       num2str, str2cmp, fprintf, errorf, assertf, openfile,
       tblicpy, tblcpy, tblcat, lst2tbl                            in MAD.utility
 local is_nil, is_boolean, is_number, is_integer, is_complex,
-      is_string, is_table, is_rawtable, is_range, isa_matrix,
+      is_string, is_table, is_rawtable, is_range, is_logrange, isa_range, isa_matrix,
       is_element, set_concept, concept,
       is_iterable, is_mappable, is_callable,
       is_cdata, is_vector, is_cvector                             in MAD.typeid
@@ -1514,8 +1514,8 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
     if not data[ci] then
       errorf("invalid column name (or index) '%s'", tostring(cnam[i]))
     end
-    local v = data[ci][1] -- discard cdata except complex and range
-    if not (is_table(v) or is_cdata(v)) or is_complex(v) or is_range(v) then
+    local v = data[ci][1] -- discard cdata except complex, range and logrange
+    if not (is_table(v) or is_cdata(v)) or is_complex(v) or isa_range(v) then
       cols[j], clst[j], j = data[ci], data.cidx[ci], j+1
     end
   end
@@ -1555,6 +1555,8 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
         fprintf(file, sfmt..'lz      %s\n', k, MAD.tostring(v)) -- numfmt
       elseif is_range(v) then
         fprintf(file, sfmt..'lr      %s\n', k, tostring(v))
+      elseif is_logrange(v) then -- written as a range, read back by its type
+        fprintf(file, sfmt..'ll      %s\n', k, tostring(v))
       elseif is_string(v) then
         fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
       elseif is_table(v) then
@@ -1587,6 +1589,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
                   is_number (v) and '%le' or
                   is_complex(v) and '%lz' or
                   is_range  (v) and '%lr' or
+                  is_logrange(v) and '%ll' or
                   is_boolean(v) and '%b'  or '%?'
         fprintf(file, i < ncol and sfmt or '%s\n', s)
       end
@@ -1622,6 +1625,17 @@ local function print_ (tbl, colnam_, hdrnam_, rowsel_)
   return write(tbl, nil, colnam_, hdrnam_, rowsel_)
 end
 
+-- logrange written by tostring, start..stop[..step] as a range (step omitted: e, its default), read back by
+-- the type %ll of its column or header field (write then read: same logrange, within numfmt)
+local function tologrange (str)
+  local i, j = string.find(str, "..", 1, true) ; if not i then return nil end
+  local k, l = string.find(str, "..", j+1, true)
+  local start, stop = tonumber(string.sub(str, 1, i-1)), tonumber(string.sub(str, j+1, k and k-1 or -1))
+  local step = k and tonumber(string.sub(str, l+1))
+  if not (start and stop and (step or not k)) then return nil end
+  return logrange(start, stop, step)
+end
+
 local function read (tbl, filnam_)
   assert(is_mtable(tbl), "invalid argument #1 (mtable expected)")
   local file = assert(openfile(filnam_, 'r', tblext),
@@ -1631,6 +1645,7 @@ local function read (tbl, filnam_)
   local ncol = 0
   local row  = {n=0}
   local ln   = 0
+  local clog = {} -- logrange columns (type %ll)
 
   local lines, first = file:lines()
 
@@ -1643,7 +1658,7 @@ local function read (tbl, filnam_)
       local typ = string.sub(row[3],-1)
       assertf(ncol == 4 or typ == 't',
                          "invalid header format (4 columns expected, line %d)", ln)
-      -- types: n, b, {d, e, f}, {i, z}, r, s, t, ?
+      -- types: n, b, {d, e, f}, {i, z}, r, l (logrange), s, t, ?
           if typ == '?' then                              -- unknown
         hnam[row[2]] = row[4]
       elseif typ == 'n' then                              -- nil
@@ -1658,6 +1673,9 @@ local function read (tbl, filnam_)
       elseif typ == 'r' then                              -- range
         hnam[row[2]] = assertf(torange(row[4]),
                         "invalid header format (missing range, line %d)", ln)
+      elseif typ == 'l' then                              -- logrange
+        hnam[row[2]] = assertf(tologrange(row[4]),
+                        "invalid header format (missing logrange, line %d)", ln)
       elseif typ == 'b' then                              -- boolean
         hnam[row[2]] = toboolean(row[4])
         assertf(hnam[row[2]] ~= nil, -- cannot assert false
@@ -1675,7 +1693,8 @@ local function read (tbl, filnam_)
     elseif row[1] == '*' then -- col names
       cnam, row.n = table.new(ncol-1,0), ncol-1
       for i=1,ncol-1 do cnam[i] = row[i+1] end
-    elseif row[1] == '$' then -- col types (discarded, optional)
+    elseif row[1] == '$' then -- col types (optional): logranges, the others from their values
+      for i=2,ncol do clog[i-1] = row[i] == '%ll' end
       break
     elseif cnam and ncol > 0 and row[1]:sub(1,1) ~= '#' then
       first, ln = line, ln-1 ; break
@@ -1699,7 +1718,7 @@ local function read (tbl, filnam_)
       errorf("invalid row format (%d missing columns, line %d)", row.n-ncol, ln)
     end
     for i=1,ncol do -- convert to number or to boolean or remove quotes (if any)
-      local r = tonumber(row[i]) or tocomplex(row[i]) or
+      local r = clog[i] and tologrange(row[i]) or tonumber(row[i]) or tocomplex(row[i]) or
                 torange (row[i]) or toboolean(row[i])
       if is_nil(r) and row[i] ~= 'nil' then r = strquote(row[i]) end
       row[i] = r

@@ -4516,6 +4516,39 @@ function TestMTable:testWriteReadRange () -- range with non integer step
   assertEquals({u.rng, u.r[1], u.r[2]}, {t.rng, t.r[1], t.r[2]})
 end
 
+-- logranges written and read back (USER 2026-12-05, write then read = identity; were removed from the
+-- columns, header %?): type %ll of the column and of the header field, value written as a range
+-- (start..stop[..step], step omitted for e, the default). Checked: columns number, range and logrange,
+-- range and logranges in the header (default step, from size), same types and values at the default
+-- numfmt for decimal values, and for a step from a size at 17 digits (at 10 digits: rounded as a number)
+function TestMTable:testWriteReadLogrange ()
+  local range, logrange, nlogrange, option in MAD
+  local is_range, is_logrange in MAD.typeid
+  local t = mtable 'tlr' { 'x', 'r', 'lr', hr=range(1,10,2), hl=logrange(1,1000,10), he=logrange(2,50),
+                           hn=nlogrange(1e-3,1e3,13) }
+  t.header = {'name', 'hr', 'hl', 'he', 'hn'}
+  t = t + {1.5, range(0,1,0.25), logrange(1,100,10)} + {2, range(-3,3), logrange(1e-6,1e-2,10)}
+        + {3, range(5,1,-1), nlogrange(1e-3,1e3,13)}
+  local fnam = rundir('logrange.tfs')
+  for _,fmt in ipairs{false, '% -.17g'} do
+    local f0 = option.numfmt ; if fmt then option.numfmt = fmt end
+    local ok, err = pcall(t.write, t, fnam)
+    option.numfmt = f0
+    assertTrue(ok, err)
+    local u = mtable:read(fnam)
+    local msg = ' numfmt '..tostring(fmt)
+    assertTrue(is_range(u.hr) and is_logrange(u.hl) and is_logrange(u.he) and is_logrange(u.hn), msg)
+    assertEquals({u.hr, u.hl, u.he}, {t.hr, t.hl, t.he}, msg)
+    assertEquals(u.hn == t.hn, fmt ~= false, msg)                  -- step from size: rounded at 10 digits
+    assertEquals(#u, #t, msg)
+    for i=1,#t do
+      assertTrue(is_number(u.x[i]) and is_range(u.r[i]) and is_logrange(u.lr[i]), msg..' row '..i)
+      assertEquals({u.x[i], u.r[i]}, {t.x[i], t.r[i]}, msg..' row '..i)
+      assertEquals(u.lr[i] == t.lr[i], i < 3 or fmt ~= false, msg..' row '..i)
+    end
+  end
+end
+
 function TestMTable:testIndexOfSharedElem () -- element present twice
   local sequence, track, beam in MAD
   local marker in MAD.element
