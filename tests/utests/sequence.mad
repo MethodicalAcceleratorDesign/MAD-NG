@@ -4338,4 +4338,42 @@ tblk_end = 5;
   assertEquals(MADX.tblk_mm.knl[2], 200)
 end
 
+-- MADX loader: a statement after the closing brace of an ignored block, without ";" between them, is
+-- translated (USER 2026-12-05; was ignored with the block): the text after the last closing brace outside
+-- the strings of the piece that closes the block. Checked: if, if/else, if/elseif/else, while, a brace in
+-- a string inside the block and after it, nested blocks (a statement after an inner brace stays ignored),
+-- "}; c = 4;" unchanged
+function TestMadxLoad:testStatementAfterBrace ()
+  local assertTrue, assertEquals in MAD.utest
+  local src = os.tmpname()
+  local f = assert(io.open(src, 'w'))
+  f:write[[
+tbr_a = 200;
+if (tbr_a > 2) { tbr_b = 3; } tbr_c = 4;
+if (tbr_a > 2) { tbr_e = 1; }; tbr_f = 4;
+if (tbr_a < 2) { tbr_g = 1; } else { tbr_g = 2; } tbr_h = 5;
+if (tbr_a < 2) { tbr_g2 = 1; } elseif (tbr_a < 3) { tbr_g2 = 2; } else { tbr_g2 = 3; } tbr_h2 = 5;
+while (tbr_a < 2) { tbr_i = 1; } tbr_j = 6;
+if (tbr_a > 2) { printf, text="a } b"; } tbr_l = 7;
+if (tbr_a > 2) { tbr_m = 1; } tbr_mk: marker, apertype="}";
+while (tbr_a < 2) { if (tbr_a > 1) { tbr_p = 1; } tbr_q = 2; } tbr_r = 9;
+tbr_end = 10;
+]]
+  f:close()
+  local ok, err = pcall(MADX.load, MADX, src) -- translated in memory
+  os.remove(src)
+  assertTrue(ok, err)
+  local wrn = MADX.option.warn
+  MADX.option.warn = false -- undefined variables are zero
+  for _,k in ipairs{'b','e','g','g2','i','m','p','q'} do -- in the blocks: ignored
+    assertEquals(MADX['tbr_'..k], 0, k)
+  end
+  MADX.option.warn = wrn
+  for k,v in pairs{c=4, f=4, h=5, h2=5, j=6, l=7, r=9, ['end']=10} do -- after the blocks: translated
+    assertEquals(MADX['tbr_'..k], v, k)
+  end
+  assertEquals(MADX.tbr_mk.kind, 'marker')
+  assertEquals(MADX.tbr_mk.apertype, '}')
+end
+
 -- end ------------------------------------------------------------------------o
