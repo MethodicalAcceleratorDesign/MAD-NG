@@ -1,0 +1,221 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: cross-checks of the computations beyond the maps
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables of the cross-checks of twiss, cofind, the normal forms, the
+    radiation and match, from the measures of the unit tests
+    (utests/crosscheck.mad): the numbers of the manual are those checked by the
+    tests, a test that fails stops the script.
+
+  Physics (each quantity by two independent paths, no other code):
+  - Tunes. twiss: phase of the eigenvalues of the one-turn map tracked as a
+    damap. Independent: the one-turn map of particles, its Jacobian by centred
+    finite differences (FD) of step h, cos(2 pi q) = trace/2 of each plane, the
+    sign of sin from M12 = beta sin(2 pi q). The FD error is even in h (h^2
+    from the cubic terms of the bends): one Richardson step R = (4 D(h/2) -
+    D(h))/3, error estimate |R - D(h/2)|.
+  - Chromaticities and dispersion (w.r.t. pt). twiss: derivatives carried by
+    the damap. Independent: the closed orbits at pt = +-d found by cofind with
+    particles (its own FD Jacobian, not the damap), their difference over 2d for
+    dx, dpx, and the difference of their FD tunes for dq1, dq2. Two nested
+    Richardson extrapolations (step h of the Jacobian, then d), each with its
+    error estimate.
+  - Closed orbit and its response. The orbit of cofind is checked by its
+    one-turn residual. The response of the orbit at the start to a kick theta
+    at j is, for a linear 4D ring, sqrt(b0 bj) cos(2 pi (muj - mu0) - pi Q)/
+    (2 sin pi Q) (Courant-Snyder; phases and tune signed, negative for the
+    backward tracking): beta, mu, Q of twiss against the FD of the orbits of
+    cofind in the kick, the actual change of px (py) measured by tracking the
+    kicker alone.
+  - Detuning with amplitude. Normal form: anhx, anhy (PTC action J, x = sqrt(J
+    beta) cos). Independent: particles tracked over N = 1000 turns at the
+    action J in one plane (1e-14 in the other); in the normalized coordinates
+    z = X + iP of twiss, the rotation number is the weighted Birkhoff average of
+    the angle steps (weight exp(-1/(t(1-t))): super-polynomial convergence for
+    the smooth motion on a torus) and the action is |sum_m m |c_m|^2|, c_m the
+    Fourier coefficients of z against the angle 2 pi q n (same averages). The
+    slope (q(J) - q0)/J is extrapolated linearly to J = 0 from J = 2e-7, 1e-7.
+  - Radiation. Normal form side: damping per turn of each mode, -ln|lambda|,
+    from the eigenvalues of the radiating one-turn map (damap tracked from the
+    closed orbit with radiation). Independent: the radiation integrals of twiss
+    (I2, I4, I5 along the optics without radiation) and Sands' first order
+    theory: alpha_y = U0/(2 E0) (jy = 1), Robinson alpha_x + alpha_y + alpha_z =
+    2 U0/E0, U0 = Cgamma E0^4 I2/(2 pi), against the energy lost by the closed
+    orbit through the cavity (sign sdir). jx, je and ex = Cq gamma^2
+    I5/(jx I2): the integrals ignore the coupling of the cavity placed in the
+    dispersion (slope of the RF voltage in t, proportional to the harmonic h),
+    the deviations decrease with h = 200, 100, 50 and their extrapolation to
+    h = 0 vanishes within its estimate.
+  - Match. Tunes matched by twiss (k1 of the quadrupoles) against the FD tunes
+    of the tracking of particles.
+
+  Criterion (derived, nothing tuned):
+  - |r - ref| <= error estimate of the extrapolation + rounding; rounding: the
+    exact maps of the bends round at the level eps of their unit quantities (pz,
+    1 + delta), independently of the amplitude (measured 7e-17 per sbend): n eps
+    over n elements, divided by the step of the FD;
+  - cofind with cotol = 1e-14: orbit to 1e-14, residual <= 10 cotol + n eps;
+  - first order theory of the radiation: relative deviation <= U0/E0;
+  - detuning: plus 2 delta/(J/2), delta the deviation of the tracked tune at
+    tiny amplitude from the tune of twiss (rounding of the tracking).
+
+  Output:
+  - crosscheck_summary.csv   one line per quantity: test, cases, largest
+                             deviation, largest deviation / bound
+  - crosscheck_<test>.csv    the checks of each test (orbit response: largest
+                             per kicker and plane over the cases)
+  - <name>.ctx.rst           context of each table (caption)
+
+  Usage: cd tests/validation ; mad val_crosscheck.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+MAD.strict { TestCrossCheck=true } -- global of the unit tests
+require 'crosscheck'
+local T = TestCrossCheck
+local R = T._res
+
+local tests = { 'testTunes', 'testChromDisp', 'testOrbitResponse', 'testDetuning', 'testRadiation',
+                'testMatchTunes' }
+
+for _,t in ipairs(tests) do T[t](T) end -- an assertion that fails stops the script
+
+-- summary: one line per quantity of each test -------------------------------------------o
+
+local rows, n = {}, 0
+for _,t in ipairs(tests) do
+  local q, ord = {}, {}
+  for _,r in ipairs(R[t]) do
+    local k = r[1]:gsub(' %(first order formula%)$', '')
+    if r[6] > 0 then -- a check (bound 0: information only)
+      local s = q[k]
+      if not s then s = { t, k, {}, 0, 0, 0 } ; q[k] = s ; ord[#ord+1] = s end
+      s[3][r[2]:match('^%S+ %S+ %S+')] = true
+      s[4], s[5], s[6] = s[4]+1, max(s[5], r[5]), max(s[6], r[5]/r[6])
+      n = n+1
+    end
+  end
+  for _,s in ipairs(ord) do
+    local nc = 0 for _ in pairs(s[3]) do nc = nc+1 end
+    rows[#rows+1] = { s[1], s[2], nc, s[4], s[5], s[6] }
+  end
+end
+V.csv('crosscheck_summary', {'test', 'quantity', 'cases', 'checks', 'largest |deviation|',
+                             'largest |deviation| / bound'}, rows)
+
+-- tables of the tests ------------------------------------------------------------------o
+
+local head = {'quantity', 'case', 'MAD-NG', 'independent', '|deviation|', 'bound'}
+local fmt  = \x -> string.format('%.12g', x) -- values: digits up to the deviation
+for _,t in ipairs(tests) do
+  local name = 'crosscheck_'..t:gsub('^test', ''):lower()
+  if t == 'testOrbitResponse' then -- largest per kicker and plane over the cases
+    local q, ord = {}, {}
+    for _,r in ipairs(R[t]) do
+      if r[1] ~= 'residual' then
+        local k = r[1]..' '..r[2]:match('(%S+)$')
+        local s = q[k]
+        if not s then s = { r[1], r[2]:match('(%S+)$'), 0, fmt(r[4]), 0, 0, 0 } ; q[k] = s ; ord[#ord+1] = s end
+        s[3] = s[3]+1
+        if r[5]/r[6] > s[7] then s[5], s[6], s[7] = r[5], r[6], r[5]/r[6] end
+      end
+    end
+    local rs, rb, nr = 0, 0, 0
+    for _,r in ipairs(R[t]) do if r[1] == 'residual' then rs, rb, nr = max(rs, r[5]), r[6], nr+1 end end
+    ord[#ord+1] = { 'residual', 'all', nr, '0', rs, rb, rs/rb }
+    V.csv(name, {'quantity', 'kicker', 'cases', 'formula (proton edir=1 sdir=1)', '|deviation|', 'bound',
+                 '|deviation| / bound'}, ord)
+  else
+    local rows = {}
+    for i,r in ipairs(R[t]) do rows[i] = { r[1], r[2], fmt(r[3]), fmt(r[4]), r[5], r[6] } end
+    V.csv(name, head, rows)
+  end
+end
+
+-- contexts -----------------------------------------------------------------------------o
+
+local cell = [[
+Ring of 10 FODO cells, length 100 m: quadrupoles l = 0.5 m, k1 = +-0.35 m^-2, sector bends l = 2 m, angle 2 pi/20
+(fringes by default), tunes 2.141, 1.389. Equivalent rings for the matrix: edir = -1 with angles and strengths
+negated, charge q with strengths over q. ]]
+local ring = cell..[[
+Proton and antiproton, beta0 = 0.5 (0.235 GeV kinetic energy), edir = +1, -1, sdir = +1, -1 (twiss, cofind and
+track with dir = sdir). ]]
+
+local cri = [[
+Criterion: |r - ref| <= error estimate of the extrapolation + rounding (n eps over the n elements of one turn,
+divided by the step: the exact maps of the bends round at the level eps of their unit quantities, independently of
+the amplitude). ]]
+
+V.ctx('crosscheck_summary', string.format([[
+Cross-checks of the computations beyond the maps, each quantity by two independent paths (no other code). For each
+quantity: number of cases of the matrix (particle, edir, sdir), number of checks, largest deviation and largest
+ratio of the deviation to its bound (pass: <= 1). Total: %d checks. ]], n)..cri)
+
+V.ctx('crosscheck_tunes', ring..[[
+twiss tunes (phase of the eigenvalues of the one-turn damap) against the trace of the one-turn Jacobian of tracked
+particles by centred finite differences from the closed orbit (zero), steps h = 1e-4 and 5e-5, one Richardson step.
+]]..cri)
+
+V.ctx('crosscheck_chromdisp', ring..[[
+twiss dq1, dq2 and dx, dpx at the start (derivatives w.r.t. pt) against the finite differences in pt of the closed
+orbits found by cofind with particles (cotol 1e-14) at pt = +-d and of their tunes (FD Jacobian, steps h = 2e-4,
+1e-4, Richardson in h); d = 2e-3, 1e-3, 5e-4, Richardson in d. Bound: |r1 - r2| (two extrapolations in d) +
+estimate in h + rounding over 2d. ]]..cri)
+
+V.ctx('crosscheck_orbitresponse', ring..[[
+Kickers hk at 1 m and vk at 5.75 m in the cells 0, 3, 6, 9. Response of the closed orbit at the start (cofind with
+particles, cotol 1e-14) to each kicker: centred finite differences in the kick, theta = 1e-5 and 5e-6, Richardson,
+over the actual change of px (py) at the kicker measured by tracking the kicker alone; against the formula
+sqrt(b0 bj) cos(2 pi (muj - mu0) - pi Q)/(2 sin pi Q) with beta, mu, Q of twiss (phases and tune signed: negative
+for sdir = -1). Per kicker and plane: the case of the largest ratio to the bound over the 8 cases. Residual: one
+turn from each orbit found, bound 10 cotol + n eps. ]]..cri)
+
+V.ctx('crosscheck_detuning', cell..[[
+Thin octupole k3l = 50 m^-3 at 0.75 m; proton and antiproton, beta0 = 0.5, edir = +1, -1, sdir = +1, -1 (the
+backward one-turn map is the inverse: rotation and coefficients change sign, angle steps signed). Normal
+form of the one-turn damap of order 4: anhx10, anhx01, anhy01 (PTC action J). Tracked particles, 1000 turns, at
+J = 2e-7 and 1e-7 in one plane (1e-14 in the other): rotation numbers by weighted Birkhoff averages, actions from
+the Fourier coefficients of the normalized coordinates against the rotation angle; slope (q(J) - q0)/J extrapolated
+linearly to J = 0. Bound: |r - f(1e-7)| + 2 delta/1e-7, delta the deviation of the tracked tune at J = 1e-14 from
+the tune of twiss (rounding). Lines "first order formula": k3l beta^2/(32 pi), -k3l bx by/(16 pi) of the thin
+octupole alone, without the kinematic terms of the drifts and bends: information, not a criterion. ]])
+
+V.ctx('crosscheck_radiation', cell..[[
+RF cavity at 100 m (0.1 MV, lag 0.4), positron and electron of 1 GeV, edir = +1, -1, sdir = +1, -1; 10 slices,
+method 4 (sdir = -1: the backward one-turn map is the inverse, decrements counted with the sign sdir, no equilibrium
+emittance: ex = 0 checked, ex not compared). Damping per turn of each mode, -ln|lambda|, from the
+eigenvalues of the radiating one-turn map (damap tracked from the closed orbit with radiation, cofind particles),
+against the radiation integrals of twiss (radint, optics without radiation) and Sands' first order theory, U0 =
+Cgamma E0^4 I2/(2 pi): alpha_y = U0/(2 E0), Robinson sum = 2 U0/E0, U0 against the energy given back by the cavity
+to the closed orbit (change of pt through the cavity alone, sign sdir); bound U0/E0 = 1.4e-5 (order of the theory).
+jx, je, ex/(Cq gamma^2 I5/(jx I2)) - 1: deviations at
+the harmonics h = 200, 100, 50 (decreasing: coupling of the cavity in the dispersion, ignored by the integrals),
+second order Richardson extrapolation to h = 0, bound |r2 - r1| + U0/E0. ]])
+
+V.ctx('crosscheck_matchtunes', cell..[[
+Proton, beta0 = 0.5, edir = sdir = +1: k1 of the focusing and defocusing quadrupoles matched by twiss to q1 = 2.23,
+q2 = 1.31 (fmin 1e-12), then the tunes of the tracked particles by the FD Jacobian (steps 1e-4, 5e-5, Richardson).
+Bound: Richardson estimate + residual of the match + rounding. ]])
+
+V.close()
+print(string.format('crosscheck: %d checks -> %s', n, V.dir))
