@@ -30,7 +30,7 @@ local type, getmetatable, setmetatable, assert, error, pcall, rawequal in _G
 
 local min, max, ceil, floor in math
 
-local object, vector, cvector, toboolean, tocomplex, torange, logrange, option, env in MAD
+local object, vector, cvector, toboolean, tocomplex, torange, logrange, option, env, warn in MAD
 
 local round                                                       in MAD.gmath
 local bind1st, bind2st                                            in MAD.gfunc
@@ -1481,6 +1481,18 @@ local function str2tbl (tbl, i_, j_)
   return res, n
 end
 
+-- USER (2026-12-05): a column that write cannot write (table, cdata other than complex, range, logrange)
+-- or a header field written as %? (not read back) is warned, once per write, with its name and its type;
+-- those whose name starts with _ (private binary cdata in the slots) are not written silently
+local typlst = { 'damap', 'cdamap', 'tpsa', 'ctpsa', 'vector', 'cvector', 'ivector', 'matrix', 'cmatrix',
+                 'imatrix', 'mtable', 'sequence', 'element', 'beam', 'object' }
+local function typnam (v) -- name of the type of v for the warning
+  for _,n in ipairs(typlst) do
+    local f = MAD.typeid['is_'..n] ; if f and f(v) then return n end
+  end
+  return type(v)
+end
+
 local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   if is_rawtable(filnam_) and is_nil(colnam_) then
     local arg = filnam_  -- named arguments
@@ -1506,6 +1518,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   local ncol = #cnam
   local clst = table.new(ncol, 0)
   local cols = table.new(ncol, 0)
+  local nwc, nwh = {}, {} -- columns not written, header fields as %? (warned, not the private ones: _)
 
   -- collect column
   local j = 1
@@ -1517,6 +1530,8 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
     local v = data[ci][1] -- discard cdata except complex, range and logrange
     if not (is_table(v) or is_cdata(v)) or is_complex(v) or isa_range(v) then
       cols[j], clst[j], j = data[ci], data.cidx[ci], j+1
+    elseif string.sub(tostring(data.cidx[ci]), 1, 1) ~= '_' then
+      nwc[#nwc+1] = string.format("%s (%s)", tostring(data.cidx[ci]), typnam(v))
     end
   end
   ncol = j-1
@@ -1569,6 +1584,9 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
         fprintf(file, sfmt..'n       %s\n', k, tostring(v))
       else
         fprintf(file, sfmt..'?       %s\n', k, tostring(v))
+        if string.sub(tostring(k), 1, 1) ~= '_' then
+          nwh[#nwh+1] = string.format("%s (%s)", tostring(k), typnam(v))
+        end
       end
     end
 
@@ -1618,6 +1636,12 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   option.numfmt = fmt
   if is_string(filnam_) then file:close() else file:flush() end
   if not ok then error(err, 0) end
+  if #nwc > 0 or #nwh > 0 then -- once per write
+    warn("mtable '%s' write:%s%s", tostring(tbl.name),
+         #nwc > 0 and " columns not written (type not supported): "..table.concat(nwc, ', ') or '',
+         #nwh > 0 and (#nwc > 0 and ';' or '').." header fields written as %? (tostring, not read back: read fails on such a file): "
+                      ..table.concat(nwh, ', ') or '')
+  end
   return tbl
 end
 

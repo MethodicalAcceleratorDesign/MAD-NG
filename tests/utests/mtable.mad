@@ -4549,6 +4549,36 @@ function TestMTable:testWriteReadLogrange ()
   end
 end
 
+-- columns not written by write (table, cdata other than complex, range, logrange) and header fields
+-- written as %? (tostring, read fails on such a file): one warning per write with their names and types
+-- (USER 2026-12-05, was silent); those whose name starts with _ (private binary cdata in the slots)
+-- silently. Checked: tpsa, matrix and table columns and a matrix header field warned once, _x and _hm
+-- not; the tables of twiss (coupling, chrom, savemap), track (damap, savemap) and survey: no warning
+function TestMTable:testWriteNotWrittenWarn ()
+  local damap, matrix, beam, sequence, twiss, track, survey in MAD
+  local quadrupole, sbend, marker in MAD.element
+  local ffi = require 'ffi'
+  local function nwarn (f) local n = ffi.C.mad_warn_count ; f() ; return ffi.C.mad_warn_count - n end
+  local X = damap {nv=6, mo=2}
+  local t = mtable 'tnw' { 'a', 'x', '_x', 'm', 'o', _hm=matrix(2), hm=matrix(2) }
+  t.header = {'name', '_hm', 'hm'}
+  t = t + {1, X.x, X.px, matrix(2), {1,2}} + {2, X.y, X.py, matrix(2), {3}}
+  local fnam = rundir('notwritten.tfs')
+  assertEquals(nwarn(\-> t:write(fnam)), 1)
+  local f = assert(io.open(fnam)) ; local s = f:read('*a') ; f:close() -- not read back (header %?)
+  assertEquals(s:match('\n%* ([^\n]-)%s*\n'), 'a')                    -- only the column a written
+  local p = mtable 'tnp' { 'a', '_x' } + {1, X.x} + {2, X.y}
+  assertEquals(nwarn(\-> p:write(fnam)), 0)
+  local seq = sequence 'tnwseq' { l=10, refer='entry', quadrupole 'qf' {at=1, l=1, k1=0.3},
+                                  sbend 'b' {at=3, l=2, angle=0.1}, quadrupole 'qd' {at=6, l=1, k1=-0.3},
+                                  marker 'm' {at=9} }
+  local bm = beam { particle='proton', energy=10 }
+  local tw = twiss { sequence=seq, beam=bm, coupling=true, chrom=true, savemap=true }
+  local tr = track { sequence=seq, beam=bm, X0=X, savemap=true }
+  local sv = survey { sequence=seq }
+  for _,m in ipairs{tw, tr, sv} do assertEquals(nwarn(\-> m:write(fnam)), 0, m.type) end
+end
+
 function TestMTable:testIndexOfSharedElem () -- element present twice
   local sequence, track, beam in MAD
   local marker in MAD.element
