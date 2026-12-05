@@ -1,7 +1,7 @@
 --[=[
  o-----------------------------------------------------------------------------o
  |
- | Track maps tests: symplecticity, order of convergence, Lorentz force
+ | Track maps tests: symplecticity, order of convergence, Lorentz force, knobs
  |
  | Methodical Accelerator Design - Copyright CERN 2016+
  | Support: http://cern.ch/mad  - mad at cern.ch
@@ -26,6 +26,13 @@
     order of the method (2, 4, 6, 8) for all the thick elements.
   - Lorentz force: the bodies are the maps of the equations of motion in the
     field, integrated by Runge-Kutta (MAD.rkint), independently of the maps.
+  - Knobs: the map of an element is a function z_f = M(z; a) of the coordinates
+    and of its attributes a. With a = a0 + p, p a parameter of the damap, the
+    tracking returns the expansion of M in p by the arithmetic of the map itself
+    (truncated power series: no step, exact to the rounding). Its first order is
+    compared with the finite differences of the same map tracked with numbers,
+    for every numeric attribute at its value and at zero, where the code has
+    shortcuts (a term of zero value is skipped) and singular forms (k/l, a/b1).
 
   Criteria (no tuned tolerance):
   - Strengths are divided by |charge| in the order tests (same regime for all the
@@ -46,6 +53,22 @@
   - Lorentz: |map - RK| below the sum of the changes of both when their steps
     are halved (each is 255 times its own error at the order 8), plus the rounding
     of the RK steps, nstep eps |map|.
+  - Knobs: centred difference D(h) = (z(a0+h) - z(a0-h))/2h = dz/da + c2 h^2 +
+    c4 h^4 + .. (even in h), Richardson R(h) = (4 D(h/2) - D(h))/3 = dz/da +
+    O(h^4). The law is checked before use, |D(h/2) - D(h/4)| <= |D(h) - D(h/2)|/2
+    (ratio 4 for the h^2 law), then |dz/dp - R(h/2)| <= |R(h) - R(h/2)|, the
+    measured truncation of R(h) (16 times the one of R(h/2) on the h^4 law).
+    Both within the rounding: z is known within e = n eps zs (n = 32 maps at
+    most in the sequence, zs the largest of |z| and of the path length l/beta
+    whose differences make t), divided by the steps: 6 e/h on R(h/2).
+    Lengths at zero have no negative side: F(h) = (z(h) - z(0))/h = dz/da + c1 h
+    + c2 h^2 + .., two Richardson steps (A(h) = 2 F(h/2) - F(h), R(h) = (4 A(h/2)
+    - A(h))/3, rounding 60 e/h, law |F(h/4) - F(h/8)| <= 3/4 |F(h/2) - F(h/4)|);
+    z(0) is the order 0 of the map with the knob: the map is continuous there,
+    the knob of zero value is the continuation of the thick element.
+    The method is set on the elements (4): the rules choosing it from the values
+    of the strengths would change the integrator between a0 and a0 +- h, and the
+    test is about the derivative, not the integrator (order tests).
 
   Remarks:
   - Strengths are per unit charge: the force is charge times the field, the
@@ -56,8 +79,18 @@
     kicks, their number depends on the length of the slice: the error is not a
     power law of the number of slices. The order is checked with the Yoshida kicks
     (option.nocavglk) and the Gauss-Legendre kicks are checked not less accurate.
-  - Not covered: maps with radiation, changenrj (not symplectic by design),
-    linmap, genmap (maps of the user), ackicker (depends on the turn).
+  - Knobs of zero value without continuation are errors (testKnobsSingular):
+    length of the bends, of the wiggler and of the quadrupole with angle
+    (curvature angle/l), length with fringe fields or with integrated strengths
+    of a body field (exl, ksi: field kl/l), lrad of a thin solenoid or of a
+    multipole with angle (ksi/lrad, knl[1]^2/lrad), frequency of a cavity, both
+    kicks of a wiggler (direction of the field).
+  - Not covered: maps with radiation, changenrj (not symplectic by design; its
+    knob is covered), linmap, genmap (maps of the user), ackicker (depends on
+    the turn). Knobs: fint, fintx, hgap at zero (the fringe of finite gap has a
+    term in 1/(fint hgap), dropped at zero: no continuation), cnll of nllens and
+    sigx, sigy of beambeam at zero (singular fields), orders above 1, knobs of
+    the beam and of the initial conditions.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -517,6 +550,257 @@ function TestTrackMaps:testLorentz ()
       end
     end)
   end
+end
+
+-- knobs ------------------------------------------------------------------------o
+
+local BND  = 'angle k0 k0s k1 k1s k2 k2s knl[1] knl[2] knl[3] ksl[2] dknl[2] ktap e1 e2 h1 h2 tilt'
+local QUA  = 'angle k0 k0s k1 k1s k2 k2s knl[1] knl[2] knl[3] knl[4] ksl[1] ksl[2] dknl[2] tilt ktap'
+local RFC  = 'volt lag harmon knl[1] knl[2] ksl[2] pnl[2] psl[2] tilt'
+local MIS  = 'misalign.dx misalign.dy misalign.dz misalign.dtheta misalign.dphi misalign.dpsi'
+local mis0 = { dx=0, dy=0, dz=0, dtheta=0, dphi=0, dpsi=0 }
+local wir  = \l -> { l=l, current=100, l_phy=1, l_int=1, xma=0.01, yma=-0.005, kckorbit=true, method=4 }
+
+-- name, kind, attributes, knobs tested at their value (if not zero) and at zero, knobs tested at
+-- their value only (zero: error or no continuation, see the header and testKnobsSingular)
+local knobs = {
+ {'drift'      ,'drift'      ,{ l=1 }, 'l tilt'},
+ {'sbend'      ,'sbend'      ,{ l=2, angle=0.1, k1=0.03, e1=0.03, e2=0.02, h1=0.2, h2=-0.1, hgap=0.03,
+                                fint=0.7, fintx=0.4, fringe=fringe.comb, method=4 }, BND, 'l hgap fint fintx'},
+ {'sbend_0'    ,'sbend'      ,{ l=2, method=4 }, BND, 'l'},
+ {'rbend'      ,'rbend'      ,{ l=2, angle=0.1, k1=0.02, e1=0.01, e2=0.02, fringe=fringe.comb, method=4 }, BND, 'l'},
+ {'rbend_true' ,'rbend'      ,{ l=2, angle=0.1, true_rbend=true, e1=0.01, e2=0.02, k1=0.01, method=4 }, BND, 'l'},
+ {'rbend_0'    ,'rbend'      ,{ l=2, method=4 }, BND, 'l'},
+ {'quad'       ,'quadrupole' ,{ l=1, k1=0.4, k1s=0.2, k0=0.01, k0s=-0.005, k2=1, knl={0,0,0.3}, ksl={0,0.01},
+                                method=4 }, 'l '..QUA},
+ {'quad_0'     ,'quadrupole' ,{ l=1, method=4 }, 'l '..QUA},
+ {'quad_qsad'  ,'quadrupole' ,{ l=1, k1=0.4, fringe=fringe.qsad, f1=0.05, f2=1e-4, method=4 }, 'k1 f1 f2', 'l'},
+ {'quad_angle' ,'quadrupole' ,{ l=1, angle=0.02, k1=0.4, method=4 }, QUA, 'l'},
+ {'quad_curv'  ,'quadrupole' ,{ l=1, angle=0.02, k1=0.4, straight_field=false, method=4 }, 'angle k0 k1 k1s', 'l'},
+ {'quad_thin'  ,'quadrupole' ,{ l=0, knl={0,0.4} }, 'l knl[2] knl[3] tilt'},
+ {'quad_thin0' ,'quadrupole' ,{ l=0, k1=0.5, method=4 }, 'l'},
+ {'quad_mis'   ,'quadrupole' ,{ l=1, k1=0.4, misalign=mis, method=4 }, MIS},
+ {'quad_mis0'  ,'quadrupole' ,{ l=1, k1=0.4, misalign=mis0, method=4 }, MIS},
+ {'sext'       ,'sextupole'  ,{ l=0.3, k2=3, k2s=1, method=4 }, 'l k2 k2s knl[2] knl[3] ksl[3] tilt'},
+ {'sext_0'     ,'sextupole'  ,{ l=0.3, method=4 }, 'l k2 k2s knl[2] knl[3] ksl[3] tilt'},
+ {'sext_thin'  ,'sextupole'  ,{ l=0, knl={0,0,3}, method=4 }, 'l knl[3]'},
+ {'octu'       ,'octupole'   ,{ l=0.3, k3=30, k3s=-10, method=4 }, 'l k3 k3s knl[4] tilt'},
+ {'octu_0'     ,'octupole'   ,{ l=0.3, method=4 }, 'l k3 k3s knl[4] tilt'},
+ {'deca'       ,'decapole'   ,{ l=0.3, k4=300, k4s=100, method=4 }, 'l k4 k4s knl[5]'},
+ {'deca_0'     ,'decapole'   ,{ l=0.3, method=4 }, 'l k4 k4s knl[5]'},
+ {'dodeca'     ,'dodecapole' ,{ l=0.3, k5=3000, k5s=1000, method=4 }, 'l k5 k5s knl[6]'},
+ {'dodeca_0'   ,'dodecapole' ,{ l=0.3, method=4 }, 'l k5 k5s knl[6]'},
+ {'sol'        ,'solenoid'   ,{ l=1, ks=0.3, knl={0.001,0.05,0.5}, ksl={0,0.02}, method=4 },
+                                'l ks ksi knl[1] knl[2] ksl[2] tilt'},
+ {'sol_0'      ,'solenoid'   ,{ l=1, method=4 }, 'l ks ksi knl[2] tilt'},
+ {'kicker'     ,'kicker'     ,{ l=0.5, hkick=1e-4, vkick=-2e-4, method=4 }, 'l hkick vkick knl[2] tilt'},
+ {'kicker_0'   ,'kicker'     ,{ l=0.5, method=4 }, 'l hkick vkick knl[2] tilt'},
+ {'kicker_thin','kicker'     ,{ l=0, hkick=1e-4, vkick=-2e-4, method=4 }, 'l hkick vkick'},
+ {'hkicker'    ,'hkicker'    ,{ l=0.5, kick=1e-4, method=4 }, 'l kick'},
+ {'vkicker'    ,'vkicker'    ,{ l=0.5, kick=1e-4, method=4 }, 'l kick'},
+ {'tkicker'    ,'tkicker'    ,{ l=0.5, hkick=1e-4, vkick=-2e-4, knl={0,0.01}, method=4 }, 'l hkick vkick knl[2]'},
+ {'wiggler'    ,'wiggler'    ,{ l=1, hkick=1e-3, vkick=-2e-3, method=4 }, 'hkick vkick', 'l'},
+ {'wiggler_0'  ,'wiggler'    ,{ l=1, method=4 }, 'hkick vkick', 'l'},
+ {'elsep'      ,'elseparator',{ l=1, ex=5, ey=-3, knl={0,0.1,2}, method=4 }, 'l ex ey exl eyl knl[2] tilt'},
+ {'elsep_0'    ,'elseparator',{ l=1, method=4 }, 'l ex ey exl eyl knl[2] tilt'},
+ {'elsep_thin' ,'elseparator',{ l=0, exl=5, eyl=-3 }, 'exl eyl'},
+ {'rfcav'      ,'rfcavity'   ,{ l=0.5, volt=8, freq=400, lag=0.1, knl={0,0.02}, ksl={0,0.01}, method=4 }, 'l '..RFC, 'freq'},
+ {'rfcav_0'    ,'rfcavity'   ,{ l=0.5, freq=400, method=4 }, 'l '..RFC, 'freq'},
+ {'rfcav_frng' ,'rfcavity'   ,{ l=0.5, volt=8, freq=400, lag=0.1, fringe=fringe.rfcav, method=4 }, 'volt lag', 'l freq'},
+ {'rfcav_thin' ,'rfcavity'   ,{ l=0, volt=8, freq=400, lag=0.1, method=4 }, 'l volt lag', 'freq'},
+ {'rfmult'     ,'rfmultipole',{ l=0.5, volt=2, freq=400, lag=0.1, knl={0,0.1,1}, ksl={0,0.02}, pnl={0,0.1,0},
+                                psl={0,0.2}, method=4 }, 'l '..RFC, 'freq'},
+ {'rfmult_thin','rfmultipole',{ l=0, volt=2, freq=400, lag=0.1, knl={0,0.1,1}, ksl={0,0.02}, method=4 },
+                                'l volt lag knl[2] ksl[2]', 'freq'},
+ {'crab'       ,'crabcavity' ,{ l=0.5, volt=2, freq=400, lag=0.1, method=4 }, 'l volt lag', 'freq'},
+ {'crab_thin'  ,'crabcavity' ,{ l=0, volt=2, freq=400, lag=0.1, method=4 }, 'l volt lag', 'freq'},
+ {'mult'       ,'multipole'  ,{ knl={0.01,0.02,0.3,5}, ksl={0,0.01,0.2}, ksi=0.1, angle=0.01, lrad=0.5 },
+                                'knl[1] knl[2] knl[3] knl[4] ksl[1] ksl[2] ksl[3] dknl[2] ksi angle tilt', 'lrad'},
+ {'mult_0'     ,'multipole'  ,{ lrad=0.5 }, 'knl[1] knl[2] knl[3] ksl[1] ksl[2] ksi angle tilt', 'lrad'},
+ {'mult_angle' ,'multipole'  ,{ knl={0.01,0.02,0.3}, ksl={0,0.01}, angle=0.01, lrad=0.5 }, 'angle', 'lrad'},
+ {'nllens'     ,'nllens'     ,{ knll=1e-4, cnll=0.01, enabled=true }, 'knll', 'cnll'},
+ {'beambeam'   ,'beambeam'   ,{ sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true,
+                                enabled=true }, 'xma yma npart dpx dpy charge', 'sigx sigy'},
+ {'beambeam_rd','beambeam'   ,{ sigx=1e-3, sigy=1e-3, xma=1e-3, yma=5e-4, npart=1e11, kckorbit=true,
+                                enabled=true }, 'xma yma npart', 'sigx sigy'},
+ {'wire'       ,'wire'       ,wir(0), 'current l_phy l_int xma yma dpx dpy l'},
+ {'wire_thick' ,'wire'       ,wir(1), 'current l_phy l_int xma yma l'},
+ {'xrotation'  ,'xrotation'  ,{ angle=0.01 }, 'angle'},
+ {'yrotation'  ,'yrotation'  ,{ angle=-0.02 }, 'angle'},
+ {'srotation'  ,'srotation'  ,{ angle=0.3 }, 'angle'},
+ {'translate'  ,'translate'  ,{ dx=1e-3, dy=-2e-3, dz=0.01 }, 'dx dy dz'},
+ {'changeref'  ,'changeref'  ,{ dx=1e-3, dy=-2e-3, dz=0.01, dtheta=0.01, dphi=-0.02, dpsi=0.3 },
+                                'dx dy dz dtheta dphi dpsi'},
+ {'changenrj'  ,'changenrj'  ,{ dnrj=0.1 }, 'dnrj'},
+}
+
+for _,c in ipairs(knobs) do c.rf = c[2] == 'rfcavity' or c[2] == 'rfmultipole' or c[2] == 'crabcavity' end
+
+local kpos = { l=true, lrad=true, l_phy=true, l_int=true } -- lengths: one side at zero
+local knmp = 32 -- bound of the number of maps of the sequence (slices of the method 4, fringes, patches)
+
+local function knob_key (k) -- 'a', 'a[i]', 'a.b'
+  local a, i = k:match('^(%w+)%[(%d+)%]$') ; if a then return a, tonumber(i) end
+  a, i = k:match('^(%w+)%.(%w+)$')         ; if a then return a, i end
+  return k
+end
+
+local function knob_val (at, a, i) -- value of the attribute a, a[i] or a.i in the list at
+  if i == nil then return type(at[a]) == 'number' and at[a] or 0 end
+  return at[a] and at[a][i] or 0
+end
+
+-- map of the element c with its attribute a (a[i], a.i) set to v, a number or a knob
+local function knob_run (c, a, i, v, X, b, edir, sdir, cm)
+  local t = {} ; for k,x in pairs(c[3]) do t[k] = x end
+  if i == nil then t[a] = v else
+    local s = {} ; for k,x in pairs(c[3][a] or {}) do s[k] = x end
+    if type(i) == 'number' then for j=1,i do s[j] = s[j] or 0 end end
+    s[i] = v ; t[a] = s
+  end
+  local seq = sequence 'seq' { l=3, refer='entry', dir=edir, E[c[2]](t) { at=0.5 } }
+  local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, cmap=cm, nslice=2, save=false,
+                       misalign=c[3].misalign ~= nil }
+  return m[1]
+end
+
+local function knob_map () return damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(Xs) end
+
+-- derivative of the map with respect to the knob a0 + p: DA (Lua and C++) vs finite differences
+local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref)
+  local a, i = knob_key(key)
+  local msg  = string.format('%s %s=%g%s', c[1], key, v, cfg)
+  local d, z0, dmx = {}, {}, 0
+  for _,cm in ipairs{true,false} do
+    local X = knob_map()
+    local m = knob_run(c, a, i, v+X.p, X, b, edir, sdir, cm)
+    local e = {} ; d[cm] = e
+    for k=1,6 do e[k] = m[k]:get{0,0,0,0,0,0,1} ; dmx = max(dmx, abs(e[k])) end
+    if cm then for k=1,6 do z0[k] = m[k]:get0() end end
+  end
+  local dlc = 0
+  for k=1,6 do dlc = max(dlc, abs(d[true][k]-d[false][k])) end
+  assertTrue(dlc <= knmp*eps*dmx, string.format('%s: Lua vs C++ %.1e, derivative %.1e', msg, dlc, dmx))
+
+  local zs = 3/b.beta -- scale of the rounding of z: path length l/beta, |z|
+  local function val (h)
+    local p = knob_run(c, a, i, v+h, damap{nv=6, mo=1}:set0(Xs), b, edir, sdir, true)
+    local z = {} ; for k=1,6 do z[k] = p[k]:get0() ; zs = max(zs, abs(z[k])) end
+    return z
+  end
+  local fwd = v == 0 and kpos[a]
+  local h   = fwd and 1e-3 or 1e-3*max(abs(v), v == 0 and 1e-1 or 1e-3)
+  local e1, e2, tr, dd, rnd, rr, itg = 0, 0, 0, 0, nil, {}, 0
+  if fwd then -- one side from the order 0 of the map with the knob
+    local f = {}
+    for j=0,3 do local z, g = val(h/2^j), {} ; f[j] = g
+      for k=1,6 do g[k] = (z[k]-z0[k])/(h/2^j) end end
+    for k=1,6 do
+      local a1, a2, a3 = 2*f[1][k]-f[0][k], 2*f[2][k]-f[1][k], 2*f[3][k]-f[2][k]
+      local r1, r2 = (4*a2-a1)/3, (4*a3-a2)/3 ; rr[k] = r2
+      e1, e2 = max(e1, abs(f[1][k]-f[2][k])), max(e2, abs(f[2][k]-f[3][k]))
+      tr, dd = max(tr, abs(r1-r2)), max(dd, abs(d[true][k]-r2))
+    end
+    rnd = 60*knmp*eps*zs/h
+    assertTrue(e2 <= 0.75*e1 + rnd, string.format('%s: finite differences not in h, %.1e then %.1e (rounding %.1e)',
+                                                  msg, e1, e2, rnd))
+  else
+    local f = {}
+    for j=0,2 do local p, q, g = val(h/2^j), val(-h/2^j), {} ; f[j] = g
+      for k=1,6 do g[k] = (p[k]-q[k])/(2*h/2^j) end end
+    for k=1,6 do
+      local r1, r2 = (4*f[1][k]-f[0][k])/3, (4*f[2][k]-f[1][k])/3 ; rr[k] = r2
+      e1, e2 = max(e1, abs(f[0][k]-f[1][k])), max(e2, abs(f[1][k]-f[2][k]))
+      tr, dd = max(tr, abs(r1-r2)), max(dd, abs(d[true][k]-r2))
+    end
+    rnd = 6*knmp*eps*zs/h
+    assertTrue(e2 <= 0.5*e1 + rnd, string.format('%s: finite differences not in h^2, %.1e then %.1e (rounding %.1e)',
+                                                 msg, e1, e2, rnd))
+  end
+  if ref then for k=1,6 do itg = max(itg, abs(rr[k]-ref[k])) end end -- other integrator
+  assertTrue(dd <= tr + rnd + itg, string.format('%s: DA vs finite differences %.1e, truncation %.1e, rounding '
+                                 ..'%.1e, integrator %.1e, derivative %.1e', msg, dd, tr, rnd, itg, dmx))
+  return dmx > tr + rnd + itg, rr, (tr + rnd + itg)/dmx
+end
+
+-- RF elements: the number of Gauss-Legendre kicks follows the strengths (value and knob), a0 and a0 +- h may
+-- take N and N+1 kicks, two integrators. The derivative is checked with the Yoshida kicks (one integrator),
+-- then with the Gauss-Legendre kicks within the difference of the two integrators on the derivative
+local function check_knob (c, key, v, b, edir, sdir, cfg)
+  if not c.rf then return check_knob_(c, key, v, b, edir, sdir, cfg) end
+  local glk = option.nocavglk
+  option.nocavglk = true
+  local ok, eff, rr = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' Yoshida kicks')
+  option.nocavglk = glk
+  if not ok then error(eff, 0) end
+  check_knob_(c, key, v, b, edir, sdir, cfg, rr)
+  return eff
+end
+
+-- every numeric attribute as a knob, at its value and at zero, over the matrix, Lua and C++
+function TestTrackMaps:testKnobs ()
+  local n, ne = 0, 0 -- knobs, knobs with a derivative above the uncertainty of the differences
+  for _,c in ipairs(knobs) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      for key in c[4]:gmatch('%S+') do
+        local v = knob_val(c[3], knob_key(key))
+        if v ~= 0 then n = n+1 ; if check_knob(c, key, v, b, edir, sdir, cfg) then ne = ne+1 end end
+        n = n+1 ; if check_knob(c, key, 0, b, edir, sdir, cfg) then ne = ne+1 end
+      end
+      for key in (c[5] or ''):gmatch('%S+') do
+        n = n+1 ; if check_knob(c, key, knob_val(c[3], knob_key(key)), b, edir, sdir, cfg) then ne = ne+1 end
+      end
+    end)
+  end
+  assertTrue(2*ne > n, string.format('knobs with a measured effect: %d of %d', ne, n)) -- not blind
+end
+
+-- control: the uncertainty of the differences is below 1e-5 of the derivative of the main strengths, a
+-- derivative wrong by 1e-5 is seen (the criterion is not blind)
+function TestTrackMaps:testKnobsControl ()
+  local key = { quad='k1', sbend='angle', sol='ks', elsep='ex', rfcav='volt', wire_thick='current' }
+  for _,c in ipairs(knobs) do if key[c[1]] then
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local _, _, r = check_knob_(c, key[c[1]], knob_val(c[3], key[c[1]]), b, edir, sdir, cfg)
+      assertTrue(r < 1e-5, string.format('%s %s%s: uncertainty %.1e of the derivative', c[1], key[c[1]], cfg, r))
+    end)
+  end end
+end
+
+-- knobs of zero value without continuation: named errors, Lua and C++ (not a wrong derivative)
+function TestTrackMaps:testKnobsSingular ()
+  local sing = {
+    {'sbend'      , { l=2, angle=0.1 }, 'l'},
+    {'rbend'      , { l=2, angle=0.1 }, 'l'},
+    {'rbend'      , { l=2, angle=0.1, true_rbend=true }, 'l'},
+    {'wiggler'    , { l=1, hkick=1e-3 }, 'l'},
+    {'wiggler'    , { l=1 }, 'hkick', 'vkick'},
+    {'quadrupole' , { l=1, angle=0.02, k1=0.4 }, 'l'},
+    {'quadrupole' , { l=1, k1=0.4, fringe=fringe.mult }, 'l'},
+    {'sextupole'  , { l=0.3, k2=3, fringe=fringe.mult }, 'l'},
+    {'solenoid'   , { l=1, ksi=0.3 }, 'l'},
+    {'solenoid'   , { l=1, ks=0.3, fringe=fringe.solen+fringe.mult }, 'l'},
+    {'elseparator', { l=1, exl=5 }, 'l'},
+    {'elseparator', { l=1, ex=5, fringe=fringe.mult }, 'l'},
+    {'rfcavity'   , { l=0.5, volt=8, freq=400, fringe=fringe.rfcav }, 'l'},
+    {'rfcavity'   , { l=0.5, volt=8, freq=400 }, 'freq'},
+    {'multipole'  , { knl={0,0.02}, ksi=0.1, lrad=0.5 }, 'lrad'},
+    {'multipole'  , { knl={0,0.02} }, 'ksi'},
+    {'multipole'  , { knl={0.01,0.02}, angle=0.01, lrad=0.5 }, 'lrad'},
+  }
+  local b = getbeams()[1]
+  for _,c in ipairs(sing) do for _,cm in ipairs{false,true} do
+    local X = knob_map()
+    local t = {} ; for k,x in pairs(c[2]) do t[k] = x end
+    t[c[3]] = 0+X.p ; if c[4] then t[c[4]] = 0+X.p end
+    local seq = sequence 'seq' { l=3, refer='entry', E[c[1]](t) { at=0.5 } }
+    local ok, err = pcall(track, { sequence=seq, beam=b, X0=X, cmap=cm, nslice=2, save=false })
+    local msg = string.format('%s %s=0+p %s', c[1], c[3], cm and 'C++' or 'Lua')
+    assertTrue(not ok, msg..': no error')
+    err = tostring(err)
+    assertTrue(err:find("invalid %w+ '"..c[1].."'") ~= nil or err:find("thin solenoid '"..c[1].."'", 1, true) ~= nil,
+               msg..': unnamed error '..err:sub(1,80))
+  end end
 end
 
 -- end ------------------------------------------------------------------------o
