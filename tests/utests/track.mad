@@ -5614,6 +5614,80 @@ function TestTrackReview:testCoarseNsliceAdvice ()
   assertTrue(run('quadrupole', with(e, 'nslice', 2)) == nil)
 end
 
+-- warning "thick step of the curved body above pi" (USER 2026-12-05: a warning recommends nslice, never
+-- changed, no unfolding): the path length of the exact body (sbend_thick, Lua and C++ maps) is atan2 of the
+-- angle travelled in a thick step, folded by 2 pi beyond pi: R34 = l - k 2 pi/h instead of l (pt = 0, k steps).
+-- Test of the element: |angle| times the largest slice weight and the largest thick step of the integrator.
+-- Checked: sbend l = 4 m, 3.2 rad, 1 slice: warning, nslice 2 recommended, R34 folded; 2 slices: none, R34 = l;
+-- for the charges +1, -1, +2, -3 (strengths over the charge), edir and sdir +-1, Lua and C++ maps; -3.2 rad;
+-- 7 rad: 3 slices; rbend (e1 = e2 = -0.1 rad, |e| < pi/2); with multipoles, steps of method 2 (0.5), 6
+-- (0.51) and 8 (0.929) below pi at 3.2 rad: no warning, R34 = l; method 4 (0.676) at 4.8 rad: warning, R34
+-- folded; slice weights {0.6, 0.4} at 4 rad: none; once per command (two bends: one warning), the same
+-- element and advice not repeated by the next command; DKD not concerned (loss with a message, 6596b3d9)
+function TestTrackReview:testTktStepPiAdvice ()
+  local track, sequence, beam, damap, element in MAD
+  local assertNil in MAD.utest
+  local ffi = require 'ffi'
+  local abs, pi in math
+  local function run (cls, e, c) -- recommended nslice (nil: no warning), R34, number of warnings
+    local a = {at=0, l=4, fringe=0} ; for k,v in pairs(e) do a[k] = v end
+    local q = c.beam and c.beam.charge or 1
+    if not a.k0 then a.k0 = a.angle/(a.l*q) end -- strengths over the charge
+    local seq = sequence{l=a.l, refer='entry', dir=c.edir, element[cls] 'b' (a)}
+    local n = ffi.C.mad_warn_count
+    local _, m = track {sequence=seq, beam=c.beam, X0=damap{nv=6, mo=1}, save=false, dir=c.sdir,
+                        nslice=c.nslice, cmap=c.cmap}
+    return m.wtkt, m[1]:get1():get(3,4), ffi.C.mad_warn_count-n
+  end
+  local function folded (r34, a) -- k thick steps folded: R34 = l - k 2 pi/h, h = |angle|/l (sign of sdir aside)
+    for k=1,4 do if abs(abs(r34) - abs(4 - k*8*pi/abs(a))) < 1e-9 then return true end end
+    return false
+  end
+  local function exact  (r34)    return abs(abs(r34) - 4) < 1e-9 end
+
+  local beams = { beam { particle='proton', energy=450 }, beam { particle='antiproton', energy=450 },
+                  beam { particle='utest_qnp2', mass=3.7, charge= 2, energy= 900 },
+                  beam { particle='utest_qnm3', mass=10 , charge=-3, energy=1350 } }
+  for ib,b in ipairs(beams) do for _,edir in ipairs{1, -1} do for _,sdir in ipairs{1, -1} do
+  for _,cmap in ipairs{true, false} do
+    local c = {beam=b, edir=edir, sdir=sdir, cmap=cmap}
+    local msg = string.format(' beam %d edir %d sdir %d cmap %s', ib, edir, sdir, tostring(cmap))
+    local n, r, w = run('sbend', {angle=3.2}, c)
+    assertEquals(n, 2, msg) ; assertEquals(w, 1, msg) ; assertTrue(folded(r, 3.2), msg..' '..r)
+    c.nslice = 2
+    n, r, w = run('sbend', {angle=3.2}, c)
+    assertNil(n, msg) ; assertEquals(w, 0, msg) ; assertTrue(exact(r), msg..' '..r)
+  end end end end
+
+  local bm = beams[1]
+  for _,t in ipairs{ -- class, attributes, nslice of the command, recommended nslice (nil: none)
+      {'sbend', {angle=-3.2}, 1, 2}, {'sbend', {angle=3.14}, 1, nil},
+      {'sbend', {angle=7}, 2, 3}, {'sbend', {angle=7}, 3, nil},
+      {'rbend', {angle=3.2, e1=-0.1, e2=-0.1}, 1, 2},
+      {'sbend', {angle=3.2, k2=0.01, method=2}, 1, nil}, {'sbend', {angle=3.2, k2=0.01, method=6}, 1, nil},
+      {'sbend', {angle=3.2, k2=0.01, method=8}, 1, nil}, {'sbend', {angle=4.8, k2=0.01, method=4}, 1, 2},
+      {'sbend', {angle=4, nslice={0.6, 0.4}}, 1, nil} } do
+    local cls, e, nsl, nref = t[1], t[2], t[3], t[4]
+    local msg = string.format(' %s angle %g nslice %d method %s', cls, e.angle, nsl, tostring(e.method))
+    local n, r, w = run(cls, e, {beam=bm, nslice=nsl})
+    assertEquals(n, nref, msg) ; assertEquals(w, nref and 1 or 0, msg)
+    assertTrue(nref and folded(r, e.angle) or not nref and exact(r), msg..' '..r)
+  end
+
+  -- once per command (first element), the same element and advice not repeated by the next command
+  local seq = sequence {l=8, refer='entry', element.sbend 'b1' {at=0, l=4, angle=3.2, fringe=0},
+                                            element.sbend 'b2' {at=4, l=4, angle=7  , fringe=0}}
+  for _,nw in ipairs{1, 0} do
+    local n = ffi.C.mad_warn_count
+    local _, m = track {sequence=seq, beam=bm, save=false}
+    assertEquals(m.wtkt, 2) ; assertEquals(ffi.C.mad_warn_count-n, nw)
+  end
+  local _, m = track {sequence=sequence{l=4, refer='entry', -- DKD: not this warning (loss with a message)
+                                        element.sbend {at=0, l=4, angle=3.2, fringe=0, model='DKD'}},
+                      beam=bm, X0=damap{nv=6, mo=1}, save=false}
+  assertNil(m.wtkt)
+end
+
 -- quadrupole with an angle: k0 = angle/l by default, as the bends (was 0: no dipole field, the particle
 -- left the curved reference). Reference: the reference orbit of a sector magnet with gradient is the
 -- axis, a particle on it stays on it; the explicit k0 gives the same map; k0 = 0 can still be asked

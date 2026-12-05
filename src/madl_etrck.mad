@@ -1423,6 +1423,46 @@ function grdwrn.changed (elm, mth, nsl, advice)
   return true
 end
 
+-- exact body of the curved magnets (sbend_thick, Lua and C++ maps): its path length is atan2(..)/k0q of the
+-- angle travelled by the particle in a thick step, ang + asin(px/pw) - asin(npx/pw), ang = h l of the step,
+-- taken in (-pi, pi]: beyond pi it is folded by 2 pi, y and t are wrong (x and px are right: sin and cos of
+-- ang). USER (2026-12-05): a warning recommends nslice (never changed, no unfolding), once per command as the
+-- warnings above. Test of the element, not of the particles: largest |ang| of the thick steps = |angle|
+-- times the longest piece between its subelements, the largest slice weight and the largest thick step of
+-- the integrator (1: body without kicks, Yoshida d, teapot D), above pi. A particle with an angle of its own
+-- folds from |ang| = pi minus its change of asin(px/pw) (not tested).
+grdwrn.tktd = { [thickonly]=1, [TKT.collim]=1, [TKT.teapot2]=4/6, [TKT.teapot3]=3/8, [TKT.teapot4]=8/30 }
+for o=2,8,2 do -- Yoshida: lengths d of the thick steps (same coefficients in C++, mad_trk_slice_dkd)
+  local d, x = MAD.symint.yoshida[o][1], 0
+  for i=1,#d do x = max(x, fabs(d[i])) end
+  grdwrn.tktd[TKT[o]] = x
+end
+function grdwrn.tktpi (elm, m, angle, inter, method)
+  local pi, a = 2*pi_2, fabs(fval(angle))*(grdwrn.tktd[inter] or 1)
+  if a <= pi and is_number(elm.nslice or m.nslice) then return end -- steps below pi (equal slices)
+  local nsl, wmx, slc = get_slicing(elm, m, 1)
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local g, p = 1, 0 -- longest piece between the subelements (sat), sliced each
+  if elm[1] then
+    g = 0
+    for i=1,#elm do
+      local s = elm[i].sat ; if not is_number(s) then g = 1 ; break end
+      g, p = max(g, s-p), s
+    end
+    g = max(g, 1-p)
+  end
+  if a*g*wmx <= pi or m.wtkt then return end
+  local n = max(1, ceil(a*g/pi)) ; while a*g/n > pi do n = n+1 end
+  m.wtkt = n -- flag of the command, holds the recommended nslice
+  local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
+  if grdwrn.tktelm ~= elm or grdwrn.tkttxt ~= advice then -- not repeated on the next commands
+    grdwrn.tktelm, grdwrn.tkttxt = elm, advice
+    warn("%s '%s': thick step of the curved body above pi, |angle|*w = %.4g rad for method %s (w: longest "
+       .."thick step over the length; path length folded by 2 pi, y and t wrong; first such element, reported "
+       .."once); to keep each step below pi, %s", elm.kind, elm.name, a*g*wmx, tostring(method), advice)
+  end
+end
+
 -- method from the dipole kick kck [rad] and the local gradient gl = |G l| [1/m] of the body
 local function grd_choose (elm, m, method, l, kck, gl)
   if kck <= kckmax and gl == 0 then return method end -- exact but the path length
@@ -1851,6 +1891,7 @@ local function track_sbend (elm, m, e1_, e2_)
   else                                            -- curved thick
     inter, thick, kick = TKT[method], sbend_thick , sbend_kick
   end
+  if model ~= 'DKD' then grdwrn.tktpi(elm, m, angle, inter, method) end -- thick steps above pi
 
   if m.cmap then
     if m.cmap == 't' and not (
