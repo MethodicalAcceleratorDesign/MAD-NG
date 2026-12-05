@@ -118,6 +118,9 @@
     of a body field (exl, ksi: field kl/l), lrad of a thin solenoid or of a
     multipole with angle (ksi/lrad, knl[1]^2/lrad), frequency of a cavity, both
     kicks of a wiggler (direction of the field).
+  - Knobs fint, fintx, hgap of zero value: the fringe of finite gap has a term
+    in 1/(fint hgap) without limit at zero, the hard edge is the model there:
+    same map as for the number zero and a warning (testKnobsFringeZero).
   - Direction of the sequence: angle, e1, e2, the rotations about x and y
     (xrotation, yrotation, dtheta and dphi of changeref), the strengths k, ks,
     knl, ksl, the kicks, volt, the current of the wire and knll are flipped;
@@ -125,10 +128,9 @@
     the electric field of the separator and npart of beambeam are not.
   - Not covered: maps with radiation, changenrj (not symplectic by design; its
     knob is covered), linmap, genmap (maps of the user), ackicker (depends on
-    the turn). Knobs: fint, fintx, hgap at zero (the fringe of finite gap has a
-    term in 1/(fint hgap), dropped at zero: no continuation), cnll of nllens and
-    sigx, sigy of beambeam at zero (singular fields), orders above 1, knobs of
-    the beam and of the initial conditions.
+    the turn). Knobs: derivatives of fint, fintx, hgap at zero (none, see
+    above), cnll of nllens and sigx, sigy of beambeam at zero (singular fields),
+    orders above 1, knobs of the beam and of the initial conditions.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -1040,6 +1042,50 @@ function TestTrackMaps:testKnobsSingular ()
     err = tostring(err)
     assertTrue(err:find("invalid %w+ '"..c[1].."'") ~= nil or err:find("thin solenoid '"..c[1].."'", 1, true) ~= nil,
                msg..': unnamed error '..err:sub(1,80))
+  end end
+end
+
+-- fint, fintx, hgap knobs of zero value (USER: hard edge as for the number zero, and a warning; the
+-- term in 1/(fint hgap) has no limit at zero): the map equals the map with the numbers zero (same
+-- operations), no derivative with respect to the knob; the warning names the element once per command
+-- and is not repeated on the passes of the same element (here: all the beams, sdir, Lua and C++ of
+-- one sequence); numbers zero and a face switched off by a number zero: no warning
+function TestTrackMaps:testKnobsFringeZero ()
+  local C = require'ffi'.C
+  local base = { l=2, angle=0.1, k1=0.03, e1=0.03, e2=0.02, hgap=0.03, fint=0.7, fintx=0.4,
+                 fringe=fringe.comb, method=4 }
+  local cases = { -- knobs of zero value, numbers zero, warnings of the sequence
+    { {'fint'}        , {}               , 1 },
+    { {'fintx'}       , {}               , 1 },
+    { {'hgap'}        , {}               , 1 },
+    { {'fint','fintx'}, {}               , 1 },
+    { {'fint','hgap'} , {}               , 1 },
+    { {'hgap'}        , {'fint','fintx'} , 0 },
+    { {}              , {'fint','fintx'} , 0 },
+    { {}              , {'hgap'}         , 0 },
+  }
+  local function seq_of (c, knob, edir)
+    local t = {} ; for k,x in pairs(base) do t[k] = x end
+    local p = knob_map().p
+    for _,a in ipairs(c[1]) do t[a] = knob and 0+p or 0 end
+    for _,a in ipairs(c[2]) do t[a] = 0 end
+    return sequence 'seq' { l=3, refer='entry', dir=edir, E.sbend 'b' (t) { at=0.5 } }
+  end
+  for _,c in ipairs(cases) do for _,edir in ipairs{1,-1} do
+    local sk, sn, w = seq_of(c, true, edir), seq_of(c, false, edir), C.mad_warn_count
+    for _,b in ipairs(getbeams()) do for _,sdir in ipairs{1,-1} do for _,cm in ipairs{false,true} do
+      local msg = string.format('sbend knobs {%s} numbers {%s} of zero value, charge %d, edir %d, sdir %d, %s',
+                                table.concat(c[1], ' '), table.concat(c[2], ' '), b.charge, edir, sdir,
+                                cm and 'C++' or 'Lua')
+      local _, m = track { sequence=sk, beam=b, X0=knob_map(), dir=sdir, cmap=cm, nslice=2, save=false }
+      local n0   = C.mad_warn_count
+      local _, n = track { sequence=sn, beam=b, X0=knob_map(), dir=sdir, cmap=cm, nslice=2, save=false }
+      assertEquals(C.mad_warn_count-n0, 0, msg..': warning with numbers')
+      assertEquals(dist(m[1], n[1]), 0, msg..': map with the knobs vs the numbers')
+      for k=1,6 do assertEquals(m[1][k]:get{0,0,0,0,0,0,1}, 0, msg..': derivative') end
+    end end end
+    assertEquals(C.mad_warn_count-w, c[3], string.format('sbend knobs {%s} edir %d: warnings',
+                                                         table.concat(c[1], ' '), edir))
   end end
 end
 

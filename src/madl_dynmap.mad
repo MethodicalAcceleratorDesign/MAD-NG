@@ -83,7 +83,7 @@ Notes and questions:
 local assert in _G
 local abs, min in math
 
-local vector, option                                             in MAD
+local vector, option, warn                                       in MAD
 local is_number, is_damap                                        in MAD.typeid
 local minlen, minang, minstr, clight, qelect, pi, twopi, mu0     in MAD.constant
 local printf                                                     in MAD.utility
@@ -2376,14 +2376,45 @@ local function bend_fringe_hard (dpp, px, py, b0, tfac, angle_only)
   return u, kx, ky, kz
 end
 
+-- fint*hgap of zero value: the SAD term c3 = b0^2/(36 fh) relp, fh = 2 fint hgap (PTC FRINGE_DIPOLE),
+-- comes from the integral of b'(s)^2 over a fringe of length ~ fh, which grows as 1/fh: no limit at
+-- fh = 0, the hard edge is the model there. USER: "si c'est un scalaire, c'est comme une frange
+-- désactivée (i.e. avec un shortcut), si c'est un knob, idem mais avec un warning": hard edge from the
+-- value, numbers and knobs; a knob is warned once per command (first such element; not repeated on
+-- repeated passes). fi, hg: fint (or fintx) and hgap of the face; fint, fintx (nil if not set): the
+-- warning names all the knobs of zero value (else all the knobs, product below minlen). A factor that
+-- is the number zero switches the fringe off whatever the knobs of the other one: no warning.
+local fhwrn = {} -- last warning (elm, attributes)
+function M.bend_fringe_knob (elm, m, fi, hg, fint, fintx)
+  if m.wfh or is_number(fi) and (fi == 0 or is_number(hg)) or is_number(hg) and hg == 0 then return end
+  local a, z = {}, {}
+  for _,v in ipairs{ {'fint', fint}, {'fintx', fintx}, {'hgap', hg} } do
+    if v[2] ~= nil and not is_number(v[2]) then
+      a[#a+1] = v[1] ; if fabs(v[2]) <= minlen then z[#z+1] = v[1] end
+    end
+  end
+  a = table.concat(#z > 0 and z or a, ', ')
+  m.wfh = true -- flag of the command
+  if fhwrn.elm == elm and fhwrn.att == a then return end
+  fhwrn.elm, fhwrn.att = elm, a
+  warn("%s '%s': bend fringe with the knob(s) %s of zero value: hard edge (fint*hgap = 0, as for a "
+     .."number; first such element, reported once); a knob around fint*hgap = 0 describes a fringe that "
+     .."switches off, not physical for a real magnet (the SAD term in 1/(fint*hgap) has no limit at 0)",
+       elm.kind, elm.name, a)
+end
+
 function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- checked
   if not fchk(m.knl[1] or 0, minang) then return end -- no multipole (e.g. separator)
   m.atdebug(elm, m, 'bend_fringe:0')
 
   local el, sdir, edir, beam in m
-  local   fh = 2*elm.hgap*(sdir*lw == -1 and elm.fintx or elm.fint)
-  local fsad = fabs(fh) > minlen and 1/(36*fh) or 0 -- undefined at zero (parameter or not)
-  local hard = not fchk(fh, minlen)                         -- hard edge (unless a parameter)
+  local   fi = sdir*lw == -1 and elm.fintx or elm.fint
+  local   fh = 2*elm.hgap*fi
+  local hard = fabs(fh) <= minlen         -- hard edge: fint*hgap of zero value (see bend_fringe_knob)
+  local fsad = hard and 0 or 1/(36*fh)
+  if hard and not is_number(fh) then
+    M.bend_fringe_knob(elm, m, fi, elm.hgap, elm.fint, elm.fintx or nil)
+  end
   local  k0w = m.knl[1]/abs(el)*edir*sdir*lw
   local   b0 = k0w*beam.charge
   local beta = beam.beta

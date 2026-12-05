@@ -1785,9 +1785,12 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
   P c2 = fh*b0;
   P fsad(fh);
 
-  if (mad::fabs(fh) > minlen) fsad=1/(36*fh); else fsad = 0.; // undefined at zero
+  // hard edge: fint*hgap of zero value, numbers and knobs (the SAD term in 1/fh has no limit at 0;
+  // a knob is warned on the Lua side, see bend_fringe_knob in madl_dynmap.mad)
+  bool hard = mad::fabs(fh) <= minlen;
+  if (!hard) fsad=1/(36*fh); else fsad = 0.;
 
-  if (!fchk(fh, minlen)) { // hard edge (unless a parameter)
+  if (hard) {
     FOR (i,m.npar) {
       M p(m,i);
       if (!fchk(p.y, minlen)) continue; // no effect: every term has a factor y
