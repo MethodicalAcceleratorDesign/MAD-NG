@@ -69,7 +69,8 @@
     so the change of a solution when its step is halved is 255 times the error
     that is left. |map - RK| is bounded by the sum of the two changes (map: 8
     to 16 slices, RK: 8 to 16 steps) plus the rounding of the RK steps,
-    16 eps |map|.
+    16 eps |map|. Control: the strengths of the body scaled by 1 + 1e-5 (frame
+    kept) exceed the bound in every case.
   - Thin bend: a symmetric splitting has a local error in l^3, the line of n
     slices e(n) = a n^-2 (1 + b n^-2 + ..): the observed order log2(e(n)/e(2n))
     on the finest slices must round to 2, errors used above 100 r, r the
@@ -84,6 +85,8 @@
                            methods 2 to 8: the maps converge to the solution of
                            the Lorentz equation at the order of the method
   - lorentz_matrix.csv     checks per cell of the matrix
+  - lorentz_negative.csv   negative control, one line per body: failed checks
+                           over checks, smallest |map - RK| over its bound
   - lorentz_thinbend.csv   thin bend: errors at 1 and 32 slices, rounding of the
                            reference, observed orders, per cell of the matrix
   - lorentz_thinbend_law.pdf (.png)  error of the thin line against the slices for
@@ -123,6 +126,24 @@ end
 V.csv('lorentz', {'body', 'element', 'checks', 'largest |map - RK| / bound', '|map - RK|', 'bound',
                   'change of the RK, 8 to 16 steps', 'change of the map, 8 to 16 slices'}, rows)
 mat:write('lorentz_matrix')
+
+-- negative control: strengths of the body times 1+1e-5, every check must fail ----------o
+
+local neg, nneg = {}, 0
+R.report.lorentzctl = function (c, b, edir, sdir, cm, d, tol)
+  local s = neg[c[1]] ; if not s then s = { n=0, f=0, r=math.huge } ; neg[c[1]] = s end
+  s.n, nneg = s.n+1, nneg+1
+  if d > tol then s.f = s.f+1 end
+  if d/tol < s.r then s.r = d/tol end
+end
+T:testLorentzControl() -- an assertion that fails stops the script
+R.report.lorentzctl = nil
+local nrows = {}
+for i,c in ipairs(R.fields) do
+  local s = neg[c[1]]
+  nrows[i] = { c[1], V.kind(c), s.f, s.n, s.r }
+end
+V.csv('lorentz_negative', {'body', 'element', 'failed checks', 'checks', 'smallest |map - RK| / bound'}, nrows)
 
 local setup = [[
 Bodies alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3, y = 1.5e-2,
@@ -211,6 +232,11 @@ checks.]], V.cells, #R.fields, nchk))
 
 V.ctx('lorentz_matrix', setup..string.format([[
 Number of checks (Lua and C++ maps) and largest |map - RK| / bound per cell of the matrix: %s.]], V.cells))
+
+V.ctx('lorentz_negative', setup..string.format([[
+Negative control: every strength of the body (k0 to k5 and skews, kicks, solenoid ks, electric field) times 1 + 1e-5,
+the frame (angle) kept; same map, Runge-Kutta and bound as the table lorentz, %s, Lua and C++ maps: %d checks, each
+must fail (|map - RK| above the bound). Smallest ratio over the cells of each body.]], V.cells, nneg))
 
 V.close()
 print(string.format('lorentz: %d bodies, %d checks, thin bend %d cells -> %s', #R.fields, nchk, #tb, V.dir))

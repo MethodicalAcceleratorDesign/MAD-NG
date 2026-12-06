@@ -98,7 +98,9 @@
     of the n 2^(p/2+1) maps of the scheme).
   - Lorentz: |map - RK| below the sum of the changes of both when their steps
     are halved (each is 255 times its own error at the order 8), plus the rounding
-    of the RK steps, nstep eps |map|.
+    of the RK steps, nstep eps |map|. Control: the strengths of the body times
+    1+1e-5 (frame kept) exceed this bound in every case, Lua and C++ (smallest
+    ratio 11.8, sbend with k0 ~= h, charge -3).
   - Thin bend: a symmetric splitting has a local error in l^3, the line of n
     slices e(n) = a n^-2 (1 + b n^-2 + ..): observed order log2(e(n)/e(2n)) on
     the finest slices must round to 2 (|q - 2| < 0.5), errors used above 100 r,
@@ -902,6 +904,37 @@ function TestTrackMaps:testLorentz ()
         if report.lorentz then report.lorentz(c, b, edir, sdir, cm, d, tol, dist(r1, r2), dist(m1, m2)) end
         assertTrue(d <= tol, string.format('%s%s %s: map vs Runge-Kutta %.1e, bound %.1e', c[1], cfg,
                                            cm and 'C++' or 'Lua', d, tol))
+      end
+    end)
+  end
+end
+
+-- control: the strengths of the body wrong by 1e-5 (frame kept) move the map off the Runge-Kutta
+-- reference beyond the bound of testLorentz (the check fails), over the matrix, Lua and C++
+local fattr = {'k0','k0s','k1','k1s','k2','k2s','k3','k3s','k4','k5','hkick','vkick','ks','ex','ey'}
+
+function TestTrackMaps:testLorentzControl ()
+  local nstep, f = 16, 1+1e-5
+  for _,c in ipairs(fields) do
+    local cw = setmetatable({ c[1], function (...)
+      local e = c[2](...)
+      for _,a in ipairs(fattr) do
+        local v = e[a]
+        if type(v) == 'number' and v ~= 0 then e[a] = v*f end
+      end
+      return e
+    end }, {__index=c})
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r1, r2 = rkmap(c, b, edir, sdir, nstep/2), rkmap(c, b, edir, sdir, nstep)
+      local m1, m2 = body(c, b, edir, sdir, 'TKT', 8, 8, true), body(c, b, edir, sdir, 'TKT', 8, 16, true)
+      local nrm = 0
+      for i=1,6 do nrm = max(nrm, m2[i]:norm()) end
+      local tol = dist(r1, r2) + dist(m1, m2) + nstep*eps*nrm
+      for _,cm in ipairs{true,false} do
+        local d = dist(body(cw, b, edir, sdir, 'TKT', 8, 16, cm), r2)
+        if report.lorentzctl then report.lorentzctl(c, b, edir, sdir, cm, d, tol) end
+        assertTrue(d > tol, string.format('%s%s %s: wrong field not seen, map vs Runge-Kutta %.1e, bound %.1e',
+                                          c[1], cfg, cm and 'C++' or 'Lua', d, tol))
       end
     end)
   end
