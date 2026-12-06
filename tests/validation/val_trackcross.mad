@@ -1,0 +1,136 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: track contexts crossed with the directions and charges
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the table and the coverage of the crossing of the track contexts
+    (tilt, misalignments, sequence placements and errors, slices, models,
+    methods, fringes, sub-elements, assemblies, changedir, radiation, element
+    attributes) with the kinds of elements and the matrix of the directions and
+    charges, from the measures of the unit tests of utests/trackcross.mad.
+
+  Physics and criteria: those of utests/trackcross.mad (header), the criteria
+  of TestTrackMaps extended to the contexts: charge, direction of the sequence,
+  reversal, equivalence to a reference construction, Lua = C++, particle =
+  order 0 of the damap, symplecticity, each within the rounding scale
+  eps |G^2| of the map (bit for bit for the identities of code paths).
+
+  Output:
+  - trackcross.csv         one line per context: cases run and skipped, cells
+                           of the matrix, checks, largest measure / bound, the
+                           criteria checked
+  - trackcross_coverage.rst  claims, tests, references, controls, cells
+  - <name>.ctx.rst         context of the table (caption)
+
+  Usage: cd tests/validation ; mad val_trackcross.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local abs, max in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+MAD.strict { TestTrackCross=true, TestTrackCrossIntg=true, TestTrackCrossSub=true, TestTrackCrossRad=true,
+             TestTrackCrossAttr=true } -- globals of the unit tests
+require 'trackcross'
+local R = TestTrackCross._val
+
+-- measures of the crossings, per context ----------------------------------------------o
+
+local ctx, ord, all, eqm = {}, {}, V.matrix(), V.matrix()
+local function get (name)
+  local s = ctx[name]
+  if not s then
+    s = { name, cases={}, nc=0, skip=0, n=0, r=0, crit={}, mat=V.matrix() } ; ctx[name] = s ; ord[#ord+1] = s
+  end
+  return s
+end
+R.report.cross = function (c, name, b, edir, sdir, r)
+  local s = get(name)
+  if not s.cases[c[1]] then s.cases[c[1]], s.nc = true, s.nc+1 end
+  for k,v in pairs(r) do s.n, s.r, s.crit[k] = s.n+1, max(s.r, v), true end
+  s.mat:add(b, edir, sdir, 0) ; all:add(b, edir, sdir, 0)
+  if r.equivalence then eqm:add(b, edir, sdir, 0) end
+end
+R.report.skip = function (c, name, j) local s = get(name) ; s.skip = s.skip+1 end
+local dkn = V.matrix()
+R.report.driftknob = function (c, b, edir, sdir, cm, d, tol) dkn:add(b, edir, sdir, abs(d)/tol, cm) end
+
+-- all the tests of the classes, sorted by name (an assertion that fails stops the script)
+local tests = {}
+for _,cls in ipairs{ TestTrackCross, TestTrackCrossIntg, TestTrackCrossSub, TestTrackCrossRad,
+                     TestTrackCrossAttr } do
+  local names = {}
+  for k,v in pairs(cls) do if type(v) == 'function' and k:sub(1,4) == 'test' then names[#names+1] = k end end
+  table.sort(names)
+  for _,k in ipairs(names) do V.run(cls, k) ; tests[#tests+1] = k end
+end
+R.report.cross, R.report.skip, R.report.driftknob = nil, nil, nil
+
+local rows, nn = {}, 0
+for _,s in ipairs(ord) do
+  local cr = {} ; for k in pairs(s.crit) do cr[#cr+1] = k end ; table.sort(cr)
+  rows[#rows+1] = { s[1], s.nc, s.skip, tonumber(s.mat:cells():match('%((%d+) cells run%)')), s.n, s.r,
+                    table.concat(cr, ', ') }
+  nn = nn + s.n
+end
+V.csv('trackcross', {'context', 'cases run', 'cases skipped', 'cells', 'checks', 'largest measure / bound',
+                     'criteria'}, rows)
+
+V.ctx('trackcross', string.format([[
+Each kind of element (thick and thin, one case per kind) alone or in its context (parent, assembly, sequence),
+orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4, t = 1e-5, pt = 2e-4, three flows: particle in Lua, damap in Lua,
+damap in C++ (order 2, order 3 for some contexts), over %s. Measure: distance of the two sides of each criterion
+over the rounding scale eps |G^2| of the map (identities of code paths: bit for bit, 0 or 2); bound 1. Cases
+skipped: kinds that the context does not apply to. %d contexts, %d checks.]], all:cells(), #ord, nn))
+
+-- coverage ---------------------------------------------------------------------------o
+
+local crossings = {}
+for _,t in ipairs(tests) do crossings[#crossings+1] = t end
+V.coverage('trackcross', {
+  { 'In every context of the table, the map of each kind of element satisfies the identities of the charge (fields '
+  ..'q k with charge +1; with radiation, charge -q in fields -k), of the direction of the sequence (flipped '
+  ..'strengths in direction +1) and the reversal (backward of forward), within its rounding scale.',
+    test=string.format('crossings of TestTrackCross* (%d tests)', #tests), runs=crossings,
+    ref='the element with its strengths scaled or flipped, tracked with charge +1, -q or in direction +1; the '
+  ..'identity map', ctl='testControl', what='strengths of the second side scaled by 1 + 1e-10, or px of the '
+  ..'forward map, seen by every criterion (22 pairs of kind and context)', cells=all },
+  { 'In the contexts with a reference construction (parent and pieces, assemblies and flattened sequences, '
+  ..'misalignments of the sequence, killed fringes, ...), the map equals the reference within its rounding scale.',
+    test=string.format('crossings of TestTrackCross* (%d tests)', #tests), runs=crossings,
+    ref='the reference construction of each context', ctl='testControl', what='strengths of the second side scaled '
+  ..'by 1 + 1e-10 seen', cells=eqm },
+  { 'In every context, the Lua maps equal the C++ maps, the particle is the order 0 of the damap, the maps without '
+  ..'radiation are symplectic, the kinds of drift are the drift and the models without effect give the same map, '
+  ..'bit for bit where the code path is the same.', test=string.format('crossings of TestTrackCross* (%d tests)',
+    #tests), runs=crossings, kind='verification', cells=all },
+  { 'Each context changes the map of each case, except where the physics predicts an invariance, then checked '
+  ..'within the rounding.', test='testContextEffect', kind='verification' },
+  { 'A knob in the orbit and in the length of the kinds of drift is carried: dx/dp = sdir l ((1+delta)^2 - '
+  ..'py^2)/pz^3 of the line, within 16 eps.', test='testDriftKnob', ref='x\' = px/pz over the line',
+    ctl='testDriftKnob', what='line longer by 1e-10 (relative) detected', cells=dkn },
+  { 'The position of a sub-element as a knob: order 0 equal to the map at that position, derivative equal to the '
+  ..'finite differences of the map.', test='testSatKnob', ref='Richardson finite differences of the tracked maps' },
+  { 'Zero lengths with a singular curvature or field direction, genmap and linmap with sub-elements: named errors; '
+  ..'tilt and misalignment of a patch, attributes without effect in a model: ignored with one warning per command.',
+    test='testThinSingular', runs={'testThinSingular', 'testThinMapSubelem', 'testPatchIgnoredWarn',
+    'testAttrIgnoredWarn'}, kind='verification' },
+})
+
+V.close()
+print(string.format('trackcross: %d tests, %d contexts, %d checks -> %s', #tests, #ord, nn, V.dir))
