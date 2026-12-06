@@ -78,7 +78,7 @@ ircall = {
 "sqrt",
 "log",
 "lj_vm_log2",
-"pow",
+"lj_vm_pow",
 "atan2",
 "ldexp",
 "lj_vm_tobit",
