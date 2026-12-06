@@ -17,13 +17,14 @@
 
   Purpose:
   - Every kind of element track can traverse, in every context of track (tilt,
-    misalignment, slices, model, fringe fields, killed fringes and body, total
-    path, parent with sub-elements at the entry, inside and at the exit,
-    sub-element of a parent, assemblies, misaligned and nested assemblies,
-    changedir, small and large beta, radiation), over the matrix of the
-    directions and charges: sdir = +-1, edir = +-1, charges +1, -1, +2, -3, and
-    the three flows (particle in Lua, damap in Lua, damap in C++), off momentum
-    (pt of the orbit 2e-4).
+    misalignment, slices, model, integration methods 2, 4, 6, 8 in both
+    models (symplecticity per method and model), fringe fields, killed fringes
+    and body, total path, parent with sub-elements at the entry, inside and at
+    the exit, sub-element of a parent, assemblies, misaligned and nested
+    assemblies, changedir, small and large beta, radiation), over the matrix
+    of the directions and charges: sdir = +-1, edir = +-1, charges +1, -1, +2,
+    -3, and the three flows (particle in Lua, damap in Lua, damap in C++), off
+    momentum (pt of the orbit 2e-4).
   - The kinds of drift (collimator, instrument, monitor, hmonitor, vmonitor,
     placeholder; thick and thin) in every context: the drift of the same
     length in the same context, bit for bit; maps with a knob (np = 1) in the
@@ -430,6 +431,19 @@ local ctxs = {
   radiate   = { skip=\c -> nofld[c[2]] and 'J4', opt={radiate=true}, rad=true, beams='rad', cmod=radcase },
 }
 
+-- integration methods 2, 4, 6, 8 set on the element (no rule: the rules raise the method of the command only,
+-- as a minimum) in both models: every criterion per method and model, symplecticity first (each scheme
+-- composes exact maps and symplectic kicks), maps of order 3 (brackets of orders 0 to 2, as
+-- TestTrackMaps:testSymplecticMethods, there over 2 cells of the matrix); effect (testContextEffect): each
+-- method against the method 2 (methods 4 to 8 agree to the rounding where the method 4 has converged:
+-- constant kicks, weak high multipoles), DKD against TKT
+for _,n in ipairs{2,4,6,8} do
+  local skip = \c -> J(not thick(c) or isdrift(c), 'J1')
+  ctxs['tkt'..n] = { skip=skip, extra={model='TKT', method=n}, mo3=true, eff=n > 2 and 'tkt2' or 'tkt4' }
+  ctxs['dkd'..n] = { skip=skip, extra={model='DKD', method=n}, mo3=true, eff='tkt'..n,
+                     model=\c,x -> (with(x, {extra={model='TKT', method=n}}), nil) }
+end
+
 -- attributes of the elements (zero by default), each set of the kinds that read it (eff: the context of
 -- reference of testContextEffect, the same without the attributes)
 
@@ -574,6 +588,7 @@ local function scaled_px (X, f) -- copy of the map or particle X with px times f
 end
 
 local flows = { {'particle', false, 0}, {'damap Lua', false, MO}, {'damap C++', true, MO} }
+local flows3 = { flows[1], {'damap Lua', false, 3}, {'damap C++', true, 3} } -- x.mo3: brackets of orders 0 to 2
 
 -- all the criteria of the case c in the context x for one cell of the matrix (beam ib of the set bs, edir,
 -- sdir); returns the largest ratio to the rounding scale per criterion; f scales the strengths of the
@@ -582,7 +597,8 @@ local function cross (c, x, bs, ib, edir, sdir, f)
   local b, f = bs.beams[ib], f or 1
   local sq, opt = x.seq or plain, x.opt
   local function S (e, ff, g) return sq(c, e, ff or 1, g or 1, x) end
-  local Z, r = {}, {}
+  local Z, r, flows = {}, {}, x.mo3 and flows3 or flows
+  local MO = flows[3][3]
   for i,fl in ipairs(flows) do Z[i] = run(S(edir), b, sdir, fl[2], fl[3], opt) end
   local s = gscale(Z[3])
   local function chk (k, d) r[k] = max(r[k] or 0, d/s) end
@@ -679,6 +695,14 @@ function TestTrackCrossIntg:testNslice   () crossing 'nslice'    end
 function TestTrackCrossIntg:testNsliceW  () crossing 'nslicew'   end
 function TestTrackCrossIntg:testDKD      () crossing 'dkd'       end
 function TestTrackCrossIntg:testElmModel () crossing 'elm_model' end
+function TestTrackCrossIntg:testTKT2     () crossing 'tkt2'      end
+function TestTrackCrossIntg:testTKT4     () crossing 'tkt4'      end
+function TestTrackCrossIntg:testTKT6     () crossing 'tkt6'      end
+function TestTrackCrossIntg:testTKT8     () crossing 'tkt8'      end
+function TestTrackCrossIntg:testDKD2     () crossing 'dkd2'      end
+function TestTrackCrossIntg:testDKD4     () crossing 'dkd4'      end
+function TestTrackCrossIntg:testDKD6     () crossing 'dkd6'      end
+function TestTrackCrossIntg:testDKD8     () crossing 'dkd8'      end
 function TestTrackCrossIntg:testFringe   () crossing 'fringe'    end
 function TestTrackCrossIntg:testNoFringe () crossing 'nofringe'  end
 function TestTrackCrossIntg:testKillEnt  () crossing 'kill_ent'  end
@@ -886,7 +910,7 @@ function TestTrackCross:testContextEffect ()
       end
       local key = dlike[c[2]] and (thick(c) and 'drift' or 'marker') or c[1] -- kinds of drift
       local inv = all_inv[name] or invariant[name] and invariant[name][key] or
-                  (name == 'dkd' or name == 'elm_model') and nomodel[c[2]] or
+                  (name == 'dkd' or name == 'elm_model' or name:match'^dkd%d') and nomodel[c[2]] or
                   name == 'nofringe' and E[c[2]].fringe == 0
       if inv then assertTrue(r <= 1, string.format('%s %s: invariance %.2f rounding', c[1], name, r))
       else        assertTrue(r >  1, string.format('%s %s: no effect of the context (%.2f rounding)', c[1], name, r))
