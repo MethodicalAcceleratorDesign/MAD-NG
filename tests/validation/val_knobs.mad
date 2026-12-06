@@ -50,6 +50,9 @@
   - lengths at zero have one side: forward differences from the order 0 of the
     map with the knob, two Richardson steps, rounding 60 e/h;
   - Lua and C++ maps give the same derivative within n eps |dz/dp|.
+  - control: a slope wrong by 20% (value + 1.2 p in the DA) moves the DA by
+    0.2 |dz/dp|, above twice the bound when |dz/dp| exceeds 10 bounds: those
+    checks must fail.
 
   Output:
   - knobs_coverage.csv     one line per element case: knobs, checks over the
@@ -62,6 +65,9 @@
                            step, log-log, with the slopes 2 and 4 and the
                            rounding bound
   - knobs_matrix.csv       checks per cell of the matrix
+  - knobs_negative.csv     negative control, one line per element case: slope
+                           of the knob times 1.2 in the DA, checks that must
+                           fail (derivative above 10 bounds) and failed
   - <name>.ctx.rst         context of each table and figure (caption)
 
   Usage: cd tests/validation ; mad val_knobs.mad [outdir]
@@ -193,8 +199,37 @@ step, bound 3 e/h with e = n eps zs (n = 32 maps, zs = %.2g).]], c[1], c[2], l[2
     c.rf and ', Gauss-Legendre kicks' or '', zs))
 end
 
+-- negative control: slope of the knob times 1.2 in the DA only, charges +1 and -3, both directions ---o
+
+local neg, nn = {}, { n=0, e=0, f=0, w=0 }
+R.report.knobctl = function (c, key, v, b, edir, sdir, fail, r)
+  local s = neg[c[1]] ; if not s then s = { n=0, e=0, f=0, w=0, r=0 } ; neg[c[1]] = s end
+  s.n, nn.n = s.n+1, nn.n+1
+  if r < 0.1 then
+    s.e, nn.e = s.e+1, nn.e+1
+    if fail then s.f, nn.f = s.f+1, nn.f+1 end
+    s.r = max(s.r, r)
+  elseif r < 1 then s.w, nn.w = s.w+1, nn.w+1 end
+end
+T:testKnobsControl() -- an assertion that fails stops the script
+R.report.knobctl = nil
+local nrows = {}
+for i,c in ipairs(R.knobs) do
+  local s = neg[c[1]]
+  nrows[i] = { c[1], c[2], s.n, s.e, s.f, s.w, s.n-s.e-s.w, s.r }
+end
+V.csv('knobs_negative', {'case', 'element', 'checks', 'checks with derivative > 10 bound', 'failed checks',
+                         'derivative within 1 to 10 bound', 'derivative below the bound',
+                         'largest bound / derivative (failed checks)'}, nrows)
+V.ctx('knobs_negative', setup..string.format([[
+Negative control: the knob of each check of the table knobs_coverage (values and zero) enters the DA map as value +
+1.2 p (slope wrong by 20%%), the finite differences are unchanged; charges +1 and -3, sdir = +1, -1, edir = +1, -1,
+Lua and C++ maps, RF elements with the Yoshida kicks. Where the derivative exceeds 10 times the bound (truncation
+plus rounding of the differences), the check must fail: %d of %d checks, %d failed. Derivatives within 1 to 10
+times the bound: %d checks (no control), below the bound (zero or not measured): %d checks.]],
+  nn.e, nn.n, nn.f, nn.w, nn.n-nn.e-nn.w))
+
 -- Additional assertions for this chapter, without tabulated results.
-T:testKnobsControl()
 T:testKnobsSingular()
 T:testKnobsFringeZero()
 

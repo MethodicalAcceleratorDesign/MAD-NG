@@ -125,6 +125,9 @@
     The method is set on the elements (4): the rules choosing it from the values
     of the strengths would change the integrator between a0 and a0 +- h, and the
     test is about the derivative, not the integrator (order tests).
+    Control: the slope of the knob times 1.2 in the DA only moves it by 0.2
+    |dz/dp|, more than twice the bound where |dz/dp| exceeds 10 bounds: all
+    those checks fail (charges +1 and -3, both directions).
   - Directions and charges: the two sides of an identity are two computations
     of the same map, apart by their rounding only. A coefficient of a composed
     map is a sum of products of the derivatives of its factors, each rounded at
@@ -1125,14 +1128,15 @@ end
 
 local function knob_map () return damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(Xs) end
 
--- derivative of the map with respect to the knob a0 + p: DA (Lua and C++) vs finite differences
-local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref)
+-- derivative of the map with respect to the knob a0 + p: DA (Lua and C++) vs finite differences; fs
+-- (control): the knob a0 + fs p in the DA only, returns the failure of the check instead of asserting it
+local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref, fs)
   local a, i = knob_key(key)
   local msg  = string.format('%s %s=%g%s', c[1], key, v, cfg)
   local d, z0, dmx = {}, {}, 0
   for _,cm in ipairs{true,false} do
     local X = knob_map()
-    local m = knob_run(c, a, i, v+X.p, X, b, edir, sdir, cm)
+    local m = knob_run(c, a, i, v+(fs or 1)*X.p, X, b, edir, sdir, cm)
     local e = {} ; d[cm] = e
     for k=1,6 do e[k] = m[k]:get{0,0,0,0,0,0,1} ; dmx = max(dmx, abs(e[k])) end
     if cm then for k=1,6 do z0[k] = m[k]:get0() end end
@@ -1177,6 +1181,7 @@ local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref)
                                                  msg, e1, e2, rnd))
   end
   if ref then for k=1,6 do itg = max(itg, abs(rr[k]-ref[k])) end end -- other integrator
+  if fs then return dd > tr + rnd + itg, (tr + rnd + itg)*abs(fs)/dmx end
   if report.knob then
     report.knob(c, key, v, b, edir, sdir, { dd=dd, tr=tr, rnd=rnd, itg=itg, dmx=dmx, dlc=dlc, h=h, fwd=fwd,
                                             glk=ref ~= nil })
@@ -2027,7 +2032,10 @@ TestTrackMaps._val = {
 }
 
 -- control: the uncertainty of the differences is below 1e-5 of the derivative of the main strengths, a
--- derivative wrong by 1e-5 is seen (the criterion is not blind)
+-- derivative wrong by 1e-5 is seen (the criterion is not blind); every knob of testKnobs (values and
+-- zero) whose derivative is above 10 times the uncertainty of the differences: the slope of the knob
+-- times 1.2 in the DA only (a0 + 1.2 p) fails the check, charges +1 and -3, both directions (RF: Yoshida
+-- kicks); knobs of weaker effect are counted (testKnobs: at least half of them above the uncertainty)
 function TestTrackMaps:testKnobsControl ()
   local key = { quad='k1', sbend='angle', sol='ks', elsep='ex', rfcav='volt', wire_thick='current' }
   for _,c in ipairs(knobs) do if key[c[1]] then
@@ -2036,6 +2044,31 @@ function TestTrackMaps:testKnobsControl ()
       assertTrue(r < 1e-5, string.format('%s %s%s: uncertainty %.1e of the derivative', c[1], key[c[1]], cfg, r))
     end)
   end end
+  local fs, n, ne, glk = 1.2, 0, 0, option.nocavglk
+  local function ctl (c, key, v, b, edir, sdir, cfg)
+    if c.rf then option.nocavglk = true end
+    local ok, fail, r = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' slope x1.2', nil, fs)
+    option.nocavglk = glk
+    if not ok then error(fail, 0) end
+    n = n+1
+    if report.knobctl then report.knobctl(c, key, v, b, edir, sdir, fail, r) end
+    if r < 0.1 then ne = ne+1
+      assertTrue(fail, string.format('%s %s=%g%s: slope x1.2 not seen (uncertainty %.1e of the derivative)',
+                                     c[1], key, v, cfg, r))
+    end
+  end
+  for _,c in ipairs(knobs) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      if ib ~= 1 and ib ~= 4 then return end
+      for key in c[4]:gmatch('%S+') do
+        local v = knob_val(c[3], knob_key(key))
+        if v ~= 0 then ctl(c, key, v, b, edir, sdir, cfg) end
+        ctl(c, key, 0, b, edir, sdir, cfg)
+      end
+      for key in (c[5] or ''):gmatch('%S+') do ctl(c, key, knob_val(c[3], knob_key(key)), b, edir, sdir, cfg) end
+    end)
+  end
+  assertTrue(2*ne > n, string.format('knobs with a measured effect: %d of %d', ne, n))
 end
 
 -- knobs of zero value without continuation: named errors, Lua and C++ (not a wrong derivative); fringes
