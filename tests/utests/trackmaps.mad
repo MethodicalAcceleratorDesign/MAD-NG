@@ -722,6 +722,81 @@ function TestTrackMaps:testOrderRF ()
   assertTrue(ok, tostring(err))
 end
 
+-- negative controls of testOrder and testOrderRF (charge 1, edir = sdir = 1): a wrong coefficient of the
+-- Yoshida scheme of the method p in the Lua integrators (MAD.symint.yoshida; the C++ maps of the references
+-- have their own): p = 4, 6, 8, the first kick times 1+1e-3, the middle kick and the lengths recomputed
+-- (still consistent and symmetric: order 2); p = 2, the kick and the lengths times 1+1e-3 (inconsistent:
+-- order 0). The criterion of assertOrder must fail for the Lua maps, which pass it without the error
+-- (same harness), and the Lua particle must leave the order 0 of the C++ map. Wrong order: the errors
+-- e(n) of the method p must fail the criterion for the orders p-2 and p+2 (the only control of the thick
+-- RF, whose integrators copy their coefficients at load). Exact bodies: a field error of 1e-8 must fail
+-- e(n) < 100 r
+function TestTrackMaps:testOrderNegative ()
+  local yo, b = MAD.symint.yoshida, getbeams()[1]
+  local function orderok (e, p, r) -- criterion of assertOrder, observed order
+    local k = 0
+    for i=1,#e do if e[i] >= 100*r then k = i else break end end
+    if k < 2 then return false, 0/0 end
+    local q = order(e[k-1], e[k])
+    return abs(q-p) < 0.5, q
+  end
+  local function wrong (p) -- error injected in yo[p], returns the restore function
+    local d, k = yo[p][1], yo[p][2]
+    local d0, k0, n = {table.unpack(d)}, {table.unpack(k)}, #k
+    k[1] = k[1]*(1+1e-3)
+    if p == 2 then d[1] = d[1]*(1+1e-3) -- RF: Gauss-Legendre kicks of their own, Yoshida lengths
+    else
+      local s = 0 for i=1,n-1 do s = s + k[i] end
+      k[n], d[1] = 1-2*s, k[1]/2
+      for i=2,n do d[i] = (k[i]+k[i-1])/2 end
+    end
+    return function () for i=1,#d0 do d[i] = d0[i] end ; for i=1,#k0 do k[i] = k0[i] end end
+  end
+  local function byname (lst, nam) for _,c in ipairs(lst) do if c[1] == nam then return c end end end
+  local glk = option.nocavglk
+  for _,cs in ipairs{ {thick, 'quad_mult', false}, {thick, 'sbend_k1', false}, {rf, 'rfcav', true} } do
+    local c = byname(cs[1], cs[2])
+    option.nocavglk = cs[3] -- RF: Yoshida kicks
+    local ref = body(c, b, 1, 1, 'TKT', 8, 32, true)
+    local r = dist(ref, body(c, b, 1, 1, 'DKD', 8, 64, true))
+    for _,model in ipairs{'TKT','DKD'} do for _,p in ipairs{2,4,6,8} do
+      local msg = string.format('%s %s method=%d', c[1], model, p)
+      local function errs ()
+        local e = {} for i,n in ipairs(slices) do e[i] = dist(body(c, b, 1, 1, model, p, n, false), ref) end
+        return e
+      end
+      local e0 = errs()
+      local ok, q = orderok(e0, p, r)
+      assertTrue(ok, string.format('%s: Lua maps, observed order %.2f', msg, q))
+      for _,w in ipairs{p-2, p+2} do -- wrong order claimed
+        assertTrue(not orderok(e0, w, r), string.format('%s: order %d not rejected (%.2f)', msg, w, q))
+      end
+      if cs[3] then goto continue end -- RF: Gauss-Legendre and Yoshida coefficients copied at load
+      local restore = wrong(p)
+      local st, e, pl = pcall(function () return errs(), body(c, b, 1, 1, model, p, 4, false, 0) end)
+      restore()
+      assertTrue(st, tostring(e))
+      ok, q = orderok(e, p, r)
+      assertTrue(not ok, string.format('%s: wrong coefficient not detected, observed order %.2f', msg, q))
+      local mc, dp = body(c, b, 1, 1, model, p, 4, true), 0
+      for j,k in ipairs(names) do dp = max(dp, abs(pl[k]-mc[j]:get(1))/(abs(Xc[k])+abs(pl[k]))) end
+      assertTrue(dp > 4*2^(p/2+1)*eps, string.format('%s: particle vs map %.1e', msg, dp))
+      ::continue::
+    end end
+  end
+  option.nocavglk = glk
+  for _,ex in ipairs{ {'sbend', 'TKT'}, {'sol', 'TKT'}, {'sol', 'DKD'} } do -- exact bodies, field error
+    local c = byname(thick, ex[1])
+    local ce = { c[1], \s,bm -> c[2](s*(1+1e-8), bm) }
+    local ref = body(c, b, 1, 1, 'TKT', 8, 32, true)
+    local r = dist(ref, body(c, b, 1, 1, 'DKD', 8, 64, true))
+    for i,n in ipairs(slices) do
+      local e = dist(body(ce, b, 1, 1, ex[2], 2, n, true), ref)
+      assertTrue(e >= 100*r, string.format('%s %s nslice=%d: field error not detected, %.1e', ex[1], ex[2], n, e))
+    end
+  end
+end
+
 -- Lorentz force ----------------------------------------------------------------o
 
 -- bodies and their fields per unit charge and reference momentum:
