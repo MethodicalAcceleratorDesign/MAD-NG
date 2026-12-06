@@ -86,16 +86,18 @@ local function record (test, row)
   local t = res[test] ; t[#t+1] = row
 end
 
--- check |r - ref| <= bound, recorded
-local function check (test, name, case, r, ref, bound)
-  local d = abs(r-ref)
+-- check |mad - ind| <= bound, recorded: mad = value of the tested path (MAD-NG: twiss, normal forms, match,
+-- or a ratio of them to a theory), ind = value of the independent path (FD, tracking, formula; 1 or 0 for
+-- a ratio or a residual); the row keeps this order (columns MAD-NG, independent of the tables)
+local function check (test, name, case, mad, ind, bound)
+  local d = abs(mad-ind)
   if neg then
     neg.n[name] = (neg.n[name] or 0)+1
     if not (d <= bound) then neg.fail[name] = (neg.fail[name] or 0)+1 end
     return
   end
-  record(test, {name, case, r, ref, d, bound})
-  assertTrue(d <= bound, string.format('%s %s: |%.12g - %.12g| = %.2e > %.2e', name, case, r, ref, d, bound))
+  record(test, {name, case, mad, ind, d, bound})
+  assertTrue(d <= bound, string.format('%s %s: |%.12g - %.12g| = %.2e > %.2e', name, case, mad, ind, d, bound))
 end
 
 -- tested path (twiss, maps of the normal forms): in a negative control, error injected by neg.err in
@@ -294,7 +296,7 @@ function TestCrossCheck:testTunes ()
     for p,qn in ipairs{'q1','q2'} do
       local r = (4*f2[p]-f1[p])/3
       local mu = 2*pi*tw[qn]
-      check('testTunes', qn, cs, r, tw[qn]%1, abs(r-f2[p]) + rnd(#seq, 5e-5)/(2*pi*abs(sin(mu))))
+      check('testTunes', qn, cs, tw[qn]%1, r, abs(r-f2[p]) + rnd(#seq, 5e-5)/(2*pi*abs(sin(mu))))
     end
   end
 end
@@ -328,7 +330,7 @@ function TestCrossCheck:testChromDisp ()
       local r1, r2 = (4*f[2][k]-f[1][k])/3, (4*f[3][k]-f[2][k])/3
       local mu = 2*pi*(k == 1 and tw.q1 or tw.q2)
       local rd = k <= 2 and eh[k] + 2*rnd(#seq, 1e-4)/(2*pi*abs(sin(mu)))/1e-3 or 2*1e-14/1e-3
-      check('testChromDisp', nam, cs, r2, ref[k], abs(r1-r2) + rd)
+      check('testChromDisp', nam, cs, ref[k], r2, abs(r1-r2) + rd)
     end
   end
 end
@@ -394,12 +396,12 @@ function TestCrossCheck:testCoupling ()
       local eq, dv = rndmode(m2, kb, rnd(#seq, 5e-5), 4)
       local f = abs(tw[qn])%1 ; f = min(f, 1-f)
       local r = (4*b.q-a.q)/3
-      check('testCoupling', qn, cs, r, f, abs(r-b.q) + eq)
+      check('testCoupling', qn, cs, f, r, abs(r-b.q) + eq)
       for i,pl in ipairs{1, 3} do -- coordinates x, y
         local ba, bb = a.v[pl]:cabs()^2, b.v[pl]:cabs()^2
         local r = (4*bb-ba)/3
         local bn = 'beta'..i..k
-        check('testCoupling', bn, cs, r, tw[bn][1], abs(r-bb) + 2*sqrt(bb)*dv[pl] + dv[pl]^2)
+        check('testCoupling', bn, cs, tw[bn][1], r, abs(r-bb) + 2*sqrt(bb)*dv[pl] + dv[pl]^2)
       end
     end
   end
@@ -425,13 +427,13 @@ function TestCrossCheck:test6D ()
       local eq, dv = rndmode(m2, kb, rnd(#seq, 5e-5), 6)
       local f = abs(tw[qn])%1 ; f = min(f, 1-f)
       local r = (4*b.q-a.q)/3
-      check('test6D', qn, cs, r, f, abs(r-b.q) + eq)
+      check('test6D', qn, cs, f, r, abs(r-b.q) + eq)
       for _,d in ipairs{ {'beta11', 1, 'x'}, {'beta22', 2, 'y'}, {'beta33', 3, 't'}, {'beta13', 3, 'x'} } do
         if d[2] == k then
           local pl = ix[d[3]]
           local ba, bb = a.v[pl]:cabs()^2, b.v[pl]:cabs()^2
           local r = (4*bb-ba)/3
-          check('test6D', d[1], cs, r, tw[d[1]][1], abs(r-bb) + 2*sqrt(bb)*dv[pl] + dv[pl]^2)
+          check('test6D', d[1], cs, tw[d[1]][1], r, abs(r-bb) + 2*sqrt(bb)*dv[pl] + dv[pl]^2)
         end
       end
     end
@@ -535,7 +537,7 @@ function TestCrossCheck:testDetuning ()
     end
     return q, abs(A)
   end
-  for _,c in ipairs(cases(pbeams)) do
+  for _,c in ipairs(cases(qbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {oct=k3l})
     local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
@@ -591,7 +593,7 @@ function TestCrossCheck:testDetuning ()
       local f, Js = slopes({2e-7, 1e-7}, pj, pq)
       local r = {}
       for i=1,2 do r[i] = (Js[i][1]*f[i][2]-Js[i][2]*f[i][1])/(Js[i][1]-Js[i][2]) end
-      check('testDetuning', nam, cs, r[1], ref, abs(r[1]-f[1][2]) + abs(r[1]-r[2]) + 2*dl/Js[1][2])
+      check('testDetuning', nam, cs, ref, r[1], abs(r[1]-f[1][2]) + abs(r[1]-r[2]) + 2*dl/Js[1][2])
       record('testDetuning', {nam..' (first order formula)', cs, ana, ref, abs(ana-ref), 0})
       if nam == 'anhx10' then -- second order: slopes s1 (J = 4e-6, 2e-6), s2 (2e-6, 1e-6) of f against J,
         -- = anhx20/2 + anhx30/6 (Ja + Jb): extrapolated linearly in Ja + Jb to 0, rs = 2 s2 - s1
@@ -605,7 +607,7 @@ function TestCrossCheck:testDetuning ()
         local J1 = J[1]
         local e1 = (2*dl/J1[1] + 2*dl/J1[2])/(J1[1]-J1[2]) -- rounding of s1, s2
         local e2 = (2*dl/J1[2] + 2*dl/J1[3])/(J1[2]-J1[3])
-        check('testDetuning', 'anhx20/2', cs, rs[1], nf:anhx{2,0}/2, abs(rs[1]-s2) + abs(rs[1]-rs[2]) + 2*e2 + e1)
+        check('testDetuning', 'anhx20/2', cs, nf:anhx{2,0}/2, rs[1], abs(rs[1]-s2) + abs(rs[1]-rs[2]) + 2*e2 + e1)
       end
     end
   end
@@ -701,30 +703,34 @@ function TestCrossCheck:testRadiation ()
   end
 end
 
--- match of the tunes by twiss (k1 of the quadrupoles) against the FD tunes of tracking
+-- match of the tunes by twiss (k1 of the quadrupoles, strengths edir kf/q, edir kd/q of the equivalent
+-- rings) against the FD tunes of tracking; twiss gives the signed tunes sdir q (sdir=-1: the one-turn map
+-- is the inverse), the target is sdir q
 function TestCrossCheck:testMatchTunes ()
-  local bm  = pbeams[1]
-  local seq = ring(1, 1, {})
-  local kf, kd = 0.35, -0.35
-  for i=0,9 do
-    seq['qf'..i].k1 = \-> kf
-    seq['qd'..i].k1 = \-> kd
-  end
-  local q1, q2 = 2.23, 1.31
-  local st = match {
-    command   := twp { sequence=seq, beam=bm, info=0 },
-    variables = { { var='kf', get=\-> kf, set=function (v) kf = v end },
-                  { var='kd', get=\-> kd, set=function (v) kd = v end } },
-    equalities = { { expr=\t -> t.q1-q1, name='q1' }, { expr=\t -> t.q2-q2, name='q2' } },
-    objective = { fmin=1e-12 }, maxcall=100, info=0 }
-  local tw = twp { sequence=seq, beam=bm, info=0 }
-  local X = {0,0,0,0,0,0}
-  local f1, f2 = jtunes(jac4(seq, bm, 1, X, 1e-4)), jtunes(jac4(seq, bm, 1, X, 5e-5))
-  for p,q in ipairs{q1, q2} do
-    local r = (4*f2[p]-f1[p])/3
-    check('testMatchTunes', 'q'..p, 'proton edir=1 sdir=1', r, q%1,
-          abs(r-f2[p]) + abs(tw['q'..p]-q) + rnd(#seq, 5e-5)/(2*pi*abs(sin(2*pi*q))))
-    assertTrue(abs(tw['q'..p]-q) < 1e-10, 'matched q'..p..' '..tw['q'..p]..' ('..st..')')
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {})
+    local kf, kd, k = 0.35, -0.35, edir/bm.charge
+    for i=0,9 do
+      seq['qf'..i].k1 = \-> kf*k
+      seq['qd'..i].k1 = \-> kd*k
+    end
+    local q1, q2 = sdir*2.23, sdir*1.31
+    local st = match {
+      command   := twp { sequence=seq, beam=bm, dir=sdir, info=0 },
+      variables = { { var='kf', get=\-> kf, set=function (v) kf = v end },
+                    { var='kd', get=\-> kd, set=function (v) kd = v end } },
+      equalities = { { expr=\t -> t.q1-q1, name='q1' }, { expr=\t -> t.q2-q2, name='q2' } },
+      objective = { fmin=1e-12 }, maxcall=100, info=0 }
+    local tw = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local X = {0,0,0,0,0,0}
+    local f1, f2 = jtunes(jac4(seq, bm, sdir, X, 1e-4)), jtunes(jac4(seq, bm, sdir, X, 5e-5))
+    for p,q in ipairs{q1, q2} do
+      local r = (4*f2[p]-f1[p])/3
+      check('testMatchTunes', 'q'..p, cs, q%1, r,
+            abs(r-f2[p]) + abs(tw['q'..p]-q) + rnd(#seq, 5e-5)/(2*pi*abs(sin(2*pi*q))))
+      assertTrue(abs(tw['q'..p]-q) < 1e-10, cs..': matched q'..p..' '..tw['q'..p]..' ('..st..')')
+    end
   end
 end
 
