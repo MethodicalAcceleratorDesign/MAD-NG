@@ -121,21 +121,24 @@ package.path = './?.mad;'..package.path
 local V = require 'val_common'
 local T, R = V.test, V.val
 
-local mat, cnt = V.matrix(), {}
-local function count (k) cnt[k] = (cnt[k] or 0)+1 end
+local mat, cnt, kmat = V.matrix(), {}, {}
+local function count (k, b, edir, sdir, cm, g) -- g: collector of the cells run (default k)
+  cnt[k] = (cnt[k] or 0)+1
+  if b then g = g or k ; kmat[g] = kmat[g] or V.matrix() ; kmat[g]:add(b, edir, sdir, 0, cm) end
+end
 local function upd (t, k, v) t[k] = max(t[k] or 0, v) end
 
 -- misalignment and ray continuity -------------------------------------------------------o
 
 local smis, sray = {}, {}
 R.report.misalign = function (c, b, edir, sdir, cm, r)
-  upd(smis, c[1], r) ; count('misalign') ; mat:add(b, edir, sdir, r)
+  upd(smis, c[1], r) ; count('misalign', b, edir, sdir, cm) ; mat:add(b, edir, sdir, r)
 end
 R.report.ray = function (c, b, edir, sdir, cm, dp, dd)
   local s = sray[c[1]] or {0, 0} ; sray[c[1]] = s
-  s[1], s[2] = max(s[1], dp), max(s[2], dd) ; count('ray') ; mat:add(b, edir, sdir, max(dp, dd)/24)
+  s[1], s[2] = max(s[1], dp), max(s[2], dd) ; count('ray', b, edir, sdir, cm, 'misalign') ; mat:add(b, edir, sdir, max(dp, dd)/24)
 end
-T:testMisalignPatches() ; T:testRayContinuity() -- an assertion that fails stops the script
+V.run(T, 'testMisalignPatches', 'testRayContinuity') -- an assertion that fails stops the script
 
 local rows = {}
 for _,c in ipairs(R.maps) do
@@ -151,10 +154,10 @@ V.csv('equiv_misalign', {'map', 'element', 'misaligned vs patches / (eps |G^2|)'
 local ssub, ozero = {}, {}
 R.report.subelem = function (p, mis, straight, b, edir, sdir, cm, r)
   local k = p[1]..(mis and ' misaligned' or '')..(straight and ' straight' or '')
-  upd(ssub, k, r) ; count('subelem') ; mat:add(b, edir, sdir, r)
+  upd(ssub, k, r) ; count('subelem', b, edir, sdir, cm) ; mat:add(b, edir, sdir, r)
 end
 R.report.subzero = function (c, b, edir, sdir, cm, r)
-  upd(ozero, c[1], r) ; count('subzero') ; mat:add(b, edir, sdir, r)
+  upd(ozero, c[1], r) ; count('subzero', b, edir, sdir, cm) ; mat:add(b, edir, sdir, r)
 end
 local nzero, nzctl = {}, 0 -- control: kick 1e-10 of the middle sub-element, smallest ratio
 R.report.subzeroctl = function (c, b, edir, sdir, cm, w)
@@ -169,9 +172,9 @@ end
 R.report.subray = function (p, straight, b, edir, sdir, cm, dp, dd)
   local k = p[1]..(straight and ' straight' or '')
   local s = sclo[k] or {0, 0, 0} ; sclo[k] = s
-  s[2], s[3] = max(s[2], dp), max(s[3], dd) ; count('subray') ; mat:add(b, edir, sdir, max(dp, dd)/24)
+  s[2], s[3] = max(s[2], dp), max(s[3], dd) ; count('subray', b, edir, sdir, cm) ; mat:add(b, edir, sdir, max(dp, dd)/24)
 end
-T:testSubelemPieces() ; T:testSubelemZero() ; T:testSubelemNested() ; T:testSubelemClosure()
+V.run(T, 'testSubelemPieces', 'testSubelemZero', 'testSubelemNested', 'testSubelemClosure')
 
 rows = {}
 local subs_of = { [false]='marker, thin multipole, thick kicker', [true]='marker, thin multipole, thick sbend' }
@@ -210,9 +213,9 @@ V.csv('equiv_subzero', {'map', 'element', 'distance / (eps |G^2|)',
 local sasm = {}
 R.report.assembly = function (a, mis, b, edir, sdir, cm, kind, r)
   local k = a[1]..'|'..kind..'|'..tostring(mis)
-  upd(sasm, k, r) ; count('assembly') ; mat:add(b, edir, sdir, kind == 'survey' and r/24 or r)
+  upd(sasm, k, r) ; count('assembly', b, edir, sdir, cm) ; mat:add(b, edir, sdir, kind == 'survey' and r/24 or r)
 end
-T:testAssembly()
+V.run(T, 'testAssembly')
 
 rows = {}
 local checks = { {'flattened', false, 'flattened sequence'}, {'flattened', true, 'flattened sequence'},
@@ -235,9 +238,9 @@ R.report.thin = function (c, b, edir, sdir, cm, e, r)
   local q = log(e[#e-1]/e[#e])/log(2)
   local s = qthin[c[1]] or {1e9, -1e9} ; qthin[c[1]] = s
   s[1], s[2] = min(s[1], q), max(s[2], q)
-  upd(rthin, c[1], r) ; count('thin') ; mat:add(b, edir, sdir, 0)
+  upd(rthin, c[1], r) ; count('thin', b, edir, sdir, cm) ; mat:add(b, edir, sdir, 0)
 end
-T:testThickThin()
+V.run(T, 'testThickThin')
 
 rows = {}
 local orows, curves = {}, {}
@@ -257,7 +260,7 @@ V.figure('equiv_thin', { x=lv, curves=curves, legendpos='right bottom',
 
 -- control ------------------------------------------------------------------------------o
 
-T:testEquivalenceControl()
+V.run(T, 'testEquivalenceControl')
 
 local crow, b, f = {}, R.beams()[4], 1+1e-10
 for _,c in ipairs(R.maps) do if c[1] == 'sbend_face' or c[1] == 'quad_tilt' or c[1] == 'mult' then
@@ -289,7 +292,7 @@ Measure: distance of the two constructions (largest over the 6 coordinates of th
 all the coefficients, and largest difference of the particles) divided by the rounding scale eps |G^2|, G being
 the sum of the 36 derivatives of the map with the |coefficients|; the two constructions are the same motion to
 the rounding when the measure is below 1. ]]
-local matrix = 'Over the matrix: '..V.cells..', Lua and C++ maps. '
+local function matrix (k) return 'Over the matrix: '..(k and kmat[k] or mat):cells()..'. ' end
 
 V.ctx('equiv_misalign', string.format([[
 Each element alone in a sequence of its length, 2 slices, misalignment dx = 1e-3, dy = -2e-3, dz = 3e-3 m,
@@ -300,7 +303,7 @@ excluded, quad_mis replaced by quad). %s Ray: the global ray of the particle fro
 coordinates of track, rows before and after the entry patch and the exit patch of the misalignment (before and
 after the patch for the patch elements): distance of the second point to the first ray over max(1, |V|) and
 difference of the unit directions, in units of eps, bound 6 (k+1) = 24 for k = 3 terms per coordinate (%d
-checks). %s]], orbit, cnt.misalign, measure, cnt.ray, matrix))
+checks). %s]], orbit, cnt.misalign, measure, cnt.ray, matrix'misalign'))
 
 V.ctx('equiv_subelem', string.format([[
 Parent of length 2 m, method 4, model TKT, 2 slices, with a marker at 0.2, a thin multipole (knl = {1e-3, 0.02,
@@ -310,7 +313,7 @@ a straight parent, an sbend of the same curvature in a curved parent, or the str
 times the fractions, entry face on the first piece and exit face on the last, internal fringes killed, the
 sub-elements with the tilt of the parent added; misaligned parent (as for the elements) against the assembly of
 its pieces with the same misalignment. Rows compared: coordinates saved at the sub-elements (untilted parents).
-%s; %d checks. %s %s]], orbit, cnt.subelem, measure, matrix))
+%s; %d checks. %s %s]], orbit, cnt.subelem, measure, matrix'subelem'))
 
 V.ctx('equiv_subclose', string.format([[
 The misaligned parents with sub-elements of the previous table (same misalignment). Survey: exit frame of the
@@ -319,14 +322,14 @@ and sdir = +1, -1 (%d checks): the exit closure restores the nominal frame of th
 difference of V over max(1, |V|) and of W, in units of eps. Ray: the global ray of the particle from the frames
 of survey and the coordinates of track, rows before and after the entry and the exit patches of the
 misalignment of the parent, in units of eps (%d checks); bound 24 for both. %s. %s]], cnt.subclose, cnt.subray,
-  orbit, matrix))
+  orbit, matrix'subray'))
 
 V.ctx('equiv_subzero', string.format([[
 Each thick element alone in a sequence of 3 m, method 4: a marker, a multipole of zero strength and a marker at
 1/4, 1/2 and 3/4 of the length, one slice per step, against the element in 4 slices (wiggler: sub-elements at
 0.2, 0.5, 0.7 at the boundaries of its 10 poles, one slice against one slice per pole). %s; %d checks. %s %s
 Control: the middle multipole with knl[1] = 1e-10 (charge -3, both directions, Lua and C++), %d checks, each must
-exceed the bound 1.]], orbit, cnt.subzero, measure, matrix, nzctl))
+exceed the bound 1.]], orbit, cnt.subzero, measure, matrix'subzero', nzctl))
 
 V.ctx('equiv_assembly', string.format([[
 Sequence of 5 m: straight assembly (quadrupole tilted, multipole) at 0.5 m of length 1.5 m; curved assembly
@@ -341,13 +344,13 @@ assemblies, each element with the misalignment F^-1 G F M from the nominal frame
 against charge +1 (same mass and energy) with the fields times q; direction of the sequence: edir = -1 against
 the content with its curvatures, faces and magnetic strengths flipped in edir = +1; backward of forward against
 the identity (scale eps |G^2| of the forward map); survey: exit frame of the survey of the misaligned assembly
-against the nominal one, in units of eps, bound 24. %s; %d checks. %s %s]], orbit, cnt.assembly, measure, matrix))
+against the nominal one, in units of eps, bound 24. %s; %d checks. %s %s]], orbit, cnt.assembly, measure, matrix'assembly'))
 
 local thin_setup = string.format([[
 Thick element of length l = 0.2 to 0.0125 m with its integrated strengths fixed (method 8, 4 slices, fringes off)
 against its thin element at l/2 between two drifts, strengths times 1/|charge|, %s. Distance of the maps (order
 3, largest over the 6 coordinates of the sum of the |differences| of the coefficients), largest over the matrix
-(%s; %d checks of the observed order). ]], orbit, V.cells..', Lua and C++ maps', cnt.thin)
+(%s; %d checks of the observed order). ]], orbit, kmat.thin:cells(), cnt.thin)
 
 V.ctx('equiv_thin', thin_setup..[[
 Strengths: quadrupole k1 l = 0.2, k1s l = 0.05; sextupole k2 l = 1, k2s l = 0.5; octupole k3 l = 10; decapole
@@ -371,9 +374,37 @@ flattened nested assembly scaled by 1 + 1e-10; the strengths of the thin element
 order below 0.5: an error independent of l). Each measure must exceed its bound (the order must stay below
 0.5).]])
 
-V.ctx('equiv_matrix', matrix..[[
+V.ctx('equiv_matrix', matrix()..[[
 Number of checks and largest measure over its bound per cell of the matrix (misalignments, ray continuity,
 sub-elements, assemblies; the thin limits are counted with a measure 0, their criterion is the observed order).]])
+
+local ectl = 'testEquivalenceControl'
+V.coverage('equivalence', {
+  { 'A misaligned element is the element between the patches of its misalignment and of the exit closure.',
+    test='testMisalignPatches', ref='frame algebra of the test, independent of the code (survey gives the nominal '
+  ..'frames only)', ctl=ectl, what='misalignment scaled by 1 + 1e-10 detected', cells=kmat.misalign },
+  { 'The global ray of the particle is continuous across the patches of the misalignments.',
+    test='testRayContinuity', ref='ray from the frames of survey and the coordinates of track', ctl=ectl,
+    what='x of the rows after the patches scaled by 1 + 1e-10 detected', cells=kmat.misalign },
+  { 'A parent with sub-elements is its pieces (misaligned: the assembly of its pieces).', test='testSubelemPieces',
+    ref='the parent cut in pieces at the sub-elements', ctl=ectl, what='k1 of the parent scaled by 1 + 1e-10 '
+  ..'detected', cells=kmat.subelem },
+  { 'The survey of a misaligned parent ends on its nominal frame and the ray is continuous across its patches.',
+    test='testSubelemClosure', ref='survey of the parent without misalignment', ctl=ectl, what='angle of the '
+  ..'nominal parent and x after its patches scaled by 1 + 1e-10 detected', cells=kmat.subray },
+  { 'Sub-elements of zero strength with one slice per step are the element in as many slices (RF included).',
+    test='testSubelemZero', ref='the element in slices', ctl='testSubelemZero', what='a kick of 1e-10 of the '
+  ..'middle sub-element detected', cells=kmat.subzero },
+  { 'Nested sub-elements are rejected; a sub-element without sub-elements is accepted.', test='testSubelemNested',
+    ctl='testSubelemNested' },
+  { 'An assembly is its flattened sequence; its misalignment moves its content as a rigid body; charge, direction '
+  ..'of the sequence and reversal hold for assemblies.', test='testAssembly', ref='flattened sequence with the '
+  ..'misalignments from the nominal frames of survey', ctl=ectl, what='misalignments of the flattened nested '
+  ..'assembly scaled by 1 + 1e-10 detected', cells=kmat.assembly },
+  { 'The thin elements are the limit of the thick elements of fixed integrated strengths.', test='testThickThin',
+    ref='the thick element of decreasing length', ctl=ectl, what='strengths of the thin element scaled by 1 + 1e-2: '
+  ..'the observed order falls below 0.5', cells=kmat.thin },
+})
 
 V.close()
 print(string.format('equivalence: %d + %d + %d + %d + %d + %d + %d + %d checks -> %s', cnt.misalign, cnt.ray,

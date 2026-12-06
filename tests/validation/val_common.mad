@@ -26,8 +26,12 @@
       <name>.pdf .png  figure
       <name>.ctx.rst   context (caption): version, setup, reference, criterion
     (each table and each figure has its context).
+      <chapter>_coverage.rst  claims of the chapter, each with its test, its
+                       independent reference, its negative control and the cells
+                       that ran: Validated (reference and control) or Verified
   - This module: output directory, access to the tests, csv, context, figures,
-    count of the checks per cell of the matrix of the directions and charges.
+    count of the checks per cell of the matrix of the directions and charges,
+    text of the cells that ran (never a constant), tests run (V.run), coverage.
 
   Usage: cd tests/validation ; mad val_all.mad [outdir]   (or one val_<chapter>.mad)
 
@@ -87,24 +91,78 @@ function M.ctx (name, text)
   f:close()
 end
 
--- the matrix of the directions and charges, for the contexts
-M.cells = 'track direction sdir = +1, -1, sequence direction edir = +1, -1, charges +1, -1 (2 GeV), +2 (mass '
-        ..'3.7 GeV, 20 GeV), -3 (mass 10 GeV, 50 GeV)'
-
--- checks per cell of the matrix: charge, edir, sdir; r = measure over its bound
+-- checks per cell of the matrix: charge, edir, sdir; r = measure over its bound; cm: C++ (true) or Lua
+-- (false) maps, nil if not known. m:cells() is the text of the cells that ran (the contexts state what
+-- was executed, not what the test intends)
 function M.matrix ()
-  local cells, order = {}, {}
+  local cells, order, beams, bord, sd, ed, cms = {}, {}, {}, {}, {}, {}, {}
   local m = {}
-  function m:add (b, edir, sdir, r)
+  function m:add (b, edir, sdir, r, cm)
     local k = string.format('%d %d %d', b.charge, edir, sdir)
     local c = cells[k]
     if not c then c = { b.charge, edir, sdir, 0, 0 } ; cells[k] = c ; order[#order+1] = c end
-    c[4], c[5] = c[4]+1, max(c[5], r)
+    c[4], c[5] = c[4]+1, max(c[5], r or 0)
+    local kb = string.format('%d %.10g %.10g', b.charge, b.mass, b.energy)
+    if not beams[kb] then beams[kb] = true ; bord[#bord+1] = { b.charge, b.mass, b.energy } end
+    sd[sdir], ed[edir] = true, true
+    if cm ~= nil then cms[cm] = true end
   end
   function m:write (name)
     M.csv(name, {'charge', 'edir', 'sdir', 'checks', 'largest measure / bound'}, order)
   end
+  function m:cells ()
+    assert(#order > 0, 'no cell of the matrix recorded')
+    local function dirs (t)
+      local r = {} ; for _,v in ipairs{1,-1} do if t[v] then r[#r+1] = string.format('%+d', v) end end
+      return table.concat(r, ', ')
+    end
+    local ch = {}
+    for _,b in ipairs(bord) do ch[#ch+1] = string.format('%+d (mass %.4g GeV, %.4g GeV)', b[1], b[2], b[3]) end
+    local mp = cms[true] and cms[false] and ', Lua and C++ maps' or cms[true] and ', C++ maps'
+                                                               or cms[false] and ', Lua maps' or ''
+    return string.format('track direction sdir = %s, sequence direction edir = %s, charges %s (%d cells run)%s',
+                         dirs(sd), dirs(ed), table.concat(ch, ', '), #order, mp)
+  end
+  function m:cov () -- text of the coverage file: cells run out of the 16 of the matrix, listed below 16
+    local s = 'Cells: '..m:cells():gsub(' %((%d+) cells run%)', ' (%1 of 16)')
+    if #order < 16 then
+      local l = {}
+      for _,c in ipairs(order) do l[#l+1] = string.format('charge %+d, edir %+d, sdir %+d', c[1], c[2], c[3]) end
+      s = s..'; '..table.concat(l, '; ')
+    end
+    return s
+  end
   return m
+end
+
+-- tests run by the script, each passed (an assertion that fails stops the script): V.run(T, 'testA', ..)
+local ran = {}
+function M.run (T, ...)
+  for _,name in ipairs{...} do T[name](T) ; ran[name] = true end
+end
+
+-- file <chapter>_coverage.rst, included by the chapter of the manual: one item per claim, classified from
+-- the execution. Entry: { 'claim', test=, ref=, ctl=, what=, cells=collector or cases=text, kind= }.
+-- Validated: an independent reference, and the test and its negative control ran (a control asserts that
+-- its injected error fails the criterion); Verified: no reference or no control, or kind = 'verification'
+-- (identity of code paths, Lua = C++, bit for bit). An entry whose test or control did not run stops the
+-- script.
+function M.coverage (name, entries)
+  local out = { [true]={}, [false]={} }
+  for _,e in ipairs(entries) do
+    assert(ran[e.test], 'coverage '..name..': '..e.test..' did not run')
+    assert(not e.ctl or ran[e.ctl], 'coverage '..name..': control '..tostring(e.ctl)..' did not run')
+    local s = { rst(e[1]), ' Test :literal:`'..e.test..'`' }
+    if e.ref then s[#s+1] = '; reference: '..rst(e.ref) end
+    if e.ctl then s[#s+1] = '; control :literal:`'..e.ctl..'`'..(e.what and ' ('..rst(e.what)..')' or '') end
+    if e.cells then s[#s+1] = '. '..rst(e.cells:cov()) elseif e.cases then s[#s+1] = '. '..rst(e.cases) end
+    local v = e.ref ~= nil and e.ctl ~= nil and e.kind ~= 'verification'
+    out[v][#out[v]+1] = '- '..table.concat(s)..'.'
+  end
+  local f = assert(io.open(M.dir..'/'..name..'_coverage.rst', 'w'))
+  if #out[true]  > 0 then f:write('**Validated.**\n\n', table.concat(out[true], '\n'), '\n\n') end
+  if #out[false] > 0 then f:write('**Verified, not validated.**\n\n', table.concat(out[false], '\n'), '\n') end
+  f:close()
 end
 
 -- figure <name>.pdf and <name>.png: curves = { { y=vector, label=, style= }, ... } against x

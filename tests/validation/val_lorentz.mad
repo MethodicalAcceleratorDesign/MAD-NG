@@ -112,10 +112,10 @@ R.report.lorentz = function (c, b, edir, sdir, cm, d, tol, drk, dmap)
   local s = stat[c[1]] ; if not s then s = { n=0, r=-1 } ; stat[c[1]] = s end
   s.n, nchk = s.n+1, nchk+1
   if d/tol > s.r then s.r, s.d, s.tol, s.drk, s.dmap = d/tol, d, tol, drk, dmap end
-  mat:add(b, edir, sdir, d/tol)
+  mat:add(b, edir, sdir, d/tol, cm)
 end
 
-T:testLorentz() -- an assertion that fails stops the script
+V.run(T, 'testLorentz') -- an assertion that fails stops the script
 R.report.lorentz = nil
 
 local rows = {}
@@ -129,14 +129,15 @@ mat:write('lorentz_matrix')
 
 -- negative control: strengths of the body times 1+1e-5, every check must fail ----------o
 
-local neg, nneg = {}, 0
+local neg, nneg, nmat = {}, 0, V.matrix()
 R.report.lorentzctl = function (c, b, edir, sdir, cm, d, tol)
   local s = neg[c[1]] ; if not s then s = { n=0, f=0, r=math.huge } ; neg[c[1]] = s end
   s.n, nneg = s.n+1, nneg+1
+  nmat:add(b, edir, sdir, d/tol, cm)
   if d > tol then s.f = s.f+1 end
   if d/tol < s.r then s.r = d/tol end
 end
-T:testLorentzControl() -- an assertion that fails stops the script
+V.run(T, 'testLorentzControl') -- an assertion that fails stops the script
 R.report.lorentzctl = nil
 local nrows = {}
 for i,c in ipairs(R.fields) do
@@ -155,13 +156,14 @@ damap as state. Distance: largest over the 6 coordinates of the sum of the |diff
 
 -- thin bend vs sector bend over the matrix ---------------------------------------------o
 
-local tb, TB = {}, R.TB
+local tb, TB, tbm = {}, R.TB, V.matrix()
 R.report.thinbend = function (b, edir, sdir, e, ns, r)
   local q = {}
   for i=1,#e-1 do q[i] = math.log(e[i]/e[i+1])/math.log(2) end
   tb[#tb+1] = { b.charge, edir, sdir, e[1], e[#e], r, q[1], q[#q], e=e, ns=ns }
+  tbm:add(b, edir, sdir, 0)
 end
-T:testThinBend() ; T:testThinBendControl() -- an assertion that fails stops the script
+V.run(T, 'testThinBend', 'testThinBendControl') -- an assertion that fails stops the script
 R.report.thinbend = nil
 V.csv('lorentz_thinbend', {'charge', 'edir', 'sdir', 'e(1)', string.format('e(%d)', TB.nmax), 'r',
                            'observed order, 1 to 2 slices', string.format('observed order, %d to %d slices',
@@ -192,7 +194,7 @@ slices (Strang splitting). ]], TB.l, TB.a, TB.k0, TB.nmax)
 V.ctx('lorentz_thinbend', tbsetup..string.format([[
 Per cell of the matrix: %s, C++ maps; Lua maps equal to the C++ maps for all the coefficients and particles equal
 to the order 0 of the maps at 1 and 4 slices. Control: the field of the sector bend scaled by 1 + 1e-3 (charge -3)
-makes the observed order fall to 0.]], V.cells))
+makes the observed order fall to 0.]], tbm:cells()))
 V.ctx('lorentz_thinbend_law', tbsetup..[[
 Track direction sdir = +1, sequence direction edir = +1, charges +1, -1 (2 GeV), +2 (mass 3.7 GeV, 20 GeV), -3
 (mass 10 GeV, 50 GeV), C++ maps; slope -2 through the last point of the charge -3.]])
@@ -227,16 +229,28 @@ end
 V.ctx('lorentz', setup..string.format([[
 Map: method 8, model TKT, 16 slices. Runge-Kutta: 16 steps. Bound: change of the RK from 8 to 16 steps plus change
 of the map from 8 to 16 slices (each 255 times the error left, at the order 8) plus the rounding 16 eps |map|. For
-each body, the cell of the matrix where |map - RK| / bound is the largest: %s, Lua and C++ maps: %d bodies, %d
-checks.]], V.cells, #R.fields, nchk))
+each body, the cell of the matrix where |map - RK| / bound is the largest: %s: %d bodies, %d
+checks.]], mat:cells(), #R.fields, nchk))
 
 V.ctx('lorentz_matrix', setup..string.format([[
-Number of checks (Lua and C++ maps) and largest |map - RK| / bound per cell of the matrix: %s.]], V.cells))
+Number of checks and largest |map - RK| / bound per cell of the matrix: %s.]], mat:cells()))
 
 V.ctx('lorentz_negative', setup..string.format([[
 Negative control: every strength of the body (k0 to k5 and skews, kicks, solenoid ks, electric field) times 1 + 1e-5,
-the frame (angle) kept; same map, Runge-Kutta and bound as the table lorentz, %s, Lua and C++ maps: %d checks, each
-must fail (|map - RK| above the bound). Smallest ratio over the cells of each body.]], V.cells, nneg))
+the frame (angle) kept; same map, Runge-Kutta and bound as the table lorentz, %s: %d checks, each
+must fail (|map - RK| above the bound). Smallest ratio over the cells of each body.]], nmat:cells(), nneg))
+
+V.coverage('lorentz', {
+  { 'The maps of the bodies (method 8, model TKT, order 2: straight multipoles, sector bends with k0 and k1, '
+  ..'kicker, solenoid, electrostatic separator) are the solution of the equations of motion of the Lorentz force '
+  ..'in their field.', test='testLorentz', ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force, kinetic '
+  ..'momenta, no Hamiltonian', ctl='testLorentzControl', what='strengths times 1 + 1e-5 exceed the bound in every '
+  ..'cell', cells=mat },
+  { 'The line of thin bends converges to the sector bend at the order 2 for every field and charge; particles '
+  ..'equal the order 0 of the maps, Lua maps equal the C++ maps.', test='testThinBend', ref='exact map of the '
+  ..'sector bend (model TKT, no integrator)', ctl='testThinBendControl', what='field of the sector bend times 1 + '
+  ..'1e-3: the observed order falls', cells=tbm },
+})
 
 V.close()
 print(string.format('lorentz: %d bodies, %d checks, thin bend %d cells -> %s', #R.fields, nchk, #tb, V.dir))

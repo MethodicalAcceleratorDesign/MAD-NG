@@ -87,7 +87,7 @@ local nmap = R.knob_nmap
 -- measures of the unit test over the matrix --------------------------------------------o
 
 -- RF elements are checked twice (Yoshida kicks, then Gauss-Legendre kicks): counted once
-local stat, zero, zord, mat = {}, {}, {}, V.matrix()
+local stat, zero, zord, mat, zmat = {}, {}, {}, V.matrix(), V.matrix()
 R.report.knob = function (c, key, v, b, edir, sdir, r)
   local s = stat[c[1]]
   if not s then s = { keys={}, n=0, ne=0, rb=0, rl=0 } ; stat[c[1]] = s end
@@ -99,6 +99,7 @@ R.report.knob = function (c, key, v, b, edir, sdir, r)
   if r.dmx > tol then s.ne = s.ne+1 end
   if r.dmx > 0 then s.rl = max(s.rl, r.dlc/(nmap*eps*r.dmx)) end
   if r.fwd then -- length of zero value: cell of the largest ratio to the bound
+    zmat:add(b, edir, sdir, r.dd/tol)
     local k = c[1]..' '..key
     local z = zero[k]
     if not z then z = { c[1], c[2], key, 0, 0, 0, 0, r=-1 } ; zero[k] = z ; zord[#zord+1] = z end
@@ -107,7 +108,7 @@ R.report.knob = function (c, key, v, b, edir, sdir, r)
   end
 end
 
-T:testKnobs() -- an assertion that fails stops the script: no table from a failed test
+V.run(T, 'testKnobs') -- an assertion that fails stops the script: no table from a failed test
 R.report.knob = nil
 
 local rows, tn, tc, te = {}, 0, 0, 0
@@ -137,7 +138,7 @@ for a length at zero. Bound: measured truncation |R(h) - R(h/2)| plus the roundi
 the largest of |z| and of the path length l/beta). Each numeric attribute is a knob at its value and at zero.
 Checks over the matrix: %s, Lua and C++ maps; RF elements with the Yoshida kicks and with the Gauss-Legendre
 kicks. Totals: %d knobs in %d element cases, %d checks, %d with a derivative above the bound (the others are
-derivatives that vanish or are below the uncertainty of the differences).]], V.cells, tn, #rows, tc, te))
+derivatives that vanish or are below the uncertainty of the differences).]], mat:cells(), tn, #rows, tc, te))
 
 V.ctx('knobs_zero_length', setup..string.format([[
 Lengths (l, lrad, l_phy, l_int) as knobs of zero value: the map is continued through the length zero, the
@@ -145,11 +146,11 @@ derivative is compared with the forward differences F(h) = (z(h) - z(0))/h, z(0)
 the knob, two Richardson steps, h = 1e-3 m. Bound: measured truncation plus the rounding 60 n eps zs / h. Cases
 *_frng and quad_qsad: with fringe fields, the multipolar fringes take the strengths per unit length (k0..k5) in place
 of knl/l (0/0 at the length zero); without multipoles (sol_frng, elsep_frng) the fringes have no field term. For
-each knob, the cell of the matrix where |DA - FD| / bound is the largest: %s.]], V.cells))
+each knob, the cell of the matrix where |DA - FD| / bound is the largest: %s.]], zmat:cells()))
 
 V.ctx('knobs_matrix', setup..string.format([[
 Number of checks (RF elements: with the Yoshida kicks and with the Gauss-Legendre kicks) and largest
-|DA - FD| / bound per cell of the matrix: %s.]], V.cells))
+|DA - FD| / bound per cell of the matrix: %s.]], mat:cells()))
 
 -- law of the finite differences against the step: proton, sdir = edir = +1, C++ maps ---o
 
@@ -201,17 +202,18 @@ end
 
 -- negative control: slope of the knob times 1.2 in the DA only, charges +1 and -3, both directions ---o
 
-local neg, nn = {}, { n=0, e=0, f=0, w=0 }
+local neg, nn, nmat = {}, { n=0, e=0, f=0, w=0 }, V.matrix()
 R.report.knobctl = function (c, key, v, b, edir, sdir, fail, r)
   local s = neg[c[1]] ; if not s then s = { n=0, e=0, f=0, w=0, r=0 } ; neg[c[1]] = s end
   s.n, nn.n = s.n+1, nn.n+1
+  nmat:add(b, edir, sdir, r)
   if r < 0.1 then
     s.e, nn.e = s.e+1, nn.e+1
     if fail then s.f, nn.f = s.f+1, nn.f+1 end
     s.r = max(s.r, r)
   elseif r < 1 then s.w, nn.w = s.w+1, nn.w+1 end
 end
-T:testKnobsControl() -- an assertion that fails stops the script
+V.run(T, 'testKnobsControl') -- an assertion that fails stops the script
 R.report.knobctl = nil
 local nrows = {}
 for i,c in ipairs(R.knobs) do
@@ -223,16 +225,30 @@ V.csv('knobs_negative', {'case', 'element', 'checks', 'checks with derivative > 
                          'largest bound / derivative (failed checks)'}, nrows)
 V.ctx('knobs_negative', setup..string.format([[
 Negative control: the knob of each check of the table knobs_coverage (values and zero) enters the DA map as value +
-1.2 p (slope wrong by 20%%), the finite differences are unchanged; charges +1 and -3, sdir = +1, -1, edir = +1, -1,
-Lua and C++ maps, RF elements with the Yoshida kicks and with the Gauss-Legendre kicks (bound plus the difference
-of the two integrators). Where the derivative exceeds 10 times the bound (truncation plus rounding of the
-differences), the check must fail: %d of %d checks, %d failed. Derivatives within 1 to 10 times the bound: %d
-checks (no control), below the bound (zero or not measured): %d checks.]],
-  nn.e, nn.n, nn.f, nn.w, nn.n-nn.e-nn.w))
+1.2 p (slope wrong by 20%%), the finite differences are unchanged; %s, Lua and C++ maps, RF elements with the
+Yoshida kicks and with the Gauss-Legendre kicks (bound plus the difference of the two integrators). Where the
+derivative exceeds 10 times the bound (truncation plus rounding of the differences), the check must fail: %d of
+%d checks, %d failed. Derivatives within 1 to 10 times the bound: %d checks (no control), below the bound (zero or
+not measured): %d checks.]], nmat:cells(), nn.e, nn.n, nn.f, nn.w, nn.n-nn.e-nn.w))
 
 -- Additional assertions for this chapter, without tabulated results.
-T:testKnobsSingular()
-T:testKnobsFringeZero()
+V.run(T, 'testKnobsSingular', 'testKnobsFringeZero')
+
+V.coverage('knobs', {
+  { 'The first derivative of the map with respect to every numeric attribute as a knob, at its value and at zero, '
+  ..'equals the finite differences of the maps tracked with numbers (lengths at zero: one side, the knob continues '
+  ..'the thick element).', test='testKnobs', ref='Richardson finite differences of the tracked maps',
+    ctl='testKnobsControl', what=string.format('slope of the knob times 1.2 in the DA: %d of %d checks with a '
+  ..'derivative above 10 bounds fail; %d checks with a derivative below the bound are not validated', nn.f, nn.e,
+    nn.n-nn.e-nn.w), cells=mat },
+  { 'Lua and C++ maps give the same derivative within n eps.', test='testKnobs', kind='verification', cells=mat },
+  { 'Knobs of zero value without continuation are named errors; away from zero the same knobs track, with a '
+  ..'finite non-zero derivative.', test='testKnobsSingular', ctl='testKnobsSingular',
+    cases='Cases: proton, sdir = edir = +1, Lua and C++ maps' },
+  { 'Knobs fint, fintx, hgap of zero value give the hard edge of the numbers zero, no derivative, one warning per '
+  ..'sequence; at their values they differ from the hard edge.', test='testKnobsFringeZero', kind='verification',
+    ctl='testKnobsFringeZero', cases='Cases: all the beams of the matrix, sdir and edir = +1, -1, Lua and C++ maps' },
+})
 
 V.close()
 print(string.format('knobs: %d cases, %d knobs, %d checks, %d with a measured derivative -> %s', #rows, tn, tc, te, V.dir))
