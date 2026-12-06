@@ -1442,6 +1442,67 @@ end
 
 local tblext = {'.tfs', '.txt', '.dat'}
 
+-- Keep one physical TFS line per row. Decimal escapes also avoid a trailing
+-- backslash being mistaken for an escaped closing quote by the token splitter.
+local function quote_tfs (s)
+  if not s:find('[%c\\]') then return string.format('%q',s) end
+  -- The writer of historical files (%q) never emitted this single-backslash marker.
+  return '"\\!'..s:gsub('[%c\\"]', function(c) return string.format("\\%03d", c:byte()) end)..'"'
+end
+
+local function unquote_tfs (s)
+  if s:sub(1,3) ~= '"\\!' then return strquote(s) end
+  return (s:sub(4,-2):gsub('\\(%d%d%d)', function(d)
+    return string.char(tonumber(d))
+  end))
+end
+
+-- Normalize older Lua %q escapes before splitting fields. Ordinary numeric
+-- rows go directly to the splitter. Never evaluate text from a TFS file.
+local function tfs_lines (file)
+  local nextline = file:lines()
+  local legacy = false
+  return function ()
+    local s = nextline()
+    if s and s:match('^%s*@%s+origin%s+%%%S+%s+"MAD %d') then legacy = true end
+    if not s or not s:find('\\',1,true) then return s end
+    local out, i = {}, 1
+    while i <= #s do
+      local q = s:find('[\'"]',i)
+      if not q then out[#out+1] = s:sub(i); break end
+      local delim = s:sub(q,q)
+      out[#out+1], i = s:sub(i,q), q+1
+      local tagged = delim == '"' and s:sub(i,i+1) == '\\!'
+      local escape = legacy and delim == '"' and s:find('[\\"]',i)
+      local decode = tagged or escape and s:sub(escape,escape) == '\\'
+      if tagged then i = i+2 end
+      if decode then out[#out+1]='\\!' end
+      while i <= #s do
+        local j = s:find(delim == '"' and '[\\"]' or "'",i)
+        if not j then out[#out+1] = s:sub(i); i=#s+1; break end
+        out[#out+1] = s:sub(i,j-1)
+        if s:sub(j,j) == delim then out[#out+1]=delim; i=j+1; break end
+        local c = s:sub(j+1,j+1)
+        if not decode then
+          -- External TFS files use literal paths; keep the original spelling.
+          out[#out+1], i = s:sub(j,j+1), j+2
+        elseif c == '' then
+          s = assert(nextline(), 'unterminated quoted TFS string')
+          out[#out+1], i = '\\010', 1
+        elseif c == '"' or c == '\\' then
+          out[#out+1], i = string.format('\\%03d',c:byte()), j+2
+        else
+          local d = s:sub(j+1,j+3):match('^%d%d?%d?')
+          if d and tonumber(d) <= 255 then
+            out[#out+1], i = string.format('\\%03d',tonumber(d)), j+1+#d
+          else out[#out+1], i = '\\092', j+1 end
+        end
+      end
+    end
+    return table.concat(out)
+  end
+end
+
 -- convert table of values and strings to table of strings and quoted strings
 local function tbl2str (tbl, i_, j_)
   local i, j = i_ or 1, j_ or #tbl
@@ -1450,7 +1511,7 @@ local function tbl2str (tbl, i_, j_)
   local res = table.new(n,0)
   for k=i,j do -- try some identification or generate a quoted string
     if is_string(tbl[k])
-    then res[k-i+1] = string.format("%q", tbl[k])
+    then res[k-i+1] = quote_tfs(tbl[k])
     else res[k-i+1] = tostring(tbl[k])
     end
   end
@@ -1474,7 +1535,7 @@ local function str2tbl (tbl, i_, j_)
   for k=i,j do -- try some conversion or generate a quoted string
     local r = tonumber(tbl[k]) or tocomplex(tbl[k]) or
               torange (tbl[k]) or toboolean(tbl[k])
-    if is_nil(r) and tbl[k] ~= 'nil' then r = strquote(tbl[k]) end
+    if is_nil(r) and tbl[k] ~= 'nil' then r = unquote_tfs(tbl[k]) end
     res[k-i+1] = r
   end
 
@@ -1574,7 +1635,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
       elseif is_logrange(v) then -- written as a range, read back by its type
         fprintf(file, sfmt..'ll      %s\n', k, tostring(v))
       elseif is_string(v) then
-        fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
+        fprintf(file, sfmt..'%02ds     %s\n', k, #v, quote_tfs(v))
       elseif is_table(v) then
         local n = #v
         local s = '{'.. table.concat(tbl2str(v,1,n), ', ') ..'}'
@@ -1621,7 +1682,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
             v = cols[i][j]
             option.numfmt = cfmt[clst[i]] or cfmt.numfmt
                 if is_number (v) then v = num2str(v)
-            elseif is_string (v) then v = string.format("%q", v)
+            elseif is_string (v) then v = quote_tfs(v)
             elseif is_complex(v) then v = MAD.tostring(v) -- numfmt (Lua tostring has 14 digits)
             elseif isa_range(v) then
               -- The column type describes its first cell. Mark a range of the other kind,
@@ -1638,7 +1699,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
                   nwv[#nwv+1] = string.format("%s (%s)", tostring(clst[i]), typnam(v))
                 end
               end
-              v = string.format("%q", tostring(v))
+              v = quote_tfs(tostring(v))
             end
             fprintf(file, i < ncol and sfmt or '%s\n', v)
           end
@@ -1693,7 +1754,7 @@ local function read (tbl, filnam_)
   local cunk = {} -- columns of type %? (values of unsupported type written by tostring)
   local nwh, nwc = {}, {} -- header fields, columns of type %? read back as strings (warned, not _)
 
-  local lines, first = file:lines()
+  local lines, first = tfs_lines(file)
 
   -- read header
   for line in lines do
@@ -1728,7 +1789,7 @@ local function read (tbl, filnam_)
         assertf(hnam[row[2]] ~= nil, -- cannot assert false
                         "invalid header format (missing boolean, line %d)", ln)
       elseif typ == 's' then                              -- string
-        hnam[row[2]] = assertf(strquote(row[4]),
+        hnam[row[2]] = assertf(unquote_tfs(row[4]),
                         "invalid header format (missing string, line %d)", ln)
       elseif typ == 't' then                              -- table
         hnam[row[2]] = assertf(str2tbl(row, 4, ncol),
@@ -1776,7 +1837,7 @@ local function read (tbl, filnam_)
         r = r or clog[i] and tologrange(v) or tocomplex(v) or torange(v) or toboolean(v)
       end
       if is_nil(r) and row[i] ~= 'nil' then
-        r = strquote(row[i])
+        r = unquote_tfs(row[i])
         if cunk[i] then -- once per column
           cunk[i] = false
           local c = tbl:colname(i)
