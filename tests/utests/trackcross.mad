@@ -128,25 +128,29 @@
     orbit gives a loss below the rounding); the RF cavity without multipoles
     has a longitudinal field only (no radiation in the model; its power has no
     gamma^2 enhancement). The AC kickers, the wire, nllens and beambeam have no
-    radiation in the model (identities checked, radiation not seen).
+    radiation in the model (identities checked, radiation not seen; warning
+    once per command, testAttrIgnoredWarn).
   - J16: the AC kickers, the wire, nllens and beambeam have no multipole in
-    the model (dknl, dksl not read).
+    the model (knl, ksl, dknl, dksl not read; warning once per command,
+    testAttrIgnoredWarn).
   - J17: k0s is a strength of the body of the bends and quadrupoles (not read
     by the other kinds, no body for the thin quadrupole).
   - J18: secnmul is the degree of the field of the curved bodies (sbend,
     rbend); straight_field selects the body of the rbend and of the quadrupole
-    with angle (the sbend: TestTrackMaps).
+    with angle (the sbend: ignored with a warning once per command in track
+    and survey, testAttrIgnoredWarn).
   - J19: ksi is the integrated strength of the solenoids (thick: added to
     ks l; thin: the case sol_thin; multipole with lrad: mult_angle); wpole
     belongs to the wiggler.
-  - J20: chkck, cvkck are the correction kicks of the correctors (kicker,
-    hkicker, vkicker; tkicker: not a corrector, as MAD-X); dpx, dpy compensate
-    the orbit kick of the wire and beambeam.
+  - J20: chkck, cvkck are the correction kicks of the kickers (kicker,
+    hkicker, vkicker, and tkicker as MAD-X twiss and track, not set by
+    correct); dpx, dpy compensate the orbit kick of the wire and beambeam.
   - J21: knorm, n_bessel, no_cavity_totalpath, pnl, psl, harmon belong to the
     RF kinds.
   - J22: secnmul below the automatic degree truncates the curved field (no
     longer derived from a potential, relative error ~ 1e-3 at the minimum
-    degree): the other identities hold, the symplecticity is not expected.
+    degree): the other identities hold, the symplecticity is not expected
+    (warning once per command, testAttrIgnoredWarn).
   - sbend, rbend and wiggler of zero length: named error (singular curvature
     or field direction), checked; thin solenoid: DKD only (named error in TKT);
     thin solenoid of a multipole (ksi) without lrad: named error.
@@ -451,11 +455,11 @@ local function dkn_ref (c, edir, f, g)
   return seq1(elm({c[1], c[2], a}, f, g), edir)
 end
 
--- correction kicks added to the kicks of the correctors (tkicker: no correction kick, as MAD-X)
+-- correction kicks added to the kicks of the correctors (tkicker too, as MAD-X twiss and track, not set by correct)
 local kcor = { chkck=1e-5, cvkck=-2e-5 }
 local function kcor_ref (c, edir, f, g)
   local a = with(c[3])
-  if     c[2] == 'kicker'  then a.hkick, a.vkick = a.hkick+kcor.chkck, a.vkick+kcor.cvkck
+  if c[2] == 'kicker' or c[2] == 'tkicker' then a.hkick, a.vkick = a.hkick+kcor.chkck, a.vkick+kcor.cvkck
   elseif c[2] == 'hkicker' then a.kick = a.kick+kcor.chkck
   else                          a.kick = a.kick+kcor.cvkck end
   return seq1(elm({c[1], c[2], a}, f, g), edir)
@@ -490,7 +494,7 @@ end
 -- dipole field (fringe bits bend, rfcav, solen: 25)
 local fmx1 = { quad=1, sext=1, octu=1, deca=1, dodeca=1 }
 
-local kck  = { kicker=1, hkicker=1, vkicker=1 }
+local kck  = { kicker=1, hkicker=1, vkicker=1, tkicker=1 }
 local rfk  = { rfcavity=1, rfmultipole=1, crabcavity=1 }
 local nomul = { hackicker=1, vackicker=1, wire=1, nllens=1, beambeam=1 } -- no multipole in the model
 local noface = { wiggler=1, rfcavity=1, rfmultipole=1 } -- no face in the model
@@ -763,6 +767,53 @@ function TestTrackCross:testPatchIgnoredWarn ()
       assertTrue(nwarn(pseq(k, with(a, {tilt=0, misalign={dx=0}})), true, sv) == 0, k..': zero, no warning')
     end
   end
+end
+
+-- J15, J16, J22 (COORD 2026-12-05: no silence): no multipole (knl, ksl, dknl, dksl) and no radiation in the
+-- model of the AC kickers, wire, nllens and beambeam; secnmul below the automatic degree (curved field
+-- truncated, not symplectic); straight_field of a sbend (curved body): one warning per command, not repeated
+-- by the next command for the same element, nothing for zero values; the computation is unchanged
+function TestTrackCross:testAttrIgnoredWarn ()
+  local C, n = require'ffi'.C, 0
+  local b = beamset('base').beams[1]
+  local function seqk (k, a)
+    n = n+1 -- new name: no memory of the previous tests
+    return sequence 'sw' { l=3, refer='entry', E[k] ('w'..n) (with(a, {at=1})) }
+  end
+  local function run (s, opt) -- number of warnings, final particle
+    local w = C.mad_warn_count
+    local _, mf = track(with({ sequence=s, beam=b, nturn=1, save=false,
+                               X0={x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=0, pt=1e-4} }, opt))
+    local p = mf[1]
+    return C.mad_warn_count - w, string.format('%a %a %a %a %a %a', p.x, p.px, p.y, p.py, p.t, p.pt)
+  end
+  local bb = { sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true, enabled=true }
+  for _,c in ipairs{ {'hackicker', with(ackick, {l=0.5}), {volt=0}}, {'vackicker', with(ackick, {l=0}), {volt=0}},
+                     {'wire', with(wire_, {l=1, kckorbit=true}), {current=0}},
+                     {'wire', with(wire_, {l=0, kckorbit=true}), {current=0}},
+                     {'nllens', {knll=1e-4, cnll=0.01, enabled=true}, {knll=0}}, {'beambeam', bb} } do
+    local k, a, z = c[1], c[2], c[3]
+    local _, ref = run(seqk(k, a))
+    local s = seqk(k, with(a, {knl={0,1e-3}, dksl={1e-4}}))
+    local w1, r1 = run(s) ; local w2 = run(s)
+    assertTrue(w1 == 1 and w2 == 0 and r1 == ref, k..' l='..(a.l or 0)..': knl, dksl without effect, one warning')
+    assertTrue(run(seqk(k, with(a, {knl={0,0}, dknl={0}}))) == 0, k..': zero multipoles, no warning')
+    s = seqk(k, a)
+    w1, r1 = run(s, {radiate=true}) ; w2 = run(s, {radiate=true})
+    assertTrue(w1 == 1 and w2 == 0 and r1 == ref, k..' l='..(a.l or 0)..': radiate without effect, one warning')
+    if z then assertTrue(run(seqk(k, with(a, z)), {radiate=true}) == 0, k..': zero field, no warning') end
+  end
+  local bnd = { l=1, angle=0.1, k1=0.05 }
+  local s = seqk('sbend', with(bnd, {secnmul=1}))
+  assertTrue(run(s) == 1 and run(s) == 0, 'secnmul=1 below the automatic degree: one warning')
+  assertTrue(run(seqk('sbend', bnd), {secnmul=1}) == 1, 'secnmul=1 of the command: one warning')
+  assertTrue(run(seqk('sbend', with(bnd, {secnmul=22}))) == 0, 'secnmul=22: no warning')
+  assertTrue(run(seqk('sbend', bnd)) == 0, 'automatic degree: no warning')
+  s = seqk('sbend', with(bnd, {straight_field=true}))
+  local w1, r1 = run(s) ; local w2 = run(s)
+  assertTrue(w1 == 1 and w2 == 0 and r1 == select(2, run(seqk('sbend', bnd))), 'sbend straight_field: one warning')
+  local function sv (s) local w = C.mad_warn_count ; survey { sequence=s } ; return C.mad_warn_count - w end
+  assertTrue(sv(s) == 1 and sv(s) == 0, 'sbend straight_field: one warning in survey')
 end
 
 -- controls: the strengths of the second side scaled by 1 + 1e-10 (px of the forward map for the reversal)

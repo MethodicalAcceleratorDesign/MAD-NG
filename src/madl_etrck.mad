@@ -1155,6 +1155,32 @@ function ptwrn.ign (elm, m)
   warn("%s '%s': patch with %s, ignored (a change of frame has no body; first such element, reported once)",
        elm.kind, elm.name, a)
 end
+-- attributes or options without effect on an element, computation unchanged: one warning per command and
+-- flag (first such element), not repeated by a later command for the same element and attributes
+function ptwrn.once (elm, m, flg, a, fmt)
+  m[flg] = true -- flag of the command
+  local w = ptwrn[flg] or {} ; ptwrn[flg] = w
+  if w.knd == elm.kind and w.nam == elm.name and w.att == a then return end
+  w.knd, w.nam, w.att = elm.kind, elm.name, a
+  warn(fmt, elm.kind, elm.name, a)
+end
+-- AC kickers, wire, nllens, beambeam: no multipole and no radiation in their model (fld: field not zero)
+function ptwrn.nomul (elm, m, fld)
+  if not m.wml then
+    local a = {}
+    for _,k in ipairs{'knl', 'ksl', 'dknl', 'dksl'} do
+      local t = elm[k] ; for i=1,#t do if fchk(t[i], minstr) then a[#a+1] = k ; break end end
+    end
+    if #a > 0 then
+      ptwrn.once(elm, m, 'wml', table.concat(a, ', '), "%s '%s': %s without effect (no multipole in the "
+                 .."model of this element; first such element, reported once)")
+    end
+  end
+  if fld and m.radiate and not m.wrd then
+    ptwrn.once(elm, m, 'wrd', 'radiate', "%s '%s': %s without effect (no radiation in the model of this "
+               .."element; first such element, reported once)")
+  end
+end
 
 local function xflw_rot (m, clr)
   local c = xflw(m)
@@ -1898,6 +1924,10 @@ end
 
 local function track_sbend (elm, m, e1_, e2_)
   get_mult(elm, m, 6)
+  if elm.straight_field and not m.wsf then -- rbend and quadrupole come here only with a curved field
+    ptwrn.once(elm, m, 'wsf', 'straight_field', "%s '%s': %s ignored (the body of a sbend is curved, a "
+               .."straight body is a rbend; first such element, reported once)")
+  end
 
   local nmul, knl, ksl, bfx, bfy in m
   local l, angle in elm
@@ -1928,7 +1958,7 @@ local function track_sbend (elm, m, e1_, e2_)
   local inter, thick, kick
 
   -- weak field or curvature: the exact body is regular (map of Sagan below bend_kmin, dynmap)
-  m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD')
+  m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD', true)
 
   method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient
 
@@ -2206,7 +2236,7 @@ local function track_quadrupole (elm, m)
     m.eh, m.mang = angle/l, angle
     if fchk(angle, minang) then -- curved reference: fringe and field of the curved multipoles, as the sbend
       fringe = curex_fringe
-      m.snm  = elm.secnmul or m.secnmul or -1 ; getanbnr(elm, m)
+      m.snm  = elm.secnmul or m.secnmul or -1 ; getanbnr(elm, m, false, true)
     end
     thick, kick = quad_thickh, quad_kickh
   end
@@ -2369,8 +2399,8 @@ local function track_kickgen (elm, m, hk, vk)
   track_strexgen (elm, m)
 end
 
-local function track_tkicker (elm, m, hk_, vk_)
-  track_kickgen(elm, m, elm.hkick, elm.vkick)
+local function track_tkicker (elm, m, hk_, vk_) -- correction kicks if set (not by correct), as MAD-X
+  track_kickgen(elm, m, elm.hkick+(elm.chkck or 0), elm.vkick+(elm.cvkck or 0))
 end
 
 local function track_kicker (elm, m)
@@ -2779,6 +2809,7 @@ local function track_wire (elm, m)
   m.l_phy      = is_table(l_phy  ) and l_phy   or {l_phy  }
   m.current    = is_table(current) and current or {current}
   m.nwire      = #m.current
+  ptwrn.nomul(elm, m, current ~= 0)
 
   local model, method = elm_intg(elm, m)
   local inter, thick, kick
@@ -2823,12 +2854,14 @@ local function track_bbeam (elm, m)
   if elm.bb6D then -- bbeam_kick6D: not implemented (refman)
     errorf("invalid beambeam '%s': bb6D (6D synchro-beam kick) not yet implemented", elm.name)
   end
+  ptwrn.nomul(elm, m, true)
   trackelm(elm, m, thinonly, bbeam_kick, fnil, fnil)
 end
 
 local function track_nllens (elm, m)
   if not elm.enabled then return track_marker(elm, m) end
   m.el = 0 -- thin (length of the misalignment)
+  ptwrn.nomul(elm, m, fchk(elm.knll, minstr))
 
   trackelm(elm, m, thinonly, nllens_kick, fnil, fnil)
 end
@@ -2893,6 +2926,7 @@ local function track_ackicker (elm, m)
     m.spha = sin(twopi*(turn*freq + lag))
     ackick = m.vscl ~= 0 and acdip_kick or fnil
   end
+  ptwrn.nomul(elm, m, ackick ~= fnil)
 
   local model, method = elm_intg(elm, m)
   local inter, thick, kick
