@@ -6051,6 +6051,39 @@ function TestTrackRad:testTaperSubelement ()
   assertTrue(e/d > 0.70 and e/d < 0.80, 'subelement '..e/d) -- delta at 3/4 of the body
 end
 
+-- tapering, physics criterion (independent of the rule): the field scaled by 1+ktap bends as the design
+-- if ktap is the mean of delta along the body, the exit angle error vs no radiation is -dir theta
+-- (ktap - mean delta) at first order in the loss u, whatever the charge (k0 = q angle/l), the direction,
+-- the slices and the mode. Negative control: ktap at the exit, at the entry and the rule of 1.2.0 (exit
+-- + u/(4 nslice)) give dir (1/2, -1/2, 1/2-1/(4 nslice)) theta u. Exit position: theta u L/12 from the
+-- linear loss (continuous limit, slices 30; 3 slices give 0.074)
+function TestTrackRad:testTaperOrbitCriterion ()
+  local pt2dp in MAD.gphys
+  local th, l = 0.01, 10
+  for _,par in ipairs{'positron','electron'} do for _,dir in ipairs{1,-1} do
+  for _,ns in ipairs{1,3,30} do for _,rad in ipairs{'damping','damping+'} do
+    local bm = beam { particle=par, pc=182.5 } -- loss u = 8.5e-4
+    local seq = sequence { l=l, refer='entry',
+                           element.sbend 'b' { at=0, l=l, angle=th, k0=bm.charge*th/l, fringe=0 } }
+    local run = \r,tap -> track { sequence=seq, beam=bm, X0={pt=0}, dir=dir, radiate=r, taper=tap,
+                                   nslice=ns, observe=0 }
+    local px = \tk -> tk.px[#tk]
+    local t0 = run(false, false)
+    run(rad, 1) -- ktap by the taper on the fly
+    local tm = run(rad, false)
+    local d1 = pt2dp(tm.pt[#tm], bm.beta)
+    local u, msg = -d1, par..' dir='..dir..' nslice='..ns..' '..rad
+    assertAlmostEquals((px(tm)-px(t0))/(th*u), 0, 1e-3, msg) -- O(u): 2.1e-4
+    for _,c in ipairs{ {d1, 0.5}, {0, -0.5}, {d1+u/(4*ns), 0.5-1/(4*ns)} } do
+      seq.b.ktap = c[1]
+      assertAlmostEquals((px(run(rad, false))-px(t0))/(th*u), dir*c[2], 2e-3, msg..' ktap='..c[1])
+    end
+    if ns == 30 then
+      assertAlmostEquals((tm.x[#tm]-t0.x[#t0])/(th*u*l), 1/12, 1e-3, msg) -- 0.08338
+    end
+  end end end end
+end
+
 -- taper=true of cofind: the subelements converge as their element (were not in the criterion); track
 -- is not pinned to X0, both shift by pt0 (1.5e-5: path length of the orbit kicked by the subelement)
 function TestTrackRad:testTaperSubelementClosedOrbit ()
