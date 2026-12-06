@@ -50,6 +50,11 @@
   - Matrix: edir=+-1 and charges +-1, +2, -3 on equivalent rings (edir=-1: angles
     and strengths negated; charge q: strengths over q), sdir=+-1 where the
     quantity is defined for both directions (see each test).
+  - Negative controls (testNegativeControls): each test rerun on one case with an
+    error injected in the tested path only (gradient of one quadrupole 1e-3 in
+    twiss, the maps of the normal forms (1e-2 for the detuning), match or cofind;
+    strength of the bends 1e-3 in the radiation integrals; twiss forward for the
+    backward emittances): every check of the quantities must fail.
   - The measures are kept in TestCrossCheck._res[test] (rows: check, case, value,
     reference, deviation, bound), written by tests/validation/val_crosscheck.mad.
 
@@ -68,9 +73,15 @@ local normal                                                      in MAD.gphys
 local eps, pi, eradius, emass, hbar, clight                       in MAD.constant
 local abs, sqrt, exp, log, cos, sin, acos, max, min               in math
 
+-- negative controls (testNegativeControls): neg = { err=f(seq,a) -> undo, coerr=idem for cofind, args=f(a),
+-- case=i, n={}, fail={} }; check then counts the checks and the failures of each quantity instead of
+-- asserting, and nothing is recorded
+local neg
+
 -- measures, for tests/validation/val_crosscheck.mad
 local res = {}
 local function record (test, row)
+  if neg then return end
   res[test] = res[test] or {}
   local t = res[test] ; t[#t+1] = row
 end
@@ -78,8 +89,37 @@ end
 -- check |r - ref| <= bound, recorded
 local function check (test, name, case, r, ref, bound)
   local d = abs(r-ref)
+  if neg then
+    neg.n[name] = (neg.n[name] or 0)+1
+    if not (d <= bound) then neg.fail[name] = (neg.fail[name] or 0)+1 end
+    return
+  end
   record(test, {name, case, r, ref, d, bound})
   assertTrue(d <= bound, string.format('%s %s: |%.12g - %.12g| = %.2e > %.2e', name, case, r, ref, d, bound))
+end
+
+-- tested path (twiss, maps of the normal forms): in a negative control, error injected by neg.err in
+-- the sequence for this call only (undone after, arguments given), or in the arguments by neg.args
+local function inject (cmd, a)
+  if not neg then return cmd(a) end
+  if neg.args then a = neg.args(a) end
+  local undo = neg.err and neg.err(a.sequence, a)
+  local r1, r2 = cmd(a)
+  if undo then undo() end
+  return r1, r2
+end
+local twp = \a -> inject(twiss, a)
+local trp = \a -> inject(track, a)
+
+-- field error of a negative control: attribute k of the elements of seq selected by sel(e) times 1+d
+local function ferr (sel, k, d)
+  return function (seq)
+    local raw = {}
+    for _,e in seq:iter() do
+      if sel(e) then raw[#raw+1] = {e, e:raw_get(k)} ; e[k] = e[k]*(1+d) end
+    end
+    return function () for _,r in ipairs(raw) do r[1]:raw_set(k, r[2]) end end
+  end
 end
 
 -- beams of charge +1 and -1 (beta0 = 0.5), charge kept (option.nocharge)
@@ -132,6 +172,7 @@ local function cases (bms, sdirs)
   for _,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs(sdirs or {1,-1}) do
     c[#c+1] = { string.format('%s edir=%d sdir=%d', bm.particle, edir, sdir), edir, bm, sdir }
   end end end
+  if neg then return { c[neg.case or 1] } end -- negative control: one case
   return c
 end
 
@@ -225,10 +266,13 @@ local function rndmode (m, k, e, n)
   return n*e*m[k].nv/2/(2*pi), dv
 end
 
--- closed orbit with particles (FD Jacobian of cofind)
+-- closed orbit with particles (FD Jacobian of cofind); negative control: error neg.coerr in cofind only
 local function corbit (seq, bm, sdir, X, o)
-  local _, mf = cofind { sequence=seq, beam=bm, dir=sdir, X0=X or {0,0,0,0,0,0}, mapdef=false, cotol=1e-14,
-                         radiate=o and o.radiate, nslice=o and o.nslice, method=o and o.method, info=0 }
+  local a = { sequence=seq, beam=bm, dir=sdir, X0=X or {0,0,0,0,0,0}, mapdef=false, cotol=1e-14,
+              radiate=o and o.radiate, nslice=o and o.nslice, method=o and o.method, info=0 }
+  local undo = neg and neg.coerr and neg.coerr(seq, a)
+  local _, mf = cofind(a)
+  if undo then undo() end
   assertEquals(mf[1].status, 'stable')
   local r = {} for i,k in ipairs(co6) do r[i] = mf[1][k] end
   return r
@@ -244,7 +288,7 @@ function TestCrossCheck:testTunes ()
   for _,c in ipairs(cases(qbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {})
-    local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
     local X   = {0,0,0,0,0,0}
     local f1, f2 = jtunes(jac4(seq, bm, sdir, X, 1e-4)), jtunes(jac4(seq, bm, sdir, X, 5e-5))
     for p,qn in ipairs{'q1','q2'} do
@@ -264,7 +308,7 @@ function TestCrossCheck:testChromDisp ()
   for _,c in ipairs(cases(qbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {})
-    local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
     local eh = {0, 0} -- error estimate in h of the FD tunes
     local function fd (d)
       local cp, cm = corbit(seq, bm, sdir, {0,0,0,0,0,d}), corbit(seq, bm, sdir, {0,0,0,0,0,-d})
@@ -298,7 +342,7 @@ function TestCrossCheck:testOrbitResponse ()
   for _,c in ipairs(cases(qbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {kick=true})
-    local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
     for p,pl in ipairs{ {'hk', 'beta11', 'mu1', 'q1', 1}, {'vk', 'beta22', 'mu2', 'q2', 3} } do
       local kn, bn, mn, qn, ix = table.unpack(pl)
       local b0, m0, Q = tw[bn][1], tw[mn][1], tw[qn]
@@ -340,7 +384,7 @@ function TestCrossCheck:testCoupling ()
   for _,c in ipairs(cases(qbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {skew=0.03, ks=0.2})
-    local tw  = twiss { sequence=seq, beam=bm, dir=sdir, coupling=true, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, coupling=true, info=0 }
     local X   = {0,0,0,0,0,0}
     local m1, m2 = modes(jacn(seq, bm, sdir, X, 1e-4, 4), 4), modes(jacn(seq, bm, sdir, X, 5e-5, 4), 4)
     for k,qn in ipairs{'q1','q2'} do
@@ -369,7 +413,7 @@ function TestCrossCheck:test6D ()
   for _,c in ipairs(cases(qbeams)) do
     local cs, edir, bm, sdir = table.unpack(c)
     local seq = ring(edir, bm.charge, {rf={0.1, 100, 0}})
-    local tw  = twiss { sequence=seq, beam=bm, dir=sdir, coupling=true, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, coupling=true, info=0 }
     assertTrue(tw.q3 ~= 0, cs..' 6D')
     local X   = corbit(seq, bm, sdir)
     local m1, m2 = modes(jacn(seq, bm, sdir, X, 1e-4, 6), 6), modes(jacn(seq, bm, sdir, X, 5e-5, 6), 6)
@@ -415,7 +459,7 @@ function TestCrossCheck:testRDT ()
     local tw = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
     local nf, n0 = {}, {}
     for i,sq in ipairs{seq, se0} do
-      local _, mf = track { sequence=sq, beam=bm, dir=sdir, mapdef=3, info=0 }
+      local _, mf = trp { sequence=sq, beam=bm, dir=sdir, mapdef=3, info=0 }
       local n = normal(mf[1]) ; n:analyse()
       if i == 1 then nf = n else n0 = n end
     end
@@ -496,7 +540,7 @@ function TestCrossCheck:testDetuning ()
     local seq = ring(edir, bm.charge, {oct=k3l})
     local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
     local bt, al = {tw.beta11[1], tw.beta22[1]}, {tw.alfa11[1], tw.alfa22[1]}
-    local _, mf = track { sequence=seq, beam=bm, dir=sdir, mapdef=6, info=0 } -- order 6: anhx20
+    local _, mf = trp { sequence=seq, beam=bm, dir=sdir, mapdef=6, info=0 } -- order 6: anhx20
     local nf = normal(mf[1]) ; nf:analyse('anh')
     -- rotation numbers and actions of the two planes, r[i] = { q={qx,qy}, J={Jx,Jy} } over N (i=1)
     -- and N/2 (i=2) turns of the same tracking
@@ -600,8 +644,8 @@ function TestCrossCheck:testRadiation ()
     local dev, u, eb = { {}, {}, {}, {} } -- jx, je, ex, et for h = 200, 100, 50; U0/E0; estimate of beta_pt,3
     for ih,h in ipairs{200, 100, 50} do
       local seq = ring(edir, bm.charge, {rf={0.1, h, 0.4}})
-      local ti  = twiss { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radint=true, info=0 }
-      local tw  = twiss { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radiate=true, info=0 }
+      local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radint=true, info=0 }
+      local tw  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radiate=true, info=0 }
       local E0  = bm.energy
       local U0  = bm.charge^2*Cg*E0^4*ti.synch_2/(2*pi)
       u = U0/E0
@@ -641,12 +685,15 @@ function TestCrossCheck:testRadiation ()
         dev[4][ih] = tw.et/(sp2/bp) - 1
         eb = max(eb or 0, (abs(bp-bb) + 2*sqrt(bb)*dv[6] + dv[6]^2)/bp)
       end
-      if sdir == -1 then assertEquals(tw.ex, 0) ; assertEquals(tw.et, 0) end -- antidamped: no equilibrium
+      if sdir == -1 then -- antidamped: no equilibrium
+        check('testRadiation', 'ex backward', cs, tw.ex, 0, 0) ; check('testRadiation', 'et backward', cs, tw.et, 0, 0)
+      end
     end
     for _,nam in ipairs(sdir == 1 and {'jx', 'je', 'ex/ex(I5)-1', 'et/et(I3)-1'} or {'jx', 'je'}) do
       local k = ({jx=1, je=2, ['ex/ex(I5)-1']=3, ['et/et(I3)-1']=4})[nam]
       local d = dev[k]
-      assertTrue(abs(d[3]) < abs(d[2]) and abs(d[2]) < abs(d[1]), nam..' decreasing with h')
+      local dec = abs(d[3]) < abs(d[2]) and abs(d[2]) < abs(d[1]) -- 1 if not decreasing
+      check('testRadiation', nam..' decreasing with h', cs, dec and 0 or 1, 0, 0)
       local r1 = 2*d[3]-d[2]                -- first order extrapolation to h = 0
       local r2 = (8*d[3]-6*d[2]+d[1])/3     -- second order
       check('testRadiation', nam..' at h=0', cs, r2, 0, abs(r2-r1) + u + (k == 4 and eb or 0))
@@ -665,12 +712,12 @@ function TestCrossCheck:testMatchTunes ()
   end
   local q1, q2 = 2.23, 1.31
   local st = match {
-    command   := twiss { sequence=seq, beam=bm, info=0 },
+    command   := twp { sequence=seq, beam=bm, info=0 },
     variables = { { var='kf', get=\-> kf, set=function (v) kf = v end },
                   { var='kd', get=\-> kd, set=function (v) kd = v end } },
     equalities = { { expr=\t -> t.q1-q1, name='q1' }, { expr=\t -> t.q2-q2, name='q2' } },
     objective = { fmin=1e-12 }, maxcall=100, info=0 }
-  local tw = twiss { sequence=seq, beam=bm, info=0 }
+  local tw = twp { sequence=seq, beam=bm, info=0 }
   local X = {0,0,0,0,0,0}
   local f1, f2 = jtunes(jac4(seq, bm, 1, X, 1e-4)), jtunes(jac4(seq, bm, 1, X, 5e-5))
   for p,q in ipairs{q1, q2} do
@@ -678,6 +725,52 @@ function TestCrossCheck:testMatchTunes ()
     check('testMatchTunes', 'q'..p, 'proton edir=1 sdir=1', r, q%1,
           abs(r-f2[p]) + abs(tw['q'..p]-q) + rnd(#seq, 5e-5)/(2*pi*abs(sin(2*pi*q))))
     assertTrue(abs(tw['q'..p]-q) < 1e-10, 'matched q'..p..' '..tw['q'..p]..' ('..st..')')
+  end
+end
+
+-- negative controls: each test above run on its first case (or neg.case) with an error injected in
+-- the tested path only (twiss, maps of the normal forms): every check of the listed quantities must
+-- fail, i.e. the criterion detects an error of this size; counts recorded as 'negative control'
+function TestCrossCheck:testNegativeControls ()
+  local qf  = ferr(\e -> e.name == 'qf0', 'k1', 1e-3) -- gradient error of one quadrupole
+  local qf2 = ferr(\e -> e.name == 'qf0', 'k1', 1e-2)
+  local bk  = ferr(\e -> e.kind == 'sbend', 'k0'   , 1e-3)
+  local ba  = ferr(\e -> e.kind == 'sbend', 'angle', 1e-3)
+  local function bdi (s, a) -- strength of all the bends (field and curvature) in the radiation integrals
+    if not a.radint then return end
+    local u1, u2 = bk(s), ba(s)
+    return function () u2() ; u1() end
+  end
+  local function back (a) a.dir = -a.dir ; return a end -- direction of the tested path reversed
+  local controls = {
+    { 'testTunes',         { err=qf , d='qf0 k1 x (1+1e-3)' }, {'q1','q2'} },
+    { 'testChromDisp',     { err=qf , d='qf0 k1 x (1+1e-3)' }, {'dq1','dq2','dx','dpx'} },
+    { 'testOrbitResponse', { err=qf , d='qf0 k1 x (1+1e-3)' }, {'Rx','Ry'} },
+    { 'testOrbitResponse', { coerr=qf, d='qf0 k1 x (1+1e-3), cofind' }, {'residual'} },
+    { 'testCoupling',      { err=qf , d='qf0 k1 x (1+1e-3)' }, {'q1','q2','beta11','beta21','beta12','beta22'} },
+    { 'test6D',            { err=qf , d='qf0 k1 x (1+1e-3)' }, {'q1','q2','q3','beta11','beta22','beta33','beta13'} },
+    { 'testRDT',           { err=qf , d='qf0 k1 x (1+1e-3), maps' },
+                           {'|h3000|','|h2100|','|h1020|','|h1011|','|h1002|',
+                            '|f3000|','|f2100|','|f1020|','|f1011|','|f1002|'} },
+    { 'testDetuning',      { err=qf2, d='qf0 k1 x (1+1e-2), map' }, {'anhx10','anhx01','anhy01','anhx20/2'} },
+    { 'testRadiation',     { err=bdi, d='bends k0, angle x (1+1e-3), radint' },
+                           {'alpha_y/(U0/2E0)','Robinson sum/(2U0/E0)','U0 track/U0 I2',
+                            'jx at h=0','je at h=0','ex/ex(I5)-1 at h=0','et/et(I3)-1 at h=0'} },
+    { 'testRadiation',     { args=back, case=2, d='twiss forward (sdir=-1 case)' }, {'ex backward','et backward'} },
+    { 'testMatchTunes',    { err=qf , d='qf0 k1 x (1+1e-3), match' }, {'q1','q2'} },
+  }
+  for _,c in ipairs(controls) do
+    local tst, o, names = table.unpack(c)
+    neg = { err=o.err, coerr=o.coerr, args=o.args, case=o.case, n={}, fail={} }
+    local ok, msg = pcall(self[tst], self)
+    local n, fail = neg.n, neg.fail
+    neg = nil
+    assertTrue(ok, tst..' ('..o.d..'): '..tostring(msg))
+    for _,nam in ipairs(names) do
+      local nn, nf = n[nam] or 0, fail[nam] or 0
+      record('testNegativeControls', {tst..' '..nam, o.d, nf, nn, nn-nf, 0})
+      assertTrue(nn > 0 and nf == nn, string.format('%s %s (%s): %d failures of %d checks', tst, nam, o.d, nf, nn))
+    end
   end
 end
 
