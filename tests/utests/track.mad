@@ -5639,11 +5639,11 @@ function TestTrackReview:testTktStepPiAdvice ()
                         nslice=c.nslice, cmap=c.cmap}
     return m.wtkt, m[1]:get1():get(3,4), ffi.C.mad_warn_count-n
   end
-  local function folded (r34, a) -- k thick steps folded: R34 = l - k 2 pi/h, h = |angle|/l (sign of sdir aside)
-    for k=1,4 do if abs(abs(r34) - abs(4 - k*8*pi/abs(a))) < 1e-9 then return true end end
+  local function folded (r34, a, dir) -- k thick steps folded: R34 = l - k 2 pi/h, h = |angle|/l (sign of sdir aside)
+    for k=1,4 do if abs(r34 - (dir or 1)*(4 - k*8*pi/abs(a))) < 1e-9 then return true end end
     return false
   end
-  local function exact  (r34)    return abs(abs(r34) - 4) < 1e-9 end
+  local function exact  (r34, dir) return abs(r34 - (dir or 1)*4) < 1e-9 end
 
   local beams = { beam { particle='proton', energy=450 }, beam { particle='antiproton', energy=450 },
                   beam { particle='utest_qnp2', mass=3.7, charge= 2, energy= 900 },
@@ -5653,10 +5653,10 @@ function TestTrackReview:testTktStepPiAdvice ()
     local c = {beam=b, edir=edir, sdir=sdir, cmap=cmap}
     local msg = string.format(' beam %d edir %d sdir %d cmap %s', ib, edir, sdir, tostring(cmap))
     local n, r, w = run('sbend', {angle=3.2}, c)
-    assertEquals(n, 2, msg) ; assertEquals(w, 1, msg) ; assertTrue(folded(r, 3.2), msg..' '..r)
+    assertEquals(n, 2, msg) ; assertEquals(w, 1, msg) ; assertTrue(folded(r, 3.2,sdir), msg..' '..r)
     c.nslice = 2
     n, r, w = run('sbend', {angle=3.2}, c)
-    assertNil(n, msg) ; assertEquals(w, 0, msg) ; assertTrue(exact(r), msg..' '..r)
+    assertNil(n, msg) ; assertEquals(w, 0, msg) ; assertTrue(exact(r,sdir), msg..' '..r)
   end end end end
 
   local bm = beams[1]
@@ -5673,6 +5673,18 @@ function TestTrackReview:testTktStepPiAdvice ()
     assertEquals(n, nref, msg) ; assertEquals(w, nref and 1 or 0, msg)
     assertTrue(nref and folded(r, e.angle) or not nref and exact(r), msg..' '..r)
   end
+
+  -- The signed vertical transport is a drift on the reference orbit, including
+  -- near the atan2 cut. A full turn must be split into strictly sub-pi steps.
+  for _,cm in ipairs{true,false} do for _,dir in ipairs{1,-1} do
+    for _,sign in ipairs{1,-1} do
+      for _,t in ipairs{{pi-1e-8,1,nil}, {pi,1,2}, {2*pi,2,3}, {2*pi,3,nil}} do
+        local n,r = run('sbend', {angle=sign*t[1]}, {beam=bm, cmap=cm, sdir=dir, nslice=t[2]})
+        assertEquals(n,t[3])
+        assertTrue(abs(r-4*dir) < 1e-10)
+      end
+    end
+  end end
 
   -- once per command (first element), the same element and advice not repeated by the next command
   local seq = sequence {l=8, refer='entry', element.sbend 'b1' {at=0, l=4, angle=3.2, fringe=0},

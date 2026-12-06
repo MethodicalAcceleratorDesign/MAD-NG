@@ -686,7 +686,10 @@ inline void sbend_thick (cflw<M> &m, num_t lw, int is)
     T   cu = pz*ca - p.px*sa;
     T   su = p.px*ca + pz*sa;
     T   da = cu*pzs + su*npx;
-    T  dxs = atan2(ks*sa*(da+pw2), da*(pzs+cu))/k0q;    // stable ang+asin(px/pt)-asin(npx/pt)
+    // The rationalized sine is accurate for small fields; its common scale vanishes
+    // near pi. Use the unscaled cross and dot products in the rear half-plane.
+    T dxs = (fval(da) < 0 ? atan2(su*pzs-cu*npx, da)
+                          : atan2(ks*sa*(da+pw2), da*(pzs+cu)))/k0q;
 
     // eq. 126 in Forest06
     p.x += dx;
