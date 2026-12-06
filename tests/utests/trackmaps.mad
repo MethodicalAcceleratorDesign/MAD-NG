@@ -67,10 +67,12 @@
     rows of the sub-elements are those of the pieces; the survey of the
     misaligned parent ends on the nominal frame and the ray is continuous
     across its patches; sub-elements of zero strength with one slice per step
-    are the element in as many slices (all the thick maps, RF included);
-    nested sub-elements are rejected. Assemblies (straight, curved, nested,
-    with an element misaligned in it, with a curved parent whose sub-elements,
-    straight thick and thin with an angle, change its body): the assembly is
+    are the element in as many slices (all the thick maps, RF included;
+    control: a kick of 1e-10 in the middle fails); nested sub-elements are
+    rejected (control: the same sub-element alone is accepted). Assemblies
+    (straight, curved, nested, with an element misaligned in it, with a curved
+    parent whose sub-elements, straight thick and thin with an angle, change
+    its body): the assembly is
     the flattened sequence; its misalignment moves the content as a rigid body,
     the element of nominal entry F in the assemblies k of nominal entries Fk
     and misalignments Mk has the misalignment F^-1 G F M, G = G1 .. Gn, Gk = Fk
@@ -168,7 +170,8 @@
     ksi: field kl/l), length with fringe fields of integrated multipoles (knl/l)
     or of an RF cavity (volt/l), lrad of a thin solenoid or of a multipole with
     angle (ksi/lrad, q knl[1] angle/lrad), frequency of a cavity, both kicks of a
-    wiggler (direction of the field).
+    wiggler (direction of the field). Control: the same knobs away from zero
+    (ksi with its lrad) track without error, the derivative finite and non zero.
   - Length knob of zero value with fringe fields (USER: the knobs work at zero
     when the analytic continuation exists): the multipolar fringes of the thick
     multipolar elements take their strengths per unit length (k0..k5, regular
@@ -178,6 +181,8 @@
   - Knobs fint, fintx, hgap of zero value: the fringe of finite gap has a term
     in 1/(fint hgap) without limit at zero, the hard edge is the model there:
     same map as for the number zero and a warning (testKnobsFringeZero).
+    Control: the knobs at their values differ from the hard edge, have a non
+    zero derivative and no warning.
   - Direction of the sequence: angle, e1, e2, the rotations about x and y
     (xrotation, yrotation, dtheta and dphi of changeref), the strengths k, ks,
     knl, ksl, the kicks, volt, the current of the wire and knll are flipped;
@@ -1732,6 +1737,13 @@ function TestTrackMaps:testSubelemZero ()
         if report.subzero then report.subzero(c, b, edir, sdir, cm, r) end
         assertTrue(r <= 1, string.format('%s%s %s: sub-elements of zero strength vs slices %.2f rounding', c[1],
                                          cfg, cm and 'C++' or 'Lua', r))
+        if ib == 4 then -- control: the middle sub-element kicks by 1e-10 (knl[1]), the check fails
+          e[2] = E.multipole 'z2' { sat=sat[2], knl={1e-10} }
+          local w = dist(M, map_of(e, b, edir, sdir, 3, cm, {nslice=1}))/gscale(M)
+          if report.subzeroctl then report.subzeroctl(c, b, edir, sdir, cm, w) end
+          assertTrue(w > 1, string.format('%s%s %s: kick 1e-10 of a sub-element not seen (%.2f rounding)', c[1], cfg,
+                                          cm and 'C++' or 'Lua', w))
+        end
       end
     end)
   end end
@@ -1746,6 +1758,15 @@ function TestTrackMaps:testSubelemNested ()
   end)
   assertTrue(not ok and tostring(err):find('non-nested element expected', 1, true) ~= nil,
              'nested sub-element accepted')
+  -- control: the same sub-element without its own sub-element is accepted and tracked
+  local seq
+  ok, err = pcall(function ()
+    local K = E.kicker 'K' { sat=0.5, l=0.2 }
+    local Q = E.sbend 'Q' { l=2, angle=0.1 } ; Q[1] = K
+    seq = sequence 'snest' { l=3, refer='entry', Q { at=0.5 } }
+    return track { sequence=seq, beam=getbeams()[1], save=false }
+  end)
+  assertTrue(ok, 'non-nested sub-element rejected: '..tostring(err):sub(1,80))
 end
 
 -- assemblies: content, fields times f (charge), curvatures, faces and magnetic strengths times g (direction
@@ -2035,7 +2056,8 @@ TestTrackMaps._val = {
 -- derivative wrong by 1e-5 is seen (the criterion is not blind); every knob of testKnobs (values and
 -- zero) whose derivative is above 10 times the uncertainty of the differences: the slope of the knob
 -- times 1.2 in the DA only (a0 + 1.2 p) fails the check, charges +1 and -3, both directions (RF: Yoshida
--- kicks); knobs of weaker effect are counted (testKnobs: at least half of them above the uncertainty)
+-- kicks, and Gauss-Legendre kicks within the difference of the two integrators); knobs of weaker effect
+-- are counted (testKnobs: at least half of them above the uncertainty)
 function TestTrackMaps:testKnobsControl ()
   local key = { quad='k1', sbend='angle', sol='ks', elsep='ex', rfcav='volt', wire_thick='current' }
   for _,c in ipairs(knobs) do if key[c[1]] then
@@ -2045,17 +2067,25 @@ function TestTrackMaps:testKnobsControl ()
     end)
   end end
   local fs, n, ne, glk = 1.2, 0, 0, option.nocavglk
-  local function ctl (c, key, v, b, edir, sdir, cfg)
-    if c.rf then option.nocavglk = true end
-    local ok, fail, r = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' slope x1.2', nil, fs)
+  local function ctl1 (c, key, v, b, edir, sdir, cfg, ref)
+    local ok, fail, r = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' slope x1.2', ref, fs)
     option.nocavglk = glk
     if not ok then error(fail, 0) end
     n = n+1
-    if report.knobctl then report.knobctl(c, key, v, b, edir, sdir, fail, r) end
+    if report.knobctl then report.knobctl(c, key, v, b, edir, sdir, fail, r, ref ~= nil) end
     if r < 0.1 then ne = ne+1
       assertTrue(fail, string.format('%s %s=%g%s: slope x1.2 not seen (uncertainty %.1e of the derivative)',
                                      c[1], key, v, cfg, r))
     end
+  end
+  local function ctl (c, key, v, b, edir, sdir, cfg)
+    if not c.rf then return ctl1(c, key, v, b, edir, sdir, cfg) end
+    option.nocavglk = true ; ctl1(c, key, v, b, edir, sdir, cfg..' Yoshida kicks')
+    option.nocavglk = true -- Gauss-Legendre kicks within the difference of the two integrators (K3)
+    local ok, _, rr = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' Yoshida kicks')
+    option.nocavglk = glk
+    if not ok then error(_, 0) end
+    ctl1(c, key, v, b, edir, sdir, cfg, rr)
   end
   for _,c in ipairs(knobs) do
     matrix_of(function (ib, b, edir, sdir, cfg)
@@ -2091,10 +2121,11 @@ function TestTrackMaps:testKnobsSingular ()
     {'rfcavity'   , { l=0.5, volt=8, freq=400, fringe=fringe.rfcav }, 'l'},
     {'rfcavity'   , { l=0.5, volt=8, freq=400 }, 'freq'},
     {'multipole'  , { knl={0,0.02}, ksi=0.1, lrad=0.5 }, 'lrad'},
-    {'multipole'  , { knl={0,0.02} }, 'ksi'},
+    {'multipole'  , { knl={0,0.02} }, 'ksi', ctl={lrad=0.5}},
     {'multipole'  , { knl={0.01,0.02}, angle=0.01, lrad=0.5 }, 'lrad'},
   }
   local b = getbeams()[1]
+  local dflt = { hkick=1e-3, vkick=1e-3, ksi=0.1 } -- control: values of the knobs not given in the case
   for _,c in ipairs(sing) do for _,cm in ipairs{false,true} do
     local X = knob_map()
     local t = {} ; for k,x in pairs(c[2]) do t[k] = x end
@@ -2106,6 +2137,22 @@ function TestTrackMaps:testKnobsSingular ()
     err = tostring(err)
     assertTrue(err:find("invalid %w+ '"..c[1].."'") ~= nil or err:find("thin solenoid '"..c[1].."'", 1, true) ~= nil,
                msg..': unnamed error '..err:sub(1,80))
+    -- control: the same knobs at a value away from zero (the thin solenoid with its lrad) are continuous, no
+    -- error and the knob is carried
+    X, t = knob_map(), {} -- the constructor owns the previous table
+    for k,x in pairs(c[2]) do t[k] = x end
+    for k,x in pairs(c.ctl or {}) do t[k] = x end
+    for j=3,4 do local a = c[j] ; if a then
+      local v = c[2][a] ; if type(v) ~= 'number' or v == 0 then v = dflt[a] end
+      t[a] = v+X.p
+    end end
+    seq = sequence 'seq' { l=3, refer='entry', E[c[1]](t) { at=0.5 } }
+    local m ; ok, err, m = pcall(track, { sequence=seq, beam=b, X0=X, cmap=cm, nslice=2, save=false })
+    assertTrue(ok, msg..' control at a value away from zero: '..tostring(err):sub(1,80))
+    local dp, fin = 0, true
+    for k=1,6 do local g = m[1][k]:get{0,0,0,0,0,0,1} ; fin = fin and g == g and abs(g) < math.huge
+                 dp = max(dp, abs(g)) end
+    assertTrue(fin and dp > 0, string.format('%s control: derivative %.1e (finite: %s)', msg, dp, tostring(fin)))
   end end
 end
 
@@ -2150,6 +2197,27 @@ function TestTrackMaps:testKnobsFringeZero ()
     end end end
     assertEquals(C.mad_warn_count-w, c[3], string.format('sbend knobs {%s} edir %d: warnings',
                                                          table.concat(c[1], ' '), edir))
+    -- control: the same knobs at their values of base (not zero): the map differs from the hard edge of the
+    -- numbers zero, the derivative does not vanish, no warning (the three checks are not blind); not with
+    -- a face switched off by numbers zero (the knob has no effect there)
+    if #c[1] > 0 and #c[2] == 0 then
+      local t = {} ; for k,x in pairs(base) do t[k] = x end
+      local p = knob_map().p
+      for _,a in ipairs(c[1]) do t[a] = base[a]+p end
+      for _,a in ipairs(c[2]) do t[a] = 0 end
+      local sv, w0 = sequence 'seq' { l=3, refer='entry', dir=edir, E.sbend 'b' (t) { at=0.5 } }, C.mad_warn_count
+      for _,b in ipairs(getbeams()) do for _,sdir in ipairs{1,-1} do for _,cm in ipairs{false,true} do
+        local msg = string.format('sbend knobs {%s} at their values, charge %d, edir %d, sdir %d, %s',
+                                  table.concat(c[1], ' '), b.charge, edir, sdir, cm and 'C++' or 'Lua')
+        local _, m = track { sequence=sv, beam=b, X0=knob_map(), dir=sdir, cmap=cm, nslice=2, save=false }
+        local _, n = track { sequence=sn, beam=b, X0=knob_map(), dir=sdir, cmap=cm, nslice=2, save=false }
+        local dp = 0 ; for k=1,6 do dp = max(dp, abs(m[1][k]:get{0,0,0,0,0,0,1})) end
+        assertTrue(dist(m[1], n[1]) > 0, msg..': map equal to the hard edge')
+        assertTrue(dp > 0, msg..': derivative zero')
+      end end end
+      assertEquals(C.mad_warn_count-w0, 0, string.format('sbend knobs {%s} at their values, edir %d: warning',
+                                                         table.concat(c[1], ' '), edir))
+    end
   end end
 end
 
