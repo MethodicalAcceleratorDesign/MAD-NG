@@ -1735,6 +1735,63 @@ function TestTrackBack:testLinmap ()
   end
 end
 
+-- linmap over the matrix: charges +1, -1, +2, -3 (strengths k/|q| of the cell), sequence direction +1,
+-- -1, particles and damaps, Lua and C++. Forward: the tracked section of the cell between the markers
+-- (independent: quadrupoles and drifts, the betas from twiss of the same beam). Direction of the
+-- sequence -1: the map as given (a user map has no field to flip; the multipoles of genmap follow the
+-- multipole rule, testGenmapThinLens). Backward: the inverse. Particle = order 0 of the damap. Bound:
+-- the rounding of the twiss functions and of the 4 maps of the section, 64 eps of the largest
+-- coefficient. Control: beta11 at the exit times 1 + 1e-10 is seen
+function TestTrackBack:testLinmapMatrix ()
+  local linmap, marker in element
+  local twiss, damap in MAD
+  local bms = { beam {particle='proton', energy=3}, beam {particle='antiproton', energy=3},
+                beam {particle='utest_lmp2', mass=3.7, charge= 2, energy=20},
+                beam {particle='utest_lmm3', mass=10 , charge=-3, energy=50} }
+  local Xp  = {x=1e-3, px=2e-4, y=-1e-3, py=3e-4, t=1e-4, pt=2e-3}
+  local co  = {'x','px','y','py','t','pt'}
+  local function cpy (p) return {x=p.x, px=p.px, y=p.y, py=p.py, t=p.t, pt=p.pt} end
+  local function dist (A, B) -- largest difference of the 4x4 transverse blocks, largest coefficient
+    local d, s = 0, 0
+    for i=1,4 do for j=1,4 do d, s = max(d, abs(A:get(i,j)-B:get(i,j))), max(s, abs(B:get(i,j))) end end
+    return d, s
+  end
+  for ib,bm in ipairs(bms) do
+    local q = abs(bm.charge)
+    local cell = sequence 'cellm' { l=10, refer='entry', quadrupole 'qf' { l=1, k1=0.25/q, at=0 },
+                   marker 'm0' { at=2 }, quadrupole 'qd' { l=1, k1=-0.22/q, at=5 }, marker 'm1' { at=8 } }
+    local tw = twiss { sequence=cell, beam=bm, info=0 }
+    local function b0 (n, f)
+      local r = tw[n]
+      return { beta11=r.beta11*(f or 1), alfa11=r.alfa11, mu1=r.mu1, beta22=r.beta22, alfa22=r.alfa22, mu2=r.mu2 }
+    end
+    local _, mt = track { sequence=cell, beam=bm, X0=damap{nv=6, mo=1}, range='m0/m1', save=false }
+    local R = mt[1]:get1()
+    for _,edir in ipairs{1,-1} do
+      local function lseq (f)
+        return sequence 'lmm' { l=0, refer='entry', dir=edir, linmap 'lm' { l=0, bet0=b0'm0', bet1=b0('m1', f), at=0 } }
+      end
+      local seq = lseq()
+      for _,cmap in ipairs{true, false} do
+        local msg = string.format('beam %d, edir %d, cmap %s', ib, edir, tostring(cmap))
+        local _, ml = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=1}:set0(Xp), cmap=cmap, save=false }
+        local d, s = dist(ml[1]:get1(), R)
+        assertTrue(d <= 64*eps*s, string.format('%s: linmap vs section %.1e (bound %.1e)', msg, d, 64*eps*s))
+        local _, mp = track { sequence=seq, beam=bm, X0=cpy(Xp), cmap=cmap, save=false }
+        for i,k in ipairs(co) do assertEquals(mp[1][k], ml[1][i]:get0(), msg..', particle '..k) end
+        local _, mb = track { sequence=seq, beam=bm, X0=ml[1], cmap=cmap, dir=-1, save=false }
+        local B = mb[1]:get1()
+        for i=1,4 do for j=1,4 do
+          assertTrue(abs(B:get(i,j) - (i == j and 1 or 0)) <= 64*eps*s*s, msg..': backward of forward')
+        end end
+        for i,k in ipairs(co) do assertTrue(abs(mb[1][i]:get0()-Xp[k]) <= 64*eps*s, msg..', backward '..k) end
+        local _, mc = track { sequence=lseq(1+1e-10), beam=bm, X0=damap{nv=6, mo=1}, cmap=cmap, save=false }
+        assertTrue(dist(mc[1]:get1(), R) > 64*eps*s, msg..': beta11 x (1+1e-10) not seen')
+      end
+    end
+  end
+end
+
 -- wiggler: wrong pole profile index (nil, always failed), only the first pole kicked (nmul and
 -- C/C++ flow reset by each pole track); the poles of the default profile cancel
 function TestTrackBack:testWigglerPoles () -- was shadowed by the second testWiggler
