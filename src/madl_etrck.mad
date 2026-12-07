@@ -1474,9 +1474,26 @@ end
 -- The slices are those of the integrators (symint get_slicing: number, weights or generator); with
 -- weights, phi and the kick are those of the longest slice
 local grdmax = { 0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7 }
+local grderr = 3e-5 -- error of the rule at the bounds grdmax, accepted for the dipole kicks (dip_method)
 local rref   = 1e-3 -- reference amplitude [m] of the local gradient
 local kckmax = 1e-3 -- dipole kick [rad] per slice
 local grdwrn = { nslmax=1000 } -- last warning (elm, mth, nsl: not repeated), most slices tried (dip_choose)
+
+-- bounds of the rule for the command option mthtol (false: grdmax, grderr): the error accepted becomes mthtol
+-- and the phase bounds follow the law of the rule itself, error = grderr (phi/grdmax[m])^m, i.e. grdmax[m]
+-- times (mthtol/grderr)^(1/m) (methods 2, 4, 6, 8); kckmax unchanged. Same tables for all the elements
+grdwrn.rbnd = {}
+function grdwrn.bounds (m)
+  local tol = m.mthtol
+  if not tol then return grdmax, grderr end
+  local c = grdwrn.rbnd[tol]
+  if not c then
+    c = table.new(8,0)
+    for k=1,8 do c[k] = grdmax[k]*(tol/grderr)^(1/(k + k%2)) end
+    grdwrn.rbnd[tol] = c
+  end
+  return c, tol
+end
 
 -- recommendation of the two warnings below (USER: the code never changes nslice, it recommends one and says
 -- where to set it): n, the smallest number of equal slices that brings this element below the bound with one
@@ -1550,6 +1567,7 @@ local function grd_choose (elm, m, method, l, kck, gl)
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
   if kck*wmx > kckmax and method < 6 then method = 6 end
   if gl == 0 then return method end
+  local grdmax = m.mthtol and grdwrn.bounds(m) or grdmax -- default: no call (hot path)
   local phi = sqrt(gl*fabs(l))*wmx
   if phi <= grdmax[method] then return method end
   for mth=method+2-method%2,8,2 do
@@ -1607,8 +1625,7 @@ end
 -- (p^6/16 of V: g (1 + 5/4 p^2), harmonics 6w for 4w): estimated by the factor 1 + 5/4 (3/2)^(order-1) p^2
 -- at the largest p of the orbit, plus 0.0186 theta^4 for method 4 (its only term for u -> 0; measured at
 -- 0.1 rad, u = 4, defocusing: +4% for method 2, +6% for 4, +38% for 6). Raised above the error accepted
--- for the gradients (see above)
-local grderr = 3e-5
+-- for the gradients (grderr, see above; mthtol of the command)
 local dip_method, quadh_auto
 
 do -- limit of 200 locals of the module
@@ -1734,16 +1751,16 @@ local function dip_err (mth, k, h, lead, wa, wb, wc)
                 fabs(k*(cp*db-sp*da))), p2
 end
 
--- first method from method with an error below grderr (th2: squared kick, the scale of dip_err), or nil, the
--- smallest error and its method
-local function dip_best (method, u, wmx, bnd, wa, wb, wc, th2)
+-- first method from method with an error below err (grderr or mthtol; th2: squared kick, the scale of
+-- dip_err), or nil, the smallest error and its method
+local function dip_best (method, u, wmx, bnd, wa, wb, wc, th2, err)
   local emin, mmin = huge, method
   for mth=method+method%2,8,2 do
     local e, p2 = dip_err(mth, u, wmx, bnd, wa, wb, wc)
     if bnd and wa then e = max(e, (dip_err(mth, u, wmx, bnd, wa, -wb, wc))) end -- any sign of the cross term
     e = th2*e*(1 + 1.25*1.5^(mth-1)*th2*p2)
     if mth == 4 then e = e + 0.0186*(wc or 1)^2*th2*th2*wmx^4 end
-    if e <= grderr then return mth end
+    if e <= err then return mth end
     if e < emin then emin, mmin = e, mth end -- strong gradient: the far kicks of 8 can be worse than 6
   end
   return nil, emin, mmin
@@ -1757,6 +1774,7 @@ local function dip_choose (elm, m, method, l, p0)
   local chg = beam.charge
   local b2  = b*b + bs*bs
   local th2 = b2*chg*chg
+  local _, grderr = grdwrn.bounds(m)
   if th2 + p0*p0 <= 1e-3*grderr then return method end -- below for any gradient (u < 16)
   local nsl, wmx, slc = get_slicing(elm, m, 1)
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
@@ -1777,12 +1795,12 @@ local function dip_choose (elm, m, method, l, p0)
                     else wa, wb, wc = 1, -2*th/p0, (th/p0)^2 ; th2 = p0*p0 end
   end
   local bnd = uneq or bne
-  local mth, emin, mmin = dip_best(method, (bnd or q > 0.5) and -u or u, wmx, bnd, wa, wb, wc, th2)
+  local mth, emin, mmin = dip_best(method, (bnd or q > 0.5) and -u or u, wmx, bnd, wa, wb, wc, th2, grderr)
   if mth then return mth end
   if not m.wgrd then
     local n, ue = nil, (bne or q > 0.5) and -u or u -- smallest number of equal slices with a method below grderr
     for i=uneq and 1 or nsl+1,grdwrn.nslmax do
-      if dip_best(method, ue, 1/i, bne, wa, wb, wc, th2) then n = i break end
+      if dip_best(method, ue, 1/i, bne, wa, wb, wc, th2, grderr) then n = i break end
     end
     m.wgrd = n or true -- flag of the command, holds the recommended nslice
     local advice = grdwrn.advice(n, uneq, slc and elm.nslice)
@@ -1804,15 +1822,15 @@ function dip_method (elm, m, method, l, p0_)
   if elm.method or not grdmax[method] or method >= 8 then return method end
   local knl, ksl, edir, nslc, beam in m
   local b, bs, kn, ks = fval(knl[1]), fval(ksl[1]), fval(knl[2]), fval(ksl[2])
-  local chg, p0, ns = beam.charge, p0_ and fval(p0_) or 0, elm.nslice or m.nslice
+  local chg, p0, ns, tol = beam.charge, p0_ and fval(p0_) or 0, elm.nslice or m.nslice, m.mthtol or false
   local c = type(l) == 'number' and type(ns) == 'number' and type(ksl[1]) == 'number' and type(ksl[2]) == 'number' and dipmem[elm]
   if c and c[1] == method and c[2] == b and c[3] == bs and c[4] == kn and c[5] == ks and c[6] == chg and
-     c[7] == edir and c[8] == l and c[9] == p0 and c[10] == ns and c[11] == nslc then return c[12] end
+     c[7] == edir and c[8] == l and c[9] == p0 and c[10] == ns and c[11] == nslc and c[13] == tol then return c[12] end
   local mth, wrn = dip_choose(elm, m, method, l, p0)
   if c ~= false and not wrn then
-    if not c then c = table.new(12,0) ; dipmem[elm] = c end
-    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12] =
-      method, b, bs, kn, ks, chg, edir, l, p0, ns, nslc, mth
+    if not c then c = table.new(13,0) ; dipmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13] =
+      method, b, bs, kn, ks, chg, edir, l, p0, ns, nslc, mth, tol
   end
   return mth
 end
@@ -1870,6 +1888,7 @@ local function quadh_choose (elm, m, mf, l, ang, k0l, k1l, chg)
   local al  = fabs(l)
   local w2  = fabs(chg)*al*(wmx*wmx)
   local phi = sqrt(fabs(k1l)*w2)                 -- phase of the sbend (grd_method)
+  local grdmax, grderr = grdwrn.bounds(m)
   local ms  = 4 ; while ms < 8 and phi > grdmax[ms] do ms = ms+2 end -- method of the sbend
   if ms - mf < 4 then return end
   local es  = grderr*(phi/grdmax[ms])^ms
@@ -1898,13 +1917,86 @@ function quadh_auto (elm, m, mf, l, angle)
   local nmul, knl, ksl, nslc, beam in m
   if nmul ~= 2 or fchk(ksl[1], 0) or fchk(ksl[2], 0) then return end
   local ang, k0l, k1l, chg, ns = fval(angle), fval(knl[1]), fval(knl[2]), beam.charge, elm.nslice or m.nslice
+  local tol = m.mthtol or false
   local c = type(l) == 'number' and type(ns) == 'number' and quahmem[elm]
   if c and c[1] == mf and c[2] == l and c[3] == ang and c[4] == k0l and c[5] == k1l and c[6] == chg and
-     c[7] == ns and c[8] == nslc then return c[9] or nil end
+     c[7] == ns and c[8] == nslc and c[10] == tol then return c[9] or nil end
   local mth = quadh_choose(elm, m, mf, l, ang, k0l, k1l, chg)
   if c ~= false then
-    if not c then c = table.new(9,0) ; quahmem[elm] = c end
-    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9] = mf, l, ang, k0l, k1l, chg, ns, nslc, mth or false
+    if not c then c = table.new(10,0) ; quahmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10] = mf, l, ang, k0l, k1l, chg, ns, nslc, mth or false, tol
+  end
+  return mth
+end
+
+-- mthquad of the command (option, false by default): the pure straight quadrupole of model TKT in the rule. Its
+-- thick map is exact and chromatic, its kicks hold V = p^4/8+.. (non-paraxial drift) along the orbit p =
+-- -theta S(s)/l of a particle entering at the amplitude a (x0 = a, px0 = 0), theta = |k1 l| a: the theory of
+-- dip_method (same p(s) as the orbit driven by a dipole kick theta), the kick tilted for x = -y (both planes):
+-- bound (leading term, defocusing plane). a = rref (true, the method kept by element as dip_method) or rref +
+-- the largest radial orbit of the tracked particles and maps at the entry ('orbit', recomputed at each pass),
+-- with the angle of that orbit as p0 (as dip_choose). First method below the error accepted (grderr or
+-- mthtol), else the best one and the warning that recommends nslice. Only the order of the kicks changes:
+-- with the bound grderr all the quadrupoles keep the method 2 (LHC, FCC-ee), with mthtol=1e-13 the strong
+-- ones take 6 (measured on 4e30d7ba as the trial P7)
+local quadmem = setmetatable({}, {__mode='k'})
+
+function grdwrn.quad_method (elm, m, method, l)
+  local mq = m.mthquad
+  if not mq or elm.method or not grdmax[method] or method >= 8 then return method end
+  local knl, ksl, beam, nslc in m
+  local chg = beam.charge
+  local kn, ks = fval(knl[2]), fval(ksl[2])
+  local k = sqrt(kn*kn + ks*ks)
+  local ns, tol = elm.nslice or m.nslice, m.mthtol or false
+  local a, p0 = rref, 0
+  if mq == 'orbit' then
+    local r, q = 0, 0
+    for i=1,m.npar do
+      local x, px, y, py = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py)
+      r, q = max(r, sqrt(x*x + y*y)), max(q, sqrt(px*px + py*py))
+    end
+    a, p0 = rref + r, q
+  end
+  local c = mq ~= 'orbit' and type(l) == 'number' and type(ns) == 'number' and type(ksl[2]) == 'number' and quadmem[elm]
+  if c and c[1] == method and c[2] == kn and c[3] == ks and c[4] == chg and c[5] == l and c[6] == ns and
+     c[7] == nslc and c[9] == tol then return c[8] end
+  local _, grderr = grdwrn.bounds(m)
+  local th = k*fabs(chg)*a
+  local th2 = th*th
+  local mth, wrn
+  if th2 + p0*p0 <= 1e-3*grderr then mth = method else
+    local nsl, wmx, slc = get_slicing(elm, m, 1)
+    if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+    local u = max(k*fabs(chg*l), 1e-12)
+    local wa, wb, wc
+    if p0 ~= 0 then
+      if th2 >= p0*p0 then wa, wb, wc = (p0/th)^2, -2*p0/th, 1
+                      else wa, wb, wc = 1, -2*th/p0, (th/p0)^2 ; th2 = p0*p0 end
+    end
+    local emin, mmin
+    mth, emin, mmin = dip_best(method, -u, wmx, true, wa, wb, wc, th2, grderr)
+    if not mth then
+      mth, wrn = mmin, true
+      if not m.wgrd then
+        local n -- smallest number of equal slices with a method below the error accepted
+        for i=nsl+1,grdwrn.nslmax do
+          if dip_best(method, -u, 1/i, true, wa, wb, wc, th2, grderr) then n = i break end
+        end
+        m.wgrd = n or true -- flag of the command, holds the recommended nslice
+        local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
+        if grdwrn.changed(elm, mmin, nsl, advice) then
+          warn("%s '%s': non-paraxial terms integrated too coarsely (mthquad), error of the matrix %.2g > %.2g "
+             .."with method %d, the best one (amplitude %g m, |k1|*l^2 = %.3g, %d slice(s); first such element, "
+             .."reported once); to meet the matrix error estimate, %s", elm.kind, elm.name, emin, grderr, mmin, a,
+               u, nsl, advice)
+        end
+      end
+    end
+  end
+  if c ~= false and not wrn then
+    if not c then c = table.new(9,0) ; quadmem[elm] = c end
+    c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9] = method, kn, ks, chg, l, ns, nslc, mth, tol
   end
   return mth
 end
@@ -2229,6 +2321,10 @@ local function track_quadrupole (elm, m)
     -- non-paraxial terms (first order in V, see dip_method), i.e. the matrix of the method 4 for 3 kicks and 2
     -- maps (R11, R33 of an entry on the axis were 30 times less accurate than with the kicks at the ends of 1.2.0)
     if method == 2 and not elm.method then inter = KMK[4] end
+  elseif exact and not straight and not mo then -- pure straight quadrupole, TKT: options of the command
+    if m.mthquad then method = grdwrn.quad_method(elm, m, method, l) end -- in the rule (default: not)
+    local kmk = m.quadkmk                               -- quadkmk: kicks at the nodes of Simpson (4), Boole (6)
+    if kmk and method == 2 and not elm.method then inter = KMK[kmk] end
   end
   if mo then -- curved quadrupole, fast map: automatic choice and method, or asked (method 4 at the order 2)
     if elm.fastmap == nil then

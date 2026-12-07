@@ -1509,6 +1509,72 @@ function TestTrackCrossAttr:testAcQuadTune ()
   assertTrue(n > 0, 'AC quadrupole: no case')
 end
 
+-- options of the automatic method (command track, inherited by cofind and twiss; defaults false: the rule of
+-- the release): mthtol, the error accepted by the rule (phase bounds by its law, grdmax[m] (mthtol/3e-5)^(1/m),
+-- grdmax = 0.02, 0.18, 0.5, 0.7 for 2, 4, 6, 8); mthquad, the pure straight quadrupole TKT in the rule;
+-- quadkmk, the kicks of that quadrupole at method 2 at the nodes of Simpson (4) or Boole (6). Over the beams
+-- (strengths over the charge), edir, sdir, damap of order 1 at x = -y = 1 mm: (1) sextupole l=0.3, k2=10 (phase
+-- l sqrt(k2 1e-3) = 0.03): default = method 4, mthtol 1e-13 = method 8, 1e-9 = method 6 (first method of
+-- the law in the test), bit for bit; (2) quadrupole l=6.37, k1=0.0086 (MQXA): mthtol alone and mthquad at
+-- the bound 3e-5 = default; both = method 6 with one warning nslice=2, bit for bit; (3) error of the matrix
+-- against method 8 with 32 slices: quadkmk 4 below 1/10 of the default, 6 below 1/50 of 4 (measured 4.4e-9,
+-- 1.5e-10, 9.7e-13); the method of the element keeps its kick (= default); (4) invalid options: errors
+function TestTrackCrossAttr:testMethodOptions ()
+  local C, n = require'ffi'.C, 0
+  local grdmax = {0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7}
+  local function law (phi, tol) -- first method of the rule at the error tol (independent of the code)
+    for m=2,8,2 do if phi <= grdmax[m]*(tol/3e-5)^(1/m) then return m end end
+  end
+  local X0 = {x=1e-3, px=0, y=-1e-3, py=0, t=0, pt=0}
+  local function dmax (a, r) local d, A, R = 0, a:get1(), r:get1()
+    for i=1,6 do for j=1,6 do d = max(d, abs(A:get(i,j)-R:get(i,j))) end end ; return d end
+  for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local cfg = string.format('charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+    local function map (e, opt)
+      local cmd = { sequence=sequence 'so' { l=10, refer='entry', dir=edir, e { at=1 } }, beam=b, dir=sdir,
+                    X0=damap{nv=6, mo=1}:set0(X0), save=false }
+      for k,v in pairs(opt or {}) do cmd[k] = v end
+      local _, m = track(cmd) ; return m[1]
+    end
+    -- (1) sextupole
+    local sx = E.sextupole 'sx' { l=0.3, k2=10*edir/b.charge }
+    local phi = 0.3*sqrt(10*1e-3)
+    assertTrue(dmax(map(sx), map(sx, {method=4})) == 0, cfg..': sextupole default = method 4')
+    for _,tol in ipairs{1e-13, 1e-9} do
+      local mt = law(phi, tol)
+      assertTrue(mt == (tol == 1e-13 and 8 or 6), cfg..': law of the rule in the test')
+      assertTrue(dmax(map(sx, {mthtol=tol}), map(sx, {method=mt})) == 0,
+                 string.format('%s: sextupole mthtol=%g = method %d', cfg, tol, mt))
+    end
+    -- (2) quadrupole in the rule
+    local q = E.quadrupole 'q' { l=6.37, k1=0.0086*edir/b.charge }
+    local D = map(q)
+    assertTrue(dmax(map(q, {mthtol=1e-13}), D) == 0, cfg..': quadrupole mthtol alone = default')
+    assertTrue(dmax(map(q, {mthquad=true}), D) == 0, cfg..': quadrupole mthquad at 3e-5 = default')
+    local w = C.mad_warn_count
+    local P7 = map(q, {mthtol=1e-13, mthquad=true})
+    assertTrue(C.mad_warn_count - w == 1, cfg..': one warning nslice')
+    assertTrue(dmax(P7, map(q, {method=6})) == 0, cfg..': quadrupole mthtol, mthquad = method 6')
+    assertTrue(dmax(map(q, {mthtol=1e-13, mthquad='orbit'}), map(q, {method=6})) == 0, cfg..': orbit = method 6')
+    -- (3) nodes of the kicks
+    local R = map(q, {method=8, nslice=32})
+    local e2, e4, e6 = dmax(D, R), dmax(map(q, {quadkmk=4}), R), dmax(map(q, {quadkmk=6}), R)
+    assertTrue(e4 < e2/10 and e6 < e4/50, string.format('%s: quadkmk errors %.2e %.2e %.2e', cfg, e2, e4, e6))
+    local qm = E.quadrupole 'qm' { l=6.37, k1=0.0086*edir/b.charge, method=2 }
+    assertTrue(dmax(map(qm, {quadkmk=6}), D) == 0, cfg..': method of the element kept')
+    n = n+1
+  end end end
+  assertTrue(n > 0, 'method options: no case')
+  -- (4) invalid options
+  local s = sequence 'so' { l=10, refer='entry', E.quadrupole 'q' { at=1, l=1, k1=0.1 } }
+  for _,o in ipairs{ {mthtol=2}, {mthtol=0}, {mthquad='x'}, {quadkmk=5} } do
+    local k = next(o)
+    local cmd = { sequence=s, beam=V.beams()[1], X0={x=1e-3}, save=false } ; cmd[k] = o[k]
+    local ok, err = pcall(track, cmd)
+    assertTrue(not ok and tostring(err):find('invalid '..k, 1, true) ~= nil, 'invalid '..k)
+  end
+end
+
 -- kckorbit as a table {x=, y=}: the compensated kick F(z) - F(zref) of the wire and the beambeam from the
 -- fixed reference zref, the same for particles and damaps, dpx and dpy applied as with true. Over the beams
 -- (charges +1, -1, +2, -3), edir, sdir, damaps Lua and C++ (mo 2): (1) a particle at zref is not kicked, bit
