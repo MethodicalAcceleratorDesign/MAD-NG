@@ -2130,8 +2130,10 @@ inline void rfcav_fringe (cflw<M> &m, num_t lw)
     ensure(m.Tbak < 0, "inconsistent totalpath when entering rfcavity");
     if (m.Tbak == -1)
       m.Tbak = m.T, m.T = 1, R(m.lag) -= R(m.freq)*abs(R(m.el))*(pi_clight/m.beta);
-    else
+    else if (m.Tbak == -2)
       m.Tbak = m.T, m.T = 0;
+    else // -3: killed body, no time of flight to adjust (refman kill_body)
+      m.Tbak = m.T;
     if (lw == -1 && m.T != m.Tbak) adjust_time<M>(m);
     if (m.frng & fringe_rfcav)      cav_fringe<M>(m, 1);
   } else {
