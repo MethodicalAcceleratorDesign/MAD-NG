@@ -4581,8 +4581,9 @@ function TestMTable:testWriteNotWrittenWarn ()
 end
 
 -- strings with a backslash or a control character: written with the marker \! and decimal escapes
--- (one physical line), read back identical; %q escapes of files with origin "MAD n" decoded, literal
--- backslashes of foreign files kept
+-- (one physical line) in a file marked by the line @ tfsesc first (only then, else the format of 1.2.0),
+-- read back identical; %q escapes of files with origin "MAD n" decoded, literal backslashes of foreign
+-- files kept
 function TestMTable:testEscapedStrings ()
   local fn = rundir('escaped.tfs')
   local value = 'a\\b\t1\n"\r\0\\'
@@ -4592,6 +4593,13 @@ function TestMTable:testEscapedStrings ()
   t:write(fn)
   local u = mtable:read(fn)
   assertEquals({u.v[1],u.hs,u.ht[1]}, {value,value,value})
+  -- the file declares its escapes on its first line; a table without such string has no mark (1.2.0 format)
+  local f = assert(io.open(fn)) ; local l1 = f:read('*l') ; f:close()
+  assertEquals(l1:sub(1,8), '@ tfsesc')
+  local p = mtable 'plain' {'v', hs='a b'} ; p.header = {'name','hs'} ; p = p + {'x"y'} ; p:write(fn)
+  f = assert(io.open(fn)) ; local all = f:read('*a') ; f:close()
+  assertNil(all:find('tfsesc', 1, true))
+  assertEquals(mtable:read(fn).v[1], 'x"y')
   -- Historical MAD files use Lua %q (a newline can span two physical lines).
   local f = assert(io.open(fn,'w'))
   f:write('@ origin %s "MAD 1.2.0"\n* v\n$ %s\n', string.format('%q',value),'\n')
@@ -4602,6 +4610,32 @@ function TestMTable:testEscapedStrings ()
   f:write('* v\n$ %s\n"C:\\123"\n')
   f:close()
   assertEquals(mtable:read(fn).v[1],'C:\\123')
+end
+
+-- A file without the mark of the escapes (line @ tfsesc first) never decodes \!: a foreign file is read
+-- literally, as 1.1.14 and 1.2.0 read it, even a value starting with \! (the per-string marker of the
+-- development version removed these two characters without message); a file of MAD (origin "MAD n") keeps
+-- such a value literal too; one warning per read if a value starts with \!; the mark added as first line
+-- decodes a transitory file (escaped per string). Checked: fails without the bang test of tfs_lines.
+function TestMTable:testForeignLiteral ()
+  local ffi = require 'ffi'
+  local function nwarn (f) local n = ffi.C.mad_warn_count ; f() ; return ffi.C.mad_warn_count - n end
+  local fn, u = rundir('foreign.tfs')
+  local function put (s) local f = assert(io.open(fn,'w')) ; f:write(s) ; f:close() end
+  put('@ hs %s "\\!h"\n* v\n$ %s\n"\\!literal"\n"C:\\123"\n"a\\b"\n')
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 1)
+  assertEquals({u.v[1],u.v[2],u.v[3],u.hs}, {'\\!literal','C:\\123','a\\b','\\!h'})
+  put('* v\n$ %s\n"C:\\123"\n') -- no value starting with \!: no warning
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 0)
+  assertEquals(u.v[1], 'C:\\123')
+  local body = '@ origin %s "MAD 1.2.0_P OSX 64"\n@ hs %s "\\!a\\092b"\n* v\n$ %s\n"\\!a\\009b"\n"x\\\\y"\n'
+  put(body) -- transitory file of MAD without mark: literal, warned; the %q escapes of MAD decoded
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 1)
+  assertEquals({u.v[1],u.v[2],u.hs}, {'\\!a\\009b','x\\y','\\!a\\092b'})
+  put('@ tfsesc %s "\\!"\n'..body) -- the same with the mark: decoded, no warning
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 0)
+  assertEquals({u.v[1],u.v[2],u.hs}, {'a\tb','x\\y','a\\b'})
+  assertNil(u.tfsesc) -- the mark is not a header field
 end
 
 -- ranges and logranges in the same column: each value written with its kind, read back as written

@@ -1450,8 +1450,8 @@ local function quote_tfs (s)
   return '"\\!'..s:gsub('[%c\\"]', function(c) return string.format("\\%03d", c:byte()) end)..'"'
 end
 
-local function unquote_tfs (s)
-  if s:sub(1,3) ~= '"\\!' then return strquote(s) end
+local function unquote_tfs (s, dec)
+  if not dec or s:sub(1,3) ~= '"\\!' then return strquote(s) end
   return (s:sub(4,-2):gsub('\\(%d%d%d)', function(d)
     return string.char(tonumber(d))
   end))
@@ -1461,10 +1461,13 @@ end
 -- rows go directly to the splitter. Never evaluate text from a TFS file.
 local function tfs_lines (file)
   local nextline = file:lines()
-  local legacy = false
+  local legacy, marked, st = false, false, {dec=false}
   return function ()
     local s = nextline()
-    if s and s:match('^%s*@%s+origin%s+%%%S+%s+"MAD %d') then legacy = true end
+    if s and not marked and s:match('^%s*@%s+tfsesc%s') then -- file mark of the escapes (not a field)
+      marked, st.dec, s = true, true, nextline()
+    end
+    if s and s:match('^%s*@%s+origin%s+%%%S+%s+"MAD %d') then legacy, st.dec = true, true end
     if not s or not s:find('\\',1,true) then return s end
     local out, i = {}, 1
     while i <= #s do
@@ -1472,12 +1475,18 @@ local function tfs_lines (file)
       if not q then out[#out+1] = s:sub(i); break end
       local delim = s:sub(q,q)
       out[#out+1], i = s:sub(i,q), q+1
-      local tagged = delim == '"' and s:sub(i,i+1) == '\\!'
-      local escape = legacy and delim == '"' and s:find('[\\"]',i)
+      local tagged = marked and delim == '"' and s:sub(i,i+1) == '\\!'
+      local bang   = not marked and delim == '"' and s:sub(i,i+1) == '\\!' -- no mark: literal, warned
+      local escape = not bang and legacy and delim == '"' and s:find('[\\"]',i)
       local decode = tagged or escape and s:sub(escape,escape) == '\\'
+      if bang then st.bang = true end
       if tagged then i = i+2 end
       if decode then out[#out+1]='\\!' end
-      while i <= #s do
+      if bang and legacy then -- literal through the decoder of the file (it strips a leading \! otherwise)
+        local j = s:find('"',i,true) or #s+1
+        out[#out+1], i = '\\!'..s:sub(i,j-1):gsub('\\','\\092')..'"', j+1
+      end
+      while i <= #s and not (bang and legacy) do
         local j = s:find(delim == '"' and '[\\"]' or "'",i)
         if not j then out[#out+1] = s:sub(i); i=#s+1; break end
         out[#out+1] = s:sub(i,j-1)
@@ -1500,7 +1509,7 @@ local function tfs_lines (file)
       end
     end
     return table.concat(out)
-  end
+  end, nil, st
 end
 
 -- convert table of values and strings to table of strings and quoted strings
@@ -1520,7 +1529,7 @@ local function tbl2str (tbl, i_, j_)
 end
 
 -- convert table of strings to table of values or quoted strings
-local function str2tbl (tbl, i_, j_)
+local function str2tbl (tbl, i_, j_, dec_)
   local i, j = i_ or 1, j_ or #tbl
 
       if            tbl[i]        == '{' then i=i+1
@@ -1535,7 +1544,7 @@ local function str2tbl (tbl, i_, j_)
   for k=i,j do -- try some conversion or generate a quoted string
     local r = tonumber(tbl[k]) or tocomplex(tbl[k]) or
               torange (tbl[k]) or toboolean(tbl[k])
-    if is_nil(r) and tbl[k] ~= 'nil' then r = unquote_tfs(tbl[k]) end
+    if is_nil(r) and tbl[k] ~= 'nil' then r = unquote_tfs(tbl[k], dec_) end
     res[k-i+1] = r
   end
 
@@ -1615,8 +1624,24 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   local file = assert(openfile(filnam_, 'w', tblext),
                       "unable to open MTable file in write mode")
 
+  local function needesc (v)
+    if is_string(v) then return v:find('[%c\\]') ~= nil end
+    if is_table(v) then for _,e in ipairs(v) do if needesc(e) then return true end end end
+    return false
+  end
+
   local function dump ()
     option.numfmt = cfmt.numfmt
+
+    -- file mark of the escapes, first line, only if a string needs them (format of 1.2.0 otherwise)
+    local esc = false
+    for _,k in ipairs(hnam) do if needesc(tbl[k]) then esc = true break end end
+    for i=1,ncol do
+      if esc then break end
+      local c = cols[i]
+      for j=1,nrow do if is_string(c[j]) and needesc(c[j]) then esc = true break end end
+    end
+    if esc then file:write('@ tfsesc %s "\\!"\n') end
 
     -- dump header
     local sfmt, v = '@ %-'..hwd..'s %%'
@@ -1754,7 +1779,7 @@ local function read (tbl, filnam_)
   local cunk = {} -- columns of type %? (values of unsupported type written by tostring)
   local nwh, nwc = {}, {} -- header fields, columns of type %? read back as strings (warned, not _)
 
-  local lines, first = tfs_lines(file)
+  local lines, first, st = tfs_lines(file)
 
   -- read header
   for line in lines do
@@ -1789,10 +1814,10 @@ local function read (tbl, filnam_)
         assertf(hnam[row[2]] ~= nil, -- cannot assert false
                         "invalid header format (missing boolean, line %d)", ln)
       elseif typ == 's' then                              -- string
-        hnam[row[2]] = assertf(unquote_tfs(row[4]),
+        hnam[row[2]] = assertf(unquote_tfs(row[4], st.dec),
                         "invalid header format (missing string, line %d)", ln)
       elseif typ == 't' then                              -- table
-        hnam[row[2]] = assertf(str2tbl(row, 4, ncol),
+        hnam[row[2]] = assertf(str2tbl(row, 4, ncol, st.dec),
                         "invalid header format (missing table, line %d)", ln)
       else                                               -- invalid
         error("invalid header field type: '"..typ.."'")
@@ -1837,7 +1862,7 @@ local function read (tbl, filnam_)
         r = r or clog[i] and tologrange(v) or tocomplex(v) or torange(v) or toboolean(v)
       end
       if is_nil(r) and row[i] ~= 'nil' then
-        r = unquote_tfs(row[i])
+        r = unquote_tfs(row[i], st.dec)
         if cunk[i] then -- once per column
           cunk[i] = false
           local c = tbl:colname(i)
@@ -1851,6 +1876,12 @@ local function read (tbl, filnam_)
   end
 
   if is_string(filnam_) then file:close() end
+
+  if st.bang then -- once per read: never a silent change of such strings (foreign data or transitory files)
+    warn("mtable '%s' read: strings starting with \\! read literally (no line '@ tfsesc %%s \"\\!\"' first: "..
+         "file not marked as escaped by MAD-NG); add this first line to decode a file of a development "..
+         "version of 1.2 that marked its escapes per string", tostring(tbl.name))
+  end
 
   if #nwh > 0 or #nwc > 0 then -- once per read
     local msg = {}
