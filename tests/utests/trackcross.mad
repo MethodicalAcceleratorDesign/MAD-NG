@@ -1509,6 +1509,80 @@ function TestTrackCrossAttr:testAcQuadTune ()
   assertTrue(n > 0, 'AC quadrupole: no case')
 end
 
+-- kckorbit as a table {x=, y=}: the compensated kick F(z) - F(zref) of the wire and the beambeam from the
+-- fixed reference zref, the same for particles and damaps, dpx and dpy applied as with true. Over the beams
+-- (charges +1, -1, +2, -3), edir, sdir, damaps Lua and C++ (mo 2): (1) a particle at zref is not kicked, bit
+-- for bit; with dpx, dpy: the element without field (current 0, npart 0), bit for bit; (2) the damap set at
+-- zref: order 0 = the particle (rounding of the kick), orders 1, 2 = the damap of kckorbit true, bit for
+-- bit; (3) independent: the kick of a particle at z = the kick of kckorbit true at z minus at zref; (4)
+-- central differences of two particles at zref +- h in x and y (h = 1e-6, 5e-7): error ratio 4 (h^2 law),
+-- below 1e-6 of the order 1. Controls: kckorbit true kicks the particle at zref, false does not kick the
+-- particle at z; an invalid reference is an error.
+function TestTrackCrossAttr:testKckorbitRef ()
+  local zr, dz, n = {x=2e-3, y=-1e-3}, {3e-4, -2e-4}, 0
+  local kinds = { {'wire'    , {l=0, current=100, l_phy=1, l_int=1, xma=0.01, yma=-0.005}, {current=0}},
+                  {'beambeam', {sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, enabled=true}, {npart=0}} }
+  local dp = {dpx=1e-6, dpy=-2e-6}
+  for _,kd in ipairs(kinds) do
+    for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s kckorbit={x=%g, y=%g} charge=%d edir=%d sdir=%d', kd[1], zr.x, zr.y, b.charge,
+                                edir, sdir)
+      local function sq (x) return sequence 'kq' { l=0, refer='entry', dir=edir,
+                                                   E[kd[1]] 'k' (with(with(kd[2], x), {at=0})) } end
+      local sr, st, sf = sq{kckorbit=zr}, sq{kckorbit=true}, sq{kckorbit=false}
+      local function X (dx, dy) return {x=zr.x+(dx or 0), px=-2e-5, y=zr.y+(dy or 0), py=3e-5, t=1e-4, pt=1e-4} end
+      local function trk (s, x0, cm) local _, m = track { sequence=s, beam=b, X0=x0, dir=sdir, cmap=cm, save=false }
+                                     return m[1] end
+      -- (1) particle at zref, with and without dpx, dpy
+      local P, X0 = trk(sr, X()), X()
+      assertTrue(P.px == X0.px and P.py == X0.py, cfg..': particle at zref kicked')
+      local Pd, P0 = trk(sq(with({kckorbit=zr}, dp)), X()), trk(sq(with(with({kckorbit=true}, dp), kd[3])), X())
+      assertTrue(Pd.px == P0.px and Pd.py == P0.py, cfg..': dpx, dpy at zref')
+      assertTrue(Pd.px ~= X0.px and Pd.py ~= X0.py, cfg..': dpx, dpy applied')
+      -- (2) damap at zref (order 0: the field of the beambeam damap rounds as kckorbit true, one ulp of the kick)
+      local Ptr = trk(st, X())
+      for _,cm in ipairs{true, false} do
+        local c = cfg..(cm and ' C++' or ' Lua')
+        local D  = trk(sr, damap{nv=6, mo=2}:set0(X()), cm)
+        local Dt = trk(st, damap{nv=6, mo=2}:set0(X()), cm)
+        for _,k in ipairs(names) do
+          local d = D[k]:get0() - P[k]
+          assertTrue(abs(d) <= 4*eps*(abs(Ptr[k]-X0[k])+abs(P[k])), string.format('%s: order 0 of %s %.2e', c, k, d))
+          local u, v = D[k]:copy(), Dt[k]:copy() ; u:set0(0) ; v:set0(0)
+          assertTrue((u-v):norm() == 0, c..': orders 1, 2 of '..k)
+        end
+        n = n+1
+      end
+      -- (3) independent: kick at z = kick of kckorbit true at z minus at zref
+      local Z0 = X(dz[1], dz[2])
+      local Pz, Ptz = trk(sr, Z0), trk(st, Z0)
+      for _,k in ipairs{'px','py'} do
+        local kz, kr = Ptz[k]-Z0[k], Ptr[k]-X0[k]
+        local d = (Pz[k]-Z0[k]) - (kz-kr)
+        assertTrue(abs(d) <= 8*eps*(abs(kz)+abs(kr)+abs(Z0[k])), string.format('%s: kick %s %.2e', cfg, k, d))
+      end
+      assertTrue(Ptr.px ~= X0.px, cfg..': control kckorbit true kicks at zref')
+      assertTrue(trk(sf, Z0).px == Z0.px, cfg..': control kckorbit false')
+      -- (4) central differences at zref, h^2 law
+      local M = trk(sr, damap{nv=6, mo=1}:set0(X())):get1()
+      for _,c in ipairs{ {'px', 1, 2, 1}, {'px', 2, 2, 3}, {'py', 1, 4, 1}, {'py', 2, 4, 3} } do
+        local g, e = M:get(c[3], c[4]), {}
+        for i,h in ipairs{1e-6, 5e-7} do
+          local a, m = {0, 0}, {0, 0} ; a[c[2]], m[c[2]] = h, -h
+          e[i] = (trk(sr, X(a[1], a[2]))[c[1]] - trk(sr, X(m[1], m[2]))[c[1]])/(2*h) - g
+        end
+        local cc = string.format('%s: d%s/d%s', cfg, c[1], names[c[4]])
+        assertTrue(abs(e[1]) <= 1e-6*abs(g), string.format('%s error %.2e of %.2e', cc, e[1], g))
+        assertTrue(abs(e[1]/e[2]-4) <= 0.5, string.format('%s h^2 law %.3f', cc, e[1]/e[2]))
+      end
+    end end end
+  end
+  assertTrue(n > 0, 'kckorbit table: no case')
+  local ok, err = pcall(track, { sequence=sequence 'kq' { l=0, E.wire 'k' (with(kinds[1][2], {at=0,
+                                 kckorbit={x='a'}})) }, beam=V.beams()[1], X0={x=1e-3}, save=false })
+  assertTrue(not ok and tostring(err):find('invalid kckorbit reference', 1, true) ~= nil, 'invalid kckorbit reference')
+end
+
 -- slink (refman: the tracking goes on in its sequence, over its range and nturn, in its direction): an
 -- slink alone in a sequence (of the direction of its target, tracked in its direction) = the track of its
 -- sequence with the same range, nturn and direction, bit for

@@ -84,7 +84,7 @@ local assert in _G
 local abs, min in math
 
 local vector, option, warn                                       in MAD
-local is_number, is_damap                                        in MAD.typeid
+local is_number, is_damap, is_table                              in MAD.typeid
 local minlen, minang, minstr, clight, qelect, pi, twopi, mu0     in MAD.constant
 local printf                                                     in MAD.utility
 local fnil                                                       in MAD.gfunc
@@ -1705,6 +1705,16 @@ local function nokick0 (a)
   local b = a:copy() ; b:set0(0) ; return b
 end
 
+-- kckorbit: true, the full kick; false (default), the particles are not kicked and the damaps lose the
+-- order 0 of the kick; a table {x=, y=}, the compensated kick F(z) - F(zref) from the fixed reference
+-- position zref of the tracked beam, the same for particles and damaps (the explicit dpx, dpy applied)
+local function kckref (korb)
+  if not is_table(korb) then return nil end
+  local x, y = korb.x or 0, korb.y or 0
+  assert(is_number(x) and is_number(y), "invalid kckorbit reference (numbers x, y expected)")
+  return x, y
+end
+
 function M.wire_kick (elm, m, lw, istp)                                       -- checked
   m.atdebug(elm, m, 'wire_kick:0')
 
@@ -1714,6 +1724,24 @@ function M.wire_kick (elm, m, lw, istp)                                       --
   if not korb then dpx, dpy = nokick0(dpx), nokick0(dpy) end
   local pc, chg = beam.pc, beam.charge
   local lwa = 1e-9*mu0/(4*pi)*clight*lw*edir -- magnetic force: flips with the velocity (edir)
+  local xref, yref = kckref(korb)
+
+  local function force (x, y, c0)
+    local wpx, wpy = 0, 0
+    for j=1,nwire do
+      if fchk(current[j], 0) and fchk(l_int[j], 0) and fchk(l_phy[j], 0) then
+        local dx  = x - xma[j]
+        local dy  = y - yma[j]
+        local r2  = (dx*dx)+(dy*dy)
+        local l1p = l_int[j]+l_phy[j] ; local l21 = l1p*l1p
+        local l1m = l_int[j]-l_phy[j] ; local l22 = l1m*l1m
+        local c1  = c0*current[j]*(sqrt(l21+4*r2) - sqrt(l22+4*r2))/r2
+        wpx = wpx + c1*dx
+        wpy = wpy + c1*dy
+      end
+    end
+    return wpx, wpy
+  end
 
   for i=1,m.npar do
     if not (korb or is_damap(m[i])) then goto continue end
@@ -1722,27 +1750,12 @@ function M.wire_kick (elm, m, lw, istp)                                       --
     local chg = beam and beam.charge or chg
     local pc  = beam and beam.pc or pc
     local c0  = lwa*chg/pc
-    local wpx, wpy = 0, 0
+    local wpx, wpy = force(x, y, c0)
 
-    for j=1,nwire do
-      if not (fchk(current[j], 0) and fchk(l_int[j], 0) and fchk(l_phy[j], 0)) then
-        goto next_wire
-      end
-      local dx  = x - xma[j]
-      local dy  = y - yma[j]
-      local r2  = (dx*dx)+(dy*dy)
-      local l1p = l_int[j]+l_phy[j] ; local l21 = l1p*l1p
-      local l1m = l_int[j]-l_phy[j] ; local l22 = l1m*l1m
-      local c1  = c0*current[j]*(sqrt(l21+4*r2) - sqrt(l22+4*r2))/r2
-      local kx  = c1*dx
-      local ky  = c1*dy
-
-      wpx = wpx + kx
-      wpy = wpy + ky
-      ::next_wire::
-    end
-
-    if not korb and not is_number(wpx) then -- clear orbit kick
+    if xref then -- compensated kick (same arithmetic: 0 at zref, bit for bit)
+      local rpx, rpy = force(xref, yref, c0)
+      wpx, wpy = wpx - rpx, wpy - rpy
+    elseif not korb and not is_number(wpx) then -- clear orbit kick
       wpx:set0(0)
       wpy:set0(0)
     end
@@ -1773,6 +1786,9 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
   local bbkck = 1e-9*qelect*npart*bbchg -- repulsive for charges of the same sign
   local bdir  = bbdir < 0 and -1 or bbdir > 0 and 1 or 0 -- -1: opposite beams, 1: same direction
   if not korb then dpx, dpy = nokick0(dpx), nokick0(dpy) end
+  local xref, yref = kckref(korb)
+  local Rx, Ry -- field at the reference position (compensated kick)
+  if xref then Rx, Ry = BB.ExEy_GxGy_gauss(xref-xma, yref-yma, sigx, sigy, sigtol) end
 
   for i=1,m.npar do
     if not (korb or is_damap(m[i])) then goto continue end
@@ -1796,7 +1812,9 @@ function M.bbeam_kick (elm, m, lw, istp)                                      --
     local bpx = kck*Ex
     local bpy = kck*Ey
 
-    if not korb then -- clear orbit kick
+    if xref then -- compensated kick (same arithmetic: 0 at zref, bit for bit)
+      bpx, bpy = bpx - kck*Rx, bpy - kck*Ry
+    elseif not korb then -- clear orbit kick
       bpx:set0(0)
       bpy:set0(0)
     end
