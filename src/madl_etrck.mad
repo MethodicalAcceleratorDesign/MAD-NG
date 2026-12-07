@@ -1568,13 +1568,14 @@ end
 
 -- multipoles of the kicks from the order n0 (2: gradient; 3: no gradient), kck_: knl[1] is a kick
 -- of the kicks, scl_: physical strengths (RF: 1/pc), gm_: |K l| of the exact map (focusing), nk_:
--- first order of the kicks (3: the gradient is in the exact map)
-local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
+-- first order of the kicks (3: the gradient is in the exact map), gk_: |G l| of a gradient of the
+-- kicks outside knl, ksl (curved kicks of DKD: h k0 l of their factor 1+h x)
+local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_, gk_)
   if elm.method or not grdmax[method] then return method end
   local n0, nmul, knl, ksl = n0_ or 2, m.nmul, m.knl, m.ksl
   local chg = fabs(m.beam.charge)*(scl_ or 1)
   local kck = kck_ and nmul >= 1 and sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*chg or 0
-  local gl, r, grd = 0, rref^(n0-2), false -- |G l| seen by the beam, gradient in the kicks
+  local gl, r, grd = gk_ or 0, rref^(n0-2), gk_ ~= nil -- |G l| seen by the beam, gradient in the kicks
   for n=n0,nmul do
     gl, r = gl + (n-1)*sqrt(fval(knl[n])^2 + fval(ksl[n])^2)*r, r*rref
     grd = grd or n >= (nk_ or n0) and (fchk(knl[n], minstr) or fchk(ksl[n], minstr))
@@ -1960,7 +1961,16 @@ local function track_sbend (elm, m, e1_, e2_)
   -- weak field or curvature: the exact body is regular (map of Sagan below bend_kmin, dynmap)
   m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD', true)
 
-  method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient
+  -- combined functions: phase of the gradient. DKD: the curved kicks (curex_kick) hold the dipole kick k0 l
+  -- (path length: rule of the dipole kicks) and its gradient h k0 l (factor 1+h x): rule of the kicks with
+  -- a gradient (was exempt: the command method 2 left the R56 of an LHC MB 100% wrong at 1 slice, 1.1.14
+  -- 5.5e-9 with its default 4, and FCC-ee twiss DKD lost its orbit)
+  if model == 'DKD' then
+    local gk = fchk(knl[1], minstr) and fabs(fval(knl[1])*fval(m.eh)) or nil
+    method = grd_method(elm, m, method, l, 2, true, nil, nil, nil, gk)
+  else
+    method = grd_method(elm, m, method, l)
+  end
 
   if model == 'DKD' then                          -- curved thin
     inter, thick, kick = DKD[method], curex_drift , curex_kick
@@ -2061,7 +2071,8 @@ local function track_rbend (elm, m)
   local inter, thick, kick
 
   -- weak field: the exact body is regular (map of Sagan below bend_kmin, dynmap)
-  method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient
+  -- combined functions: phase of the gradient; DKD: the dipole kick k0 l in the straight drift (path length)
+  method = grd_method(elm, m, method, l, 2, model == 'DKD')
 
   if model == 'DKD' then
     inter, thick, kick = DKD[method], strex_drift, strex_kick
