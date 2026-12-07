@@ -69,6 +69,18 @@ end
 R.report.skip = function (c, name, j) local s = get(name) ; s.skip = s.skip+1 end
 local dkn = V.matrix()
 R.report.driftknob = function (c, b, edir, sdir, cm, d, tol) dkn:add(b, edir, sdir, abs(d)/tol, cm) end
+-- control of every pair (case, context): seen if its smallest measure is above 1
+local np, ns, blind, bord, cmat = 0, 0, {}, {}, V.matrix()
+R.report.control = function (c, name, b, mn)
+  local s = get(name)
+  s.np, np = (s.np or 0)+1, np+1
+  if mn > 1 then s.ns, ns = (s.ns or 0)+1, ns+1
+  else
+    if not blind[c[2]] then blind[c[2]] = 0 ; bord[#bord+1] = c[2] end
+    blind[c[2]] = blind[c[2]]+1
+  end
+  cmat:add(b, -1, 1, 0)
+end
 
 -- all the tests of the classes, sorted by name (an assertion that fails stops the script)
 local tests = {}
@@ -79,42 +91,50 @@ for _,cls in ipairs{ TestTrackCross, TestTrackCrossIntg, TestTrackCrossSub, Test
   table.sort(names)
   for _,k in ipairs(names) do V.run(cls, k) ; tests[#tests+1] = k end
 end
-R.report.cross, R.report.skip, R.report.driftknob = nil, nil, nil
+R.report.cross, R.report.skip, R.report.driftknob, R.report.control = nil, nil, nil, nil
 
 local rows, nn = {}, 0
 for _,s in ipairs(ord) do
   local cr = {} ; for k in pairs(s.crit) do cr[#cr+1] = k end ; table.sort(cr)
   rows[#rows+1] = { s[1], s.nc, s.skip, tonumber(s.mat:cells():match('%((%d+) cells run%)')), s.n, s.r,
-                    table.concat(cr, ', ') }
+                    string.format('%d of %d', s.ns or 0, s.np or 0), table.concat(cr, ', ') }
   nn = nn + s.n
 end
 V.csv('trackcross', {'context', 'cases run', 'cases skipped', 'cells', 'checks', 'largest measure / bound',
-                     'criteria'}, rows)
+                     'control seen', 'criteria'}, rows)
+table.sort(bord)
+local bl = {} ; for _,k in ipairs(bord) do bl[#bl+1] = string.format('%s %d', k, blind[k]) end
 
 V.ctx('trackcross', string.format([[
 Each kind of element (thick and thin, one case per kind) alone or in its context (parent, assembly, sequence),
 orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4, t = 1e-5, pt = 2e-4, three flows: particle in Lua, damap in Lua,
 damap in C++ (order 2, order 3 for some contexts), over %s. Measure: distance of the two sides of each criterion
 over the rounding scale eps |G^2| of the map (identities of code paths: bit for bit, 0 or 2); bound 1. Cases
-skipped: kinds that the context does not apply to. %d contexts, %d checks.]], all:cells(), #ord, nn))
+skipped: kinds that the context does not apply to. Control seen: pairs (case, context) whose strengths of the
+second side scaled by 1 + 1e-10 (px of the forward map for the reversal) give a measure above 1 for each of
+their criteria, over %s. %d contexts, %d checks.]], all:cells(), cmat:cells(), #ord, nn))
 
 -- coverage ---------------------------------------------------------------------------o
 
 local crossings = {}
 for _,t in ipairs(tests) do crossings[#crossings+1] = t end
 V.coverage('trackcross', {
-  { 'In every context of the table, the map of each kind of element satisfies the identities of the charge (fields '
-  ..'q k with charge +1; with radiation, charge -q in fields -k), of the direction of the sequence (flipped '
-  ..'strengths in direction +1) and the reversal (backward of forward), within its rounding scale.',
+  { string.format('For the %d pairs (case, context) of the table whose control is seen (of %d), the map satisfies '
+  ..'the identities of the charge (fields q k with charge +1; with radiation, charge -q in fields -k), of the '
+  ..'direction of the sequence (flipped strengths in direction +1) and the reversal (backward of forward) and, in '
+  ..'the contexts with a reference construction (parent and pieces, assemblies and flattened sequences, '
+  ..'misalignments of the sequence, killed fringes, ...), equals the reference, within its rounding scale.', ns, np),
     test=string.format('crossings of TestTrackCross* (%d tests)', #tests), runs=crossings,
     ref='the element with its strengths scaled or flipped, tracked with charge +1, -q or in direction +1; the '
-  ..'identity map', ctl='testControl', what='strengths of the second side scaled by 1 + 1e-10, or px of the '
-  ..'forward map, seen by every criterion (22 pairs of kind and context)', cells=all },
-  { 'In the contexts with a reference construction (parent and pieces, assemblies and flattened sequences, '
-  ..'misalignments of the sequence, killed fringes, ...), the map equals the reference within its rounding scale.',
-    test=string.format('crossings of TestTrackCross* (%d tests)', #tests), runs=crossings,
-    ref='the reference construction of each context', ctl='testControl', what='strengths of the second side scaled '
-  ..'by 1 + 1e-10 seen', cells=eqm },
+  ..'identity map; the reference construction of each context (the same code: identities and equivalences, '
+  ..'not an independent computation)', ctl='testControl',
+    what=string.format('strengths of the second side scaled by 1 + 1e-10, or px of the forward map, seen by each '
+  ..'criterion of the pair in %d of %d pairs, cells of the control: %s', ns, np, cmat:cells()), cells=all },
+  { string.format('The other %d pairs satisfy the same identities and equivalences within the rounding, without a '
+  ..'control: their strengths do not change the map above its rounding at the orbit of the test (no field: the '
+  ..'charge identity holds for any strength; fields of degree 5 and 6: x^4, x^5 at 1e-3; killed body: fringes '
+  ..'only).', np-ns), test=string.format('crossings of TestTrackCross* (%d tests)', #tests), runs=crossings,
+    kind='verification', cases='Pairs without a control seen, per kind: '..table.concat(bl, ', ') },
   { 'In every context, the Lua maps equal the C++ maps, the particle is the order 0 of the damap, the maps without '
   ..'radiation are symplectic, the kinds of drift are the drift and the models without effect give the same map, '
   ..'bit for bit where the code path is the same.', test=string.format('crossings of TestTrackCross* (%d tests)',
