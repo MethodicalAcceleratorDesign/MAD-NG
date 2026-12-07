@@ -98,10 +98,11 @@
     kill_body without fringe: the identity, a marker in the sequence shorter by
     the length of the element, bit for bit. AC kickers: plane 'y' of the
     hackicker = the vackicker and conversely, bit for bit; the AC dipole as
-    its equivalent quadrupole (ac_bet, nat_q, drv_q), of gradient g following
-    the charge and the direction as its kick: after a turn of tune nat_q at
-    the beta ac_bet, cos 2 pi drv_q = cos 2 pi nat_q + g ac_bet sin(2 pi
-    nat_q)/2 (charge +1, direction +1).
+    its equivalent quadrupole (ac_bet, nat_q, drv_q), of gradient g in the
+    frame of the beam (neither its charge nor the element direction), from
+    the reference ac_ref: after a turn of tune nat_q at the beta ac_bet,
+    cos 2 pi drv_q = cos 2 pi nat_q + g ac_bet sin(2 pi nat_q)/2 for any
+    charge and direction.
   - Misalignments of the sequence: the placement ('place', always used) and the
     error ('error', with misalign=true only) = the attribute misalign of the
     same values; the attribute takes precedence over the placement and is
@@ -334,7 +335,7 @@ local function scl (c, f, g, x) -- attributes of the case and extra attributes x
   if bend[c[2]] and a.angle and not a.k0 then a.k0 = a.angle/a.l end -- default made explicit (k0 = angle/l)
   for k in KF:gmatch('%S+') do if a[k] then a[k] = a[k]*f end end
   for k in KM:gmatch('%S+') do if a[k] then a[k] = a[k]*f*g end end
-  if a.ac_bet then a.ac_bet = a.ac_bet/(f*g) end -- AC dipole: equivalent gradient in 1/ac_bet, kick as volt
+  -- AC dipole: ac_bet unscaled, its equivalent gradient is in the frame of the beam (kick as volt)
   if c[2] ~= 'srotation' then for k in KG:gmatch('%S+') do if a[k] then a[k] = a[k]*g end end end
   for _,k in ipairs{'knl','ksl','dknl','dksl'} do
     if a[k] then local r = {} ; for i,x in ipairs(a[k]) do r[i] = x*f*g end ; a[k] = r end
@@ -579,11 +580,13 @@ ctxs.noedge    = { skip=\c -> not fskip(c) and 'J23', extra=\c -> isdrift(c) and
 
 -- AC kickers: plane 'y' of the hackicker = the vackicker, plane 'x' of the vackicker = the hackicker, bit for
 -- bit; the AC dipole as its equivalent quadrupole (ac_bet, nat_q, drv_q: adiabatic driving), its gradient
--- following the charge and the direction as the kick (driven tune: testAcQuadTune)
+-- in the frame of the beam, neither the charge nor the direction (driven tune: testAcQuadTune)
 local ack = { hackicker='vackicker', vackicker='hackicker' }
 ctxs.plane     = { skip=only(ack, 'J24'), extra=\c -> {plane = c[2] == 'hackicker' and 'y' or 'x'},
                    ref=\c,edir,f,g -> seq1(elm({c[1], ack[c[2]], c[3]}, f, g), edir), exact=true }
-ctxs.acquad    = { skip=only(ack, 'J24'), extra={ ac_bet=20, nat_q=0.31, drv_q=0.3 } }
+ctxs.acquad    = { skip=only(ack, 'J24'), extra={ ac_bet=20, nat_q=0.31, drv_q=0.3 },
+                   inv='equivalent gradient in the frame of the beam, volt unused: no strength follows the charge or '..
+                       'the direction' } -- testControl: wrong strengths not seen, checked
 ctxs.ktap      = { skip=\c -> J(nofld[c[2]], 'J4') or J(norad[c[2]], 'J15'), opt={radiate=true}, rad=true,
                    beams='rad', cmod=radcase, extra={ktap=0.01}, ref=ktap_ref }
 
@@ -1007,7 +1010,8 @@ function TestTrackCross:testControl ()
   -- criteria of the pair, recorded (hook report.control); seen (> 1) in at least one pair of each context.
   -- Not seen where the strengths do not change the map above its rounding at the orbit of the test: no field
   -- (markers, monitors, patches, drift: the charge identity holds for any strength), fields of degree 5 and 6
-  -- (x^4, x^5 at 1e-3), killed body (fringes only)
+  -- (x^4, x^5 at 1e-3), killed body (fringes only). A context with an invariance predicted (inv: acquad, the
+  -- equivalent gradient in the frame of the beam) is seen in no pair, checked
   local cnames = {} ; for k in pairs(ctxs) do cnames[#cnames+1] = k end ; table.sort(cnames)
   for _,name in ipairs(cnames) do
     local x, seen = ctxs[name], false
@@ -1027,7 +1031,11 @@ function TestTrackCross:testControl ()
         if report.control then report.control(c, name, bs.beams[ib], mn) end
       end
     end
-    assertTrue(seen, name..': wrong strengths seen in no case')
+    if x.inv then -- invariance predicted (x.inv): the scaled strengths do not change the map, checked
+      assertTrue(not seen, name..': wrong strengths seen, invariance expected ('..x.inv..')')
+    else
+      assertTrue(seen, name..': wrong strengths seen in no case')
+    end
   end
 end
 
@@ -1436,27 +1444,66 @@ function TestTrackCrossSub:testChangedirNrjTotalpath ()
   assertTrue(n > 0, 'changedir, changenrj: no case')
 end
 
--- AC dipole as its equivalent quadrupole (adiabatic driving, refman): the thin kicker of gradient g in its
--- plane after a turn of tune nat_q at the beta ac_bet (alpha 0) gives the driven tune drv_q, cos 2pi drv_q =
--- cos 2pi nat_q + g ac_bet sin(2pi nat_q)/2 (half trace), g from the damap of the kicker (charge +1, element
--- direction +1), Lua and C++, within 4 eps; control: drv_q + 1e-6 fails
+-- AC dipole as its equivalent quadrupole (adiabatic driving, refman), a model of the driven beam: the thin
+-- kicker of gradient g = 2 (cos 2pi drv_q - cos 2pi nat_q) / (ac_bet sin 2pi nat_q) in its plane, in the
+-- frame of the beam (neither its charge nor the element direction), kick g (x - ac_ref) from the fixed
+-- reference ac_ref, the same for particles and damaps. Over the beams (charges +1, -1, +2, -3), edir and
+-- sdir, damaps Lua and C++: (1) the gradient of the damap of the kicker = sdir g (inverse backward); (2)
+-- independent: the ring linmap (turn of tune nat_q at the beta ac_bet, alpha 0) + kicker, the half trace of
+-- its one-turn damap = cos 2pi drv_q in both directions; (3) ac_ref = 2e-3: a particle at ac_ref is not
+-- kicked (bit for bit), the damap set at it has the same order 0 and the gradient sdir g, the finite
+-- difference of two particles at ac_ref +- h (h = 1e-6, 1e-5: linear, no h law) = sdir g within 1e-9.
+-- Controls: drv_q + 1e-6 fails (2); ac_ref = 0 kicks the particle at 2e-3 (3). The gradient followed the
+-- charge and the direction before (drv_q only for charge +1, edir +1): (1) and (2) fail there.
 function TestTrackCrossAttr:testAcQuadTune ()
-  local b, n = beamset('base').beams1[1], 0
+  local linmap in element
   local cos, sin, pi = math.cos, math.sin, math.pi
+  local n, ref = 0, 2e-3
   for _,k in ipairs{'hackicker', 'vackicker'} do
     local iv = k == 'hackicker' and 1 or 3
+    local cor = iv == 1 and 'x' or 'y'
+    local pco = 'p'..cor
     for _,q in ipairs{ {20, 0.31, 0.30}, {150, 0.28, 0.285}, {5, 0.12, 0.1} } do
-      for _,cm in ipairs{true, false} do
-        local e = E[k] 'aq' { l=0, ac_bet=q[1], nat_q=q[2], drv_q=q[3] }
-        local M = run(seq1(e, 1), b, 1, cm, 1)
-        local gk = M[iv+1]:get(iv == 1 and {1,0,0,0,0,0} or {0,0,1,0,0,0})
-        local mu = 2*pi*q[2]
-        local ht = cos(mu) + gk*q[1]*sin(mu)/2
-        local cfg = string.format('%s ac_bet=%g nat_q=%g drv_q=%g %s', k, q[1], q[2], q[3], cm and 'C++' or 'Lua')
-        assertTrue(abs(ht - cos(2*pi*q[3])) <= 4*eps, string.format('%s: driven tune %.2e', cfg, ht - cos(2*pi*q[3])))
-        assertTrue(abs(ht - cos(2*pi*(q[3]+1e-6))) > 4*eps, cfg..': control')
-        n = n+1
-      end
+      local g  = 2*(cos(2*pi*q[3]) - cos(2*pi*q[2])) / (q[1]*sin(2*pi*q[2]))
+      local b0 = { beta11=q[1], alfa11=0, mu1=0   , beta22=q[1], alfa22=0, mu2=0    }
+      local b1 = { beta11=q[1], alfa11=0, mu1=q[2], beta22=q[1], alfa22=0, mu2=q[2] }
+      local function aq (r) return E[k] 'aq' { l=0, ac_bet=q[1], nat_q=q[2], drv_q=q[3], ac_ref=r, at=0 } end
+      for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local cfg = string.format('%s ac_bet=%g nat_q=%g drv_q=%g charge=%d edir=%d sdir=%d', k, q[1], q[2], q[3],
+                                  b.charge, edir, sdir)
+        local s1 = sequence 'aq1' { l=0, refer='entry', dir=edir, aq(0) }
+        local sr = sequence 'aqr' { l=0, refer='entry', dir=edir, linmap 'lm' { l=0, bet0=b0, bet1=b1, at=0 }, aq(0) }
+        local sf = sequence 'aqf' { l=0, refer='entry', dir=edir, aq(ref) }
+        for _,cm in ipairs{true, false} do
+          local c = cfg..(cm and ' C++' or ' Lua')
+          local _, m1 = track { sequence=s1, beam=b, X0=damap{nv=6, mo=1}, dir=sdir, cmap=cm, save=false }
+          local gk = m1[1]:get1():get(iv+1, iv)
+          assertTrue(abs(gk - sdir*g) <= 4*eps*abs(g), string.format('%s: gradient %.2e', c, gk - sdir*g))
+          local _, mr = track { sequence=sr, beam=b, X0=damap{nv=6, mo=1}, dir=sdir, cmap=cm, save=false }
+          local M  = mr[1]:get1()
+          local ht = (M:get(iv,iv) + M:get(iv+1,iv+1))/2
+          assertTrue(abs(ht - cos(2*pi*q[3])) <= 64*eps, string.format('%s: driven tune %.2e', c, ht - cos(2*pi*q[3])))
+          assertTrue(abs(ht - cos(2*pi*(q[3]+1e-6))) > 64*eps, c..': control drv_q')
+          n = n+1
+        end
+        -- reference orbit: particle at ac_ref not kicked, damap at it, finite difference of two particles
+        local function X (d) local p = {x=1e-4, px=-2e-5, y=-1e-4, py=3e-5, t=0, pt=1e-4} ; p[cor] = ref+(d or 0)
+                             return p end
+        local function trk (s, x0) local _, m = track { sequence=s, beam=b, X0=x0, dir=sdir, save=false }
+                                   return m[1] end
+        local P = trk(sf, X())
+        assertTrue(P[pco] == X()[pco] and P[cor] == ref, cfg..': particle at ac_ref kicked')
+        local D = trk(sf, damap{nv=6, mo=1}:set0(X()))
+        assertTrue(D[pco]:get0() == P[pco], cfg..': order 0 of the damap at ac_ref')
+        local gd = D:get1():get(iv+1, iv)
+        assertTrue(abs(gd - sdir*g) <= 4*eps*abs(g), cfg..': gradient of the damap at ac_ref')
+        for _,h in ipairs{1e-6, 1e-5} do
+          local fd = (trk(sf, X(h))[pco] - trk(sf, X(-h))[pco]) / (2*h)
+          assertTrue(abs(fd - gd) <= 1e-9*abs(g), string.format('%s h=%g: finite difference %.2e', cfg, h, fd-gd))
+        end
+        assertTrue(abs(trk(s1, X())[pco] - X()[pco] - sdir*g*ref) <= 1e-12*abs(g)*ref, cfg..': control ac_ref=0')
+        assertTrue(trk(s1, X())[pco] ~= X()[pco], cfg..': control ac_ref=0 kicks')
+      end end end
     end
   end
   assertTrue(n > 0, 'AC quadrupole: no case')
