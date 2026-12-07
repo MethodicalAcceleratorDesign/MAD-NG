@@ -1069,6 +1069,25 @@ end
 
 -- knobs ------------------------------------------------------------------------o
 
+-- user maps: a linear symplectic damap (drift 0.8 m, thin quadrupole 0.3 and skew 0.05) of the descriptor
+-- d (parameters of damap, or a damap: its descriptor), optical functions of a linmap; the damap of a genmap
+-- must have the descriptor of the tracked damaps (refman genmap): tm_upd builds it from the map flow
+local function tm_damap (d)
+  local dam = MAD.typeid.is_damap(d)
+  local D = dam and d:copy() or damap(d)
+  if dam then for i=1,6 do D[i]:setvar(0, i) end end -- identity of the descriptor of d
+  D.x :set({0,1,0,0,0,0}, 0.8)
+  D.px:set({1,0,0,0,0,0}, -0.3 ) ; D.px:set({0,1,0,0,0,0}, 0.76)
+  D.px:set({0,0,1,0,0,0}, -0.05) ; D.px:set({0,0,0,1,0,0}, -0.04)
+  D.y :set({0,0,0,1,0,0}, 0.8)
+  D.py:set({1,0,0,0,0,0}, -0.05) ; D.py:set({0,1,0,0,0,0}, -0.04)
+  D.py:set({0,0,1,0,0,0}, 0.3  ) ; D.py:set({0,0,0,1,0,0}, 1.24)
+  return D
+end
+local tm_upd  = \e,m -> MAD.typeid.is_damap(m[1]) and e:setvar{damap=tm_damap(m[1])} -- update of genmap
+local tm_bet0 = { beta11=2, alfa11=0.3, beta22=3, alfa22=-0.2 }
+local tm_bet1 = { beta11=2.5, alfa11=-0.1, beta22=2, alfa22=0.4, mu1=0.1, mu2=0.12 }
+
 local BND  = 'angle k0 k0s k1 k1s k2 k2s knl[1] knl[2] knl[3] ksl[2] dknl[2] ktap e1 e2 h1 h2 tilt'
 local QUA  = 'angle k0 k0s k1 k1s k2 k2s knl[1] knl[2] knl[3] knl[4] ksl[1] ksl[2] dknl[2] tilt ktap'
 local RFC  = 'volt lag harmon knl[1] knl[2] ksl[2] pnl[2] psl[2] tilt'
@@ -1156,6 +1175,10 @@ local knobs = {
  {'changeref'  ,'changeref'  ,{ dx=1e-3, dy=-2e-3, dz=0.01, dtheta=0.01, dphi=-0.02, dpsi=0.3 },
                                 'dx dy dz dtheta dphi dpsi'},
  {'changenrj'  ,'changenrj'  ,{ dnrj=0.1 }, 'dnrj'},
+ {'genmap'     ,'genmap'     ,{ l=1, damap=tm_damap{nv=6, mo=1}, update=tm_upd, knl={0,0.2,1}, ksl={0,0.05} },
+                                'knl[2] knl[3] ksl[2] tilt'},
+ {'linmap'     ,'linmap'     ,{ l=1, bet0=tm_bet0, bet1=tm_bet1 }, 'bet0.alfa22 bet1.alfa11 bet1.mu1 tilt',
+                                'bet0.beta11 bet1.beta11'}, -- beta > 0: at its value only
 }
 
 for _,c in ipairs(knobs) do c.rf = c[2] == 'rfcavity' or c[2] == 'rfmultipole' or c[2] == 'crabcavity' end
@@ -1871,6 +1894,10 @@ local asm_elems = {
                                    fringe=fringe.comb, hgap=0.03, fint=0.5, misalign=mis },
   ak = \f,g -> E.marker     'ak' { at=3.2 },
   an = \f,g -> E.changenrj  'an' { at=1.6, dnrj=0.05*asm_dnrj }, -- testAssemblyKinds
+  ag = \f,g -> E.genmap     'ag' { at=1.6, l=0.15, damap=tm_damap{nv=6, mo=3}, knl={0,0.2,1}, ksl={0,0.05} },
+  al = \f,g -> E.linmap     'al' { at=1.6, l=0.15, bet0=tm_bet0, bet1=tm_bet1 }, -- ag to ai: testAssemblyKinds
+  ah = \f,g -> E.genmap     'ah' { at=3  , l=0.15, damap=tm_damap{nv=6, mo=3}, knl={0,0.2,1}, ksl={0,0.05} },
+  ai = \f,g -> E.linmap     'ai' { at=3  , l=0.15, bet0=tm_bet0, bet1=tm_bet1 },
   as = \f,g -> E.sextupole  'as' { at=3.4, l=0.3, k2=3*f*g, k2s=f*g },
   ap = asm_parent,
 }
@@ -1976,20 +2003,26 @@ function TestTrackMaps:testAssembly ()
 end
 
 -- kinds without a field in the assemblies (inventory v3): changenrj in a nested misaligned assembly = the
--- flattened sequence (the elements after it see the new energy in both); totalpath through the assemblies
--- (straight, curved, nested, subelem) = the flattened sequence (an assembly is a frame, it adds no path of
--- its own); over the matrix, particles and damaps, Lua and C++, bound of testAssembly. Control (beam 4,
--- edir = sdir = -1, Lua and C++): dnrj of the flattened changenrj times 1 + 1e-7 (the energy after it times
--- 1 + 1e-10, dnrj/E = 1e-3) and the misalignments of the flattened nested assembly with totalpath times
--- 1 + 1e-10 are seen
+-- flattened sequence (the elements after it see the new energy in both); genmap and linmap (thin maps over a
+-- layout length) in the outer and the nested misaligned assembly = the flattened sequence, strengths k/|q|
+-- (q: the map of the genmap would carry the orbit of the charge -3 at k out of the aperture); totalpath
+-- through the assemblies (straight, curved, nested, subelem) = the flattened sequence (an assembly is a
+-- frame, it adds no path of its own); over the matrix, particles and damaps, Lua and C++, bound of
+-- testAssembly. Control (beam 4, edir = sdir = -1, Lua and C++): dnrj of the flattened changenrj times
+-- 1 + 1e-7 (the energy after it times 1 + 1e-10, dnrj/E = 1e-3) and the misalignments of the flattened
+-- nested assembly with totalpath times 1 + 1e-10 are seen
 local asm_kinds = {
   { 'changenrj', { 'A', 0.5, 3.5, misT, 'aq', 'an', { 'B', 1.8, 2.1, misB, 'ab', 'ak', 'as' } } },
+  { 'genmap'   , { 'A', 0.5, 3.5, misT, 'aq', 'al', { 'B', 1.8, 2.1, misB, 'ab', 'ah', 'ak', 'as' } }, q=true },
+  { 'linmap'   , { 'A', 0.5, 3.5, misT, 'aq', 'ag', { 'B', 1.8, 2.1, misB, 'ab', 'ai', 'ak', 'as' } }, q=true },
 }
 function TestTrackMaps:testAssemblyKinds ()
   for _,a in ipairs(asm_kinds) do
     matrix_of(function (ib, b, edir, sdir, cfg)
       for _,cm in ipairs{true,false} do for _,mis in ipairs{false,true} do
-        local r = seq_dist(asm_seq(a, edir, 1, 1, mis), asm_flat(a, edir, 1, 1, mis), b, sdir, cm)
+        -- q: strengths k/|q| (at k, the orbit of the charge -3 through the map of the genmap leaves the aperture)
+        local f = a.q and 1/abs(b.charge) or 1
+        local r = seq_dist(asm_seq(a, edir, f, 1, mis), asm_flat(a, edir, f, 1, mis), b, sdir, cm)
         rcell('testAssemblyKinds', b, edir, sdir, cm)
         assertTrue(r <= 1, string.format('assembly %s%s %s mis=%s: flattened sequence %.2f rounding', a[1], cfg,
                                          cm and 'C++' or 'Lua', tostring(mis), r))
