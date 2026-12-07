@@ -484,13 +484,13 @@ function TestTrackMaps:testSymplecticControl ()
   assertEquals(brackets(m)[0], math.huge, 'nonfinite map')
 
   for _,name in ipairs{'drift','quad','sbend_k1','sol_mult','rfcav'} do
-    for _,c in ipairs(maps) do if c[1] == name then
-      local M = map_of(c[2](), getbeams()[1], 1, 1, 3, true)
-      rcell('testSymplecticControl', getbeams()[1], 1, 1, true)
+    for _,c in ipairs(maps) do if c[1] == name then for _,cm in ipairs{true,false} do -- C++ and Lua maps
+      local M = map_of(c[2](), getbeams()[1], 1, 1, 3, cm)
+      rcell('testSymplecticControl', getbeams()[1], 1, 1, cm)
       assertSymplectic(M, name)
       M[2] = M[2]*(1+1e-12)
-      assertTrue(brackets(M)[0] > 1, name..': not symplectic map not seen')
-    end end
+      assertTrue(brackets(M)[0] > 1, name..(cm and ' C++' or ' Lua')..': not symplectic map not seen')
+    end end end
   end
 end
 
@@ -995,12 +995,13 @@ local function thinbend (b, edir, sdir, n, cm, mo, f, ns)
 end
 
 -- errors of the lines of 1 to nmax slices against the sector bend, its rounding r
-local function thinbend_err (b, edir, sdir, f)
-  local ref = thinbend(b, edir, sdir, 0, true, 2, f)
-  local r   = dist(ref, thinbend(b, edir, sdir, 0, true, 2, f, 2)) -- exact map in 1 and 2 slices
+local function thinbend_err (b, edir, sdir, f, cm)
+  if cm == nil then cm = true end -- C++ maps by default
+  local ref = thinbend(b, edir, sdir, 0, cm, 2, f)
+  local r   = dist(ref, thinbend(b, edir, sdir, 0, cm, 2, f, 2)) -- exact map in 1 and 2 slices
   local e, ns = {}, {}
   local n = 1
-  while n <= TB.nmax do ns[#ns+1], e[#e+1] = n, dist(thinbend(b, edir, sdir, n, true, 2), ref) ; n = 2*n end
+  while n <= TB.nmax do ns[#ns+1], e[#e+1] = n, dist(thinbend(b, edir, sdir, n, cm, 2), ref) ; n = 2*n end
   return e, ns, r
 end
 
@@ -1026,10 +1027,13 @@ end
 -- control: a field of the sector bend wrong by 1e-3 is seen (the line does not converge to it)
 function TestTrackMaps:testThinBendControl ()
   local b = getbeams()[4]
-  rcell('testThinBendControl', b, 1, 1, true)
-  local e, ns, r = thinbend_err(b, 1, 1, 1+1e-3)
-  local q = order(e[#e-1], e[#e])
-  assertTrue(abs(q-2) >= 0.5, string.format('thin bend: wrong field not seen, observed order %.2f', q))
+  for _,cm in ipairs{true,false} do -- C++ and Lua maps
+    rcell('testThinBendControl', b, 1, 1, cm)
+    local e, ns, r = thinbend_err(b, 1, 1, 1+1e-3, cm)
+    local q = order(e[#e-1], e[#e])
+    assertTrue(abs(q-2) >= 0.5, string.format('thin bend %s: wrong field not seen, observed order %.2f',
+                                              cm and 'C++' or 'Lua', q))
+  end
 end
 
 -- knobs ------------------------------------------------------------------------o
@@ -1420,18 +1424,18 @@ end
 -- control: a relative change of 1e-10 of px or of the strengths is seen (the criteria are not blind)
 function TestTrackMaps:testDirectionsControl ()
   for _,name in ipairs{'quad','sbend_k1','sol_mult','rfcav','elsep_mult'} do
-    for _,c in ipairs(maps) do if c[1] == name then
-      local b = getbeams()[1]
-      local d, s = reversal(c, b, 1, true, 1+1e-10)
-      rcell('testDirectionsControl.reversal', b, 1, 1, true) ; rcell('testDirectionsControl.reversal', b, 1, -1, true)
-      assertTrue(d > s, name..': backward of a wrong forward map not seen')
-      d, s = charge(c, 4, 1, 1, true, 1+1e-10)
-      rcell('testDirectionsControl.charge', getbeams()[4], 1, 1, true)
-      assertTrue(d > s, name..': wrong fields not seen (charge)')
-      d, s = seqdir(c, b, 1, true, 1+1e-10)
-      rcell('testDirectionsControl.seqdir', b, -1, 1, true)
-      assertTrue(d > s, name..': wrong fields not seen (direction of the sequence)')
-    end end
+    for _,c in ipairs(maps) do if c[1] == name then for _,cm in ipairs{true,false} do -- C++ and Lua maps
+      local b, msg = getbeams()[1], name..(cm and ' C++' or ' Lua')
+      local d, s = reversal(c, b, 1, cm, 1+1e-10)
+      rcell('testDirectionsControl.reversal', b, 1, 1, cm) ; rcell('testDirectionsControl.reversal', b, 1, -1, cm)
+      assertTrue(d > s, msg..': backward of a wrong forward map not seen')
+      d, s = charge(c, 4, 1, 1, cm, 1+1e-10)
+      rcell('testDirectionsControl.charge', getbeams()[4], 1, 1, cm)
+      assertTrue(d > s, msg..': wrong fields not seen (charge)')
+      d, s = seqdir(c, b, 1, cm, 1+1e-10)
+      rcell('testDirectionsControl.seqdir', b, -1, 1, cm)
+      assertTrue(d > s, msg..': wrong fields not seen (direction of the sequence)')
+    end end end
   end
 end
 
@@ -1944,7 +1948,7 @@ end
 -- flattened sequence (the elements after it see the new energy in both); totalpath through the assemblies
 -- (straight, curved, nested, subelem) = the flattened sequence (an assembly is a frame, it adds no path of
 -- its own); over the matrix, particles and damaps, Lua and C++, bound of testAssembly. Control (beam 4,
--- edir = sdir = -1, C++): dnrj of the flattened changenrj times 1 + 1e-7 (the energy after it times
+-- edir = sdir = -1, Lua and C++): dnrj of the flattened changenrj times 1 + 1e-7 (the energy after it times
 -- 1 + 1e-10, dnrj/E = 1e-3) and the misalignments of the flattened nested assembly with totalpath times
 -- 1 + 1e-10 are seen
 local asm_kinds = {
@@ -1972,14 +1976,17 @@ function TestTrackMaps:testAssemblyKinds ()
     end)
   end
   local b = getbeams()[4]
-  rcell('testAssemblyKinds.control', b, -1, -1, true)
-  asm_dnrj = 1+1e-7 -- energy of the following elements times 1 + 1e-10 (dnrj/E = 1e-3)
-  local fl = asm_flat(asm_kinds[1], -1, 1, 1, true)
-  asm_dnrj = 1
-  local rc = seq_dist(asm_seq(asm_kinds[1], -1, 1, 1, true), fl, b, -1, true)
-  assertTrue(rc > 1, string.format('changenrj: wrong dnrj not seen (%.2f)', rc))
-  assertTrue(seq_dist(asm_seq(assemblies[3], -1, 1, 1, true), asm_flat(assemblies[3], -1, 1, 1, true, 1+1e-10), b, -1,
-                      true, {totalpath=true}) > 1, 'totalpath: wrong flattened misalignment not seen')
+  for _,cm in ipairs{true,false} do -- C++ and Lua maps
+    local tag = cm and ' C++' or ' Lua'
+    rcell('testAssemblyKinds.control', b, -1, -1, cm)
+    asm_dnrj = 1+1e-7 -- energy of the following elements times 1 + 1e-10 (dnrj/E = 1e-3)
+    local fl = asm_flat(asm_kinds[1], -1, 1, 1, true)
+    asm_dnrj = 1
+    local rc = seq_dist(asm_seq(asm_kinds[1], -1, 1, 1, true), fl, b, -1, cm)
+    assertTrue(rc > 1, string.format('changenrj%s: wrong dnrj not seen (%.2f)', tag, rc))
+    assertTrue(seq_dist(asm_seq(assemblies[3], -1, 1, 1, true), asm_flat(assemblies[3], -1, 1, 1, true, 1+1e-10), b,
+                        -1, cm, {totalpath=true}) > 1, 'totalpath'..tag..': wrong flattened misalignment not seen')
+  end
 end
 
 -- thick element of length l -> 0 at fixed integrated strengths vs its thin element between drifts of l/2:
@@ -2040,32 +2047,37 @@ end
 -- element wrong by 1e-2 (above the error of the thin element at the finest length: order below 0.5)
 function TestTrackMaps:testEquivalenceControl ()
   local b = getbeams()[4]
-  for _,c in ipairs(maps) do if c[1] == 'sbend_face' or c[1] == 'quad_tilt' or c[1] == 'mult' then
-    local sm, se = mis_pair(c, -1, misT, 1+1e-10)
-    rcell('testEquivalenceControl.mis', b, -1, -1, true) ; rcell('testEquivalenceControl.ray', b, -1, -1, true)
-    assertTrue(seq_dist(sm, se, b, -1, true) > 1, c[1]..': wrong misalignment not seen')
-    local dp, dd = ray_jumps(c, b, -1, -1, true, 1+1e-10)
-    assertTrue(dp > 24, c[1]..': wrong ray not seen')
-  end end
-  for _,p in ipairs(parents) do if p[1] == 'quad' or p[1] == 'sbend' then
-    rcell('testEquivalenceControl.pieces', b, -1, -1, true)
-    assertTrue(pieces_dist(p, b, -1, -1, true, misT, false, 1+1e-10) > 1, p[1]..': wrong pieces not seen')
-  end end
-  for _,p in ipairs(parents) do if p[1] == 'sbend' then
-    assertTrue(pieces_dist(p, b, -1, -1, true, misT, true, 1+1e-10) > 1, p[1]..': wrong pieces not seen')
-    assertTrue(subsurvey_dist(p, -1, -1, true, 1+1e-10) > 24, p[1]..': wrong survey exit not seen')
-    local dp = ray_seq(parent_seq(p, -1, misT, true), 'P', {{-1,-3}, {-4,-2}}, b, -1, true, 1+1e-10, p[1])
-    assertTrue(dp > 24, p[1]..': wrong ray of the parent not seen')
-  end end
-  rcell('testEquivalenceControl.assembly', b, -1, -1, true)
-  local r = seq_dist(asm_seq(assemblies[3], -1, 1, 1, true), asm_flat(assemblies[3], -1, 1, 1, true, 1+1e-10),
-                     b, -1, true)
-  assertTrue(r > 1, 'assembly: wrong flattened misalignment not seen')
-  for _,c in ipairs(thin) do if c[1] == 'quad' or c[1] == 'rfcav' then
-    rcell('testEquivalenceControl.thin', b, -1, -1, true)
-    local e = thin_err(c, b, -1, -1, true, 1+1e-2)
-    assertTrue(order(e[#e-1], e[#e]) < 0.5, c[1]..': wrong thin element not seen')
-  end end
+  for _,cm in ipairs{true,false} do -- C++ and Lua maps
+    local tag = cm and ' C++' or ' Lua'
+    for _,c in ipairs(maps) do if c[1] == 'sbend_face' or c[1] == 'quad_tilt' or c[1] == 'mult' then
+      local sm, se = mis_pair(c, -1, misT, 1+1e-10)
+      rcell('testEquivalenceControl.mis', b, -1, -1, cm) ; rcell('testEquivalenceControl.ray', b, -1, -1, cm)
+      assertTrue(seq_dist(sm, se, b, -1, cm) > 1, c[1]..tag..': wrong misalignment not seen')
+      local dp, dd = ray_jumps(c, b, -1, -1, cm, 1+1e-10)
+      assertTrue(dp > 24, c[1]..tag..': wrong ray not seen')
+    end end
+    for _,p in ipairs(parents) do if p[1] == 'quad' or p[1] == 'sbend' then
+      rcell('testEquivalenceControl.pieces', b, -1, -1, cm)
+      assertTrue(pieces_dist(p, b, -1, -1, cm, misT, false, 1+1e-10) > 1, p[1]..tag..': wrong pieces not seen')
+    end end
+    for _,p in ipairs(parents) do if p[1] == 'sbend' then
+      assertTrue(pieces_dist(p, b, -1, -1, cm, misT, true, 1+1e-10) > 1, p[1]..tag..': wrong pieces not seen')
+      if cm then -- survey: one code
+        assertTrue(subsurvey_dist(p, -1, -1, true, 1+1e-10) > 24, p[1]..': wrong survey exit not seen')
+      end
+      local dp = ray_seq(parent_seq(p, -1, misT, true), 'P', {{-1,-3}, {-4,-2}}, b, -1, cm, 1+1e-10, p[1])
+      assertTrue(dp > 24, p[1]..tag..': wrong ray of the parent not seen')
+    end end
+    rcell('testEquivalenceControl.assembly', b, -1, -1, cm)
+    local r = seq_dist(asm_seq(assemblies[3], -1, 1, 1, true), asm_flat(assemblies[3], -1, 1, 1, true, 1+1e-10),
+                       b, -1, cm)
+    assertTrue(r > 1, 'assembly'..tag..': wrong flattened misalignment not seen')
+    for _,c in ipairs(thin) do if c[1] == 'quad' or c[1] == 'rfcav' then
+      rcell('testEquivalenceControl.thin', b, -1, -1, cm)
+      local e = thin_err(c, b, -1, -1, cm, 1+1e-2)
+      assertTrue(order(e[#e-1], e[#e]) < 0.5, c[1]..tag..': wrong thin element not seen')
+    end end
+  end
 end
 
 -- integration schemes = their thin lens construction: the drifts and the kicks of a scheme (fractions d and
