@@ -41,7 +41,11 @@
     h1, h2, fint, fintx, hgap, f1, f2) with killed fringes, frngmax, dknl,
     dksl, k0s, secnmul, straight_field, ksi, wpole, chkck, cvkck, dpx, dpy, the
     RF attributes (knorm, n_bessel, no_cavity_totalpath, pnl, psl, harmon),
-    ktap with radiation.
+    ktap with radiation, plane, ac_bet, nat_q, drv_q of the AC kickers; the
+    attributes not read (faces, fringes, frngmax, secnmul of the straight
+    bodies, lrad of the kinds of drift) where they have no object; kill_body
+    without fringe (testKillBodyNoFringe); the attributes of the thin maps
+    (testThinMapAttr); the driven tune of the AC dipole (testAcQuadTune).
   - Misalignments held by the sequence (seq:misalign, placements and errors) of
     the elements and of the assemblies, plain and nested.
 
@@ -87,7 +91,17 @@
     radiation: the magnetic strengths times 1 + ktap (magnets, kickers,
     wiggler, multipoles, RF multipoles, deflecting voltage of the crab
     cavity, solenoid ks and ksi), not the electric fields of the separator nor
-    the accelerating voltage (USER 2026-12-06).
+    the accelerating voltage (USER 2026-12-06). Attributes not read: the
+    element without them, bit for bit (faces, fringes, frngmax where the track
+    function passes no fringe, secnmul of the straight bodies, lrad of the
+    kinds of drift, angle and lrad of the linmap without misalignment);
+    kill_body without fringe: the identity, a marker in the sequence shorter by
+    the length of the element, bit for bit. AC kickers: plane 'y' of the
+    hackicker = the vackicker and conversely, bit for bit; the AC dipole as
+    its equivalent quadrupole (ac_bet, nat_q, drv_q), of gradient g following
+    the charge and the direction as its kick: after a turn of tune nat_q at
+    the beta ac_bet, cos 2 pi drv_q = cos 2 pi nat_q + g ac_bet sin(2 pi
+    nat_q)/2 (charge +1, direction +1).
   - Misalignments of the sequence: the placement ('place', always used) and the
     error ('error', with misalign=true only) = the attribute misalign of the
     same values; the attribute takes precedence over the placement and is
@@ -139,7 +153,8 @@
   - J17: k0s is a strength of the body of the bends and quadrupoles (not read
     by the other kinds, no body for the thin quadrupole).
   - J18: secnmul is the degree of the field of the curved bodies (sbend,
-    rbend); straight_field selects the body of the rbend and of the quadrupole
+    rbend), not read by the straight ones (quadrupole without angle to
+    dodecapole, context secnmul_st); straight_field selects the body of the rbend and of the quadrupole
     with angle (the sbend: ignored with a warning once per command in track
     and survey, testAttrIgnoredWarn).
   - J19: ksi is the integrated strength of the solenoids (thick: added to
@@ -154,6 +169,10 @@
     longer derived from a potential, relative error ~ 1e-3 at the minimum
     degree): the other identities hold, the symplecticity is not expected
     (warning once per command, testAttrIgnoredWarn).
+  - J23: the faces, fringes and frngmax act where the track function passes
+    a fringe (contexts fringe, edge, kill_*, frngmax): not read elsewhere
+    (context noedge).
+  - J24: plane, ac_bet, nat_q, drv_q belong to the AC kickers.
   - sbend, rbend and wiggler of zero length: named error (singular curvature
     or field direction), checked; thin solenoid: DKD only (named error in TKT);
     thin solenoid of a multipole (ksi) without lrad: named error.
@@ -313,6 +332,7 @@ local function scl (c, f, g, x) -- attributes of the case and extra attributes x
   if bend[c[2]] and a.angle and not a.k0 then a.k0 = a.angle/a.l end -- default made explicit (k0 = angle/l)
   for k in KF:gmatch('%S+') do if a[k] then a[k] = a[k]*f end end
   for k in KM:gmatch('%S+') do if a[k] then a[k] = a[k]*f*g end end
+  if a.ac_bet then a.ac_bet = a.ac_bet/(f*g) end -- AC dipole: equivalent gradient in 1/ac_bet, kick as volt
   if c[2] ~= 'srotation' then for k in KG:gmatch('%S+') do if a[k] then a[k] = a[k]*g end end end
   for _,k in ipairs{'knl','ksl','dknl','dksl'} do
     if a[k] then local r = {} ; for i,x in ipairs(a[k]) do r[i] = x*f*g end ; a[k] = r end
@@ -527,8 +547,11 @@ ctxs.frngmax   = { skip=fskip, extra={fringe=31, frngmax=1}, ref=attr_ref({fring
                    noref=\c -> not fmx1[c[1]], eff='fringe' }
 ctxs.dknl      = { skip=\c -> J(nofld[c[2]], 'J4') or J(nomul[c[2]], 'J16'), extra=dkn, ref=dkn_ref }
 ctxs.k0s       = { skip=thkonly(bend, 'J17'), extra={k0s=1e-3} }
+local straight = { quadrupole=1, sextupole=1, octupole=1, decapole=1, dodecapole=1 } -- without angle
 ctxs.secnmul   = { skip=thkonly({sbend=1, rbend=1}, 'J18'), extra={secnmul=12}, ref=attr_ref({}) }
 ctxs.secnmul_lo= { skip=thkonly({sbend=1, rbend=1}, 'J18'), extra={secnmul=3}, nosymp='J22' }
+ctxs.secnmul_st= { skip=\c -> not (straight[c[2]] and c[1] ~= 'quad_angle') and 'J18', extra={secnmul=3},
+                   ref=attr_ref({}), exact=true }
 ctxs.straight  = { skip=\c -> not (c[1] == 'rbend' or c[1] == 'quad_angle') and 'J18',
                    extra=\c -> {straight_field = c[2] == 'rbend'} }
 ctxs.ksi       = { skip=\c -> not (c[1] == 'sol' or c[1] == 'mult_angle') and 'J19', extra={ksi=0.05},
@@ -539,6 +562,20 @@ ctxs.dpxy      = { skip=only({wire=1, beambeam=1}, 'J20'), extra={dpx=1e-5, dpy=
 ctxs.rfattr    = { skip=only(rfk, 'J21'), extra={knorm=true, n_bessel=2, no_cavity_totalpath=true,
                    pnl={0.1,0.2}, psl={0.3,0.1}} }
 ctxs.harmon    = { skip=only(rfk, 'J21'), extra={freq=0, harmon=2}, ref=harm_ref }
+
+-- attributes not read where the track function passes no fringe (J3, J14): faces, fringe integrals and flags,
+-- frngmax, killed fringes, and lrad of the kinds of drift (no field): the element without them, bit for bit
+local ign = with(face, { frngmax=4, kill_ent_fringe=true, kill_exi_fringe=true })
+ctxs.noedge    = { skip=\c -> not fskip(c) and 'J23', extra=\c -> isdrift(c) and with(ign, {lrad=0.5}) or ign,
+                   ref=attr_ref({}), exact=true }
+
+-- AC kickers: plane 'y' of the hackicker = the vackicker, plane 'x' of the vackicker = the hackicker, bit for
+-- bit; the AC dipole as its equivalent quadrupole (ac_bet, nat_q, drv_q: adiabatic driving), its gradient
+-- following the charge and the direction as the kick (driven tune: testAcQuadTune)
+local ack = { hackicker='vackicker', vackicker='hackicker' }
+ctxs.plane     = { skip=only(ack, 'J24'), extra=\c -> {plane = c[2] == 'hackicker' and 'y' or 'x'},
+                   ref=\c,edir,f,g -> seq1(elm({c[1], ack[c[2]], c[3]}, f, g), edir), exact=true }
+ctxs.acquad    = { skip=only(ack, 'J24'), extra={ ac_bet=20, nat_q=0.31, drv_q=0.3 } }
 ctxs.ktap      = { skip=\c -> J(nofld[c[2]], 'J4') or J(norad[c[2]], 'J15'), opt={radiate=true}, rad=true,
                    beams='rad', cmod=radcase, extra={ktap=0.01}, ref=ktap_ref }
 
@@ -746,6 +783,10 @@ function TestTrackCrossAttr:testKcorr    () crossing 'kcorr'     end
 function TestTrackCrossAttr:testDpxy     () crossing 'dpxy'      end
 function TestTrackCrossAttr:testRFattr   () crossing 'rfattr'    end
 function TestTrackCrossAttr:testHarmon   () crossing 'harmon'    end
+function TestTrackCrossAttr:testNoEdge   () crossing 'noedge'    end
+function TestTrackCrossAttr:testSecnmulSt() crossing 'secnmul_st' end
+function TestTrackCrossAttr:testPlane    () crossing 'plane'     end
+function TestTrackCrossAttr:testAcQuad   () crossing 'acquad'    end
 
 -- J5: the tilt and the misalignments of a patch are ignored (= the patch, bit for bit, in the crossings) with
 -- a warning once per command (first such element: two such patches and 3 turns, one warning), not repeated
@@ -962,7 +1003,8 @@ local invariant = {
   secnmul   = { sbend=1, rbend=1 }, -- 12 = the automatic degree (converged field)
   dpxy      = { wire=1, wire_thin=1 }, -- kckorbit false: the compensated orbit kick is not applied
 }
-local all_inv = { assembly=1, asm_nest=1, seq_eoff=1 } -- seq_eoff: error without misalign=true (= base)
+local all_inv = { assembly=1, asm_nest=1, seq_eoff=1, -- seq_eoff: error without misalign=true (= base)
+                  noedge=1, secnmul_st=1 } -- attributes not read
 function TestTrackCross:testContextEffect ()
   local bs, n = beamset('base').beams, 0
   for name,x in pairs(ctxs) do if name ~= 'base' and not x.beams then
@@ -1082,6 +1124,123 @@ function TestTrackCrossAttr:testDriftKnob ()
     end end end
   end end
   assertTrue(n > 0, 'drift knob: no case')
+end
+
+-- kill_body (refman: the body skipped, the frame and the fringes applied) on the kinds without fringe in the
+-- model (J3, J14) and the thin maps: the identity, = a marker in the sequence shorter by the length of the
+-- element, bit for bit, over the matrix, the particle and the damaps (Lua, C++); control: with its body, the
+-- element differs (damap C++; not the thin kinds of drift). Not the crab cavity: as the RF cavities, its exit
+-- fringe adds the time of flight of the body, t + l/beta (cavity total path), with kill_body too (Lua and C++)
+local kbk = { hackicker=1, vackicker=1, wire=1, multipole=1, nllens=1, beambeam=1, drift=1 }
+for k in pairs(dlike) do kbk[k] = 1 end
+
+-- thin maps: a linear symplectic damap (drift 0.8 m then thin quadrupole 0.3 in x) of the descriptor of the
+-- damap d (update of the genmap: the damap of the tracked descriptor, refman genmap), optics of a linmap
+local function gm_damap (d)
+  local D = is_damap(d) and d:copy() or damap{nv=6, mo=1}
+  for i=1,6 do D[i]:setvar(0, i) end
+  D.x :set({0,1,0,0,0,0}, 0.8)
+  D.px:set({1,0,0,0,0,0}, -0.3) ; D.px:set({0,1,0,0,0,0}, 0.76)
+  return D
+end
+local tmaps = {
+  { 'genmap', 'genmap', { l=1, damap=gm_damap(), update=\e,m -> is_damap(m[1]) and e:setvar{damap=gm_damap(m[1])},
+                          knl={0,0.2,1}, ksl={0,0.05} } },
+  { 'linmap', 'linmap', { l=1, bet0={ beta11=2, alfa11=0.3, beta22=3, alfa22=-0.2 },
+                          bet1={ beta11=2.5, alfa11=-0.1, beta22=2, alfa22=0.4, mu1=0.1, mu2=0.12 } } },
+}
+
+function TestTrackCrossAttr:testKillBodyNoFringe ()
+  local bs, n = beamset 'base', 0
+  local cs = {} ; for _,c in ipairs(cases) do if kbk[c[2]] then cs[#cs+1] = c end end
+  for _,c in ipairs(tmaps) do cs[#cs+1] = c end
+  for _,c in ipairs(cs) do
+    local l = c[3].l or 0
+    for ib,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s kill_body charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      local ref = sequence 'sx' { l=3-l, refer='entry', dir=edir, E.marker 'e' { at=L0 } }
+      for _,fl in ipairs(flows) do
+        local Z = run(seq1(elm(c, 1, 1, {kill_body=true}), edir), b, sdir, fl[2], fl[3])
+        assertTrue(rdist(Z, run(ref, b, sdir, fl[2], fl[3])) == 0, cfg..' '..fl[1]..': not the identity')
+        if fl[1] == 'damap C++' and not (dlike[c[2]] and l == 0) then
+          assertTrue(rdist(run(seq1(elm(c, 1, 1), edir), b, sdir, true, MO), Z) > gscale(Z),
+                     cfg..': the body not seen (control)')
+        end
+      end
+      n = n+1
+    end end end
+  end
+  assertTrue(n > 0, 'kill_body: no case')
+end
+
+-- attributes of the thin maps over the matrix, the particle and the damaps (Lua, C++): not read (no fringe,
+-- J3): faces, fringe integrals and flags, frngmax, killed fringes, and the angle and lrad of the linmap
+-- without misalignment (geometry of the frame), bit for bit; the multipole errors of the genmap, knl + dknl,
+-- ksl + dksl; with radiation (beams of the electron, J15), ktap of the genmap over lrad: its multipoles times
+-- 1 + ktap, the radiation seen (rounding scale of TestTrackMaps)
+function TestTrackCrossAttr:testThinMapAttr ()
+  local n = 0
+  local function chk (cfg, b, edir, sdir, a1, a2, exact, opt)
+    for _,fl in ipairs(flows) do
+      local Z = run(seq1(elm(a1, 1, 1), edir), b, sdir, fl[2], fl[3], opt)
+      local d = rdist(Z, run(seq1(elm(a2, 1, 1), edir), b, sdir, fl[2], fl[3], opt))
+      local s = fl[3] > 0 and gscale(Z) or eps
+      assertTrue(exact and d == 0 or not exact and d <= s, string.format('%s %s: %.2e', cfg, fl[1], d))
+      n = n+1
+    end
+  end
+  for _,c in ipairs(tmaps) do
+    local g = c[1] == 'genmap'
+    local mk = \x -> { c[1], c[2], with(c[3], x) }
+    for _,bt in ipairs{'base', 'rad'} do
+      for ib,b in ipairs(beamset(bt).beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local cfg = string.format('%s charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+        if bt == 'base' then
+          chk(cfg..' faces', b, edir, sdir, mk(ign), c, true)
+          if g then
+            chk(cfg..' dknl', b, edir, sdir, mk{dknl={1e-3,0.01,0.1}, dksl={2e-4,0.01}},
+                mk{knl={1e-3,0.21,1.1}, ksl={2e-4,0.06}}, false)
+          else
+            chk(cfg..' angle lrad', b, edir, sdir, mk{angle=0.02, lrad=0.5}, c, true)
+          end
+        elseif g then
+          local rad = {radiate=true}
+          chk(cfg..' ktap', b, edir, sdir, mk{lrad=0.5, ktap=0.01}, mk{lrad=0.5, knl={0,0.202,1.01}, ksl={0,0.0505}},
+              false, rad)
+          local Z = run(seq1(elm(mk{lrad=0.5}, 1, 1), edir), b, sdir, true, MO, rad)
+          assertTrue(dist(Z, run(seq1(elm(mk{lrad=0.5}, 1, 1), edir), b, sdir, true, MO)) > gscale(Z),
+                     cfg..': radiation over lrad not seen')
+        end
+      end end end
+    end
+  end
+  assertTrue(n > 0, 'thin maps: no case')
+end
+
+-- AC dipole as its equivalent quadrupole (adiabatic driving, refman): the thin kicker of gradient g in its
+-- plane after a turn of tune nat_q at the beta ac_bet (alpha 0) gives the driven tune drv_q, cos 2pi drv_q =
+-- cos 2pi nat_q + g ac_bet sin(2pi nat_q)/2 (half trace), g from the damap of the kicker (charge +1, element
+-- direction +1), Lua and C++, within 4 eps; control: drv_q + 1e-6 fails
+function TestTrackCrossAttr:testAcQuadTune ()
+  local b, n = beamset('base').beams1[1], 0
+  local cos, sin, pi = math.cos, math.sin, math.pi
+  for _,k in ipairs{'hackicker', 'vackicker'} do
+    local iv = k == 'hackicker' and 1 or 3
+    for _,q in ipairs{ {20, 0.31, 0.30}, {150, 0.28, 0.285}, {5, 0.12, 0.1} } do
+      for _,cm in ipairs{true, false} do
+        local e = E[k] 'aq' { l=0, ac_bet=q[1], nat_q=q[2], drv_q=q[3] }
+        local M = run(seq1(e, 1), b, 1, cm, 1)
+        local gk = M[iv+1]:get(iv == 1 and {1,0,0,0,0,0} or {0,0,1,0,0,0})
+        local mu = 2*pi*q[2]
+        local ht = cos(mu) + gk*q[1]*sin(mu)/2
+        local cfg = string.format('%s ac_bet=%g nat_q=%g drv_q=%g %s', k, q[1], q[2], q[3], cm and 'C++' or 'Lua')
+        assertTrue(abs(ht - cos(2*pi*q[3])) <= 4*eps, string.format('%s: driven tune %.2e', cfg, ht - cos(2*pi*q[3])))
+        assertTrue(abs(ht - cos(2*pi*(q[3]+1e-6))) > 4*eps, cfg..': control')
+        n = n+1
+      end
+    end
+  end
+  assertTrue(n > 0, 'AC quadrupole: no case')
 end
 
 -- zero length of the elements whose curvature or field direction is singular, thin solenoid in TKT (DKD
