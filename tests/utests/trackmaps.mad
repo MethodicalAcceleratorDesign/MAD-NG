@@ -1828,12 +1828,14 @@ local function asm_parent (f, g)
   e[2] = E.multipole 'apm' { sat=0.8, angle=2e-3*g, knl={2e-3*f*g, 0.01*f*g} }
   return e
 end
+local asm_dnrj = 1 -- scale of dnrj of the changenrj of the assemblies (control)
 local asm_elems = {
   aq = \f,g -> E.quadrupole 'aq' { at=1  , l=0.5, k1=0.4*f*g, k1s=0.1*f*g, tilt=0.3 },
   am = \f,g -> E.multipole  'am' { at=1.7, knl={1e-3*f*g, 0.02*f*g}, ksl={0, 0.01*f*g} },
   ab = \f,g -> E.sbend      'ab' { at=2  , l=1, angle=0.05*g, k0=0.04*f*g, k1=0.03*f*g, e1=0.01*g, e2=0.02*g,
                                    fringe=fringe.comb, hgap=0.03, fint=0.5, misalign=mis },
   ak = \f,g -> E.marker     'ak' { at=3.2 },
+  an = \f,g -> E.changenrj  'an' { at=1.6, dnrj=0.05*asm_dnrj }, -- testAssemblyKinds
   as = \f,g -> E.sextupole  'as' { at=3.4, l=0.3, k2=3*f*g, k2s=f*g },
   ap = asm_parent,
 }
@@ -1936,6 +1938,48 @@ function TestTrackMaps:testAssembly ()
       end
     end)
   end
+end
+
+-- kinds without a field in the assemblies (inventory v3): changenrj in a nested misaligned assembly = the
+-- flattened sequence (the elements after it see the new energy in both); totalpath through the assemblies
+-- (straight, curved, nested, subelem) = the flattened sequence (an assembly is a frame, it adds no path of
+-- its own); over the matrix, particles and damaps, Lua and C++, bound of testAssembly. Control (beam 4,
+-- edir = sdir = -1, C++): dnrj of the flattened changenrj times 1 + 1e-7 (the energy after it times
+-- 1 + 1e-10, dnrj/E = 1e-3) and the misalignments of the flattened nested assembly with totalpath times
+-- 1 + 1e-10 are seen
+local asm_kinds = {
+  { 'changenrj', { 'A', 0.5, 3.5, misT, 'aq', 'an', { 'B', 1.8, 2.1, misB, 'ab', 'ak', 'as' } } },
+}
+function TestTrackMaps:testAssemblyKinds ()
+  for _,a in ipairs(asm_kinds) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      for _,cm in ipairs{true,false} do for _,mis in ipairs{false,true} do
+        local r = seq_dist(asm_seq(a, edir, 1, 1, mis), asm_flat(a, edir, 1, 1, mis), b, sdir, cm)
+        rcell('testAssemblyKinds', b, edir, sdir, cm)
+        assertTrue(r <= 1, string.format('assembly %s%s %s mis=%s: flattened sequence %.2f rounding', a[1], cfg,
+                                         cm and 'C++' or 'Lua', tostring(mis), r))
+      end end
+    end)
+  end
+  for _,a in ipairs(assemblies) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      for _,cm in ipairs{true,false} do for _,mis in ipairs{false,true} do
+        local r = seq_dist(asm_seq(a, edir, 1, 1, mis), asm_flat(a, edir, 1, 1, mis), b, sdir, cm, {totalpath=true})
+        rcell('testAssemblyKinds', b, edir, sdir, cm)
+        assertTrue(r <= 1, string.format('assembly %s%s %s mis=%s totalpath: flattened sequence %.2f rounding', a[1],
+                                         cfg, cm and 'C++' or 'Lua', tostring(mis), r))
+      end end
+    end)
+  end
+  local b = getbeams()[4]
+  rcell('testAssemblyKinds.control', b, -1, -1, true)
+  asm_dnrj = 1+1e-7 -- energy of the following elements times 1 + 1e-10 (dnrj/E = 1e-3)
+  local fl = asm_flat(asm_kinds[1], -1, 1, 1, true)
+  asm_dnrj = 1
+  local rc = seq_dist(asm_seq(asm_kinds[1], -1, 1, 1, true), fl, b, -1, true)
+  assertTrue(rc > 1, string.format('changenrj: wrong dnrj not seen (%.2f)', rc))
+  assertTrue(seq_dist(asm_seq(assemblies[3], -1, 1, 1, true), asm_flat(assemblies[3], -1, 1, 1, true, 1+1e-10), b, -1,
+                      true, {totalpath=true}) > 1, 'totalpath: wrong flattened misalignment not seen')
 end
 
 -- thick element of length l -> 0 at fixed integrated strengths vs its thin element between drifts of l/2:
