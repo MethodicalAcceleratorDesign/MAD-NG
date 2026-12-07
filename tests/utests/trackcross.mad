@@ -844,6 +844,61 @@ function TestTrackCross:testPatchIgnoredWarn ()
   end
 end
 
+-- K4 (COORD 2026-12-07, as J5): the tilt of an assembly is ignored (a rigid frame, its roll is misalign.dpsi),
+-- computation unchanged: one warning per command (two such assemblies and 3 turns, one warning), not repeated
+-- on the next command for the same assembly, none for a zero tilt, in track and survey; the misaligned
+-- assemblies with tilt = without tilt, bit for bit: track over the matrix, the particle and the damaps (Lua,
+-- C++), survey (last frame, both directions of the sequence). Control: the tilt of their quadrupoles is seen
+function TestTrackCross:testAssemblyTiltWarn ()
+  local C, n = require'ffi'.C, 0
+  local function aseq (t, edir, qt, one) -- one: the second assembly without tilt
+    n = n+1 -- new names: no memory of the previous tests
+    local function A (nm, at)
+      return E.assembly (nm..n) { at=at, l=1, tilt=(nm == 'A' or not one) and t or 0, misalign={dx=1e-4, dy=-2e-4,
+                                  dpsi=3e-4},
+                                  E.quadrupole ('q'..nm..n) { at=at+0.2, l=0.5, k1=0.3, k1s=0.05, tilt=qt } }
+    end
+    return sequence 'sa' { l=3, refer='entry', dir=edir, A('A', 0.3), A('B', 1.6) }
+  end
+  local b = beamset('base').beams[1]
+  local function nwarn (s, sv)
+    local w = C.mad_warn_count
+    if sv then survey { sequence=s, nturn=3 }
+    else track { sequence=s, beam=b, nturn=3, save=false, X0={x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=0, pt=0} } end
+    return C.mad_warn_count - w
+  end
+  for _,sv in ipairs{false, true} do
+    local cmd, s = sv and 'survey' or 'track', aseq(0.3, 1)
+    assertTrue(nwarn(s, sv) == 1, 'assembly tilt '..cmd..': one warning per command')
+    assertTrue(nwarn(s, sv) == 0, 'assembly tilt '..cmd..': not repeated for the same assembly')
+    assertTrue(nwarn(aseq(0, 1), sv) == 0, 'assembly tilt '..cmd..': zero, no warning')
+  end
+  local function sframe (s)
+    local t, r = survey { sequence=s }, {}
+    for _,k in ipairs{'x','y','z','theta','phi','psi'} do r[#r+1] = t[k][#t] end
+    return table.concat(r, ' ')
+  end
+  for _,edir in ipairs{1,-1} do
+    assertTrue(sframe(aseq(0.3, edir)) == sframe(aseq(0, edir)), 'assembly tilt edir='..edir..': survey')
+  end
+  for _,edir in ipairs{1,-1} do -- sequences built once, runs grouped per sequence: one warning each
+    local st, s0, sq = aseq(0.3, edir, nil, true), aseq(0, edir), aseq(0.3, edir, 0.1, true)
+    local cells, Z = {}, {}
+    for ib,b in ipairs(beamset('base').beams) do for _,sdir in ipairs{1,-1} do for _,fl in ipairs(flows) do
+      cells[#cells+1] = { b, sdir, fl, string.format('assembly tilt charge=%d edir=%d sdir=%d %s', b.charge, edir,
+                                                     sdir, fl[1]) }
+    end end end
+    for i,c in ipairs(cells) do Z[i] = run(st, c[1], c[2], c[3][2], c[3][3]) end
+    for i,c in ipairs(cells) do
+      assertTrue(rdist(Z[i], run(s0, c[1], c[2], c[3][2], c[3][3])) == 0, c[4]..': not the assembly without tilt')
+    end
+    for i,c in ipairs(cells) do if c[3][1] == 'damap C++' then
+      assertTrue(rdist(Z[i], run(sq, c[1], c[2], true, MO)) > gscale(Z[i]), c[4]..': tilt of the quadrupoles not '..
+                 'seen (control)')
+    end end
+  end
+end
+
 -- J15, J16, J22 (COORD 2026-12-05: no silence): no multipole (knl, ksl, dknl, dksl) and no radiation in the
 -- model of the AC kickers, wire, nllens and beambeam; secnmul below the automatic degree (curved field
 -- truncated, not symplectic); straight_field of a sbend (curved body): one warning per command, not repeated
