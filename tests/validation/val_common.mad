@@ -110,30 +110,52 @@ function M.matrix ()
   function m:write (name)
     M.csv(name, {'charge', 'edir', 'sdir', 'checks', 'largest measure / bound'}, order)
   end
-  function m:cells ()
+  local function parts ()
     assert(#order > 0, 'no cell of the matrix recorded')
     local function dirs (t)
       local r = {} ; for _,v in ipairs{1,-1} do if t[v] then r[#r+1] = string.format('%+d', v) end end
       return table.concat(r, ', ')
     end
-    local ch = {}
-    for _,b in ipairs(bord) do ch[#ch+1] = string.format('%+d (mass %.4g GeV, %.4g GeV)', b[1], b[2], b[3]) end
+    local ch, bq, qo = {}, {}, {} -- beams per charge: a cell is (charge, edir, sdir), it may hold several beams
+    for _,b in ipairs(bord) do
+      if not bq[b[1]] then bq[b[1]] = {} ; qo[#qo+1] = b[1] end
+      local l = bq[b[1]] ; l[#l+1] = string.format('mass %.4g GeV, %.4g GeV', b[2], b[3])
+    end
+    for _,q in ipairs(qo) do
+      local l = bq[q]
+      ch[#ch+1] = #l == 1 and string.format('%+d (%s)', q, l[1])
+                           or string.format('%+d (%d beams: %s)', q, #l, table.concat(l, '; '))
+    end
     local mp = cms[true] and cms[false] and ', Lua and C++ maps' or cms[true] and ', C++ maps'
                                                                or cms[false] and ', Lua maps' or ''
-    return string.format('track direction sdir = %s, sequence direction edir = %s, charges %s (%d cells run)%s',
-                         dirs(sd), dirs(ed), table.concat(ch, ', '), #order, mp)
+    return string.format('track direction sdir = %s, sequence direction edir = %s, charge%s %s', dirs(sd), dirs(ed),
+                         #qo > 1 and 's' or '', table.concat(ch, ', ')), mp
   end
-  function m:cov () -- text of the coverage file: cells run out of the 16 of the matrix, listed below 16
-    local s = 'Cells: '..m:cells():gsub(' %((%d+) cells run%)', ' (%1 of 16)')
+  function m:cells ()
+    local s, mp = parts()
+    return string.format('%s (%d cell%s run)%s', s, #order, #order > 1 and 's' or '', mp)
+  end
+  function m:cov (lbl) -- text of the coverage file: cells run out of the 16 of the matrix, listed below 16
+    local s, mp = parts()
+    s = string.format('%s: %s (%d of 16)', lbl or 'Cells', s, #order)
     if #order < 16 then
       local l = {}
       for _,c in ipairs(order) do l[#l+1] = string.format('charge %+d, edir %+d, sdir %+d', c[1], c[2], c[3]) end
-      s = s..'; '..table.concat(l, '; ')
+      s = s..': '..table.concat(l, '; ')
     end
-    return s
+    return mp ~= '' and s..'. '..mp:sub(3) or s
   end
   return m
 end
+
+-- cells run by each test of utests/trackmaps.mad without a hook of its own (hook report.cell, called by
+-- the test at each check with its name): M.cells(name), nil if the test did not report
+local tcells = {}
+M.val.report.cell = function (t, b, edir, sdir, cm)
+  local m = tcells[t] ; if not m then m = M.matrix() ; tcells[t] = m end
+  m:add(b, edir, sdir, 0, cm)
+end
+function M.cells (t) return tcells[t] end
 
 -- tests run by the script, each passed (an assertion that fails stops the script): V.run(T, 'testA', ..)
 local ran = {}
@@ -142,8 +164,11 @@ function M.run (T, ...)
 end
 
 -- file <chapter>_coverage.rst, included by the chapter of the manual: one item per claim, classified from
--- the execution. Entry: { 'claim', test=, ref=, ctl=, what=, cells=collector or cases=text, kind=, runs= }
--- (runs: the tests behind a label test, all must have run).
+-- the execution. Entry: { 'claim', test=, ref=, ctl=, what=, cells=collector or cases=text, ctlcells=,
+-- kind=, runs=, tpre=, tpost= } (runs: the tests behind a label test, all must have run; tpre, tpost: text
+-- around a group of tests, 'the crossings of' TestTrackCross* '(63 tests)'). The cells of the test and of
+-- the control (ctlcells) default to those reported by report.cell; the cells of a control are written
+-- after those of the test (a control runs on fewer cells).
 -- Validated: an independent reference, and the test and its negative control ran (a control asserts that
 -- its injected error fails the criterion); Verified: no reference or no control, or kind = 'verification'
 -- (identity of code paths, Lua = C++, bit for bit). An entry whose test or control did not run stops the
@@ -153,10 +178,14 @@ function M.coverage (name, entries)
   for _,e in ipairs(entries) do
     for _,t in ipairs(e.runs or {e.test}) do assert(ran[t], 'coverage '..name..': '..t..' did not run') end
     assert(not e.ctl or ran[e.ctl], 'coverage '..name..': control '..tostring(e.ctl)..' did not run')
-    local s = { rst(e[1]), ' Test :literal:`'..e.test..'`' }
+    local s = { rst(e[1]), e.tpre and ' Tests: '..rst(e.tpre)..' :literal:`'..e.test..'`'..rst(e.tpost or '')
+                                     or ' Test :literal:`'..e.test..'`' }
     if e.ref then s[#s+1] = '; reference: '..rst(e.ref) end
     if e.ctl then s[#s+1] = '; control :literal:`'..e.ctl..'`'..(e.what and ' ('..rst(e.what)..')' or '') end
-    if e.cells then s[#s+1] = '. '..rst(e.cells:cov()) elseif e.cases then s[#s+1] = '. '..rst(e.cases) end
+    local cells = e.cells or not e.cases and tcells[e.test]
+    if cells then s[#s+1] = '. '..rst(cells:cov()) elseif e.cases then s[#s+1] = '. '..rst(e.cases) end
+    local cc = e.ctlcells or e.ctl and e.ctl ~= e.test and tcells[e.ctl]
+    if cc then s[#s+1] = '. '..rst(cc:cov('Cells of the control')) end
     local v = e.ref ~= nil and e.ctl ~= nil and e.kind ~= 'verification'
     out[v][#out[v]+1] = '- '..table.concat(s)..'.'
   end
