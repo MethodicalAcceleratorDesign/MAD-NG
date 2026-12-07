@@ -1288,11 +1288,12 @@ end
 -- thin maps in the sequence (inventory v4), over the matrix, the particle and the damaps (Lua, C++), bit for
 -- bit: misalignment of the sequence, placement (always used) and error (misalign=true) = the attribute
 -- misalign; sub-element of a drift = the map at the same position in the sequence (rounding scale: the drifts
--- cut by the sub-element); totalpath: their length only
--- sets the geometry (refman), no time of flight for it (as kill_body): = the map of zero length in the sequence
--- shorter by l, also without totalpath. Controls: misalignment dx times 1 + 1e-6, sat + 1e-6, sequence longer
--- by 1e-6. Radiation (beams of the electron): the linmap has no field (optics only): radiate = without
--- radiate, no warning (the multipoles of the genmap radiate: testThinMapAttr)
+-- cut by the sub-element); totalpath: their length only sets the geometry (refman), no time of flight for it
+-- (as kill_body): = the map of zero length in the sequence shorter by l, also without totalpath; tilt = the map
+-- between the rotations about s of angles tilt and -tilt (rounding scale). Controls: misalignment dx times
+-- 1 + 1e-6, sat + 1e-6, sequence longer by 1e-6, tilt seen. Radiation (beams of the electron): the linmap has
+-- no field (optics only): radiate = without radiate, no warning (the multipoles of the genmap radiate:
+-- testThinMapAttr)
 function TestTrackCrossAttr:testThinMapSeq ()
   local C, n = require'ffi'.C, 0
   local misc = with(mis, {dx=mis.dx*(1+1e-6)})
@@ -1319,6 +1320,10 @@ function TestTrackCrossAttr:testThinMapSeq ()
     end
     local function short (edir, dl) return sequence 'sx' { l=3-l+(dl or 0), refer='entry', dir=edir,
                                                             elm(c0, 1, 1) { at=L0 } } end
+    local function stilt (edir, t) -- the map between the rotations about s of angles t and -t
+      return sequence 'sx' { l=3, refer='entry', dir=edir, E.srotation 'r1' { at=L0, angle=t }, elm(c, 1, 1) { at=L0 },
+                             E.srotation 'r2' { at=L0+l, angle=-t } }
+    end
     for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
       local cfg = string.format('%s charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
       local ref = \m -> \-> seq1(elm(c, 1, 1, {misalign=m}), edir)
@@ -1327,6 +1332,8 @@ function TestTrackCrossAttr:testThinMapSeq ()
       chk(cfg..' place', b, sdir, \-> smis(edir, 'place'), ref(misc), false, {misalign=false})
       chk(cfg..' sub-element', b, sdir, \-> sub(edir), \-> subelem_ref(c, edir, 1, 1, {}), 'round')
       chk(cfg..' sub-element', b, sdir, \-> sub(edir, 1e-6), \-> subelem_ref(c, edir, 1, 1, {}), false)
+      chk(cfg..' tilt', b, sdir, \-> seq1(elm(c, 1, 1, {tilt=0.2}), edir), \-> stilt(edir, 0.2), 'round')
+      chk(cfg..' tilt', b, sdir, \-> seq1(elm(c, 1, 1, {tilt=0.2}), edir), \-> seq1(elm(c, 1, 1), edir), false)
       for _,tp in ipairs{true, false} do
         local tc = cfg..' totalpath='..tostring(tp)
         chk(tc, b, sdir, \-> seq1(elm(c, 1, 1), edir), \-> short(edir), true, {totalpath=tp})
@@ -1384,6 +1391,51 @@ function TestTrackCrossSub:testChangedirKnob ()
   assertTrue(n > 0, 'changedir knob: no case')
 end
 
+-- changedir and changenrj in the configurations incomplete in the inventory v5: changedir with totalpath,
+-- changedir, element, changedir (direction e) = the element in a sequence of direction -e (quad, sbend,
+-- rfcav); changenrj (dnrj = 2e-3 E, a quadrupole after it) as sub-element of a drift = the changenrj at the
+-- same position in the sequence, totalpath off and on; over the matrix, the particle and the damaps (Lua,
+-- C++), rounding scale of the damap C++ (as cross). Controls: strengths, dnrj of the reference times 1 + 1e-6
+function TestTrackCrossSub:testChangedirNrjTotalpath ()
+  local n = 0
+  local function chk (cfg, b, sdir, s1, s2, opt)
+    local Z, d, e = {}, {}, {}
+    for i,fl in ipairs(flows) do
+      Z[i] = run(s1(), b, sdir, fl[2], fl[3], opt)
+      d[i] = rdist(Z[i], run(s2(1), b, sdir, fl[2], fl[3], opt))
+      e[i] = rdist(Z[i], run(s2(1+1e-6), b, sdir, fl[2], fl[3], opt))
+    end
+    local s = gscale(Z[3])
+    for i,fl in ipairs(flows) do
+      assertTrue(d[i] <= s, string.format('%s %s: %.2f rounding', cfg, fl[1], d[i]/s))
+      assertTrue(e[i] > s, cfg..' '..fl[1]..': not seen (control)')
+      n = n+1
+    end
+  end
+  local cs = { quad=1, sbend=1, rfcav=1 }
+  for _,c in ipairs(cases) do if cs[c[1]] then
+    for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s changedir totalpath charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      chk(cfg, b, sdir, \-> cdir(c, edir, 1, 1, {}), \f -> cdir_ref(c, edir, f, 1, {}), {totalpath=true})
+    end end end
+  end end
+  local function nseq (b, edir, sub, f)
+    local nj = E.changenrj 'n' { dnrj=2e-3*b.energy*(f or 1) }
+    local q  = E.quadrupole 'q' { at=2, l=0.5, k1=0.05, k1s=0.01 }
+    if not sub then return sequence 'sx' { l=3, refer='entry', dir=edir, nj { at=L0+0.4 }, q } end
+    local D = E.drift 'D' { l=1 } ; D[1] = nj { sat=0.4 }
+    return sequence 'sx' { l=3, refer='entry', dir=edir, D { at=L0 }, q }
+  end
+  for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    for _,tp in ipairs{false, true} do
+      local cfg = string.format('changenrj sub-element charge=%d edir=%d sdir=%d totalpath=%s', b.charge, edir, sdir,
+                                tostring(tp))
+      chk(cfg, b, sdir, \-> nseq(b, edir, true), \f -> nseq(b, edir, false, f), {totalpath=tp})
+    end
+  end end end
+  assertTrue(n > 0, 'changedir, changenrj: no case')
+end
+
 -- AC dipole as its equivalent quadrupole (adiabatic driving, refman): the thin kicker of gradient g in its
 -- plane after a turn of tune nat_q at the beta ac_bet (alpha 0) gives the driven tune drv_q, cos 2pi drv_q =
 -- cos 2pi nat_q + g ac_bet sin(2pi nat_q)/2 (half trace), g from the damap of the kicker (charge +1, element
@@ -1411,7 +1463,8 @@ function TestTrackCrossAttr:testAcQuadTune ()
 end
 
 -- slink (refman: the tracking goes on in its sequence, over its range and nturn, in its direction): an
--- slink alone in a sequence = the track of its sequence with the same range, nturn and direction, bit for
+-- slink alone in a sequence (of the direction of its target, tracked in its direction) = the track of its
+-- sequence with the same range, nturn and direction, bit for
 -- bit, over the beams, the direction of the target and of its tracking, the particle and the damaps (Lua,
 -- C++); range as a string and as a table, nturn with and without range. Controls: the track of the full
 -- target over one turn differs (range and nturn read)
@@ -1435,8 +1488,9 @@ function TestTrackCrossAttr:testSlinkAttr ()
           assertTrue(m.npar == 1, cfg..': particle or map lost')
           return m[1]
         end
-        local lk = sequence 'en' { l=0, E.slink 'lk' { sequence=tg, nturn=v.nturn, range=v.range, dir=sdir } }
-        local Z = trk(lk)
+        local lk = sequence 'en' { l=0, dir=edir, E.slink 'lk' { sequence=tg, nturn=v.nturn, range=v.range,
+                                                                 dir=sdir } }
+        local Z = trk(lk, {dir=sdir})
         assertTrue(rdist(Z, trk(tg, {nturn=v.nturn, range=v.range, dir=sdir})) == 0, cfg..' '..fl[1]..
                    ': not the track of its sequence')
         assertTrue(rdist(Z, trk(tg, {dir=sdir})) > (fl[3] > 0 and gscale(Z) or eps), cfg..' '..fl[1]..
