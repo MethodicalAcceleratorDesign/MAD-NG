@@ -6032,6 +6032,37 @@ function TestTrackRad:testQuantumTaperWarn ()
   assertEquals(n, 1) ; assertEquals(r, 'damping+')
 end
 
+-- an element object shared by two positions takes the ktap of each position in turn, the last one
+-- wins: one warning per command (first such element; 2 turns), not repeated by a later command for
+-- the same element; seq:unique() gives each position its own element and ktap, no warning
+function TestTrackRad:testTaperSharedWarn ()
+  local C = require'ffi'.C
+  local bm = beam { particle='positron', pc=182.5 }
+  local b  = element.sbend 'bsh' { l=5, angle=0.01, fringe=0 }
+  local function seq ()
+    return sequence { l=20, refer='entry', b { at=0, shared=true }, b { at=10, shared=true } }
+  end
+  local function run (s)
+    local n = C.mad_warn_count
+    track { sequence=s, beam=bm, X0={pt=0}, radiate='damping', taper=1, observe=0, nturn=2 }
+    return C.mad_warn_count-n
+  end
+  local function bends (s)
+    local l = {} ; for _,e in s:iter() do if e.kind == 'sbend' then l[#l+1] = e end end
+    return l
+  end
+  local s = seq()
+  local e = bends(s)
+  assertTrue(#e == 2 and e[1] == e[2], 'one object at two positions')
+  assertEquals(run(s), 1)
+  assertEquals(run(s), 0)
+  local u = seq() ; u:unique()
+  e = bends(u)
+  assertTrue(#e == 2 and e[1] ~= e[2], 'unique: two objects')
+  assertEquals(run(u), 0)
+  assertTrue(e[1].ktap < 0 and e[2].ktap < e[1].ktap, 'unique: ktap per position')
+end
+
 -- tapering on the fly: ktap is the mean of 1+delta at the entry and at the exit of the element,
 -- as the taper command, whatever the slices, the radiation at one or both ends of the slices,
 -- the direction and the type of object (was the last half kick: the exit plus 1/(4 nslice) of
