@@ -128,9 +128,16 @@
     The method is set on the elements (4): the rules choosing it from the values
     of the strengths would change the integrator between a0 and a0 +- h, and the
     test is about the derivative, not the integrator (order tests).
-    Control: the slope of the knob times 1.2 in the DA only moves it by 0.2
-    |dz/dp|, more than twice the bound where |dz/dp| exceeds 10 bounds: all
-    those checks fail (charges +1 and -3, both directions).
+    Step h = 1e-3 of the value, at zero of the value of the case (1e-1 at
+    least): the scale of the attribute (npart = 1e11). The derivative with
+    respect to a field of degree n goes as x^n/n!: below the bound, the check
+    is repeated with the transverse orbit times 10, then 100 (each orbit
+    checked). Control: the slope of the knob times 1.2 in the DA only moves it
+    by 0.2 |dz/dp|, more than twice the bound where |dz/dp| exceeds 10 bounds:
+    all those checks fail (charges +1 and -3, both directions, at the orbit
+    where the derivative is above 10 bounds). The others vanish: attributes
+    without effect in the case (zero in the DA), field-free length and tilt,
+    wiggler kicks at zero (rounding of a zero).
   - Directions and charges: the two sides of an identity are two computations
     of the same map, apart by their rounding only. A coefficient of a composed
     map is a sum of products of the derivatives of its factors, each rounded at
@@ -1136,16 +1143,24 @@ local function knob_run (c, a, i, v, X, b, edir, sdir, cm)
   return m[1]
 end
 
-local function knob_map () return damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(Xs) end
+-- orbit of the knobs: Xs, its transverse part times sc (the derivative with respect to a field of degree n
+-- goes as x^n/n!: below the uncertainty of the differences at 1e-3 for the degrees 4 to 6)
+local function knob_orbit (sc)
+  if not sc or sc == 1 then return Xs end
+  return { x=Xs.x*sc, px=Xs.px*sc, y=Xs.y*sc, py=Xs.py*sc, t=Xs.t, pt=Xs.pt }
+end
+local function knob_map (sc) return damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(knob_orbit(sc)) end
 
 -- derivative of the map with respect to the knob a0 + p: DA (Lua and C++) vs finite differences; fs
--- (control): the knob a0 + fs p in the DA only, returns the failure of the check instead of asserting it
-local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref, fs)
+-- (control): the knob a0 + fs p in the DA only, returns the failure of the check instead of asserting it;
+-- sc: scale of the transverse orbit (1 by default). Returns: derivative above the uncertainty, the
+-- derivatives of the differences, uncertainty / derivative, the measures
+local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref, fs, sc)
   local a, i = knob_key(key)
   local msg  = string.format('%s %s=%g%s', c[1], key, v, cfg)
   local d, z0, dmx = {}, {}, 0
   for _,cm in ipairs{true,false} do
-    local X = knob_map()
+    local X = knob_map(sc)
     local m = knob_run(c, a, i, v+(fs or 1)*X.p, X, b, edir, sdir, cm)
     local e = {} ; d[cm] = e
     for k=1,6 do e[k] = m[k]:get{0,0,0,0,0,0,1} ; dmx = max(dmx, abs(e[k])) end
@@ -1157,12 +1172,13 @@ local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref, fs)
 
   local zs = 3/b.beta -- scale of the rounding of z: path length l/beta, |z|
   local function val (h)
-    local p = knob_run(c, a, i, v+h, damap{nv=6, mo=1}:set0(Xs), b, edir, sdir, true)
+    local p = knob_run(c, a, i, v+h, damap{nv=6, mo=1}:set0(knob_orbit(sc)), b, edir, sdir, true)
     local z = {} ; for k=1,6 do z[k] = p[k]:get0() ; zs = max(zs, abs(z[k])) end
     return z
   end
   local fwd = v == 0 and kpos[a]
-  local h   = fwd and 1e-3 or 1e-3*max(abs(v), v == 0 and 1e-1 or 1e-3)
+  -- step: 1e-3 of the value; at zero, of the value of the case (scale of the attribute, npart = 1e11), 1e-1 at least
+  local h   = fwd and 1e-3 or 1e-3*max(abs(v), v == 0 and max(abs(knob_val(c[3], a, i)), 1e-1) or 1e-3)
   local e1, e2, tr, dd, rnd, rr, itg = 0, 0, 0, 0, nil, {}, 0
   if fwd then -- one side from the order 0 of the map with the knob
     local f = {}
@@ -1192,27 +1208,42 @@ local function check_knob_ (c, key, v, b, edir, sdir, cfg, ref, fs)
   end
   if ref then for k=1,6 do itg = max(itg, abs(rr[k]-ref[k])) end end -- other integrator
   if fs then return dd > tr + rnd + itg, (tr + rnd + itg)*abs(fs)/dmx end
-  if report.knob then
-    report.knob(c, key, v, b, edir, sdir, { dd=dd, tr=tr, rnd=rnd, itg=itg, dmx=dmx, dlc=dlc, h=h, fwd=fwd,
-                                            glk=ref ~= nil })
-  end
+  local ms = { dd=dd, tr=tr, rnd=rnd, itg=itg, dmx=dmx, dlc=dlc, h=h, fwd=fwd, glk=ref ~= nil, sc=sc or 1 }
   assertTrue(dd <= tr + rnd + itg, string.format('%s: DA vs finite differences %.1e, truncation %.1e, rounding '
                                  ..'%.1e, integrator %.1e, derivative %.1e', msg, dd, tr, rnd, itg, dmx))
-  return dmx > tr + rnd + itg, rr, (tr + rnd + itg)/dmx
+  return dmx > tr + rnd + itg, rr, (tr + rnd + itg)/dmx, ms
 end
 
 -- RF elements: the number of Gauss-Legendre kicks follows the strengths (value and knob), a0 and a0 +- h may
 -- take N and N+1 kicks, two integrators. The derivative is checked with the Yoshida kicks (one integrator),
--- then with the Gauss-Legendre kicks within the difference of the two integrators on the derivative
-local function check_knob (c, key, v, b, edir, sdir, cfg)
-  if not c.rf then return check_knob_(c, key, v, b, edir, sdir, cfg) end
+-- then with the Gauss-Legendre kicks within the difference of the two integrators on the derivative.
+-- Returns the effect (derivative above the uncertainty) and the measures of each check
+local function check_knob1 (c, key, v, b, edir, sdir, cfg, sc)
+  if not c.rf then
+    local eff, _, _, ms = check_knob_(c, key, v, b, edir, sdir, cfg, nil, nil, sc)
+    return eff, { ms }
+  end
   local glk = option.nocavglk
   option.nocavglk = true
-  local ok, eff, rr = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' Yoshida kicks')
+  local ok, eff, rr, _, m1 = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' Yoshida kicks', nil, nil, sc)
   option.nocavglk = glk
   if not ok then error(eff, 0) end
-  check_knob_(c, key, v, b, edir, sdir, cfg, rr)
-  return eff
+  local _, _, _, m2 = check_knob_(c, key, v, b, edir, sdir, cfg, rr, nil, sc)
+  return eff, { m1, m2 }
+end
+
+-- the check at the orbit Xs, then with its transverse part times 10 and 100 while the derivative is below
+-- the uncertainty of the differences (each orbit checked: DA = differences); returns the effect and the
+-- scale of the orbit of the last check, reported (hook report.knob)
+local knob_scales = { 1, 10, 100 }
+local function check_knob (c, key, v, b, edir, sdir, cfg)
+  local eff, ms, sc
+  for _,s in ipairs(knob_scales) do
+    sc, eff, ms = s, check_knob1(c, key, v, b, edir, sdir, cfg..(s > 1 and ' orbit x'..s or ''), s)
+    if eff then break end
+  end
+  if report.knob then for _,m in ipairs(ms) do report.knob(c, key, v, b, edir, sdir, m) end end
+  return eff, sc
 end
 
 -- every numeric attribute as a knob, at its value and at zero, over the matrix, Lua and C++
@@ -2072,25 +2103,38 @@ function TestTrackMaps:testKnobsControl ()
     end)
   end end
   local fs, n, ne, glk = 1.2, 0, 0, option.nocavglk
-  local function ctl1 (c, key, v, b, edir, sdir, cfg, ref)
-    local ok, fail, r = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' slope x1.2', ref, fs)
-    option.nocavglk = glk
-    if not ok then error(fail, 0) end
+  -- control at the orbit Xs, then with its transverse part times 10 and 100 while the uncertainty of the
+  -- derivative does not guarantee the failure (r >= 0.1), as testKnobs; rf: nil, 'y' (Yoshida kicks), 'g'
+  -- (Gauss-Legendre kicks within the difference of the two integrators, K3)
+  local function ctl1 (c, key, v, b, edir, sdir, cfg, rf)
+    local fail, r, sc
+    for _,s in ipairs(knob_scales) do
+      local cs, ref = cfg..(rf == 'y' and ' Yoshida kicks' or '')..(s > 1 and ' orbit x'..s or '')
+      if rf == 'g' then
+        option.nocavglk = true
+        local ok, e, rr = pcall(check_knob_, c, key, v, b, edir, sdir, cs..' Yoshida kicks', nil, nil, s)
+        option.nocavglk = glk
+        if not ok then error(e, 0) end
+        ref = rr
+      end
+      if rf == 'y' then option.nocavglk = true end
+      local ok ; ok, fail, r = pcall(check_knob_, c, key, v, b, edir, sdir, cs..' slope x1.2', ref, fs, s)
+      option.nocavglk = glk
+      if not ok then error(fail, 0) end
+      sc = s
+      if r < 0.1 then break end
+    end
     n = n+1
-    if report.knobctl then report.knobctl(c, key, v, b, edir, sdir, fail, r, ref ~= nil) end
+    if report.knobctl then report.knobctl(c, key, v, b, edir, sdir, fail, r, rf == 'g', sc) end
     if r < 0.1 then ne = ne+1
-      assertTrue(fail, string.format('%s %s=%g%s: slope x1.2 not seen (uncertainty %.1e of the derivative)',
-                                     c[1], key, v, cfg, r))
+      assertTrue(fail, string.format('%s %s=%g%s: slope x1.2 not seen (uncertainty %.1e of the derivative, '
+                                   ..'orbit x%d)', c[1], key, v, cfg, r, sc))
     end
   end
   local function ctl (c, key, v, b, edir, sdir, cfg)
     if not c.rf then return ctl1(c, key, v, b, edir, sdir, cfg) end
-    option.nocavglk = true ; ctl1(c, key, v, b, edir, sdir, cfg..' Yoshida kicks')
-    option.nocavglk = true -- Gauss-Legendre kicks within the difference of the two integrators (K3)
-    local ok, _, rr = pcall(check_knob_, c, key, v, b, edir, sdir, cfg..' Yoshida kicks')
-    option.nocavglk = glk
-    if not ok then error(_, 0) end
-    ctl1(c, key, v, b, edir, sdir, cfg, rr)
+    ctl1(c, key, v, b, edir, sdir, cfg, 'y')
+    ctl1(c, key, v, b, edir, sdir, cfg, 'g')
   end
   for _,c in ipairs(knobs) do
     matrix_of(function (ib, b, edir, sdir, cfg)
