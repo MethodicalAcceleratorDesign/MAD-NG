@@ -5730,6 +5730,43 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
   end end end
 end
 
+-- option adaptive (track, cofind, twiss): where a rule recommends n equal slices (gradient of the kicks,
+-- pure quadrupole, combined function), true takes them for the command (no warning, the element unchanged),
+-- 'save' sets them on the element of the sequence; both equal to the element with nslice=n, bit for bit
+-- (damap of order 1); false: the warning and its n; model DKD asked: no effect (benchmarks)
+function TestTrackReview:testAdaptive ()
+  local element, sequence, track, beam, damap in MAD
+  local C = require'ffi'.C
+  local bm = beam { particle='proton', energy=450 }
+  local function run (kind, a, opt)
+    local b = {} ; for k,v in pairs(a) do b[k] = v end
+    local s = sequence { l=a.l+1, refer='entry', element[kind] 'ea' (b) { at=0.5 } }
+    local t = { sequence=s, beam=bm, save=false,
+                X0=damap{nv=6, mo=1}:set0{x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=0, pt=1e-3} }
+    for k,v in pairs(opt or {}) do t[k] = v end
+    local w = C.mad_warn_count
+    local _, m = track(t)
+    return m, C.mad_warn_count - w, s.ea.nslice, m[1]:get1()
+  end
+  for _,c in ipairs{ {'sextupole', {l=1, k2=2000}}, {'quadrupole', {l=2, k1=1.2}},
+                     {'sbend', {l=1.5, angle=0.01, k1=0.9}} } do
+    local k, a = c[1], c[2]
+    local m0, w0 = run(k, a)
+    local n = m0.wgrd
+    assertTrue(w0 == 1 and type(n) == 'number' and n > 1, k..': warning and its nslice')
+    local b = {} ; for i,v in pairs(a) do b[i] = v end ; b.nslice = n
+    local _, wn, _, Rn = run(k, b)
+    local _, w1, s1, R1 = run(k, a, {adaptive=true})
+    local _, w2, s2, R2 = run(k, a, {adaptive='save'})
+    assertTrue(w1 == 0 and R1 == Rn and not s1, k..': adaptive=true = nslice '..n..' on the element')
+    assertTrue(w2 == 0 and R2 == Rn and s2 == n, k..': adaptive=save sets nslice '..n)
+    local d = {} ; for i,v in pairs(a) do d[i] = v end ; d.model = 'DKD'
+    local _, _, _, D0 = run(k, d)
+    local _, _, sd, D1 = run(k, d, {adaptive='save'})
+    assertTrue(D1 == D0 and not sd, k..': no effect under DKD asked')
+  end
+end
+
 -- warnings "gradient integrated too coarsely" and "dipole kick integrated too coarsely": the code never changes
 -- nslice, the warning recommends the smallest number of equal slices that brings the element below the bound
 -- of the rule with one of the methods (kept in the flag wgrd of the command) and says where to set it: on the

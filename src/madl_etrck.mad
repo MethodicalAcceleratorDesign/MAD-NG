@@ -1500,6 +1500,26 @@ function grdwrn.bounds (m)
   return c, tol
 end
 
+-- slices of the element: raised by adaptive=true (command), else its own, else those of the command
+local function nslof (elm, m)
+  local a = m.adpslc
+  return a and a[elm] or elm.nslice or m.nslice
+end
+
+-- option adaptive of the command (USER 2026-12-08: the user allows the code to raise nslice of an element where
+-- a rule recommends it): the n equal slices recommended are taken, true: for the command (the element is
+-- unchanged), 'save': set on the element of the user; real slices (tables, atslice). Only raised; never under
+-- DKD asked (benchmarks); slices given as weights or a function are kept (their warning stays)
+function grdwrn.adapt (elm, m, n)
+  local a = m.adaptive
+  if not a or m.mdkd or not is_number(n) then return false end
+  local s = nslof(elm, m)
+  if not is_number(s) or n <= max(s, m.nslc) then return false end
+  if a == 'save' then elm.nslice = n
+  else local t = m.adpslc ; if not t then t = {} ; m.adpslc = t end ; t[elm] = n end
+  return true
+end
+
 -- recommendation of the two warnings below (USER: the code never changes nslice, it recommends one and says
 -- where to set it): n, the smallest number of equal slices that brings this element below the bound with one
 -- of the methods. Where: on the element (local), or on the command (global: a number there is the minimum of
@@ -1541,7 +1561,7 @@ for o=2,8,2 do -- Yoshida: lengths d of the thick steps (same coefficients in C+
 end
 function grdwrn.tktpi (elm, m, angle, inter, method)
   local pi, a = 2*pi_2, fabs(fval(angle))*(grdwrn.tktd[inter] or 1)
-  if a < pi and is_number(elm.nslice or m.nslice) then return end -- steps below pi (equal slices)
+  if a < pi and is_number(nslof(elm, m)) then return end -- steps below pi (equal slices)
   local nsl, wmx, slc = get_slicing(elm, m, 1)
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
   local g, p = 1, 0 -- longest piece between the subelements (sat), sliced each
@@ -1553,8 +1573,9 @@ function grdwrn.tktpi (elm, m, angle, inter, method)
     end
     g = max(g, 1-p)
   end
-  if a*g*wmx < pi or m.wtkt then return end
+  if a*g*wmx < pi then return end
   local n = max(1, ceil(a*g/pi)) ; while a*g/n >= pi do n = n+1 end
+  if grdwrn.adapt(elm, m, n) or m.wtkt then return end
   m.wtkt = n -- flag of the command, holds the recommended nslice
   local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
   if grdwrn.tktelm ~= elm or grdwrn.tkttxt ~= advice then -- not repeated on the next commands
@@ -1568,6 +1589,7 @@ end
 -- method from the dipole kick kck [rad] and the local gradient gl = |G l| [1/m] of the body
 local function grd_choose (elm, m, method, l, kck, gl)
   if kck <= kckmax and gl == 0 then return method end -- exact but the path length
+  local m0 = method
   local nsl, wmx, slc = get_slicing(elm, m, 1) -- slices of the whole body, wmx: largest weight
   if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
   if kck*wmx > kckmax and method < 6 then method = 6 end
@@ -1579,16 +1601,19 @@ local function grd_choose (elm, m, method, l, kck, gl)
     if phi <= grdmax[mth] then return mth end
   end
   method = 8
-  if not m.wgrd then
+  if m.adaptive or not m.wgrd then
     local pht = sqrt(gl*fabs(l)) -- phase of the element: n equal slices with pht/n below the bound of method 8
     local n = max(1, ceil(pht/grdmax[8])) ; while pht/n > grdmax[8] do n = n+1 end
-    m.wgrd = n -- flag of the command, holds the recommended nslice
-    local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
-    if grdwrn.changed(elm, method, nsl, advice) then
-      warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for "
-         .."method %d (k1: local gradient of the kicks at %g m; first such element, reported once); to meet the per-slice phase limit, %s",
-           elm.kind, elm.name, phi, grdmax[method], method, rref,
-           advice)
+    if grdwrn.adapt(elm, m, n) then return grd_choose(elm, m, m0, l, kck, gl) end
+    if not m.wgrd then
+      m.wgrd = n -- flag of the command, holds the recommended nslice
+      local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
+      if grdwrn.changed(elm, method, nsl, advice) then
+        warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for "
+           .."method %d (k1: local gradient of the kicks at %g m; first such element, reported once); to meet the per-slice phase limit, %s",
+             elm.kind, elm.name, phi, grdmax[method], method, rref,
+             advice)
+      end
     end
   end
   return method
@@ -1802,18 +1827,21 @@ local function dip_choose (elm, m, method, l, p0)
   local bnd = uneq or bne
   local mth, emin, mmin = dip_best(method, (bnd or q > 0.5) and -u or u, wmx, bnd, wa, wb, wc, th2, grderr)
   if mth then return mth end
-  if not m.wgrd then
+  if m.adaptive or not m.wgrd then
     local n, ue = nil, (bne or q > 0.5) and -u or u -- smallest number of equal slices with a method below grderr
     for i=uneq and 1 or nsl+1,grdwrn.nslmax do
       if dip_best(method, ue, 1/i, bne, wa, wb, wc, th2, grderr) then n = i break end
     end
-    m.wgrd = n or true -- flag of the command, holds the recommended nslice
-    local advice = grdwrn.advice(n, uneq, slc and elm.nslice)
-    if grdwrn.changed(elm, mmin, nsl, advice) then
-      warn("%s '%s': dipole kick integrated too coarsely, error of the matrix %.2g > %.2g with method "
-         .."%d, the best one (kick %.3g rad, |k1|*l^2 = %.3g, %d slice(s); first such element, reported "
-         .."once); to meet the matrix error estimate, %s", elm.kind, elm.name, emin, grderr, mmin, sqrt(b2)*fabs(chg), u, nsl,
-           advice)
+    if grdwrn.adapt(elm, m, n) then return dip_choose(elm, m, method, l, p0) end
+    if not m.wgrd then
+      m.wgrd = n or true -- flag of the command, holds the recommended nslice
+      local advice = grdwrn.advice(n, uneq, slc and elm.nslice)
+      if grdwrn.changed(elm, mmin, nsl, advice) then
+        warn("%s '%s': dipole kick integrated too coarsely, error of the matrix %.2g > %.2g with method "
+           .."%d, the best one (kick %.3g rad, |k1|*l^2 = %.3g, %d slice(s); first such element, reported "
+           .."once); to meet the matrix error estimate, %s", elm.kind, elm.name, emin, grderr, mmin, sqrt(b2)*fabs(chg), u, nsl,
+             advice)
+      end
     end
   end
   return mmin, true
@@ -1827,7 +1855,7 @@ function dip_method (elm, m, method, l, p0_)
   if elm.method or not grdmax[method] or method >= 8 then return method end
   local knl, ksl, edir, nslc, beam in m
   local b, bs, kn, ks = fval(knl[1]), fval(ksl[1]), fval(knl[2]), fval(ksl[2])
-  local chg, p0, ns, tol = beam.charge, p0_ and fval(p0_) or 0, elm.nslice or m.nslice, m.mthtol or false
+  local chg, p0, ns, tol = beam.charge, p0_ and fval(p0_) or 0, nslof(elm, m), m.mthtol or false
   local c = type(l) == 'number' and type(ns) == 'number' and type(ksl[1]) == 'number' and type(ksl[2]) == 'number' and dipmem[elm]
   if c and c[1] == method and c[2] == b and c[3] == bs and c[4] == kn and c[5] == ks and c[6] == chg and
      c[7] == edir and c[8] == l and c[9] == p0 and c[10] == ns and c[11] == nslc and c[13] == tol then return c[12] end
@@ -1921,7 +1949,7 @@ function quadh_auto (elm, m, mf, l, angle)
   if elm.method or not grdmax[m.method] or mf > 4 or mf%2 ~= 0 then return end
   local nmul, knl, ksl, nslc, beam in m
   if nmul ~= 2 or fchk(ksl[1], 0) or fchk(ksl[2], 0) then return end
-  local ang, k0l, k1l, chg, ns = fval(angle), fval(knl[1]), fval(knl[2]), beam.charge, elm.nslice or m.nslice
+  local ang, k0l, k1l, chg, ns = fval(angle), fval(knl[1]), fval(knl[2]), beam.charge, nslof(elm, m)
   local tol = m.mthtol or false
   local c = type(l) == 'number' and type(ns) == 'number' and quahmem[elm]
   if c and c[1] == mf and c[2] == l and c[3] == ang and c[4] == k0l and c[5] == k1l and c[6] == chg and
@@ -1954,7 +1982,7 @@ function grdwrn.quad_method (elm, m, method, l)
   local chg = beam.charge
   local kn, ks = fval(knl[2]), fval(ksl[2])
   local k = sqrt(kn*kn + ks*ks)
-  local ns, tol = elm.nslice or m.nslice, m.mthtol or false
+  local ns, tol = nslof(elm, m), m.mthtol or false
   local a, p0 = rref, 0
   if mq == 'orbit' then
     local r, q = 0, 0
@@ -2355,7 +2383,10 @@ local function quad_scheme (elm, m, lw)
     local p = quad_pmax(m, c)
     if p <= c[18] then return n end
     if c[28] ~= p then c[28], c[29], c[30] = p, quad2.pick(c, n, nm, p) end
-    if c[30] and not m.wgrd then quad2.warn(elm, m, w, c, c[29], c[30], p) end
+    if c[30] then -- not held with the slices of the user: adaptive takes the least slices that hold
+      if grdwrn.adapt(elm, m, c[30] <= grdwrn.nslmax and c[30] or nil) then mem[elm] = nil ; return quad_scheme(elm, m, lw) end
+      if not m.wgrd then quad2.warn(elm, m, w, c, c[29], c[30], p) end
+    end
     return c[29]
   end
   if c[9] and not m.wgrd then -- first order (model KMK)
