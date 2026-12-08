@@ -1037,6 +1037,66 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is)
   if (is <= 0) drift_quad_adj<M>(m, ldw);
 }
 
+// slice of Gauss-Lobatto of the pure normal quadrupole (no multipole, dipole, skew, angle): the n kicks
+// (drift residual, drift_quad_adj) and the n-1 thick maps (quad_thick) in one pass per particle, 1/P and
+// (1/beta+pt)/P computed once (constant in the body): same operations, equal to the bit. false: not this case
+template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
+inline bool quad_slice_lob (cflw<M> &m, num_t lw, int n, const num_t *d, const num_t *kw)
+{
+  if (m.dbg || m.nmul > 2 || fchk(R(m.ksl[1]),0.) || quad_centre(m) || (fchk(m.eld,0.0) && !m.T))
+    return false;
+  P k = R(m.k1)*(m.charge*m.edir);
+  int ws = fval(k) < 0 ? -1 : 1;
+  P w = k*ws;
+  FOR(i,m.npar) {
+    M p(m,i);
+    const auto &pt = p.pt;
+    T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
+    T pp = (1/m.beta+pt)*ip;
+    auto adj = [&](num_t lk) { // drift_quad_adj
+      P l = R(m.el)*lk;
+      if (!fchk(l,minlen)) return;
+      T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
+      if constexpr (std::is_same_v<T,num_t>) {
+        T u = sqrt(1-q);
+        T den = u*(1+u);
+        T dl = ip*q*l/den;
+        p.x += p.px*dl;
+        p.y += p.py*dl;
+        p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
+      } else {
+        num_t q0 = fval(q), u0 = std::sqrt(1-q0), d0 = u0*(1+u0);
+        T f = invsqrt(1-q), w = ip*l;
+        mad_tpsa_seti(f.ptr(), 0, 0, q0/d0);
+        T g = f-q/2;
+        mad_tpsa_seti(g.ptr(), 0, 0, sqr(q0)*(u0+2)/(2*d0*(1+u0)));
+        T dl = w*f;
+        p.x += p.px*dl;
+        p.y += p.py*dl;
+        p.t -= (1/m.beta+pt)*(w*g);
+      }
+    };
+    auto thick = [&](num_t ld) { // quad_thick, no dipole
+      P l = R(m.el)*ld;
+      T z = ip*(l*l*w);
+      auto [sx_,cx_] = sincosq (z);
+      auto [sy_,cy_] = sincoshq(z);
+      T sx=sx_, cx=cx_, sy=sy_, cy=cy_;
+      T mx1 = ip*sx*l, mx2 = -sx*l*w;
+      T my1 = ip*sy*l, my2 =  sy*l*w;
+      if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
+      T nx = p.x*cx+p.px*mx1, npx = p.x*mx2+p.px*cx;
+      T ny = p.y*cy+p.py*my1, npy = p.y*my2+p.py*cy;
+      T J = (l*((sqr(p.px)+sqr(p.py))*ip+k*(sqr(p.x)-sqr(p.y)))
+             +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+      p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
+      p.x=nx; p.px=npx; p.y=ny; p.py=npy;
+    };
+    FOR(j,n-1) { adj(lw*kw[j]); thick(lw*d[j]); } adj(lw*kw[n-1]);
+  }
+  return true;
+}
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R> MAD_NOFMA
 inline void quad_thicks (cflw<M> &m, num_t lw, int is)
 {                                            (void)is;
@@ -2767,6 +2827,16 @@ void mad_trk_slice_glk (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int n,
 void mad_trk_slice_lob (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int n,
                         const num_t *d, const num_t *k)
 {
+  if (thick == mad_trk_quad_thick_r && (kick == mad_trk_quad_kick_r || kick == mad_trk_quad_kick__r)) {
+    if (quad_slice_lob<par_t>(m->rflw, lw, n, d, k)) return;
+  } else
+  if (thick == mad_trk_quad_thick_t && (kick == mad_trk_quad_kick_t || kick == mad_trk_quad_kick__t)) {
+    if (quad_slice_lob<map_t>(m->tflw, lw, n, d, k)) return;
+  } else
+  if (thick == mad_trk_quad_thick_p && (kick == mad_trk_quad_kick_p || kick == mad_trk_quad_kick__p)) {
+    if (quad_slice_lob<prm_t>(m->pflw, lw, n, d, k)) return;
+  }
+
   int s = m->rflw.sdir; // this is above polymorphic data, hence same for all
 
   FOR(j,n-1) {
