@@ -23,6 +23,8 @@
 
 // --- includes ---------------------------------------------------------------o
 
+#include <optional>
+
 #include "mad_dynmap.hpp"
 #include "mad_tmat.hpp"
 
@@ -1038,61 +1040,95 @@ inline void quad_kick (cflw<M> &m, num_t lw, int is)
 }
 
 // slice of Gauss-Lobatto of the pure normal quadrupole (no multipole, dipole, skew, angle): the n kicks
-// (drift residual, drift_quad_adj) and the n-1 thick maps (quad_thick) in one pass per particle, 1/P and
-// (1/beta+pt)/P computed once (constant in the body): same operations, equal to the bit. false: not this case
+// (drift residual, drift_quad_adj) and the n-1 thick maps (quad_thick) in one pass per particle. Each value
+// is computed once where it is constant: the lengths for all the particles; 1/P, its square, 1/beta+pt and
+// the terms of the time from them per particle; the matrices of a thick map per particle and distinct length
+// (symmetric nodes: 1, 2, 2, 3 lengths for 3 to 6 nodes); px^2+py^2 per kick and the thick map after it (the
+// kick changes x, y, t only). Same expressions and order of the operations: equal to the bit. false: not
+// this case (generic loop)
+const int quad_lob_nmax = 8; // nodes of the fused slice
+
 template <typename M, typename T=M::T, typename P=M::P, typename R=M::R>
 inline bool quad_slice_lob (cflw<M> &m, num_t lw, int n, const num_t *d, const num_t *kw)
 {
-  if (m.dbg || m.nmul > 2 || fchk(R(m.ksl[1]),0.) || quad_centre(m) || (fchk(m.eld,0.0) && !m.T))
+  if (m.dbg || m.nmul > 2 || fchk(R(m.ksl[1]),0.) || quad_centre(m) || (fchk(m.eld,0.0) && !m.T) ||
+      n < 2 || n > quad_lob_nmax)
     return false;
   P k = R(m.k1)*(m.charge*m.edir);
   int ws = fval(k) < 0 ? -1 : 1;
   P w = k*ws;
+  int bc = ws < 0 ? 3 : 0, bh = 3-bc; // matrix slots of the circular and hyperbolic planes (cx,mx1,mx2,cy,..)
+
+  // lengths of the kicks (drift_quad_adj) and of the thick maps (quad_thick), ud: first one of its length
+  std::optional<P> lk[quad_lob_nmax], ld[quad_lob_nmax], ad[quad_lob_nmax];
+  bool kon[quad_lob_nmax];
+  int  ud [quad_lob_nmax];
+  FOR(j,n) { lk[j].emplace(R(m.el)*(lw*kw[j])); kon[j] = fchk(*lk[j],minlen); }
+  FOR(j,n-1) {
+    ud[j] = j; FOR(i,j) if (d[i] == d[j]) { ud[j] = i; break; }
+    if (ud[j] == j) { ld[j].emplace(R(m.el)*(lw*d[j])); const P &l = *ld[j]; ad[j].emplace(l*l*w); }
+  }
+
   FOR(i,m.npar) {
     M p(m,i);
     const auto &pt = p.pt;
-    T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
-    T pp = (1/m.beta+pt)*ip;
-    auto adj = [&](num_t lk) { // drift_quad_adj
-      P l = R(m.el)*lk;
-      if (!fchk(l,minlen)) return;
-      T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
-      if constexpr (std::is_same_v<T,num_t>) {
-        T u = sqrt(1-q);
-        T den = u*(1+u);
-        T dl = ip*q*l/den;
-        p.x += p.px*dl;
-        p.y += p.py*dl;
-        p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
-      } else {
-        num_t q0 = fval(q), u0 = std::sqrt(1-q0), d0 = u0*(1+u0);
-        T f = invsqrt(1-q), w = ip*l;
-        mad_tpsa_seti(f.ptr(), 0, 0, q0/d0);
-        T g = f-q/2;
-        mad_tpsa_seti(g.ptr(), 0, 0, sqr(q0)*(u0+2)/(2*d0*(1+u0)));
-        T dl = w*f;
-        p.x += p.px*dl;
-        p.y += p.py*dl;
-        p.t -= (1/m.beta+pt)*(w*g);
+    T ip  = invsqrt(1+2/m.beta*pt+sqr(pt));
+    T ip2 = sqr(ip);
+    T bp  = 1/m.beta+pt;
+    T pp  = bp*ip;
+    T ppi = pp*ip;
+    T cpp = (1-m.T)/m.beta-pp;
+    std::optional<T> qm[quad_lob_nmax][6]; // matrices by distinct length
+
+    FOR(j,n) {
+      bool th = j < n-1; // a thick map follows the kick
+      if (!th && !kon[j]) break;
+      T s2 = sqr(p.px)+sqr(p.py);
+
+      if (kon[j]) { // drift_quad_adj
+        const P &l = *lk[j];
+        T q = s2*ip2;
+        if constexpr (std::is_same_v<T,num_t>) {
+          T u = sqrt(1-q);
+          T den = u*(1+u);
+          T dl = ip*q*l/den;
+          p.x += p.px*dl;
+          p.y += p.py*dl;
+          p.t -= l*bp*ip*sqr(q)*(u+2)/(2*den*(1+u));
+        } else {
+          num_t q0 = fval(q), u0 = std::sqrt(1-q0), d0 = u0*(1+u0);
+          T f = invsqrt(1-q), wl = ip*l;
+          mad_tpsa_seti(f.ptr(), 0, 0, q0/d0);
+          T g = f-q/2;
+          mad_tpsa_seti(g.ptr(), 0, 0, sqr(q0)*(u0+2)/(2*d0*(1+u0)));
+          T dl = wl*f;
+          p.x += p.px*dl;
+          p.y += p.py*dl;
+          p.t -= bp*(wl*g);
+        }
       }
-    };
-    auto thick = [&](num_t ld) { // quad_thick, no dipole
-      P l = R(m.el)*ld;
-      T z = ip*(l*l*w);
-      auto [sx_,cx_] = sincosq (z);
-      auto [sy_,cy_] = sincoshq(z);
-      T sx=sx_, cx=cx_, sy=sy_, cy=cy_;
-      T mx1 = ip*sx*l, mx2 = -sx*l*w;
-      T my1 = ip*sy*l, my2 =  sy*l*w;
-      if (ws < 0) swap(cx,cy), swap(mx1,my1), swap(mx2,my2);
-      T nx = p.x*cx+p.px*mx1, npx = p.x*mx2+p.px*cx;
-      T ny = p.y*cy+p.py*my1, npy = p.y*my2+p.py*cy;
-      T J = (l*((sqr(p.px)+sqr(p.py))*ip+k*(sqr(p.x)-sqr(p.y)))
-             +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
-      p.t = p.t+l*((1-m.T)/m.beta-pp)-pp*ip*J/2;
-      p.x=nx; p.px=npx; p.y=ny; p.py=npy;
-    };
-    FOR(j,n-1) { adj(lw*kw[j]); thick(lw*d[j]); } adj(lw*kw[n-1]);
+
+      if (th) { // quad_thick, no dipole
+        int u = ud[j];
+        const P &l = *ld[u];
+        auto &c = qm[u];
+        if (!c[0]) {
+          T z = ip*(*ad[u]);
+          auto [sx_,cx_] = sincosq (z);
+          auto [sy_,cy_] = sincoshq(z);
+          T sx=sx_, sy=sy_;
+          c[bc].emplace(cx_); c[bc+1].emplace(ip*sx*l); c[bc+2].emplace(-sx*l*w);
+          c[bh].emplace(cy_); c[bh+1].emplace(ip*sy*l); c[bh+2].emplace( sy*l*w);
+        }
+        const T &cx = *c[0], &mx1 = *c[1], &mx2 = *c[2], &cy = *c[3], &my1 = *c[4], &my2 = *c[5];
+        T nx = p.x*cx+p.px*mx1, npx = p.x*mx2+p.px*cx;
+        T ny = p.y*cy+p.py*my1, npy = p.y*my2+p.py*cy;
+        T J = (l*(s2*ip+k*(sqr(p.x)-sqr(p.y)))
+               +nx*npx-p.x*p.px+ny*npy-p.y*p.py)*.5;
+        p.t = p.t+l*cpp-ppi*J/2;
+        p.x=nx; p.px=npx; p.y=ny; p.py=npy;
+      }
+    }
   }
   return true;
 }
