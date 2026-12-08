@@ -2811,10 +2811,12 @@ function TestTwiss:testTwissBeamRef ()
   assertEquals(t2.__beam, b2)
 end
 
--- phase advance of a slice above half a turn: the nearest-turn rule loses one turn. In an uncoupled
--- plane (A without x-y coupling at both ends, planes not exchanged) the phase advances by sdir times the
--- integral of 1/beta > 0, a step of the opposite sign is seen and warned once per command; coupled modes
--- can have steps of both signs and are not warned (no false warning)
+-- phase advance of a slice above half a turn: the nearest-turn rule loses one turn. In the focusing plane of
+-- a pure straight quadrupole (constant k > 0) the true step is within half a turn of sqrt(k) l/(2 pi): exact
+-- with one slice (sqrt(k1) l = 4), no warning. Elsewhere, in an uncoupled plane (A without x-y coupling at
+-- both ends, planes not exchanged) the phase advances by sdir times the integral of 1/beta > 0, a step of the
+-- opposite sign is seen and warned once per command (curved quadrupole, fast map); coupled modes can have
+-- steps of both signs and are not warned (no false warning)
 function TestTwiss:testPhaseLostTurnWarn ()
   local C  = require'ffi'.C
   local E  = MAD.element
@@ -2828,10 +2830,27 @@ function TestTwiss:testPhaseLostTurnWarn ()
   end
   local quad  = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1= 1, at=0.5 } } -- sqrt(k1) l = 4 > pi
   local quadd = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1=-1, at=0.5 } } -- vertical plane
+  local cquad = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1= 1, angle=0.02, fastmap=true,
+                                                             straight_field=false, at=0.5 } }
+  local cquadd= \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1=-1, angle=0.02, fastmap=true,
+                                                             straight_field=false, at=0.5 } }
   local tilt  = \-> { l=5, refer='entry', E.quadrupole 'q' { l=4, k1= 1, tilt=0.3, at=0.5 } }
   local sol   = \-> { l=5, refer='entry', E.solenoid   's' { l=4, ks= 2, at=0.5 } }
   for _,sdir in ipairs{1,-1} do
     for _,mk in ipairs{quad, quadd} do
+      local n1, a1, b1 = run(mk, 1, sdir) -- turns of the focusing plane: exact, no warning
+      local n8, a8, b8 = run(mk, 8, sdir)
+      assertEquals(n1, 0) ; assertEquals(n8, 0)
+      assertTrue(math.abs(a8-a1) < 1e-12 and math.abs(b8-b1) < 1e-12)
+    end
+    -- two planes, steps above one turn (sqrt(k1) l = 8.8 rad), drifts on both sides (backward: the step of the
+    -- quadrupole ends at the next point, in the drift)
+    local qq = \-> { l=12, E.quadrupole 'qf' { l=2, k1=19.36, at=3 }, E.quadrupole 'qd' { l=2, k1=-19.36, at=8 } }
+    local n1, a1, b1 = run(qq, 1, sdir)
+    local n9, a9, b9 = run(qq, 16, sdir)
+    assertEquals(n1, 0) ; assertEquals(n9, 0)
+    assertTrue(math.abs(a9-a1) < 1e-12 and math.abs(b9-b1) < 1e-12 and math.abs(a1) > 1 and math.abs(b1) > 1)
+    for _,mk in ipairs{cquad, cquadd} do
       local n1, a1, b1 = run(mk, 1, sdir) -- one turn lost, warned once
       local n8, a8, b8 = run(mk, 8, sdir) -- below half a turn per slice: exact, no warning
       assertEquals(n1, 1) ; assertEquals(n8, 0)

@@ -25,13 +25,13 @@
 
 local assert, error, table in _G
 
-local abs, min, max, sqrt, floor in math
+local abs, min, max, sqrt, floor, pi in math
 
 local command, track, cofind, option, warn, vector, matrix, range in MAD
 local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, unroll,
       ofname, ofcname, ofhname, ofchname, msort, par2vec, pt2beta,
       tw2dp                                                       in MAD.gphys
-local sign, frac                                                  in MAD.gmath
+local sign, frac, fval                                            in MAD.gmath
 local chain, achain                                               in MAD.gfunc
 local tblcat, assertf, printf                                     in MAD.utility
 local lbool                                                       in MAD.gfunc
@@ -264,17 +264,63 @@ local function lost_nslice (e, mflw, s)
   return n <= 1000 and n or nil
 end
 
+-- number of equal slices of e (as symint get_slc), nil: weights or function
+local function nslice_of (e, mflw)
+  local adp = mflw.adpslc
+  local s = adp and adp[e] or e.nslice or mflw.nslice
+  return is_number(s) and max(s, mflw.nslc) or nil
+end
+
+-- position of the action islc in the slices of e (0 at the entry, nsl at the exit)
+local function slice_pos (e, mflw, islc)
+  if islc >= 0 then return islc end
+  if islc == -1 or islc == -3 then return 0 end
+  return nslice_of(e, mflw) -- exit, ending (nil: weights)
+end
+
+-- turns of the phase of the step (span slices of e) in its focusing plane, for a pure straight quadrupole
+-- body only (focusing k = k1 charge edir / P constant along the step, see gphys qrt.turns); nil: other
+-- elements, multipoles beyond the gradient, tilt, angle, DKD asked, slices as weights (detection kept)
+local nz = \x -> x ~= nil and fval(x) ~= 0
+local function quad_turns (e, mflw, m, span)
+  if not span or span <= 0 or e.kind ~= 'quadrupole' or e.kill_body or (e.model or mflw.model) == 'DKD'
+     or nz(e.angle) or nz(e.tilt) or nz(e.k1s) or nz(e.k2) or nz(e.k2s) then return end
+  local nsl, l, knl, ksl, dknl, dksl = nslice_of(e, mflw), fval(e.l), e.knl, e.ksl, e.dknl, e.dksl
+  if not nsl or not (l > 0) then return end
+  for _,t in ipairs{knl or {}, ksl or {}, dknl or {}, dksl or {}} do
+    for i=3,#t do if nz(t[i]) then return end end
+  end
+  local b  = m.beam or mflw.beam
+  local pt = fval(m.pt:get0())
+  local k  = (fval(e.k1 or 0) + (fval(knl and knl[2] or 0) + fval(dknl and dknl[2] or 0))/l) * b.charge * mflw.edir
+  local t  = sqrt(abs(k)/sqrt(1+2/b.beta*pt+pt*pt))*l*span/(nsl*2*pi)
+  if k > 0 then return t, nil elseif k < 0 then return nil, t end
+end
+
 -- optical functions (and chromatic) of the damaps of the flow at its current point
-local function ofun_update (mflw, elm)
+local function ofun_update (mflw, elm, islc)
   local tw = mflw.__twdat
   local ofun, chrm, npar, cdpt in tw
   check_chrom(chrm, mflw)
+
+  -- slices of the element of the step (forward: elm, from the previous point or its entry; backward: the
+  -- element of the previous point, to here or its entry)
+  local pos = islc and slice_pos(elm, mflw, islc)
+  local fwd = mflw.sdir > 0
+  local se  = fwd and elm or tw.ofelm
+  local span
+  if pos and se then
+    if tw.ofelm == elm and tw.ofeidx == mflw.eidx then -- same pass (implicit drifts share the index)
+      span = tw.ofpos and (fwd and pos-tw.ofpos or tw.ofpos-pos)
+    else span = fwd and pos or tw.ofpos end
+  end
 
   -- map to beta0 block
   for i=1,mflw.npar do
     local m = mflw[i]
     local of = ofun[m.id]
     of.roll = mflw.frot -- frame of the element
+    if se then of.foc1, of.foc2 = quad_turns(se, mflw, m, span) end
     map2bet(m, of)
     if of.lost then -- phase step above half a turn in an uncoupled plane (see map2bet): once per command
       local s = of.lost ; of.lost = nil
@@ -291,7 +337,7 @@ local function ofun_update (mflw, elm)
       end
     end
   end
-  tw.ofelm = elm
+  tw.ofelm, tw.ofpos, tw.ofeidx = elm, pos, mflw.eidx
 
   -- chromatic functions
   if chrm then
@@ -315,7 +361,7 @@ local function fill_row (elm, mflw, lw, islc)
 
   -- optical functions of this point (twissact computes them only where twiss needs them)
   local tw = mflw.__twdat
-  if tw.nofun ~= tw.nact then ofun_update(mflw, elm) ; tw.nofun = tw.nact end
+  if tw.nofun ~= tw.nact then ofun_update(mflw, elm, islc) ; tw.nofun = tw.nact end
 
 -- printf("tw_fill: islc=%2d, nrow=%4d, elm=%s\n", islc, nrow, elm.name)
 
@@ -422,7 +468,7 @@ local function twissact (elm, mflw, lw, islc)
 
   -- optical functions (backward: the physical entry is reached last, update for syn2bet)
   if std or fst and tw.rint and mflw.sdir < 0 then
-    ofun_update(mflw, elm) ; tw.nofun = tw.nact
+    ofun_update(mflw, elm, islc) ; tw.nofun = tw.nact
   end
 
   -- synchrotron integrals
