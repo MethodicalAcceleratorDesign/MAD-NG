@@ -265,6 +265,12 @@ local function lost_nslice (e, mflw, s)
   return n <= 1000 and n or nil
 end
 
+local function lost_warn (e, n, same) -- same: more slices do not change the step (thin map)
+  warn("twiss: phase advance of a slice of '%s' above half a turn, mu1 or mu2 short of one turn "
+     .."(nearest turn); %s", e.name, same and "its slices do not change the step (thin map)"
+                                     or "raise its nslice"..(n and " (nslice="..n.." recommended)" or ""))
+end
+
 -- number of equal slices of e (as symint get_slc), nil: weights or function
 local function nslice_of (e, mflw)
   local adp = mflw.adpslc
@@ -330,10 +336,9 @@ local function ofun_update (mflw, elm, islc)
         local n = lost_nslice(e, mflw, s)
         tw.lostwrn = true
         if n and mflw.adaptive and not tw.cont and (e.model or mflw.model) ~= 'DKD' then
-          tw.adapt = {e, n} -- twiss run again with n slices of e (exec), no warning
+          tw.adapt = {e, n, s} -- twiss run again with n slices of e (exec), no warning
         else
-          warn("twiss: phase advance of a slice of '%s' above half a turn, mu1 or mu2 short of one turn "
-             .."(nearest turn); raise its nslice%s", e.name, n and " (nslice="..n.." recommended)" or "")
+          lost_warn(e, n)
         end
       end
     end
@@ -1118,7 +1123,9 @@ local function exec1 (self)
     mflw.info  = self.info  or mflw.info
     mflw.debug = self.debug or mflw.debug
     assert(is_integer(mflw.nstep), "invalid number of steps (integer expected)")
-    if mflw.__twdat then mflw.__twdat.cont = true end -- continued: not run again under adaptive (warning)
+    if mflw.__twdat then -- continued: a new command (warning once), not run again under adaptive (warning)
+      mflw.__twdat.cont, mflw.__twdat.lostwrn = true, nil
+    end
   else
     mflw = make_mflow(self) -- the real work is done here!
     mflw.__twss = _id
@@ -1159,25 +1166,32 @@ end
 -- option adaptive (USER 2026-12-08): a phase step of a slice above half a turn (ofun_update) gives the least
 -- equal slices of its element below half a turn; the twiss is run again with them, until no step is lost:
 -- true, set on the element for the run and restored after (the element unchanged), 'save', kept on the element.
--- Only raised (n > slices), never under DKD asked, slices given as weights or a function kept (the warning)
+-- Only raised (n > slices), never under DKD asked, slices given as weights or a function kept (the warning);
+-- stopped with the warning when more slices do not change the step (thin map), its slices restored
 local twvars = {'atsave', 'atentry', 'atslice', 'atexit', 'chrom', 'deltap', 'radiate', 'O0', 'nocavity'}
 
 local function exec (self)
   if self.mflow or not self.adaptive then return exec1(self) end
-  local var, old = {}, {} -- variables of the command changed by a run, own nslice of the elements raised
-  for _,k in ipairs(twvars) do var[k] = self:raw_get(k) end
+  local var, old, stp, back = {}, {}, {}, {} -- variables of the command changed by a run, own nslice of the
+  for _,k in ipairs(twvars) do var[k] = self:raw_get(k) end -- elements raised, their lost step, restored
   local ok, mtbl, mflw, ei
   repeat
     ok, mtbl, mflw, ei = pcall(exec1, self)
     local adp = ok and mflw and mflw.__twdat and mflw.__twdat.adapt
     if adp then
-      local e, n = adp[1], adp[2]
-      if self.adaptive ~= 'save' and old[e] == nil then old[e] = { e:raw_get 'nslice' } end
-      e.nslice = n
-      for _,k in ipairs(twvars) do self:raw_set(k, var[k]) end
+      local e, n, s = adp[1], adp[2], adp[3]
+      if old[e] == nil then old[e] = { e:raw_get 'nslice' } end
+      if stp[e] and s > stp[e]-1e-9 then -- more slices did not change the step (thin map): warning, no run
+        lost_warn(e, nil, true) ; back[e], adp = true, nil
+      else
+        stp[e], e.nslice = s, n
+        for _,k in ipairs(twvars) do self:raw_set(k, var[k]) end
+      end
     end
   until not adp
-  for e,v in pairs(old) do e:raw_set('nslice', v[1]) end
+  for e,v in pairs(old) do -- true: element unchanged; 'save': kept, but slices that did not help
+    if self.adaptive ~= 'save' or back[e] then e:raw_set('nslice', v[1]) end
+  end
   if not ok then error(mtbl, 0) end
   return mtbl, mflw, ei
 end

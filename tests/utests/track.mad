@@ -5810,6 +5810,29 @@ function TestTrackReview:testAdaptive ()
   local wc = C.mad_warn_count
   twiss { mflow=mf }
   assertTrue(C.mad_warn_count-wc == 1 and not sc, 'twiss: adaptive=true, continued flow warns')
+  -- without adaptive: warned once per command, a continuation is a command
+  local _, wf, _, mf0 = twr{}
+  mf0:reset_si()
+  wc = C.mad_warn_count
+  twiss { mflow=mf0 }
+  assertTrue(wf == 1 and C.mad_warn_count-wc == 1, 'twiss: continued flow warns again (once per command)')
+  -- thin map (genmap, rotation of 0.7 turn in x): more slices do not change the step, the twiss is run once
+  -- again, then warns; slices of the element restored, also under 'save'
+  local c7, s7 = math.cos(1.4*math.pi), math.sin(1.4*math.pi)
+  local function upd (e, m)
+    if not MAD.typeid.is_damap(m[1]) then return end
+    local D = m[1]:copy() ; for i=1,6 do D[i]:setvar(0, i) end
+    D.x :set({1,0,0,0,0,0},  c7) ; D.x :set({0,1,0,0,0,0}, s7)
+    D.px:set({1,0,0,0,0,0}, -s7) ; D.px:set({0,1,0,0,0,0}, c7)
+    e:setvar{damap=D}
+  end
+  for _,adp in ipairs{false, true, 'save'} do
+    local sg = sequence { l=2, element.genmap 'ga' { at=1, l=2, damap=damap{nv=6, mo=1}, update=upd } }
+    wc = C.mad_warn_count
+    local tw = twiss { sequence=sg, beam=beam{energy=10}, X0=MAD.beta0{beta11=1, beta22=1}, adaptive=adp }
+    assertTrue(C.mad_warn_count-wc == 1 and abs(tw.mu1[#tw]+0.3) < 1e-12 and sg.ga:raw_get'nslice' == nil,
+               'twiss: thin map, adaptive='..tostring(adp)..': one warning, slices unchanged')
+  end
   local D0, wd0 = twr{model='DKD'}
   local D1, wd1, sd = twr({model='DKD'}, {adaptive='save'})
   assertTrue(eq(D1, D0) and wd1 == wd0 and not sd, 'twiss: no effect under DKD asked')
