@@ -2012,18 +2012,21 @@ function grdwrn.quad_method (elm, m, method, l)
     mth, emin, mmin = dip_best(method, -u, wmx, true, wa, wb, wc, th2, grderr)
     if not mth then
       mth, wrn = mmin, true
-      if not m.wgrd then
+      if m.adaptive or not m.wgrd then
         local n -- smallest number of equal slices with a method below the error accepted
         for i=nsl+1,grdwrn.nslmax do
           if dip_best(method, -u, 1/i, true, wa, wb, wc, th2, grderr) then n = i break end
         end
-        m.wgrd = n or true -- flag of the command, holds the recommended nslice
-        local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
-        if grdwrn.changed(elm, mmin, nsl, advice) then
-          warn("%s '%s': non-paraxial terms integrated too coarsely (mthquad), error of the matrix %.2g > %.2g "
-             .."with method %d, the best one (amplitude %g m, |k1|*l^2 = %.3g, %d slice(s); first such element, "
-             .."reported once); to meet the matrix error estimate, %s", elm.kind, elm.name, emin, grderr, mmin, a,
-               u, nsl, advice)
+        if grdwrn.adapt(elm, m, n) then return grdwrn.quad_method(elm, m, method, l) end
+        if not m.wgrd then
+          m.wgrd = n or true -- flag of the command, holds the recommended nslice
+          local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
+          if grdwrn.changed(elm, mmin, nsl, advice) then
+            warn("%s '%s': non-paraxial terms integrated too coarsely (mthquad), error of the matrix %.2g > %.2g "
+               .."with method %d, the best one (amplitude %g m, |k1|*l^2 = %.3g, %d slice(s); first such element, "
+               .."reported once); to meet the matrix error estimate, %s", elm.kind, elm.name, emin, grderr, mmin, a,
+                 u, nsl, advice)
+          end
         end
       end
     end
@@ -2274,12 +2277,17 @@ local function quad_slices (elm, m, w) -- slices of this body step, wmx: largest
   return nsl, wmx, slc
 end
 
+-- equal slices of this body step with parts of the longest slice in ns equal parts (nil: above nslmax)
+local function quad_nreq (elm, m, w, ns)
+  local nsl, wmx, slc = quad_slices(elm, m, w)
+  local nr = ceil(fabs(w)/wmx*ns*(1-1e-12))
+  return nr <= grdwrn.nslmax and nr or nil, nsl, wmx, slc
+end
+
 -- treated element above the tolerance why of its scheme id, th: phase of the slice, ns: equal parts of it
 -- that hold the tolerance
 local function quad_warn (elm, m, w, th, ns, id, why)
-  local nsl, wmx, slc = quad_slices(elm, m, w)
-  local nr = ceil(fabs(w)/wmx*ns*(1-1e-12)) -- equal slices of this body step
-  if nr > grdwrn.nslmax then nr = nil end
+  local nr, nsl, wmx, slc = quad_nreq(elm, m, w, ns) -- equal slices of this body step
   m.wgrd = nr or true -- flag of the command, holds the recommended nslice
   local advice = grdwrn.advice(nr, wmx*nsl > fabs(w)*(1+1e-12), slc and elm.nslice)
   if grdwrn.changed(elm, id > 0 and -id or id-10, nsl, advice) then
@@ -2389,8 +2397,10 @@ local function quad_scheme (elm, m, lw)
     end
     return c[29]
   end
-  if c[9] and not m.wgrd then -- first order (model KMK)
-    quad_warn(elm, m, w, c[9], c[9]/quadth[6], 6, "relative quadrature error "..quadeps)
+  if c[9] and (m.adaptive or not m.wgrd) then -- first order (model KMK)
+    local ns = c[9]/quadth[6]
+    if grdwrn.adapt(elm, m, (quad_nreq(elm, m, w, ns))) then mem[elm] = nil ; return quad_scheme(elm, m, lw) end
+    if not m.wgrd then quad_warn(elm, m, w, c[9], ns, 6, "relative quadrature error "..quadeps) end
   end
   return n
 end
