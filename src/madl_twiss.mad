@@ -27,7 +27,8 @@ local assert, error, table in _G
 
 local abs, min, max, sqrt, floor, pi in math
 
-local command, track, cofind, option, warn, vector, matrix, range in MAD
+local command, track, cofind, option, warn, vector, matrix, range, _C in MAD
+local ffistr = require 'ffi'.string
 local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, unroll,
       ofname, ofcname, ofhname, ofchname, msort, par2vec, pt2beta,
       tw2dp                                                       in MAD.gphys
@@ -1137,9 +1138,19 @@ local function exec1 (self)
   check_chrom(mflw.__twdat.chrm, mflw)
 
   -- finalise twiss calculation (tunes, chromas, etc)
+  -- the TPSA functions give NaN instead of a domain error, as in track (e.g. 1/sqrt of the damping per mode
+  -- of a map far from symplectic in rounding: coarse integration), with a warning; restored after
   if not ei and mtbl then
-    fill_sum(mflw)
-    if self.dpder then tw2dp(mflw.mtbl) end
+    local dnan = _C.mad_tpsa_dnan
+    _C.mad_tpsa_dnan, _C.mad_tpsa_dcnt = 1, 0
+    local ok, err = pcall(function () fill_sum(mflw) ; if self.dpder then tw2dp(mflw.mtbl) end end)
+    local dcnt = _C.mad_tpsa_dcnt
+    _C.mad_tpsa_dnan, _C.mad_tpsa_dcnt = dnan, 0
+    if not ok then error(err, 0) end
+    if dcnt ~= 0 then
+      warn("twiss: summary (tunes, chromaticities) out of the domain of a function, %s: NaN set "
+         .."(map far from symplectic in rounding: integration too coarse?)", ffistr(_C.mad_tpsa_dmsg))
+    end
   end
 
   return mflw.mtbl, mflw, ei
