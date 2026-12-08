@@ -254,6 +254,16 @@ local function fill_sum (mflw)
   end
 end
 
+-- least equal slices of e with steps below half a turn at uniform phase, from the least true step s of one of
+-- its slices (turns, s in (1/2,1)): n > 2 s ns; nil: slices not a number (weights, function) or above 1000
+local function lost_nslice (e, mflw, s)
+  local ns = e.nslice or mflw.nslice
+  if not is_number(ns) then return nil end
+  ns = max(ns, mflw.nslc)
+  local n = max(floor(2*s*ns)+1, ns+1)
+  return n <= 1000 and n or nil
+end
+
 -- optical functions (and chromatic) of the damaps of the flow at its current point
 local function ofun_update (mflw, elm)
   local tw = mflw.__twdat
@@ -267,12 +277,17 @@ local function ofun_update (mflw, elm)
     of.roll = mflw.frot -- frame of the element
     map2bet(m, of)
     if of.lost then -- phase step above half a turn in an uncoupled plane (see map2bet): once per command
-      of.lost = nil
+      local s = of.lost ; of.lost = nil
       if not tw.lostwrn then -- the step ends here forward, at the previous update backward (exit first)
         local e = mflw.sdir < 0 and tw.ofelm or elm
+        local n = lost_nslice(e, mflw, s)
         tw.lostwrn = true
-        warn("twiss: phase advance of a slice of '%s' above half a turn, mu1 or mu2 short of one turn "
-           .."(nearest turn); raise its nslice", e.name)
+        if n and mflw.adaptive and (e.model or mflw.model) ~= 'DKD' then
+          tw.adapt = {e, n} -- twiss run again with n slices of e (exec), no warning
+        else
+          warn("twiss: phase advance of a slice of '%s' above half a turn, mu1 or mu2 short of one turn "
+             .."(nearest turn); raise its nslice%s", e.name, n and " (nslice="..n.." recommended)" or "")
+        end
       end
     end
   end
@@ -1042,7 +1057,7 @@ end
 
 local _id = {} -- identity (unique)
 
-local function exec (self)
+local function exec1 (self)
   local mflw
 
   assert(not (self.dpder and (self.trkrdt or self.saveanf or self.savemap)),
@@ -1081,6 +1096,32 @@ local function exec (self)
   end
 
   return mflw.mtbl, mflw, ei
+end
+
+-- option adaptive (USER 2026-12-08): a phase step of a slice above half a turn (ofun_update) gives the least
+-- equal slices of its element below half a turn; the twiss is run again with them, until no step is lost:
+-- true, set on the element for the run and restored after (the element unchanged), 'save', kept on the element.
+-- Only raised (n > slices), never under DKD asked, slices given as weights or a function kept (the warning)
+local twvars = {'atsave', 'atentry', 'atslice', 'atexit', 'chrom', 'deltap', 'radiate', 'O0', 'nocavity'}
+
+local function exec (self)
+  if self.mflow or not self.adaptive then return exec1(self) end
+  local var, old = {}, {} -- variables of the command changed by a run, own nslice of the elements raised
+  for _,k in ipairs(twvars) do var[k] = self:raw_get(k) end
+  local ok, mtbl, mflw, ei
+  repeat
+    ok, mtbl, mflw, ei = pcall(exec1, self)
+    local adp = ok and mflw and mflw.__twdat and mflw.__twdat.adapt
+    if adp then
+      local e, n = adp[1], adp[2]
+      if self.adaptive ~= 'save' and old[e] == nil then old[e] = { e:raw_get 'nslice' } end
+      e.nslice = n
+      for _,k in ipairs(twvars) do self:raw_set(k, var[k]) end
+    end
+  until not adp
+  for e,v in pairs(old) do e:raw_set('nslice', v[1]) end
+  if not ok then error(mtbl, 0) end
+  return mtbl, mflw, ei
 end
 
 -- attributes set to nil will use the default from track by inheritance
