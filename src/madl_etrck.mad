@@ -1630,6 +1630,7 @@ local dip_method, quadh_auto
 
 do -- limit of 200 locals of the module
 local cosh, sinh, huge in math
+local LOB in MAD.symint
 local dipkck, dipser, dipnsr, dipxsr = {}, {}, 12, 4 -- kicks, series of rho-1 in z^2 (|z^2| <= dipxsr)
 local dipmom = {} -- quadrature errors of the kicks for s^2 and s^4 over a slice (from its middle): E2, E4
 local dpref  = 1e-3 -- reference momentum deviation (quadh_auto): rref over a dispersion of 1 m; not critical,
@@ -2001,6 +2002,97 @@ function grdwrn.quad_method (elm, m, method, l)
   return mth
 end
 
+-- quadkmk=true of the command (default): pure straight quadrupole of model TKT at method 2. Its thick map is
+-- the exact chromatic flow of H0, its kicks hold V = p^4/8+.. (non-paraxial drift): to first order in V the
+-- map is exp(:H0:) (1 + int_0^l V(s) ds) and the kicks are a quadrature of V along the thick map (harmonics
+-- 2 th and 4 th, th = sqrt(|k1|) l of the slice, growing as cosh in the defocusing plane). The single kick
+-- in the middle (order 2) leaves, relative to the length and in the angle tk = |k1 l| r + q of the slice (r,
+-- q: radial position and angle at the entry of the body, frame of the element), tk^2/8 cosh(4 th) on the
+-- matrix, its derivative tk/4 cosh(4 th) on the coefficients of order 2, cosh(4 th)/4 on those of order 3:
+-- on the axis V (degree 4) does not touch the orders 1 and 2. Rule: the single kick is kept while the error
+-- of the last order tracked (particles and maps of order 1: matrix; total order 2: order 2; 3 and above:
+-- always treated) is below quadtd, for the largest r and q of the tracked particles and maps (several slices:
+-- r, q bounded up to the last one by the linear motion, r cosh(ph) + q sinh(ph)/sqrt(|k1|), ph the phase
+-- before it); else the kicks go to the n nodes of Gauss-Lobatto (symint LOB, n-1 thick maps, order 2n-2),
+-- n = 3..6 the smallest with the relative quadrature error of V below quadeps,
+--   eps_n(th) = K_n th^p (2^(p-1) cosh(2 th) + 4^p/8 cosh(4 th)), p = 2n-2,
+--   K_n = n (n-1)^3 (n-2)!^4 / ((2n-1) (2n-2)!^3),
+-- i.e. th <= 0.157, 0.456, 0.788, 1.133 for n = 3, 4, 5, 6; above: 6 nodes and the warning that recommends
+-- nslice (never changed). An element treated once stays treated until the end of the command (quadmem of the
+-- flow, with the constants of the element per body step). The gradient is that of the beam of the command.
+-- Measured (LHC MQXA at 1 slice, orbit of 3.9 mm, 0.17 mrad): order 2 2.6e-4 with the single kick, 5.8e-10
+-- with 5 nodes; LHC 2022 with crossings, twiss: 54 quadrupoles treated of 736, none on the axis
+local quadtd  = 1e-9 -- error accepted for the single kick, relative to the length
+local quadeps = 1e-5 -- relative quadrature error accepted for the nodes
+local quadth  = {}   -- largest phase th by number of nodes (3..6)
+
+for n=3,6 do
+  local p, a, b = 2*n-2, 0, 4
+  local K = n*(n-1)^3*fact(n-2)^4 / ((2*n-1)*fact(p)^3)
+  for i=1,60 do
+    local c = (a+b)/2
+    if K*c^p*(2^(p-1)*cosh(2*c) + 4^p/8*cosh(4*c)) <= quadeps then a = c else b = c end
+  end
+  quadth[n] = a
+end
+
+local function quad_slices (elm, m, w) -- slices of this body step, wmx: largest weight
+  local nsl, wmx, slc = get_slicing(elm, m, w)
+  if wmx then wmx = fabs(wmx) else wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(w*slc[i])) end end
+  return nsl, wmx, slc
+end
+
+local function quad_warn (elm, m, w, th) -- treated element with th above the bound of the 6 nodes
+  local nsl, wmx, slc = quad_slices(elm, m, w)
+  local n = ceil(th/wmx*fabs(w)/quadth[6]) -- equal slices of this body step with th below the bound
+  m.wgrd = n -- flag of the command, holds the recommended nslice
+  local advice = grdwrn.advice(n, wmx*nsl > fabs(w)*(1+1e-12), slc and elm.nslice)
+  if grdwrn.changed(elm, -6, nsl, advice) then
+    warn("%s '%s': non-paraxial terms integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for the "
+       .."6 nodes of Gauss-Lobatto (relative quadrature error %.2g; first such element, reported once); "
+       .."to meet it, %s", elm.kind, elm.name, th, quadth[6], quadeps, advice)
+  end
+end
+
+local function quad_nodes (elm, m, lw)
+  local kn, ks, l, w = fval(m.knl[2]), fval(m.ksl[2]), fval(m.el), fval(lw)
+  local mem = m.quadmem ; if not mem then mem = {} ; m.quadmem = mem end
+  local c = mem[elm]
+  if not (c and c[1] == kn and c[2] == ks and c[3] == l and c[4] == w) then
+    local nsl, wmx, slc = quad_slices(elm, m, w)
+    local kw  = sqrt(kn*kn + ks*ks)*fabs(m.beam.charge)*wmx -- |k1 l| of the longest slice
+    local th  = sqrt(kw*fabs(l)*wmx)                        -- its phase
+    local ph  = th/wmx*fabs(w) - th                         -- phase before the last slice (0: one slice)
+    local n   = 6 ; for i=3,5 do if th <= quadth[i] then n = i break end end
+    if not c then c = table.new(10,0) ; mem[elm] = c end
+    c[1], c[2], c[3], c[4], c[6], c[7] = kn, ks, l, not slc and w, cosh(4*th)/quadtd, n
+    c[5], c[10] = kw*cosh(ph), 1 + th*sinh(ph) -- r and q at the entry of a slice from those of the body
+    c[9] = th > quadth[6] and th               -- 6 nodes not enough: warned when treated
+    if c[8] and c[9] and not m.wgrd then quad_warn(elm, m, w, th) end
+  end
+  if c[8] then return c[7] end -- treated once
+  local mo = m.damo + m.dapo  -- total order of the maps (0: particles)
+  if mo < 3 then
+    local r, q = 0, 0
+    for i=1,m.npar do
+      local x, px, y, py = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py)
+      r, q = max(r, x*x + y*y), max(q, px*px + py*py)
+    end
+    local tk = c[5]*sqrt(r) + c[10]*sqrt(q)
+    if (mo == 2 and tk/4 or tk*tk/8)*c[6] <= 1 then return nil end
+  end
+  c[8] = true
+  if c[9] and not m.wgrd then quad_warn(elm, m, w, c[9]) end
+  return c[7]
+end
+
+function grdwrn.quad_lobatto (elm, m, lw, thick, kick) -- integrator of the body (after misalignment and fringe)
+  local n = quad_nodes(elm, m, lw)
+  if not n then return TKT[2](elm, m, lw, thick, kick) end
+  m.lobn = n
+  return LOB(elm, m, lw, thick, kick)
+end
+
 end -- do
 
 -- RF elements (rare): the kicks depend on the time, which runs along the body with the reference
@@ -2323,8 +2415,9 @@ local function track_quadrupole (elm, m)
     if method == 2 and not elm.method then inter = KMK[4] end
   elseif exact and not straight and not mo then -- pure straight quadrupole, TKT: options of the command
     if m.mthquad then method = grdwrn.quad_method(elm, m, method, l) end -- in the rule (default: not)
-    local kmk = m.quadkmk                               -- quadkmk: kicks at the nodes of Simpson (4), Boole (6)
-    if kmk and method == 2 and not elm.method then inter = KMK[kmk] end
+    local kmk = m.quadkmk -- kicks of the method 2: true (default) nodes of Gauss-Lobatto where the single kick
+                          -- is not enough (quad_lobatto), 4 Simpson, 6 Boole, false always the single kick
+    if kmk and method == 2 and not elm.method then inter = kmk == true and grdwrn.quad_lobatto or KMK[kmk] end
   end
   if mo then -- curved quadrupole, fast map: automatic choice and method, or asked (method 4 at the order 2)
     if elm.fastmap == nil then

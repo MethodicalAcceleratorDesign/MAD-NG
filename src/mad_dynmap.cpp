@@ -2744,6 +2744,22 @@ void mad_trk_slice_glk (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int n,
   } thick(m, lw*d[n], n*s);
 }
 
+// --- track one Gauss-Lobatto slice ------------------------------------------o
+
+// coefficients of the Gauss-Lobatto rules (lob_cf in madl_symint.mad): n kicks
+// k[0..n-1] around the n-1 thick maps d[0..n-2]
+
+void mad_trk_slice_lob (mflw_t *m, num_t lw, trkfun *thick, trkfun *kick, int n,
+                        const num_t *d, const num_t *k)
+{
+  int s = m->rflw.sdir; // this is above polymorphic data, hence same for all
+
+  FOR(j,n-1) {
+     kick(m, lw*k[j], (2*j-n+1)*s);
+    thick(m, lw*d[j], (2*j-n+2)*s);
+  }  kick(m, lw*k[n-1], (n-1)*s);
+}
+
 // --- track one Teapot slice -------------------------------------------------o
 
 const struct {

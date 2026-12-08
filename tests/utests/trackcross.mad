@@ -1509,16 +1509,17 @@ function TestTrackCrossAttr:testAcQuadTune ()
   assertTrue(n > 0, 'AC quadrupole: no case')
 end
 
--- options of the automatic method (command track, inherited by cofind and twiss; defaults false: the rule of
--- the release): mthtol, the error accepted by the rule (phase bounds by its law, grdmax[m] (mthtol/3e-5)^(1/m),
--- grdmax = 0.02, 0.18, 0.5, 0.7 for 2, 4, 6, 8); mthquad, the pure straight quadrupole TKT in the rule;
--- quadkmk, the kicks of that quadrupole at method 2 at the nodes of Simpson (4) or Boole (6). Over the beams
+-- options of the automatic method (command track, inherited by cofind and twiss; mthtol, mthquad false by
+-- default: the rule of the release): mthtol, the error accepted by the rule (phase bounds by its law, grdmax[m]
+-- (mthtol/3e-5)^(1/m), grdmax = 0.02, 0.18, 0.5, 0.7 for 2, 4, 6, 8); mthquad, the pure straight quadrupole TKT
+-- in the rule; quadkmk, the kicks of that quadrupole at method 2: the nodes of Simpson (4) or Boole (6), false
+-- the single kick, true (default) see testQuadLobatto. Over the beams
 -- (strengths over the charge), edir, sdir, damap of order 1 at x = -y = 1 mm: (1) sextupole l=0.3, k2=10 (phase
 -- l sqrt(k2 1e-3) = 0.03): default = method 4, mthtol 1e-13 = method 8, 1e-9 = method 6 (first method of
 -- the law in the test), bit for bit; (2) quadrupole l=6.37, k1=0.0086 (MQXA): mthtol alone and mthquad at
 -- the bound 3e-5 = default; both = method 6 with one warning nslice=2, bit for bit; (3) error of the matrix
--- against method 8 with 32 slices: quadkmk 4 below 1/10 of the default, 6 below 1/50 of 4 (measured 4.4e-9,
--- 1.5e-10, 9.7e-13); the method of the element keeps its kick (= default); (4) invalid options: errors
+-- against method 8 with 32 slices: quadkmk 4 below 1/10 of the single kick, 6 below 1/50 of 4 (measured
+-- 4.4e-9, 1.5e-10, 9.7e-13); the method of the element keeps its kick (= single kick); (4) invalid options
 function TestTrackCrossAttr:testMethodOptions ()
   local C, n = require'ffi'.C, 0
   local grdmax = {0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7}
@@ -1558,10 +1559,11 @@ function TestTrackCrossAttr:testMethodOptions ()
     assertTrue(dmax(map(q, {mthtol=1e-13, mthquad='orbit'}), map(q, {method=6})) == 0, cfg..': orbit = method 6')
     -- (3) nodes of the kicks
     local R = map(q, {method=8, nslice=32})
-    local e2, e4, e6 = dmax(D, R), dmax(map(q, {quadkmk=4}), R), dmax(map(q, {quadkmk=6}), R)
+    local S = map(q, {quadkmk=false})
+    local e2, e4, e6 = dmax(S, R), dmax(map(q, {quadkmk=4}), R), dmax(map(q, {quadkmk=6}), R)
     assertTrue(e4 < e2/10 and e6 < e4/50, string.format('%s: quadkmk errors %.2e %.2e %.2e', cfg, e2, e4, e6))
     local qm = E.quadrupole 'qm' { l=6.37, k1=0.0086*edir/b.charge, method=2 }
-    assertTrue(dmax(map(qm, {quadkmk=6}), D) == 0, cfg..': method of the element kept')
+    assertTrue(dmax(map(qm, {quadkmk=6}), S) == 0 and dmax(map(qm), S) == 0, cfg..': method of the element kept')
     n = n+1
   end end end
   assertTrue(n > 0, 'method options: no case')
@@ -1573,6 +1575,182 @@ function TestTrackCrossAttr:testMethodOptions ()
     local ok, err = pcall(track, cmd)
     assertTrue(not ok and tostring(err):find('invalid '..k, 1, true) ~= nil, 'invalid '..k)
   end
+end
+
+-- quadkmk=true (default of track, inherited by cofind and twiss): pure straight quadrupole of model TKT at
+-- method 2. Its kicks hold the non-paraxial drift V = p^4/8+.., a quadrature of V along the exact thick map.
+-- The single kick of the middle is kept while its error on the last order tracked is below 1e-9, relative to
+-- the length: matrix tk^2/8 cosh(4 th) (particles, maps of order 1), order 2 tk/4 cosh(4 th) (total order 2),
+-- always treated from the order 3 (cosh(4 th)/4), with tk = |k1 l| r + q the angle of the slice (r, q: radial
+-- position and angle at the entry of the body, frame of the element) and th = sqrt(|k1|) l of the slice; else
+-- the kicks go to the n = 3..6 nodes of Gauss-Lobatto, n the smallest with eps_n(th) <= 1e-5 (law in the test,
+-- th <= 0.157, 0.456, 0.788, 1.133), 6 nodes and one warning recommending nslice above; an element treated once
+-- stays treated until the end of the command. Over the beams (strengths over the charge), edir, sdir,
+-- quadrupole l=6.37, k1=0.0086 (MQXA, th=0.591: 5 nodes), reference method 8 with 32 slices, errors = largest
+-- difference of the coefficients of one order, S = single kick (quadkmk=false), D = default:
+-- (1) on the axis, particle and maps of order 1 and 2: D = S bit for bit;
+-- (2) matrix (law in a^2), x = -y = a: a = 0.3 mm (tk^2/8 cosh = 3.6e-10) D = S bit for bit, particle and map of
+--     order 1; a = 1 mm (4.0e-9): treated, error of D below 1e-4 of S (map) and 1e-2 of S (particle);
+-- (3) order 2 (law in a), map of order 2: a = 1e-10 m D = S bit for bit; a = 10 um (tk/4 cosh = 1.0e-6):
+--     treated, order-2 error of D below 1e-4 of S, where the map of order 1 keeps S bit for bit;
+-- (4) order 3 on the axis: treated, order-3 error of D below 1e-4 of S; Lua and C++ maps agree to 1e-12;
+-- (5) nodes: element alone, lengths at 0.98 and 1.02 of each bound of th (n = 3, 4, 5): the errors of x:px^3 and
+--     y:py^3 (l/2 in a drift) stay below eps_n(th) l/2 with the n of the rule, the order-3 error drops by more
+--     than 10 across the bound; below the first bound D = Simpson (quadkmk=4) bit for bit; above the last bound
+--     (1.05): one warning when treated (order 3), none with nslice=2, none when the single kick is kept;
+-- (6) tilt, skew gradient at 1 mm, nslice=3 and sub-element (marker at 0.4, two body steps) at 4 mm: treated,
+--     error of D below 1e-3 of S; nslice=3 at 1 mm (law of the slice: 1.3e-10): D = S bit for bit;
+-- (7) misalignment dx = -dy = 1 mm: a map of order 1 on the axis of the lattice is treated (error below 1e-4 of
+--     S), a map on the axis of the element is not (D = S bit for bit);
+-- (8) not concerned, D = S bit for bit at 1 mm: method of the element, sextupole term (method raised, Yoshida);
+-- (9) treated once: 2 turns, the map entering at 1 mm on the first turn and reset at 0.3 mm at the entry of the
+--     second one (sdir = 1) keeps the nodes: error below 1e-2 of the single kick taken by a new command;
+-- (10) one choice for all the particles of the command: a particle at 0.3 mm tracked with one at 1 mm is
+--     treated, error below 1e-2 of the single kick it takes alone
+function TestTrackCrossAttr:testQuadLobatto ()
+  local C, n = require'ffi'.C, 0
+  local cosh in math
+  local fact in MAD.gmath
+  local function qeps (nn, th) local p = 2*nn-2 -- law of the nodes (independent of the code)
+    return nn*(nn-1)^3*fact(nn-2)^4 / ((2*nn-1)*fact(p)^3) * th^p*(2^(p-1)*cosh(2*th) + 4^p/8*cosh(4*th)) end
+  local thn = {}
+  for nn=3,6 do local a, b = 0, 4
+    for i=1,60 do local c = (a+b)/2 ; if qeps(nn, c) <= 1e-5 then a = c else b = c end end ; thn[nn] = a end
+  local mons = { {}, {}, {} }
+  for i=1,6 do
+    local m = {0,0,0,0,0,0} ; m[i] = 1 ; mons[1][#mons[1]+1] = m
+    for j=i,6 do
+      local m = {0,0,0,0,0,0} ; m[i] = m[i]+1 ; m[j] = m[j]+1 ; mons[2][#mons[2]+1] = m
+      for k=j,6 do
+        local m = {0,0,0,0,0,0} ; m[i] = m[i]+1 ; m[j] = m[j]+1 ; m[k] = m[k]+1 ; mons[3][#mons[3]+1] = m
+      end
+    end
+  end
+  local function cerr (a, r, o) -- largest difference of the coefficients of order o (particle: coordinates)
+    local d = 0
+    for _,k in ipairs(names) do
+      if not is_damap(a) then d = max(d, abs(a[k]-r[k]))
+      elseif o == 0      then d = max(d, abs(a[k]:get0()-r[k]:get0()))
+      else for _,m in ipairs(mons[o]) do d = max(d, abs(a[k]:get(m)-r[k]:get(m))) end end
+    end
+    return d
+  end
+  local function same (a, r) -- bit for bit
+    if not is_damap(a) then return cerr(a, r, 0) == 0 end
+    for o=0,a.__td.mo do if cerr(a, r, o) ~= 0 then return false end end
+    return true
+  end
+  local k1, th0 = 0.0086, sqrt(0.0086)*6.37
+  for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local cfg = string.format('charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+    local kq  = k1*edir/b.charge
+    local function map (e, mo, a, opt, at, sl)
+      local X = {x=a, px=0, y=-a, py=0, t=0, pt=0}
+      local cmd = { sequence=sequence 'so' { l=sl or 20, refer='entry', dir=edir, e { at=at or 1 } }, beam=b, dir=sdir,
+                    X0=mo > 0 and damap{nv=6, mo=mo}:set0(X) or X, save=false }
+      for k,v in pairs(opt or {}) do cmd[k] = v end
+      local _, m = track(cmd) ; return m[1]
+    end
+    local ref, one = {method=8, nslice=32}, {quadkmk=false}
+    local q = E.quadrupole 'q' { l=6.37, k1=kq }
+    -- (1) on the axis
+    for mo=0,2 do assertTrue(same(map(q, mo, 0), map(q, mo, 0, one)), cfg..': on the axis, mo='..mo) end
+    -- (2) matrix
+    for mo=0,1 do
+      assertTrue(same(map(q, mo, 3e-4), map(q, mo, 3e-4, one)), cfg..': 0.3 mm kept, mo='..mo)
+      local R = map(q, mo, 1e-3, ref)
+      local eD, eS = cerr(map(q, mo, 1e-3), R, mo), cerr(map(q, mo, 1e-3, one), R, mo)
+      assertTrue(eD < eS*(mo == 0 and 1e-2 or 1e-4), string.format('%s: 1 mm mo=%d, errors %.2e %.2e', cfg, mo, eD, eS))
+    end
+    -- (3) order 2
+    assertTrue(same(map(q, 2, 1e-10), map(q, 2, 1e-10, one)), cfg..': 1e-10 m kept, mo=2')
+    assertTrue(same(map(q, 1, 1e-5 ), map(q, 1, 1e-5 , one)), cfg..': 10 um kept, mo=1')
+    do
+      local R = map(q, 2, 1e-5, ref)
+      local eD, eS = cerr(map(q, 2, 1e-5), R, 2), cerr(map(q, 2, 1e-5, one), R, 2)
+      assertTrue(eD < eS*1e-4, string.format('%s: 10 um mo=2, errors %.2e %.2e', cfg, eD, eS))
+    end
+    -- (4) order 3
+    local R3 = map(q, 3, 0, ref)
+    local D3 = map(q, 3, 0)
+    local eS3 = cerr(map(q, 3, 0, one), R3, 3)
+    assertTrue(cerr(D3, R3, 3) < eS3*1e-4, string.format('%s: mo=3, errors %.2e %.2e', cfg, cerr(D3, R3, 3), eS3))
+    local DL = map(q, 3, 0, {cmap=false})
+    for o=1,3 do assertTrue(cerr(DL, D3, o) < 1e-12, cfg..': Lua and C++ maps, order '..o) end
+    -- (5) nodes
+    for nn=3,5 do
+      local e = {}
+      for i,f in ipairs{0.98, 1.02} do
+        local l = f*thn[nn]/sqrt(k1)
+        local qn = E.quadrupole 'qn' { l=l, k1=kq }
+        local D, R = map(qn, 3, 0, nil, 0, l), map(qn, 3, 0, ref, 0, l)
+        local p3 = max(abs(D.x:get{0,3,0,0,0,0}-R.x:get{0,3,0,0,0,0}), abs(D.y:get{0,0,0,3,0,0}-R.y:get{0,0,0,3,0,0}))
+        local bnd = qeps(nn+i-1, f*thn[nn])*l/2
+        assertTrue(p3 <= bnd, string.format('%s: %d nodes, error %.2e, law %.2e', cfg, nn+i-1, p3, bnd))
+        e[i] = cerr(D, R, 3)
+        if nn == 3 and i == 1 then
+          assertTrue(same(D, map(qn, 3, 0, {quadkmk=4}, 0, l)), cfg..': 3 nodes = Simpson')
+        end
+      end
+      assertTrue(e[2] < e[1]/10, string.format('%s: bound of %d nodes, errors %.2e %.2e', cfg, nn, e[1], e[2]))
+    end
+    do
+      local q7 = E.quadrupole 'q7' { l=1.05*thn[6]/sqrt(k1), k1=kq }
+      local w = C.mad_warn_count ; map(q7, 3, 0)
+      assertTrue(C.mad_warn_count - w == 1, cfg..': one warning nslice above 6 nodes')
+      w = C.mad_warn_count ; map(q7, 3, 0, {nslice=2})
+      assertTrue(C.mad_warn_count - w == 0, cfg..': no warning with nslice=2')
+      w = C.mad_warn_count ; map(q7, 2, 0)
+      assertTrue(C.mad_warn_count - w == 0, cfg..': no warning when the single kick is kept')
+    end
+    -- (6) slices, sub-element, tilt, skew
+    local qs = E.quadrupole 'qs' { l=6.37, k1=kq } ; qs[1] = E.marker 'mk' { sat=0.4 }
+    for _,c in ipairs{ {'nslice=3', q, {nslice=3}, 4e-3}, {'sub-element', qs, nil, 4e-3}, {'tilt', E.quadrupole 'qt' { l=6.37, k1=kq, tilt=0.3 }},
+                       {'skew', E.quadrupole 'qk' { l=6.37, k1s=kq }} } do
+      local a = c[4] or 1e-3
+      local R = map(c[2], 1, a, ref)
+      local eD, eS = cerr(map(c[2], 1, a, c[3]), R, 1), cerr(map(c[2], 1, a, with(c[3], one)), R, 1)
+      assertTrue(eD < eS*1e-3, string.format('%s: %s, errors %.2e %.2e', cfg, c[1], eD, eS))
+    end
+    assertTrue(same(map(q, 1, 1e-3, {nslice=3}), map(q, 1, 1e-3, with({nslice=3}, one))), cfg..': nslice=3, 1 mm kept')
+    -- (7) misalignment
+    do
+      local qa = E.quadrupole 'qa' { l=6.37, k1=kq, misalign={dx=1e-3, dy=-1e-3} }
+      local mis = {misalign=true}
+      local R = map(qa, 1, 0, with(ref, mis))
+      local eD, eS = cerr(map(qa, 1, 0, mis), R, 1), cerr(map(qa, 1, 0, with(one, mis)), R, 1)
+      assertTrue(eD < eS*1e-4, string.format('%s: misaligned, errors %.2e %.2e', cfg, eD, eS))
+      assertTrue(same(map(qa, 1, 1e-3, mis), map(qa, 1, 1e-3, with(one, mis))), cfg..': on the axis of the element')
+    end
+    -- (8) not concerned
+    for _,e in ipairs{ E.quadrupole 'qm' { l=6.37, k1=kq, method=2 }, E.quadrupole 'qx' { l=6.37, k1=kq, k2=0.1*edir/b.charge } } do
+      assertTrue(same(map(e, 1, 1e-3), map(e, 1, 1e-3, one)), cfg..': not concerned, '..e.name)
+    end
+    -- (9) treated once
+    if sdir == 1 then
+      local np = 0
+      local function reset (e, m, _, i)
+        if e.name == 'q' and i == -1 then np = np+1 ; if np == 2 then m[1]:setvar{3e-4, 0, -3e-4, 0, 0, 0} end end
+      end
+      local R, F = map(q, 1, 3e-4, ref, 0), map(q, 1, 3e-4, nil, 0)
+      assertTrue(same(F, map(q, 1, 3e-4, one, 0)), cfg..': new command at 0.3 mm = single kick')
+      local T = map(q, 1, 1e-3, {nturn=2, atentry=reset}, 0)
+      assertTrue(np == 2, cfg..': two entries')
+      local eT, eF = cerr(T, R, 1), cerr(F, R, 1)
+      assertTrue(eT < eF*1e-2, string.format('%s: treated once, errors %.2e %.2e', cfg, eT, eF))
+    end
+    -- (10) one choice for the command
+    do
+      local function p (a) return {x=a, px=0, y=-a, py=0, t=0, pt=0} end
+      local _, m = track { sequence=sequence 'so' { l=20, refer='entry', dir=edir, q { at=1 } }, beam=b, dir=sdir,
+                           X0={p(3e-4), p(1e-3)}, save=false }
+      local R = map(q, 0, 3e-4, ref)
+      local eD, eS = cerr(m[m[1].id == 1 and 1 or 2], R, 0), cerr(map(q, 0, 3e-4), R, 0)
+      assertTrue(eD < eS*1e-2, string.format('%s: 0.3 mm with 1 mm, errors %.2e %.2e', cfg, eD, eS))
+    end
+    n = n+1
+  end end end
+  assertTrue(n > 0, 'quadrupole Gauss-Lobatto: no case')
 end
 
 -- kckorbit as a table {x=, y=}: the compensated kick F(z) - F(zref) of the wire and the beambeam from the
