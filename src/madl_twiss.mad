@@ -104,6 +104,16 @@ local function check_chrom (chrom, mflw)
          "twiss chrom requires valid nominal and off-momentum orbits (unstable/singular/lost particle)")
 end
 
+-- value of the summary computed with the TPSA functions in NaN mode (see exec1): out of the domain of a
+-- function (or NaN), 0 as for an unstable plane, named for the warning
+local function sum_val (tw, name, f)
+  local n = _C.mad_tpsa_dcnt
+  local v = f()
+  if _C.mad_tpsa_dcnt == n and v == v then return v end
+  tw.sumdom = tw.sumdom or {} ; tw.sumdom[#tw.sumdom+1] = name
+  return 0
+end
+
 local function fill_sum (mflw)
   if not mflw.__twdat then return end -- not yet in twiss
 
@@ -166,15 +176,15 @@ local function fill_sum (mflw)
       elseif mo >= 2 and is_nform(nf0[id].nf) then
         --print("dq(NF)")
         local nf, dq4 = nf0[id].nf, m.__dq4 -- with cavities: dq of the map without cavities
-        dq1[id] = dq4 and dq4[1] or nf:dq1{1}
-        dq2[id] = dq4 and dq4[2] or nf:dq2{1}
-        dq3[id] = nf:dq3{1}
+        dq1[id] = sum_val(__twdat, 'dq1', \-> dq4 and dq4[1] or nf:dq1{1})
+        dq2[id] = sum_val(__twdat, 'dq2', \-> dq4 and dq4[2] or nf:dq2{1})
+        dq3[id] = sum_val(__twdat, 'dq3', \-> nf:dq3{1})
       elseif mo >= 2 then
         --print("dq(OF)")
         local m0, mt, mt0 = nf0[id].nf.ar, {nq=of.nq, rank=of.rank}, nf0[id].mt -- planes of the end and the start
-        dq1[id] = optfun(m, "dmu1_", nil, nil, mt, m0, mt0)
-        dq2[id] = optfun(m, "dmu2_", nil, nil, mt, m0, mt0)
-        dq3[id] = q3[id]~=0 and optfun(m, "dmu3_", nil, nil, mt, m0, mt0) or 0
+        dq1[id] = sum_val(__twdat, 'dq1', \-> optfun(m, "dmu1_", nil, nil, mt, m0, mt0))
+        dq2[id] = sum_val(__twdat, 'dq2', \-> optfun(m, "dmu2_", nil, nil, mt, m0, mt0))
+        dq3[id] = q3[id]~=0 and sum_val(__twdat, 'dq3', \-> optfun(m, "dmu3_", nil, nil, mt, m0, mt0)) or 0
       end
 
       if q1[id] == 0 or abs(dq1[id]) < ofun_tol then dq1[id] = 0 end
@@ -258,7 +268,8 @@ end
 -- least equal slices of e with steps below half a turn at uniform phase, from the least true step s of one of
 -- its slices (turns, s in (1/2,1)): n > 2 s ns; nil: slices not a number (weights, function) or above 1000
 local function lost_nslice (e, mflw, s)
-  local ns = e.nslice or mflw.nslice
+  local adp = mflw.adpslc
+  local ns = adp and adp[e] or e.nslice or mflw.nslice
   if not is_number(ns) then return nil end
   ns = max(ns, mflw.nslc)
   local n = max(floor(2*s*ns)+1, ns+1)
@@ -1154,9 +1165,24 @@ local function exec1 (self)
     local dcnt = _C.mad_tpsa_dcnt
     _C.mad_tpsa_dnan, _C.mad_tpsa_dcnt = dnan, 0
     if not ok then error(err, 0) end
-    if dcnt ~= 0 then
-      warn("twiss: summary (tunes, chromaticities) out of the domain of a function, %s: NaN set "
-         .."(map far from symplectic in rounding: integration too coarse?)", ffistr(_C.mad_tpsa_dmsg))
+    -- never a NaN in the header: 0 as for an unstable plane, named (sum_val and this check)
+    local dom = mflw.__twdat.sumdom or {}
+    for i=2,#cvtlst do -- skip deltap
+      local k = cvtlst[i]
+      local v = mtbl[k]
+      if is_number(v) then
+        if v ~= v then mtbl[k], dom[#dom+1] = 0, k end
+      elseif is_iterable(v) then
+        for j=1,#v do if v[j] ~= v[j] then v[j], dom[#dom+1] = 0, k end end
+      end
+    end
+    if #dom > 0 then
+      warn("twiss: %s out of the domain of a function%s, set to 0 as for an unstable plane (map far from "
+         .."symplectic in rounding: integration too coarse?)", table.concat(dom, ", "),
+           dcnt ~= 0 and " ("..ffistr(_C.mad_tpsa_dmsg)..")" or "")
+    elseif dcnt ~= 0 then
+      warn("twiss: a function of the summary out of its domain (%s), no value of the summary changed",
+           ffistr(_C.mad_tpsa_dmsg))
     end
   end
 
@@ -1189,8 +1215,14 @@ local function exec (self)
       end
     end
   until not adp
-  for e,v in pairs(old) do -- true: element unchanged; 'save': kept, but slices that did not help
-    if self.adaptive ~= 'save' or back[e] then e:raw_set('nslice', v[1]) end
+  for e,v in pairs(old) do -- true: element unchanged, the slices kept by the flow for its continuations
+    if back[e] then e:raw_set('nslice', v[1])                    -- (mflow=); 'save': kept on the element;
+    elseif self.adaptive ~= 'save' then                          -- slices that did not help: restored
+      if ok and mflw then
+        local t = mflw.adpslc ; if not t then t = {} ; mflw.adpslc = t end ; t[e] = e:raw_get 'nslice'
+      end
+      e:raw_set('nslice', v[1])
+    end
   end
   if not ok then error(mtbl, 0) end
   return mtbl, mflw, ei
