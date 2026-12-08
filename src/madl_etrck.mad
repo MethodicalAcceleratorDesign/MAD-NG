@@ -34,7 +34,7 @@ Notes about directions and quantities:
 local type, ffi in _G
 local max, min, floor, ceil in math
 
-local element, symint, warn, _C, option                         in MAD
+local element, warn, _C, option                                 in MAD
 local is_nil, is_number, is_function, is_table                  in MAD.typeid
 local fnil, fcut, ftst                                          in MAD.gfunc
 local fact, arc2cord, abs, sqrt, sin, cos, atan2, fval, fabs, fchk
@@ -116,19 +116,24 @@ local thinonly, thickonly, driftonly, DKD, TKT, KMK, GLK           in MAD.symint
 local get_slicing                                                  in MAD.symint
 
 -- integration model and method of the element, else of the command (checked by track): the values
--- set on the element are checked here (same choices as the command)
+-- set on the element are checked here (same choices as the command). Model not set (false): the one
+-- of each kind of element (TKT; pure straight quadrupole at the method 2 of the command: KMK, see
+-- quad_kmk); set, it forces DKD (drifts and kicks), TKT (Yoshida around the thick maps, as 1.2.0) or
+-- KMK (kicks around exact maps where the kind has it: pure straight quadrupole; the others as not set).
+-- DKD asked (m.mdkd, model of benchmarks): the method as it is, no rule raises it (USER 2026-12-08)
 local function elm_intg (elm, m)
   local model, method = elm.model, elm.method
-  if model == nil and method == nil then return m.model, m.method end
+  if model == nil and method == nil then m.mdkd = m.model == 'DKD' ; return m.model, m.method end
   model, method = model or m.model, method or m.method
-  if model ~= 'DKD' and model ~= 'TKT' then
-    errorf("invalid integration model '%s' of %s '%s' (DKD or TKT expected)",
+  if model and model ~= 'DKD' and model ~= 'TKT' and model ~= 'KMK' then
+    errorf("invalid integration model '%s' of %s '%s' (DKD, TKT or KMK expected)",
            tostring(model), elm.kind, elm.name)
   end
   if not DKD[method] then
     errorf("invalid integration method '%s' of %s '%s' (1 to 8, 'simple', 'collim', 'teapot2', "..
            "'teapot3' or 'teapot4' expected)", tostring(method), elm.kind, elm.name)
   end
+  m.mdkd = model == 'DKD'
   return model, method
 end
 
@@ -1591,14 +1596,13 @@ end
 
 -- multipoles of the kicks from the order n0 (2: gradient; 3: no gradient), kck_: knl[1] is a kick
 -- of the kicks, scl_: physical strengths (RF: 1/pc), gm_: |K l| of the exact map (focusing), nk_:
--- first order of the kicks (3: the gradient is in the exact map), gk_: |G l| of a gradient of the
--- kicks outside knl, ksl (curved kicks of DKD: h k0 l of their factor 1+h x)
-local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_, gk_)
-  if elm.method or not grdmax[method] then return method end
+-- first order of the kicks (3: the gradient is in the exact map). DKD asked: the method as it is
+local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
+  if elm.method or not grdmax[method] or m.mdkd then return method end
   local n0, nmul, knl, ksl = n0_ or 2, m.nmul, m.knl, m.ksl
   local chg = fabs(m.beam.charge)*(scl_ or 1)
   local kck = kck_ and nmul >= 1 and sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*chg or 0
-  local gl, r, grd = gk_ or 0, rref^(n0-2), gk_ ~= nil -- |G l| seen by the beam, gradient in the kicks
+  local gl, r, grd = 0, rref^(n0-2), false -- |G l| seen by the beam, gradient in the kicks
   for n=n0,nmul do
     gl, r = gl + (n-1)*sqrt(fval(knl[n])^2 + fval(ksl[n])^2)*r, r*rref
     grd = grd or n >= (nk_ or n0) and (fchk(knl[n], minstr) or fchk(ksl[n], minstr))
@@ -1930,8 +1934,9 @@ function quadh_auto (elm, m, mf, l, angle)
   return mth
 end
 
--- mthquad of the command (option, false by default): the pure straight quadrupole of model TKT in the rule. Its
--- thick map is exact and chromatic, its kicks hold V = p^4/8+.. (non-paraxial drift) along the orbit p =
+-- mthquad of the command (option, false by default): the pure straight quadrupole in the rule (bound of
+-- the kicks of Yoshida, model TKT; model KMK: the least order of its nodes, see quad_kmk). Its thick map
+-- is exact and chromatic, its kicks hold V = p^4/8+.. (non-paraxial drift) along the orbit p =
 -- -theta S(s)/l of a particle entering at the amplitude a (x0 = a, px0 = 0), theta = |k1 l| a: the theory of
 -- dip_method (same p(s) as the orbit driven by a dipole kick theta), the kick tilted for x = -y (both planes):
 -- bound (leading term, defocusing plane). a = rref (true, the method kept by element as dip_method) or rref +
@@ -2002,38 +2007,237 @@ function grdwrn.quad_method (elm, m, method, l)
   return mth
 end
 
--- quadkmk=true of the command (default): pure straight quadrupole of model TKT at method 2. Its thick map is
--- the exact chromatic flow of H0, its kicks hold V = p^4/8+.. (non-paraxial drift): to first order in V the
--- map is exp(:H0:) (1 + int_0^l V(s) ds) and the kicks are a quadrature of V along the thick map (harmonics
--- 2 th and 4 th, th = sqrt(|k1|) l of the slice, growing as cosh in the defocusing plane). The single kick
--- in the middle (order 2) leaves, relative to the length and in the angle tk = |k1 l| r + q of the slice (r,
--- q: radial position and angle at the entry of the body, frame of the element), tk^2/8 cosh(4 th) on the
--- matrix, its derivative tk/4 cosh(4 th) on the coefficients of order 2, cosh(4 th)/4 on those of order 3:
--- on the axis V (degree 4) does not touch the orders 1 and 2. Rule: the single kick is kept while the error
--- of the last order tracked (particles and maps of order 1: matrix; total order 2: order 2; 3 and above:
--- always treated) is below quadtd, for the largest r and q of the tracked particles and maps (several slices:
--- r, q bounded up to the last one by the linear motion, r cosh(ph) + q sinh(ph)/sqrt(|k1|), ph the phase
--- before it); else the kicks go to the n nodes of Gauss-Lobatto (symint LOB, n-1 thick maps, order 2n-2),
--- n = 3..6 the smallest with the relative quadrature error of V below quadeps,
---   eps_n(th) = K_n th^p (2^(p-1) cosh(2 th) + 4^p/8 cosh(4 th)), p = 2n-2,
---   K_n = n (n-1)^3 (n-2)!^4 / ((2n-1) (2n-2)!^3),
--- i.e. th <= 0.157, 0.456, 0.788, 1.133 for n = 3, 4, 5, 6; above: 6 nodes and the warning that recommends
--- nslice (never changed). An element treated once stays treated until the end of the command (quadmem of the
--- flow, with the constants of the element per body step). The gradient is that of the beam of the command.
--- Measured (LHC MQXA at 1 slice, orbit of 3.9 mm, 0.17 mrad): order 2 2.6e-4 with the single kick, 5.8e-10
--- with 5 nodes; LHC 2022 with crossings, twiss: 54 quadrupoles treated of 736, none on the axis
-local quadtd  = 1e-9 -- error accepted for the single kick, relative to the length
-local quadeps = 1e-5 -- relative quadrature error accepted for the nodes
-local quadth  = {}   -- largest phase th by number of nodes (3..6)
+-- pure straight quadrupole: scheme of its kicks. Its thick map is the exact chromatic flow of H0, its kicks
+-- hold V = p^4/8 + p^6/16 + .. (non-paraxial drift), and the map of a slice h is
+--   exp(:H0:) (1 + int V(s) ds + 1/2 int int_{s<t} {V(s),V(t)} ds dt + ..),  V(s) = V transported by H0
+-- (harmonics 2 th and 4 th of p^4, th = sqrt(|k1|) h, growing as cosh in the defocusing plane). Kicks w_i at
+-- the places c_i of the slice replace the integrals by sums:
+-- - first order in V, the quadrature of V along the thick map, of relative error r1 on x:px^3 (quad2.r1). The
+--   single kick in the middle (method 2) leaves, relative to the length and in the angle tk = |k1 l| r + q of
+--   the slice (r, q: radial position and angle at the entry of the body, frame of the element), tk^2/8
+--   cosh(4 th) on the matrix, its derivative tk/4 cosh(4 th) on the coefficients of order 2, cosh(4 th)/4 on
+--   those of order 3 (on the axis V, of degree 4, does not touch the orders 1 and 2). The n nodes of
+--   Gauss-Lobatto (symint LOB, n-1 thick maps) are of order 2n-2, r1 below
+--     eps_n(th) = K_n th^p (2^(p-1) cosh(2 th) + 4^p/8 cosh(4 th)), p = 2n-2,
+--     K_n = n (n-1)^3 (n-2)!^4 / ((2n-1) (2n-2)!^3),
+--   i.e. below quadeps for th <= 0.157, 0.456, 0.788, 1.133 with n = 3, 4, 5, 6; Yoshida of order o (3, 7,
+--   15 kicks for 4, 6, 8): r1 below quadeps for th <= 0.156, 0.585, 0.527;
+-- - second order in V, the double sum 1/2 sum_{i<j} w_i w_j {V(c_i),V(c_j)} (kicks in the order they are
+--   applied). With {V(s),V(t)} = (t-s) {V,{H0,V}} + .. its error is of order 2 in h whatever the nodes, an
+--   error Hamiltonian per unit length
+--     e2/8 h^2 k1 (px^2-py^2) (px^2+py^2)^2,  e2 = 1/6 - sum_{i<j} w_i w_j (c_j-c_i)
+--   (1/6 for the single kick, 1/36, 1.26e-2, 7.3e-3, 4.8e-3 for 3..6 nodes; 0 for Yoshida 4, 6, 8, whose
+--   second order is of the order of the method), of degree 6: d2 = 2 e2 th^2 relative to x:px^5 on the axis
+--   (5e-3 at th = 0.6 with 5 nodes), exact for any scheme by quad2.d2 ({V(s),V(t)} = w/4 px^6 C(s)^3 C(t)^3
+--   S(t-s), C, S = cos, sin or cosh, sinh of w s).
+-- Along an orbit of angle p these errors come down to the lower orders: on the coefficients of order j,
+-- relative to the length, 1/2 C(3,j) r1 p^(3-j) and 3/8 C(5,j) d2 p^(5-j). The order 2 is the largest, 3/2 r1
+-- p + 15/4 d2 p^3. With a gradient that depends on the parameters of the maps, on their derivatives by a unit
+-- of them: the first ones on the matrix, 3/2 dr p^2 + 15/8 dk p^4, the second ones on the orbit, 1/2 rr p^3 +
+-- 3/8 kk p^5 (as the phase^2, d2 is linear in the gradient for the nodes and r1 quadratic for 3 nodes and
+-- Yoshida 4: their first and second derivatives do not vanish at zero gradient; test data quad_physics, ion of
+-- charge 82 at k1 = 0, first derivative 1.2e-9 with 4 nodes, 3e-14 with Yoshida 6; testSecondOrderIndependent
+-- Knobs at k1 = 0, 28 mrad, second derivative 5.9e-8 with Yoshida 4, 1e-19 with Yoshida 6).
+-- Model not set (default of track): the cheapest scheme of order not below the method of the command that
+-- holds quadtd on the orbit, the matrix and the order 2, and quadeps on the first order in V of the higher
+-- ones, chosen on the phase of the whole element (the slices of the user then refine a fixed scheme: the
+-- error decreases with nslice, never changed):
+-- - method 2 of the command: the single kick while its error on the last order tracked (particles and maps
+--   of order 1: matrix; total order 2: order 2; 3 and above: always treated) is below quadtd, for the largest
+--   r and q of the tracked particles and maps (several slices: r, q bounded up to the last one by the linear
+--   motion, r cosh(ph) + q sinh(ph)/sqrt(|k1|), ph the phase before it); an element treated once stays
+--   treated until the end of the command (quadmem of the flow, with its constants per body step);
+-- - else the least number n of nodes with eps_n below quadeps on the phase of the element (not below the
+--   nodes of the method of the command), up to the angle of the orbit where their errors reach quadtd
+--   (quad2.hold; angle p: largest of the particles and maps in the body by the linear motion, quad_pmax);
+-- - above, by cost (quad2.pick: 3, 4 nodes, Yoshida 4, 5, 6 nodes, Yoshida 6, 8; not below the n nodes and the
+--   order of the method of the command), the first that holds both on the element (one slice), else the most
+--   accurate with the slices of the user (its errors decrease with them: the least of decreasing errors) and
+--   the warning that recommends the least equal slices of the element with which one holds (quad2.need);
+--   errors at the phase of the element, but at the largest phase of the range of 3 nodes (0.157) inside it:
+--   at zero gradient the values are exact with any scheme, not their derivatives by the gradient, and one
+--   scheme for the whole range keeps the finite differences in the gradient on one scheme (across a change
+--   they measure its jump: testSecondOrderIndependentKnobs at k1 = 0, 28 mrad, Yoshida 4 at k1 = 1e-3 and 6
+--   at 2e-3 on the actual phase).
+-- The choice has no memory but the treated elements and does not depend on the order of the maps: the same
+-- for the particles, the closed orbit and the optics at the same angle, at any pass (backward of forward);
+-- the parameters of the maps take part in holding the tolerance, not in comparing the schemes.
+-- On the orders 3 and above the second order in V is not a criterion: 2 e2 th^2 of the kinematic x:px^5 of
+-- the element (0.1 to 0.5 %), not seen on the one-turn maps of order 5 (against Yoshida 8 with 4 slices in
+-- the quadrupoles, sum of the errors of the order 5 over that of its coefficients: nodes 3.2e-8 on the LHC,
+-- 1.1e-10 with crossings, 2.2e-8 on the FCC-ee; Yoshida 6: 1.8e-7, 1.6e-10, 1.0e-7).
+-- The method of the element fixes the scheme, the same at any amplitude: single kick (2), Yoshida of this
+-- order (4, 6, 8: an integrator of this order). Model TKT: Yoshida of the method. Model KMK: the nodes of
+-- the order of the method (2: single kick; 4, 6, 8: 3, 4, 5 nodes), fixed by the method of the element, else
+-- the least number kept by the rule of the first order (no Yoshida). The gradient is that of the beam of the
+-- command. Measured (LHC MQXA at 1 slice, orbit of 3.9 mm, 0.17 mrad): order 2 2.6e-4 with the single kick,
+-- 5.8e-10 with 5 nodes; LHC 2022 with crossings, twiss: 54 quadrupoles treated of 736, none on the axis
+local quadtd  = 1e-9 -- error accepted on the orbit, the matrix and the order 2, relative to the length
+local quadeps = 1e-5 -- relative quadrature error accepted on the orders 3 and above
+local quadth  = {}   -- largest phase th by number of nodes (3..6), first order in V
+
+-- one local with its functions (limit of 200 locals), filled by second: e2, places and weights nc by number
+-- of nodes, yc of the kicks of Yoshida by order
+local quad2 = {}
+
+function quad2.n1 (n, th) -- eps_n(th) of the n nodes against quadeps (<= 1: held)
+  local p = 2*n-2
+  return n*(n-1)^3*fact(n-2)^4 / ((2*n-1)*fact(p)^3)*th^p*(2^(p-1)*cosh(2*th) + 4^p/8*cosh(4*th))/quadeps
+end
 
 for n=3,6 do
-  local p, a, b = 2*n-2, 0, 4
-  local K = n*(n-1)^3*fact(n-2)^4 / ((2*n-1)*fact(p)^3)
-  for i=1,60 do
-    local c = (a+b)/2
-    if K*c^p*(2^(p-1)*cosh(2*c) + 4^p/8*cosh(4*c)) <= quadeps then a = c else b = c end
-  end
+  local a, b = 0, 4
+  for i=1,60 do local c = (a+b)/2 ; if quad2.n1(n, c) <= 1 then a = c else b = c end end
   quadth[n] = a
+end
+
+-- first order in V of the kicks w at c on a slice of phase th: relative error of the quadrature of C^4
+-- (x:px^3 on the axis), the larger of the two planes
+function quad2.r1 (c, w, th)
+  local r = 0
+  for ip=1,2 do
+    local C, S = ip == 1 and cos or cosh, ip == 1 and sin or sinh
+    local i4, q = 3/8 + (S(2*th)/4 + S(4*th)/32)/th, 0
+    for i=1,#c do q = q + w[i]*C(th*c[i])^4 end
+    r = max(r, fabs(q-i4)/i4)
+  end
+  return r
+end
+
+-- second order in V of the same kicks (order of application): error of the double sum of K = C(s)^3 C(t)^3
+-- S(t-s) against its integral over s < t (inner integral closed, outer one by the 6 nodes of Gauss-Lobatto on
+-- 8 pieces), relative to x:px^5 on the axis (int C^6), the larger of the two planes
+function quad2.d2 (c, w, th)
+  local g, n, d2 = MAD.symint.lobatto[6], #c, 0
+  for ip=1,2 do
+    local C, S = ip == 1 and cos or cosh, ip == 1 and sin or sinh
+    local i6 = 10/32 + (15*S(2*th)/64 + 6*S(4*th)/128 + S(6*th)/192)/th -- int C^6
+    local i2, t0 = 0, 0
+    for i=1,8 do
+      local t = t0
+      for j=1,6 do
+        local u = th*t
+        local cu, su = C(u), S(u)
+        local A = 3*t/8 + (S(2*u)/4 + S(4*u)/32)/th -- int_0^t C^4
+        local B = su*su*(1+cu*cu)/(4*th)            -- int_0^t C^3 S (|1-C^4|/(4 th), without cancellation)
+        i2 = i2 + g.k[j]/8*cu^3*(su*A - cu*B)
+        if j < 6 then t = t + g.d[j]/8 end
+      end
+      t0 = t0 + 1/8
+    end
+    local q2 = 0
+    for i=1,n do
+      local ci = C(th*c[i])
+      for j=i+1,n do q2 = q2 + w[i]*w[j]*(ci*C(th*c[j]))^3*S(th*(c[j]-c[i])) end
+    end
+    d2 = max(d2, 2*th*fabs(q2-i2)/i6)
+  end
+  return d2
+end
+
+function quad2.second () -- tables of the schemes (first use)
+  local lob, yos = MAD.symint.lobatto, MAD.symint.yoshida
+  local e2, nc, yc, y1 = {}, {}, {}, {}
+  for n=3,6 do -- nodes: places from the thick maps d, weights k
+    local c, w, e = {0}, lob[n].k, 0
+    for j=1,n-1 do c[j+1] = c[j] + lob[n].d[j] end
+    for i=1,n do for j=i+1,n do e = e + w[i]*w[j]*(c[j]-c[i]) end end
+    e2[n], nc[n] = 1/6 - e, { c, w }
+  end
+  for o=4,8,2 do -- Yoshida: steps d and kicks k of the first half (the last kick is the middle)
+    local d, k = yos[o][1], yos[o][2]
+    local n, c, w, p = #k, {}, {}, 0
+    for i=1,n      do p = p + d[i]   ; c[i]   , w[i]    = p, k[i] end
+    for i=n-1,1,-1 do p = p + d[i+1] ; c[#c+1], w[#w+1] = p, k[i] end
+    yc[o] = { c, w }
+    local a, b = 0, 4 -- largest phase with r1 within quadeps
+    for i=1,40 do local x = (a+b)/2 ; if quad2.r1(c, w, x) <= quadeps then a = x else b = x end end
+    y1[o] = a
+  end
+  quad2.e2, quad2.nc, quad2.yc, quad2.y1 = e2, nc, yc, y1
+end
+
+-- errors of the scheme id (n nodes, -o: Yoshida o) on a slice of phase th: r1, d2, their first derivatives dr,
+-- dk by a unit of the parameters of the gradient (kp: its phase^2 on the slice) and second ones rr, kk (k2:
+-- kp^2, maps of order 2 in the parameters); r1 as th^a, a = 2n-2 or o, d2 as th^2 or th^o. Below th = 0.05
+-- the leading order from this phase (rounding of the quadratures, no division by th)
+function quad2.errs (id, th, kp, k2)
+  local t = max(th, 0.05)
+  local f, n, a = (th/t), id > 0 and quad2.nc[id] or quad2.yc[-id], id > 0 and 2*id-2 or -id
+  local r = quad2.r1(n[1], n[2], t)*f^(a-4)/t^4 -- r1/th^4
+  local b = a/2*(a/2-1)*k2
+  if id > 0 then
+    local e = 2*quad2.e2[id]
+    return r*th^4, a/2*r*th*th*kp, e*th*th, e*kp, b*r, 0
+  end
+  local d = quad2.d2(n[1], n[2], t)*f^(a-4)/t^4 -- d2/th^4
+  return r*th^4, a/2*r*th*th*kp, d*th^4, a/2*d*th*th*kp, b*r, b*d
+end
+
+-- the same along an orbit of angle p, relative to the length: order 2 of the coordinates, matrix for the
+-- first derivatives, orbit for the second ones
+function quad2.err (r1, dr, d2, dk, rr, kk, p)
+  local q = p*p
+  return max((1.5*r1 + 3.75*d2*q)*p, (1.5*dr + 1.875*dk*q)*q, (0.5*rr + 0.375*kk*q)*q*p)
+end
+
+function quad2.hold (r1, dr, d2, dk, rr, kk) -- largest angle of the orbit up to which they stay below quadtd
+  local a, b = 0, 1
+  if quad2.err(r1, dr, d2, dk, rr, kk, b) <= quadtd then return b end
+  for i=1,50 do
+    local x = (a+b)/2
+    if quad2.err(r1, dr, d2, dk, rr, kk, x) <= quadtd then a = x else b = x end
+  end
+  return a
+end
+
+-- schemes by cost (kicks and thick maps): n > 0 the n nodes (2n-1), -o Yoshida of order o (7, 15, 31)
+local quadids = { 3, 4, -4, 5, 6, -6, -8 }
+
+-- errors of the scheme id on k equal slices of the element at the angle p of the orbit over the tolerances,
+-- the larger (held: <= 1; first order of the nodes: bound eps_n as their number), at the phase c[21]. To
+-- compare (cmp): exact first order, values only (as the particles: the parameters do not change the scheme
+-- when none holds)
+function quad2.rel (c, id, k, p, cmp)
+  local th, kp = c[21]/k, cmp and 0 or c[17]/(k*k)
+  local r1, dr, d2, dk, rr, kk = quad2.errs(id, th, kp, c[20] and kp*kp or 0)
+  return max(quad2.err(r1, dr, d2, dk, rr, kk, p)/quadtd, (id < 0 or cmp) and r1/quadeps or quad2.n1(id, th))
+end
+
+-- least number of equal slices of the element with which the scheme id holds (errors decreasing with the
+-- slices), nslmax+1: not held
+function quad2.need (c, id, p)
+  local nmx, a, b = grdwrn.nslmax, 1, 1
+  if quad2.rel(c, id, 1, p) <= 1 then return 1 end
+  repeat a, b = b, min(2*b, nmx) until b == nmx or quad2.rel(c, id, b, p) <= 1
+  if quad2.rel(c, id, b, p) > 1 then return nmx+1 end
+  while b-a > 1 do local k = floor((a+b)/2) ; if quad2.rel(c, id, k, p) <= 1 then b = k else a = k end end
+  return b
+end
+
+-- scheme of the element above the angle of its n nodes, from them and Yoshida of the order of the method of
+-- the command (nm nodes): the cheapest that holds on the element, else the most accurate with the slices of
+-- the user (errors decreasing with them) and, if it does not hold, the least slices of the element with which
+-- one holds (warning)
+function quad2.pick (c, n, nm, p)
+  local o, ku, ib, eb, kb = 2*nm-2, 1/c[19]
+  for i=1,#quadids do
+    local id = quadids[i]
+    if (id >= n or -id >= o) and quad2.rel(c, id, 1, p) <= 1 then return id, false end
+  end
+  for i=1,#quadids do
+    local id = quadids[i]
+    if id >= n or -id >= o then
+      local e = quad2.rel(c, id, ku, p, true)
+      if not eb or e < eb then ib, eb = id, e end
+    end
+  end
+  if quad2.rel(c, ib, ku, p) <= 1 then return ib, false end
+  for i=1,#quadids do
+    local id = quadids[i]
+    if id >= n or -id >= o then kb = min(kb or grdwrn.nslmax+1, quad2.need(c, id, p)) end
+  end
+  return ib, kb
 end
 
 local function quad_slices (elm, m, w) -- slices of this body step, wmx: largest weight
@@ -2042,55 +2246,142 @@ local function quad_slices (elm, m, w) -- slices of this body step, wmx: largest
   return nsl, wmx, slc
 end
 
-local function quad_warn (elm, m, w, th) -- treated element with th above the bound of the 6 nodes
+-- treated element above the tolerance why of its scheme id, th: phase of the slice, ns: equal parts of it
+-- that hold the tolerance
+local function quad_warn (elm, m, w, th, ns, id, why)
   local nsl, wmx, slc = quad_slices(elm, m, w)
-  local n = ceil(th/wmx*fabs(w)/quadth[6]) -- equal slices of this body step with th below the bound
-  m.wgrd = n -- flag of the command, holds the recommended nslice
-  local advice = grdwrn.advice(n, wmx*nsl > fabs(w)*(1+1e-12), slc and elm.nslice)
-  if grdwrn.changed(elm, -6, nsl, advice) then
-    warn("%s '%s': non-paraxial terms integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for the "
-       .."6 nodes of Gauss-Lobatto (relative quadrature error %.2g; first such element, reported once); "
-       .."to meet it, %s", elm.kind, elm.name, th, quadth[6], quadeps, advice)
+  local nr = ceil(fabs(w)/wmx*ns*(1-1e-12)) -- equal slices of this body step
+  if nr > grdwrn.nslmax then nr = nil end
+  m.wgrd = nr or true -- flag of the command, holds the recommended nslice
+  local advice = grdwrn.advice(nr, wmx*nsl > fabs(w)*(1+1e-12), slc and elm.nslice)
+  if grdwrn.changed(elm, id > 0 and -id or id-10, nsl, advice) then
+    warn("%s '%s': non-paraxial terms integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for %s "
+       .."(%s; first such element, reported once); to meet it, %s", elm.kind, elm.name, th, th/wmx*fabs(w)/nr,
+         id > 0 and "the "..id.." nodes of Gauss-Lobatto" or "Yoshida "..-id, why, advice)
   end
 end
 
-local function quad_nodes (elm, m, lw)
+-- the scheme id does not hold with the slices of the user at the angle p of the orbit, one holds with k equal
+-- slices of the element
+function quad2.warn (elm, m, w, c, id, k, p)
+  quad_warn(elm, m, w, c[14], c[19]*k, id, string.format("errors %g on the first order in V, %g of the length on "
+            .."the order 2 at the angle %.2g of the orbit", quadeps, quadtd, p))
+end
+
+local function quad_rq (m) -- largest radial position and angle of the particles and maps
+  local r, q = 0, 0
+  for i=1,m.npar do
+    local x, px, y, py = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py)
+    r, q = max(r, x*x + y*y), max(q, px*px + py*py)
+  end
+  return sqrt(r), sqrt(q)
+end
+
+-- largest angle of the particles and maps in the body, linear motion z'' = -K z, K = w^2 J, J = [cn -sn; -sn
+-- -cn] (J^2 = 1): amplitude of the angle in the focusing plane (J = 1, invariant) and larger of the angles
+-- at the two ends of the body in the defocusing plane (J = -1, |pz| convex), from the place of the body step
+-- (clw): the same value at any step and in both directions of tracking (backward of forward: same scheme)
+local function quad_pmax (m, c)
+  local cn, sn, the, w = c[11], c[12], c[13], c[16]
+  local pos = m.sdir > 0 and m.clw or 1+m.clw -- place in the body (0..1)
+  local t1, t2 = -the*pos, the*(1-pos)
+  local c1, s1, c2, s2, p2 = cosh(t1), w*sinh(t1), cosh(t2), w*sinh(t2), 0
+  for i=1,m.npar do
+    local x, px, y, py = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py)
+    local fx , fy  = (x  + cn*x  - sn*y )/2, (y  - sn*x  - cn*y )/2 -- focusing plane
+    local fpx, fpy = (px + cn*px - sn*py)/2, (py - sn*px - cn*py)/2
+    local dx, dy, dpx, dpy = x-fx, y-fy, px-fpx, py-fpy             -- defocusing plane
+    local e1x, e1y, e2x, e2y = c1*dpx + s1*dx, c1*dpy + s1*dy, c2*dpx + s2*dx, c2*dpy + s2*dy
+    local e = fpx*fpx + fpy*fpy + w*w*(fx*fx + fy*fy) + max(e1x*e1x + e1y*e1y, e2x*e2x + e2y*e2y)
+    if e > p2 then p2 = e end -- not a lost particle (NaN)
+  end
+  return sqrt(p2)
+end
+
+function quad2.dk (k) -- largest derivative of a strength by the parameters of the maps
+  if type(k) == 'number' then return 0 end
+  local nv, np, g = k:nv(), k:np(), 0
+  for i=nv+2,nv+np+1 do g = max(g, fabs(k:get(i))) end
+  return g
+end
+
+-- scheme of this body step: nil the single kick, n the nodes of Gauss-Lobatto, -o Yoshida of order o
+local function quad_scheme (elm, m, lw)
   local kn, ks, l, w = fval(m.knl[2]), fval(m.ksl[2]), fval(m.el), fval(lw)
+  local nm, auto = m.lobm, m.loba -- nodes of the method of the command, family by the rule
   local mem = m.quadmem ; if not mem then mem = {} ; m.quadmem = mem end
   local c = mem[elm]
   if not (c and c[1] == kn and c[2] == ks and c[3] == l and c[4] == w) then
     local nsl, wmx, slc = quad_slices(elm, m, w)
-    local kw  = sqrt(kn*kn + ks*ks)*fabs(m.beam.charge)*wmx -- |k1 l| of the longest slice
+    local q   = fabs(m.beam.charge)
+    local kl  = sqrt(kn*kn + ks*ks)*q                       -- |k1 l| of the element
+    local kw  = kl*wmx                                      -- of the longest slice
     local th  = sqrt(kw*fabs(l)*wmx)                        -- its phase
+    local the = sqrt(kl*fabs(l))                            -- phase of the element
     local ph  = th/wmx*fabs(w) - th                         -- phase before the last slice (0: one slice)
-    local n   = 6 ; for i=3,5 do if th <= quadth[i] then n = i break end end
-    if not c then c = table.new(10,0) ; mem[elm] = c end
+    local n   = 6 ; for i=3,5 do if the <= quadth[i] then n = i break end end
+    local sg  = (kl > 0 and q/kl or 0)*(m.beam.charge*m.edir*l < 0 and -1 or 1)
+    if not c then c = table.new(27,0) ; mem[elm] = c end
     c[1], c[2], c[3], c[4], c[6], c[7] = kn, ks, l, not slc and w, cosh(4*th)/quadtd, n
     c[5], c[10] = kw*cosh(ph), 1 + th*sinh(ph) -- r and q at the entry of a slice from those of the body
     c[9] = th > quadth[6] and th               -- 6 nodes not enough: warned when treated
-    if c[8] and c[9] and not m.wgrd then quad_warn(elm, m, w, th) end
+    c[11], c[12], c[13], c[14], c[16] = kn*sg, ks*sg, the, th, the/fabs(l) -- linear motion (quad_pmax)
+    c[17] = m.dapo > 0 and q*fabs(l)*(quad2.dk(m.knl[2]) + quad2.dk(m.ksl[2])) or 0 -- phase^2 of a unit of
+    c[19], c[20], c[26], c[28] = wmx, m.dapo >= 2, nil, nil                        -- the parameters
+    c[21] = the <= quadth[3] and quadth[3] or the -- phase of the comparisons (range of 3 nodes: its largest)
   end
-  if c[8] then return c[7] end -- treated once
-  local mo = m.damo + m.dapo  -- total order of the maps (0: particles)
-  if mo < 3 then
-    local r, q = 0, 0
-    for i=1,m.npar do
-      local x, px, y, py = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py)
-      r, q = max(r, x*x + y*y), max(q, px*px + py*py)
+  local mo = m.damo + m.dapo -- total order of the maps (0: particles)
+  local n = c[7] < nm and nm or c[7]
+  if not c[8] then
+    local keep
+    if mo < 3 then
+      local r, q = quad_rq(m)
+      local tk = c[5]*r + c[10]*q
+      keep = (mo == 2 and tk/4 or tk*tk/8)*c[6] <= 1
     end
-    local tk = c[5]*sqrt(r) + c[10]*sqrt(q)
-    if (mo == 2 and tk/4 or tk*tk/8)*c[6] <= 1 then return nil end
+    if keep then
+      if nm < 3 then return nil end -- single kick kept
+      return nm                     -- nodes of the method of the command
+    else
+      c[8] = true
+    end
   end
-  c[8] = true
-  if c[9] and not m.wgrd then quad_warn(elm, m, w, c[9]) end
-  return c[7]
+  if auto then -- the n nodes up to the angle c[18] of the orbit on the element (-1: phase above), else pick
+    if not quad2.e2 then quad2.second() end
+    if c[26] ~= n then
+      c[18] = c[13] <= quadth[n] and quad2.hold(quad2.errs(n, c[13], c[17], c[20] and c[17]^2 or 0)) or -1
+      c[26], c[28] = n, nil
+    end
+    local p = quad_pmax(m, c)
+    if p <= c[18] then return n end
+    if c[28] ~= p then c[28], c[29], c[30] = p, quad2.pick(c, n, nm, p) end
+    if c[30] and not m.wgrd then quad2.warn(elm, m, w, c, c[29], c[30], p) end
+    return c[29]
+  end
+  if c[9] and not m.wgrd then -- first order (model KMK)
+    quad_warn(elm, m, w, c[9], c[9]/quadth[6], 6, "relative quadrature error "..quadeps)
+  end
+  return n
 end
 
 function grdwrn.quad_lobatto (elm, m, lw, thick, kick) -- integrator of the body (after misalignment and fringe)
-  local n = quad_nodes(elm, m, lw)
-  if not n then return TKT[2](elm, m, lw, thick, kick) end
+  local n = quad_scheme(elm, m, lw)
+  if not n then return TKT[2] (elm, m, lw, thick, kick) end
+  if n < 0 then return TKT[-n](elm, m, lw, thick, kick) end
   m.lobn = n
   return LOB(elm, m, lw, thick, kick)
+end
+
+-- integrator of the pure straight quadrupole, model not set or KMK (kmk): the scheme of the rule above from
+-- the method of the command (1 to 8; the named schemes are taken as they are); model KMK and method of the
+-- element: its nodes
+function grdwrn.quad_kmk (elm, m, method, kmk)
+  if not grdmax[method] then return nil end
+  local n = (method+method%2)/2 + 1
+  if not elm.method then m.lobm, m.loba = n, not kmk ; return grdwrn.quad_lobatto end
+  if n < 3 then return nil end -- single kick in the middle
+  m.lobn = n
+  return LOB
 end
 
 end -- do
@@ -2150,16 +2441,7 @@ local function track_sbend (elm, m, e1_, e2_)
   -- weak field or curvature: the exact body is regular (map of Sagan below bend_kmin, dynmap)
   m.snm = snmul ; adj_mult(elm, m) ; getanbnr(elm, m, model == 'DKD', true)
 
-  -- combined functions: phase of the gradient. DKD: the curved kicks (curex_kick) hold the dipole kick k0 l
-  -- (path length: rule of the dipole kicks) and its gradient h k0 l (factor 1+h x): rule of the kicks with
-  -- a gradient (was exempt: the command method 2 left the R56 of an LHC MB 100% wrong at 1 slice, 1.1.14
-  -- 5.5e-9 with its default 4, and FCC-ee twiss DKD lost its orbit)
-  if model == 'DKD' then
-    local gk = fchk(knl[1], minstr) and fabs(fval(knl[1])*fval(m.eh)) or nil
-    method = grd_method(elm, m, method, l, 2, true, nil, nil, nil, gk)
-  else
-    method = grd_method(elm, m, method, l)
-  end
+  method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient (DKD asked: as it is)
 
   if model == 'DKD' then                          -- curved thin
     inter, thick, kick = DKD[method], curex_drift , curex_kick
@@ -2260,8 +2542,7 @@ local function track_rbend (elm, m)
   local inter, thick, kick
 
   -- weak field: the exact body is regular (map of Sagan below bend_kmin, dynmap)
-  -- combined functions: phase of the gradient; DKD: the dipole kick k0 l in the straight drift (path length)
-  method = grd_method(elm, m, method, l, 2, model == 'DKD')
+  method = grd_method(elm, m, method, l) -- combined functions: phase of the gradient (DKD asked: as it is)
 
   if model == 'DKD' then
     inter, thick, kick = DKD[method], strex_drift, strex_kick
@@ -2398,14 +2679,12 @@ local function track_quadrupole (elm, m)
   local inter
 
   -- minimum method: multipoles (sextupole or higher) on the phase of their local gradient with the
-  -- gradient of the quadrupole (exact map or kicks of the model asked); a pure quadrupole is exact in
-  -- TKT. In DKD its gradient is in the kicks: the rule of the kicks with a gradient (was exempt, the
-  -- command method 2 left 2.2e-2 on the matrix of an LHC MQ at 1 slice, 1.1.14 6.9e-4 with its
-  -- default 4). The dipole terms k0, k0s in the exact map have their own rule (dip_method)
+  -- gradient of the exact map of the quadrupole; DKD asked: the method as it is (benchmarks). The dipole
+  -- terms k0, k0s in the exact map have their own rule (dip_method)
   if straight then
     method = grd_method(elm, m, method, l, 3, true)
-  elseif m.nmul >= 3 or model == 'DKD' then
-    method = grd_method(elm, m, method, l, 2, nil, nil, nil, model == 'DKD' and 2 or 3)
+  elseif m.nmul >= 3 then
+    method = grd_method(elm, m, method, l, 2, nil, nil, nil, 3)
   end
   if exact and not straight and (bent or not no_dip) then
     method = dip_method(elm, m, method, l, bent and sin(angle/2))
@@ -2413,11 +2692,16 @@ local function track_quadrupole (elm, m)
     -- non-paraxial terms (first order in V, see dip_method), i.e. the matrix of the method 4 for 3 kicks and 2
     -- maps (R11, R33 of an entry on the axis were 30 times less accurate than with the kicks at the ends of 1.2.0)
     if method == 2 and not elm.method then inter = KMK[4] end
-  elseif exact and not straight and not mo then -- pure straight quadrupole, TKT: options of the command
+  elseif exact and not straight and not mo then -- straight quadrupole without dipole terms
     if m.mthquad then method = grdwrn.quad_method(elm, m, method, l) end -- in the rule (default: not)
-    local kmk = m.quadkmk -- kicks of the method 2: true (default) nodes of Gauss-Lobatto where the single kick
-                          -- is not enough (quad_lobatto), 4 Simpson, 6 Boole, false always the single kick
-    if kmk and method == 2 and not elm.method then inter = kmk == true and grdwrn.quad_lobatto or KMK[kmk] end
+    -- scheme of the kicks (quad_kmk): model not set, the rule from the method of the command (the method of
+    -- the element fixes the scheme: single kick, Yoshida); model KMK, the nodes of the order of the method.
+    -- Multipoles in the kicks (their second order is of order 2 with the nodes): Yoshida, but at the method 2
+    -- of the command when they do not raise it (below the rule of the gradients); model TKT: Yoshida
+    local kmk = model == 'KMK' and m.nmul < 3
+    if kmk or model ~= 'TKT' and not elm.method and (m.nmul < 3 or method == 2) then
+      inter = grdwrn.quad_kmk(elm, m, method, kmk)
+    end
   end
   if mo then -- curved quadrupole, fast map: automatic choice and method, or asked (method 4 at the order 2)
     if elm.fastmap == nil then
@@ -2663,9 +2947,10 @@ local function track_wiggler (elm, m)
     m.xflw = xflw_wiggler
   end
 
-  local model, method = elm_intg(elm, m)
+  local _, method = elm_intg(elm, m) -- the model is not used (poles: drifts and kicks, same schemes)
+  m.mdkd = m.model == 'DKD'          -- DKD of its kind, asked on the command only
   method = grd_method(elm, m, method, l/npole, 2, true) -- strong poles, multipoles
-  local inter0 = symint[model][method]
+  local inter0 = DKD[method]
   local nw, np = #wpole, npole
 
   -- poles of a single body of length l: alternating field with ramps, pole j counted from the
@@ -3027,7 +3312,8 @@ local function track_wire (elm, m)
   elseif current == 0 then
     inter, thick, kick = thickonly, strex_drift, fnil
   else
-    if not elm.method and grdmax[method] then -- kick and gradient of the 1/r fields at the orbit
+    if not elm.method and grdmax[method] and m.model ~= 'DKD' then -- kick and gradient of the 1/r fields
+                                                                    -- at the orbit (DKD of its kind)
       local c0, kx, ky, gl, grd = 1e-9*mu0/(2*twopi)*clight*fabs(m.beam.charge)/m.beam.pc, 0, 0, 0, false
       for j=1,m.nwire do
         local xj, yj = fval(m.xma[j]), fval(m.yma[j])
@@ -3151,7 +3437,8 @@ local function track_ackicker (elm, m)
   elseif ackick == fnil then
     inter, thick, kick = thickonly, strex_drift, fnil
   else
-    if not elm.method and grdmax[method] then -- uniform kick (phase per turn) or gradient
+    if not elm.method and grdmax[method] and m.model ~= 'DKD' then -- uniform kick (phase per turn) or
+                                                                    -- gradient (DKD of its kind)
       local chg = fabs(m.beam.charge)
       if ackick == acdip_kick then
         method = grd_choose(elm, m, method, l, chg*fabs(m.vscl*m.spha)/m.beam.pc, 0)

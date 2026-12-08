@@ -2379,26 +2379,26 @@ function TestTrackBack:testMinimumMethodStraight ()
     assertEquals(methodUsed('octupole' , {k3=100}, o), '4')
     assertEquals(methodUsed('octupole' , {k3=1e5}, o), '6')                       -- phi = 0.22
     assertEquals(methodUsed('sextupole', {k2=1}, {cmap=cm, method=6}), '6')       -- higher kept
-    assertEquals(methodUsed('quadrupole', {k1=0.1, model='DKD'}, o), '6')         -- phi = 0.32
-    assertEquals(methodUsed('quadrupole', {k1=1e-4, model='DKD'}, o), '4')        -- phi = 0.01
   end
 end
 
--- bends of model DKD: the curved kicks hold the dipole kick k0 l (path length: 6 above 1 mrad per slice)
--- and its gradient h k0 l (factor 1+h x of the kick: 4 at least, then the phase); a true rbend (straight
--- body) the dipole kick only; TKT: exact body, the method has no effect (was: DKD exempt, method 2 left
--- the R56 of an LHC MB 100% wrong at 1 slice)
-function TestTrackBack:testMinimumMethodBendDKD ()
+-- model DKD asked, on the element or the command: the method as it is for all the elements, no rule raises
+-- it (model of benchmarks, USER 2026-12-08: "Oui, telle quelle" puisque sinon cela risque de biaiser les
+-- benchmarks); not set: the rules (was: DKD raised by the rules of the kicks with a gradient, a6b8f09e and
+-- 4e30d7ba); the wiggler (DKD of its kind) follows the command
+function TestTrackBack:testMinimumMethodDKD ()
   for _,cm in ipairs{false,true} do
-    local o = {cmap=cm}
-    assertEquals(methodUsed('sbend', {angle=5e-3, model='DKD'}, o), '6')              -- kick 5 mrad
-    assertEquals(methodUsed('sbend', {angle=5e-4, model='DKD'}, o), '4')              -- gradient h k0
-    assertEquals(methodUsed('sbend', {angle=5e-3, model='DKD', nslice=8}, o), '4')    -- per slice
-    assertEquals(methodUsed('rbend', {angle=5e-3, model='DKD'}, o), '6')              -- curved body
-    assertEquals(methodUsed('rbend', {angle=5e-3, true_rbend=true, model='DKD'}, o), '6') -- straight body
-    assertEquals(methodUsed('rbend', {angle=5e-4, true_rbend=true, model='DKD'}, o), '2') -- no gradient
-    assertEquals(methodUsed('sbend', {angle=5e-3}, o), '2,4,6,8')                     -- TKT exact body
-    assertEquals(methodUsed('sbend', {angle=5e-3, model='DKD'}, {cmap=cm, method=8}), '8') -- higher kept
+    local o, d = {cmap=cm}, {cmap=cm, model='DKD'}
+    for _,c in ipairs{ {'sbend', {angle=5e-3}, '2,4,6,8'}, {'rbend', {angle=5e-3}, '2,4,6,8'},
+                       {'quadrupole', {k1=0.1}, ''}, {'quadrupole', {k1=0.1, knl={0,0,0.01}}, '6'},
+                       {'sextupole', {k2=300}, '8'}, {'kicker', {hkick=2e-3}, '6'},
+                       {'solenoid', {ks=0.3, knl={0,0.3}}, '8'} } do
+      local a = {model='DKD'} ; for k,v in pairs(c[2]) do a[k] = v end
+      assertEquals(methodUsed(c[1], c[2], o), c[3], c[1]..', not set')
+      assertEquals(methodUsed(c[1], a, o), '2', c[1]..', DKD of the element')
+      assertEquals(methodUsed(c[1], c[2], d), '2', c[1]..', DKD of the command')
+      assertEquals(methodUsed(c[1], a, {cmap=cm, method=8}), '8', c[1]..', DKD, method 8')
+    end
   end
 end
 
@@ -2408,14 +2408,14 @@ end
 -- pure elements keep the method of the command (was: 6 at least)
 function TestTrackBack:testMinimumMethodCombined ()
   for _,cm in ipairs{false,true} do
-    local o, s = {cmap=cm}, {cmap=cm, quadkmk=false} -- s: single kick of the method 2
+    local o, s = {cmap=cm}, {cmap=cm, model='TKT'} -- s: Yoshida, single kick of the method 2
     assertEquals(methodUsed('quadrupole' , {k1=0.1}, s), '2')                          -- pure
     assertEquals(methodUsed('quadrupole' , {k1=0.1, k1s=0.05}, s), '2')                -- pure, skew
     assertEquals(methodUsed('quadrupole' , {k1=0.1}, o), '')                           -- 1 mm: nodes of Gauss-Lobatto
-    assertEquals(methodUsed('quadrupole' , {k1=0.1, model='DKD'}, o), '6')             -- gradient in kicks
+    assertEquals(methodUsed('quadrupole' , {k1=0.1, model='DKD'}, o), '2')             -- DKD asked: as it is
     assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}}, o), '6')
     assertEquals(methodUsed('quadrupole' , {k1=0.1, k1s=0.05, knl={0,0,0,1}}, o), '6')
-    assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}, model='DKD'}, o), '6')
+    assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}, model='DKD'}, o), '2')
     assertEquals(methodUsed('quadrupole' , {k1=0.1, k2=300}, o), '8')                  -- phi = 0.55
     assertEquals(methodUsed('quadrupole' , {k2=1}, o), '4')                            -- a sextupole
     assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}}, {cmap=cm, method=8}), '8')
@@ -4170,10 +4170,11 @@ end
 
 -- Particles of the same pt keep the matrix of the previous one (quad_thick_same, quad_thicks_same): each
 -- particle gets exactly the coordinates it has when tracked alone (general map), for runs of equal pt, a pt
--- that changes inside the beam, two charges, straight, skew, tilted quadrupoles and a close dipole centre
+-- that changes inside the beam, two charges, straight, skew, tilted quadrupoles and a close dipole centre;
+-- method on the element: the default scheme is chosen on the largest angle of the beam (one per command)
 function TestTrackReview:testQuadrupoleSamePt ()
  local function run (a, b, X, mth)
-  local e = element.quadrupole{at=0, l=0.7, fringe=0}
+  local e = element.quadrupole{at=0, l=0.7, fringe=0, method=mth}
   for k,v in pairs(a) do e[k] = v end
   local _,m = track{sequence=sequence{l=0.7,refer='entry',e},beam=b,X0=X,save=false,method=mth}
   return m
