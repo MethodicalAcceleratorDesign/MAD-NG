@@ -873,6 +873,9 @@ inline void quad_coefficientsd (const T &rho, const T &a, int mo,
   cm1 = -a*cm1; sm1 = -a*sm1;
 }
 
+// drift residual left by the quadratic map, q = (px^2+py^2)/P^2, u = sqrt(1-q):
+//   x, y: f = 1/u-1 = q/(u(1+u)),  t: g = f-q/2 = q^2 (u+2)/(2u(1+u)^2)  (forms stable at small q).
+// Series: one expansion of 1/u gives f and g, their constant terms by the stable forms.
 template <typename M, typename T=M::T, typename P=M::P>
 inline void drift_quad_adj (cflw<M> &m, const P &l)
 {
@@ -882,12 +885,24 @@ inline void drift_quad_adj (cflw<M> &m, const P &l)
     const auto &pt = p.pt;
     T ip = invsqrt(1+2/m.beta*pt+sqr(pt));
     T q = (sqr(p.px)+sqr(p.py))*sqr(ip);
-    T u = sqrt(1-q);
-    T den = u*(1+u);
-    T dl = ip*q*l/den;
-    p.x += p.px*dl;
-    p.y += p.py*dl;
-    p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
+    if constexpr (std::is_same_v<T,num_t>) {
+      T u = sqrt(1-q);
+      T den = u*(1+u);
+      T dl = ip*q*l/den;
+      p.x += p.px*dl;
+      p.y += p.py*dl;
+      p.t -= l*(1/m.beta+pt)*ip*sqr(q)*(u+2)/(2*den*(1+u));
+    } else {
+      num_t q0 = fval(q), u0 = std::sqrt(1-q0), d0 = u0*(1+u0);
+      T f = invsqrt(1-q), w = ip*l;
+      mad_tpsa_seti(f.ptr(), 0, 0, q0/d0);
+      T g = f-q/2;
+      mad_tpsa_seti(g.ptr(), 0, 0, sqr(q0)*(u0+2)/(2*d0*(1+u0)));
+      T dl = w*f;
+      p.x += p.px*dl;
+      p.y += p.py*dl;
+      p.t -= (1/m.beta+pt)*(w*g);
+    }
   }
 }
 
