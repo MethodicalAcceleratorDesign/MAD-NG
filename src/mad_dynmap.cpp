@@ -2014,10 +2014,55 @@ inline void qsad_fringe (cflw<M> &m, num_t lw)
   if (!(fchk(m.f1    , minstr) || fchk(m.f2    , minstr))) return;
 
   mdump(0);
+
+  if (mad::fabs(m.knl[1]) < minstr && mad::fabs(m.ksl[1]) < minstr &&
+      fchk(m.knl[1], 0.0) && fchk(m.ksl[1], 0.0)) {
+    // both gradients knobs of zero value: angle and strength singular, map regular in (c, s) = b2 (cos 2a,
+    // sin 2a) and u = b2^2 (odd and even parts in b2), cosh(f1) and sinh(f1)/f1 as series in f1^2
+    P c =  R(m.knl[1])/R(m.el)*m.edir;
+    P s = -R(m.ksl[1])/R(m.el)*m.edir;
+    P u = c*c + s*s;
+    int n = int(ord(u))/2 + 1; // exact: u of order >= 2 in the knobs
+    P g1 = -abs(R(m.f1))*R(m.f1)/24;
+    P g2 =               R(m.f2)*m.sdir;
+
+    FOR (i,m.npar) {
+      M p(m,i);
+      T _pz = invsqrt(1 + 2/m.beta*p.pt + sqr(p.pt));
+      T  dt = (1/m.beta+p.pt)*_pz;
+
+      T al = lw*m.charge*g1*_pz; // f1 = al b2
+      T be =    m.charge*g2*_pz; // f2 = be b2
+      T  w = al*al*u;
+      T ch (w), sh (w), tk (w);  // cosh(al b2), sinh(al b2)/(al b2)
+      ch = 1.; sh = 1.; tk = 1.;
+      for (int k=1; k <= n; k++) {
+        tk = tk*w/num_t((2*k-1)*(2*k)); ch = ch+tk; sh = sh+tk/num_t(2*k+1);
+      }
+      T S  = al*sh;              // sinh(al b2)/b2
+      T he = ch - (al*u/2)*S;    // even part of (1+f1/2) exp(-f1)
+      T ho = u*(al*ch/2 - S);    // b2 times its odd part
+
+      p.t -= dt*(al*(c*(p.x*p.px - p.y*p.py) + s*(p.x*p.py + p.y*p.px)) +
+                 be*_pz*(he*(c*(p.px*p.px - p.py*p.py) + 2.*s*(p.px*p.py)) +
+                         ho*(p.px*p.px + p.py*p.py)))*_pz;
+
+      T cx = c*p.x  + s*p.y , cpx = c*p.px + s*p.py;
+      T sx = s*p.x  - c*p.y , spx = s*p.px - c*p.py;
+
+      p.x  = ch*p.x  + S*cx + be*_pz*cpx;
+      p.px = ch*p.px - S*cpx;
+      p.y  = ch*p.y  + S*sx + be*_pz*spx;
+      p.py = ch*p.py - S*spx;
+    }
+
+    mdump(1);
+    return;
+  }
+
   P b2 = R(m.knl[1])/R(m.el)*m.edir;
   P a (b2); a = 0.;
-  if (mad::fabs(m.knl[1]) < minstr && mad::fabs(m.ksl[1]) < minstr &&
-      !(fchk(m.knl[1], 0.0) && fchk(m.ksl[1], 0.0))) {
+  if (mad::fabs(m.knl[1]) < minstr && mad::fabs(m.ksl[1]) < minstr) {
     // gradient as a knob of zero value: signed strength in its plane, regular at zero
     if (!fchk(m.knl[1], 0.0)) { b2 = R(m.ksl[1])/R(m.el)*m.edir; a = -M_PI_4; }
   } else {

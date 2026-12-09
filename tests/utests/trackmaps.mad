@@ -4097,6 +4097,57 @@ function TestTrackMaps:testKnobsSingular ()
   end end
 end
 
+-- quadrupole with the SAD fringe, k1 and k1s both knobs of zero value, before 1.2 the damap was lost (invalid
+-- domain): the angle -atan2(k1s,k1)/2 and the strength sqrt(k1^2+k1s^2) of the fringe are singular at zero,
+-- its map is not (even part in k1^2+k1s^2, odd part in (k1, -k1s)). The order 0 is the map of the same knobs
+-- without the fringe (exact: the fringe of zero strength is the identity, the body of knobs of zero value
+-- differs from the numbers zero by rounding); the series of order 3 in (k1, k1s) evaluated at (e, 0.3 e)
+-- against the particle with these strengths:
+-- observed order 4 (e = 0.2, 0.1, 0.05; control: the series of order 2 is not). Over the matrix, Lua and C++
+function TestTrackMaps:testQsadKnobsZero ()
+  local at = { l=1, fringe=fringe.qsad, f1=1, f2=0.01, method=4 }
+  local function run (k1, k1s, X, b, edir, sdir, cm, nofrng)
+    local a = {} ; for k,v in pairs(at) do a[k] = v end ; a.k1, a.k1s = k1, k1s
+    if nofrng then a.fringe = 0 end
+    local seq = sequence 'seq' { l=3, refer='entry', dir=edir, E.quadrupole(a) { at=0.5 } }
+    local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, cmap=cm, nslice=2, save=false }
+    return m
+  end
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    for _,cm in ipairs{false,true} do
+      local msg = 'qsad k1=k1s=0'..cfg..(cm and ' C++' or ' Lua')
+      rcell('testQsadKnobsZero', b, edir, sdir, cm)
+      local X1 = damap{nv=6, mo=3, np=2, po=3, ko=3, pn={'p','q'}}:set0(Xs)
+      local p  = run(0+X1.p, 0+X1.q, X1, b, edir, sdir, cm, true)[1]
+      local X  = damap{nv=6, mo=3, np=2, po=3, ko=3, pn={'p','q'}}:set0(Xs)
+      local m  = run(0+X.p, 0+X.q, X, b, edir, sdir, cm)
+      assertEquals(m.npar, 1, msg..': damap lost')
+      m = m[1]
+      for _,k in ipairs(names) do
+        assertEquals(m[k]:get(1), p[k]:get(1), msg..': order 0 vs no fringe, '..k)
+      end
+      local e, e2 = {}, {}
+      for i,s in ipairs{0.2, 0.1, 0.05} do
+        local ps = run(s, 0.3*s, Xs, b, edir, sdir, cm)[1]
+        e[i], e2[i] = 0, 0
+        for _,k in ipairs{'x','px','y','py'} do
+          local v, v2 = 0, 0
+          for a=0,3 do for q=0,3-a do
+            local t = m[k]:get('000000'..a..q)*s^a*(0.3*s)^q
+            v = v + t ; if a+q <= 2 then v2 = v2 + t end
+          end end
+          e[i], e2[i] = max(e[i], abs(v-ps[k])), max(e2[i], abs(v2-ps[k]))
+        end
+      end
+      for i=1,2 do
+        local q, q2 = log(e[i]/e[i+1])/log(2), log(e2[i]/e2[i+1])/log(2)
+        assertTrue(abs(q-4) < 0.5, string.format('%s: series of order 3 vs particle, observed order %.2f', msg, q))
+        assertTrue(abs(q2-4) >= 0.5, string.format('%s: control, series of order 2 seen as order %.2f', msg, q2))
+      end
+    end
+  end)
+end
+
 -- fint, fintx, hgap knobs of zero value (USER: hard edge as for the number zero, and a warning; the
 -- term in 1/(fint hgap) has no limit at zero): the map equals the map with the numbers zero (same
 -- operations), no derivative with respect to the knob; the warning names the element once per command
