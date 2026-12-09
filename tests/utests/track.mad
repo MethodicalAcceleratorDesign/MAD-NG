@@ -1344,6 +1344,22 @@ function TestTrackBack:testBeamBeamOffMomentum ()
   assertTrue(m[1]:get1():symperr() < 1e-14)
   local _, b = track { sequence=seq, beam=bm, X0=m[1], dir=-1, save=false }
   for i=1,6 do assertTrue((b[1][i]-X0[i]):norm() < 1e-12) end -- order 2 coefficients ~ 1e2
+  -- controls (the former defect): the factor F(beta) = (1+beta beta_b)/(beta+beta_b) (opposite beams, beta_b =
+  -- beta0) at the beta of the particle, beta(pt) = sqrt(1+2pt/beta0+pt^2)/(1/beta0+pt), on the kick of the same
+  -- element alone: the kick at pt = 0.1 changes (rejected by the identity), the map is no longer symplectic (7.7e-5)
+  local sqrt in MAD.gmath
+  local b0 = bm.beta
+  local function F (b) return (1+b*b0)/(b+b0) end
+  local function bpt (pt) return sqrt(1+2*pt/b0+pt^2)/(1/b0+pt) end
+  assertTrue(f[1].px*F(bpt(0.1))/F(b0) ~= f[2].px, 'control: kick at the beta of the particle, pt = 0.1')
+  local s0 = sequence { l=0, refer='entry',
+    beambeam { at=0, sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true, enabled=true } }
+  local _, k = track { sequence=s0, beam=bm, X0=X0, save=false }
+  assertTrue(k[1]:get1():symperr() < 1e-14)
+  local kap, W = F(bpt(X0.pt))/F(b0), k[1]:copy()
+  W.px = X0.px + (k[1].px-X0.px)*kap
+  W.py = X0.py + (k[1].py-X0.py)*kap
+  assertTrue(W:get1():symperr() > 1e-6, 'control: velocity factor at the beta of the particle, symplecticity')
 end
 
 -- quadrupole with an angle, fastmap and model DKD: the straight DKD drift ignored the curvature
@@ -1708,7 +1724,8 @@ function TestTrackBack:testGradientWedge ()
       -- control: the small angle form k e of MAD8 and PTC is seen (tan e - e: 7e-2 relative at 30 deg)
       local C = damap{nv=6, mo=2}
       C.px = C.px + k*e*(C.x^2 - C.y^2) ; C.py = C.py - 2*k*e*C.x*C.y
-      assertTrue(dif(map(k, e, 0, frng, cmap, damap{nv=6, mo=2}), map(k, 0, 0, frng, cmap, C)) > 100*h)
+      assertTrue(dif(map(k, e, 0, frng, cmap, damap{nv=6, mo=2}), map(k, 0, 0, frng, cmap, C)) > 100*h,
+                 'control: small angle form k e')
     end
   end
 end
@@ -3242,7 +3259,9 @@ function TestTrackRad:testDampingSolenoid ()
     end
     local r1, r2, r4 = run(1), run(2), run(4)
     for _,k in ipairs(c[2]) do
-      assertAlmostEquals((r1[k]-r2[k])/(r2[k]-r4[k]), 16, 2, k)
+      local r = (r1[k]-r2[k])/(r2[k]-r4[k])
+      assertAlmostEquals(r, 16, 2, k)
+      assertTrue(abs(r-4) > 2, 'control: order 2 (trapezoidal rule, ratio 4), '..k) -- the former defect
     end
   end
   option.noradcor = nrc
@@ -3805,6 +3824,8 @@ function TestTrackRad:testQuantum ()
     local sd   = math.sqrt(s2/mq.npar - mean^2)
     assertTrue(math.abs(mean/ma[1].pt-1) < 0.01, 'mean '..mean/ma[1].pt)
     assertTrue(math.abs(sd/sd0-1) < 0.08, 'std '..sd/sd0)
+    -- control (the former defect): a critical energy of 4/3 hbar c, mean loss 8/9 of the average one
+    assertTrue(math.abs(mean/(ma[1].pt*8/9)-1) > 0.01, 'control: critical energy 4/3 hbar c')
   end
 end
 
@@ -6692,7 +6713,8 @@ function TestTrackBack:testOctagonZeroCuts ()
   local _,m=track{sequence=seq,beam=bm,X0=X0,save=false,aperture={kind='square',1}}
   local lost = {} for i=1,m.tpar do lost[m[i].id] = m[i].status == 'lost' end
   for i=1,n do assertEquals(not lost[i], ref[i], 'octagon point '..i) end
-  assertTrue(n > 1500 and nc > 20, 'grid '..n..', corners '..nc)
+  assertTrue(n > 1500, 'grid '..n)
+  assertTrue(nc > 20, 'control: the rectangle without cuts disagrees at '..nc..' points')
 end
 
 -- damap with mo=0: parameters only (no variables part), the orbit and its derivatives
