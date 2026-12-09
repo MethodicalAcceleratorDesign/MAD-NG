@@ -775,6 +775,72 @@ function TestCrossCheck:testRadiationSlices ()
   end
 end
 
+-- equilibrium emittance of the stochastic tracking: ring of testRadiation at E0 = 8/sqrt|q| GeV (U0/E0 =
+-- 7.1e-3 for all the charges, damping time of the mode x 670 turns), RF 150 MV h = 10, positron, electron,
+-- charges +2, -3 of the electron mass, edir = +1, -1, sdir = +1 (backward: no equilibrium). N particles start
+-- on the closed orbit with radiation and are tracked T = 2/alpha_x turns with radiate='quantum' (the photons:
+-- stochastic path), nslice=1, method=2. Emittance of the mode x: <J> over the particles at T, J = (gamma xb^2
+-- + 2 alpha xb pxb + beta pxb^2)/2, xb = x - x0 - dx (pt - pt0), pxb idem (beta11, alfa11, dx, dpx of twiss
+-- with radiation at the start), over 1 - exp(-2 alpha_x T) (linear damping, constant excitation from zero;
+-- alpha_x = jx U0/(2 E0) of the integrals). Against ex of twiss with radiation (equilibrium of the map with
+-- the excitation of the photons: analytic path), bound 3 sigma, sigma = <J>/sqrt(N) (J exponential: standard
+-- deviation = mean), and for the charges +-1 against Cq gamma^2 I5/(jx I2) of the integrals, bound 3 sigma +
+-- U0/E0 (first order theory; the integrals ignore the coupling of the cavity: twiss ex/ex(I5) = 1.06 at Qs =
+-- 0.08, inside the statistical band only; larger for |q| > 1: V/E0 and the synchrotron tune grow as sqrt|q|). Charge -3 (E0 = 4.6 GeV, Qs = 0.11): the mode x is antidamped by the
+-- cavity in the dispersion, no equilibrium (twiss: unstable, ex = 0), not a case. Control: radiate = 'damping'
+-- (no photons) gives <J> = 0, rejected. eq.N, eq.all: set by the data script (more particles, the cases
+-- positron edir = 1, electron edir = -1, charge +2 edir = 1); the unit test runs N = 96 on the first
+local eq = { N=96, all=false }
+function TestCrossCheck:testRadiationEquilibrium ()
+  local ebeams = {}
+  for i,p in ipairs{'positron', 'electron', 'e+2', 'e-3'} do
+    ebeams[i] = beams({p}, 8/sqrt(abs(beams{p}[1].charge)))[1]
+  end
+  local Cg = 4*pi/3*eradius/emass^3
+  local Cq = 55/(32*sqrt(3))*hbar*clight/emass
+  local c_ = cases(ebeams, {1})
+  local cs_ = eq.all and { c_[1], c_[4], c_[5] } or { c_[1] } -- positron edir=1, electron edir=-1, +2 edir=1
+  for _,c in ipairs(cs_) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {rf={150, 10, 0.4}})
+    local o   = { radiate=true, nslice=1, method=2 }
+    local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=1, method=2, radint=true, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, nslice=1, method=2, radiate=true, info=0 }
+    local u   = bm.charge^2*Cg*bm.energy^3*ti.synch_2/(2*pi) -- U0/E0
+    local ax  = ti.jx*u/2
+    local T   = math.ceil(2/ax)
+    local X   = corbit(seq, bm, sdir, nil, o)
+    local b, a, dx, dpx = tw.beta11[1], tw.alfa11[1], tw.dx[1], tw.dpx[1]
+    local g = (1+a*a)/b
+    local function emit (rad)
+      local P = {}
+      for i=1,eq.N do P[i] = {x=X[1], px=X[2], y=X[3], py=X[4], t=X[5], pt=X[6]} end
+      local _, mf = trp { sequence=seq, beam=bm, dir=sdir, X0=P, nturn=T, radiate=rad, nslice=1, method=2,
+                          save=false, info=0 }
+      local J = 0
+      for i=1,eq.N do
+        local p = mf[i]
+        local dp = p.pt-X[6]
+        local xb, pb = p.x-X[1]-dx*dp, p.px-X[2]-dpx*dp
+        J = J + (g*xb*xb + 2*a*xb*pb + b*pb*pb)/2
+      end
+      return J/eq.N/(1-exp(-2*ax*T))
+    end
+    local e = emit('quantum')
+    local sg = 3*e/sqrt(eq.N)
+    check('testRadiationEquilibrium', 'ex tracked/ex twiss', cs, e/tw.ex, 1, sg/tw.ex)
+    if abs(bm.charge) == 1 then
+      local ei = Cq*bm.gamma^2*ti.synch_5/(ti.jx*ti.synch_2)
+      check('testRadiationEquilibrium', 'ex tracked/ex(I5)', cs, e/ei, 1, sg/ei + u)
+    end
+    if not neg then -- control: no photons, no emittance
+      local e0 = emit('damping')
+      assertTrue(abs(e0/tw.ex-1) > sg/tw.ex, cs..': emittance without photons not rejected')
+    end
+  end
+end
+TestCrossCheck._eq = eq
+
 -- match of the tunes by twiss (k1 of the quadrupoles, strengths edir kf/q, edir kd/q of the equivalent
 -- rings) against the FD tunes of tracking; twiss gives the signed tunes sdir q (sdir=-1: the one-turn map
 -- is the inverse), the target is sdir q
