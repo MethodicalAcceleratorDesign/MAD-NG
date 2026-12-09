@@ -33,6 +33,14 @@
     order of the method (2, 4, 6, 8) for all the thick elements.
   - Lorentz force: the bodies are the maps of the equations of motion in the
     field, integrated by Runge-Kutta (MAD.rkint), independently of the maps.
+  - Fringes against a soft edge: the hard-edge fringes of the quadrupole (mult,
+    SAD f1, f2) and of the bend (with and without the SAD term fint hgap) are the
+    limit of a soft edge of length lam of the field of Maxwell (Runge-Kutta) as
+    lam -> 0, at the orders given by the moments of the profile (linear terms)
+    and by the order in the strength (terms of degree 3, 4); the bend fringe
+    lacks the term k0^2 y^3 py/6 of that limit (reported, the test subtracts it).
+    Solenoid: hard edge and the soft edge of Gorlov (m1, m2, p0 = moments of
+    the profile) against the same limit (linear orders 1, 2, 3; degree 3).
   - Thin bend: n thin multipoles with angle a/n, knl[1] = k0 l/n, lrad = l/n,
     between drifts of l/2n, are the Strang splitting of the sector bend of
     length l, angle a and field k0 (exact map): the drift in the curved frame
@@ -250,7 +258,11 @@
     a vector potential along s (quasi-static). n_bessel: the radial profile of
     the code (as PTC) is 4 (1 - J0(kr))/(kr)^2, not J0(kr) (TM010): reported,
     not covered. The rbend with a curved body is the body of the sbend.
-  - Not covered: maps with radiation (not symplectic, not reversible: damping).
+  - Not covered: maps with radiation (not symplectic, not reversible: the
+    damping contracts the phase space, Liouville does not apply); validated
+    instead by the damping per mode against the radiation integrals, its slice
+    convergence and the equilibrium emittance of the stochastic tracking
+    (crosscheck: testRadiation, testRadiationSlices, testRadiationEquilibrium).
     Knobs: derivatives of fint, fintx, hgap at zero (none, see above), knobs of
     cnll, sigx, sigy at zero (see above), knobs of order 2 beyond one pair per
     family, orders above 2.
@@ -265,7 +277,7 @@ local track, survey, beam, sequence, damap, element, option, rkint, twiss in MAD
 local eps                                                       in MAD.constant
 local sqrt                                                      in MAD.gmath
 local fringe                                                    in element.flags
-local abs, max, log, cos, sin, atan2                            in math
+local abs, max, log, cos, sin, atan2, tanh, pi                  in math
 
 local E = element
 
@@ -1334,6 +1346,344 @@ function TestTrackMaps:testLorentzRF ()
     end)
   end
   return cmin
+end
+
+-- fringes of the quadrupole against a soft edge -------------------------------o
+
+-- one edge (entrance side=1: field for s > 0, or exit side=-1: mirror s -> -s) of the gradient g(s) = k1 P(T),
+-- T = tanh(s/lam), k1 = 0.25/|q|; field of the scalar potential g x y - g2/12 (x^3 y + x y^3), gn = d^n g/ds^n
+-- (Laplace to the degree 3, Bs = g1 x y - g3/12 (x^3 y + x y^3): exact for the maps of order 4 on the axis; off
+-- the axis the series converges for r < pi lam/2 only), integrated by Runge-Kutta (order 8) over [-14 lam, 14
+-- lam] (tails e^-28), against the hard edge at s = 0: drift, fringe of the edge, body (other fringe killed).
+-- Theory: the soft edge tends to the hard edge as lam -> 0; at first order in k1 the linear map involves the
+-- moments In = int (g - k1 theta(s)) s^n ds for n <= 2 only (I0 = 0: effective edge at s = 0), the rest is of
+-- second order in k1:
+-- - linear part (maps of order 1 on the axis, pt = 1e-3): P = (1+T)/2 + a (sech^2 - 3/2 sech^4), a = 0.3, I1 =
+--   -pi^2 lam^2 k1/24, I2 = a lam^3 k1 (int u^2 (sech^2 - 3/2 sech^4) du = 1). The SAD parameters f1 = sqrt(24
+--   |I1|/k1) = pi lam and f2 = I2/k1 = a lam^3 (qsad_fringe, Lee-Whiting) remove them: R11, R22, R33, R44 order
+--   2 (I1) -> 4 (k1^2 lam^4) with f1; R12, R34 order 3 (I2) -> 5 (k1^2 lam^5) with f2; R21, R43 order 3 (k1^2
+--   lam^3; no first order term, I0 = 0). Orders at lam = 1/40, 1/80, 1/160 within 0.5. Controls: f1 or f2 times
+--   1 + 1e-2 lower the order of their terms (last halving rejected).
+-- - terms of degree 3 and 4 (maps of order 4 on the axis): P = (1+T)/2, fringe=mult (Lee-Whiting hard edge, first
+--   order in k1); the soft edge converges to it, order between 1 (k1^2 lam) and 2 (k1 lam^2): orders at lam =
+--   1/80, 1/160, 1/320 in [0.5, 2.5]. Control: without the fringe they do not converge (order 0, the terms k1
+--   x^3/12 missing; last halving below 0.5).
+local SE = { a=0.3, ns=14, X={x=0, px=0, y=0, py=0, t=0, pt=1e-3}, lin={1/40, 1/80, 1/160}, nl={1/80, 1/160, 1/320} }
+
+local function se_pdu (p) -- d/du of the polynomial p(T), T = tanh(u): p'(T) (1 - T^2)
+  local d, r = {}, {}
+  for i=2,#p do d[i-1] = (i-1)*p[i] end
+  for i=1,#d+2 do r[i] = (d[i] or 0) - (d[i-2] or 0) end
+  return r
+end
+
+local function se_prof (a) -- P = (1+T)/2 + a (sech^2 - 3/2 sech^4) and its derivatives, normalized to k1 = 1
+  local D = { [0]={0.5 - 0.5*a, 0.5, 2*a, 0, -1.5*a} }
+  for k=1,3 do D[k] = se_pdu(D[k-1]) end
+  local function pv (p, T) local r = 0 ; for i=#p,1,-1 do r = r*T + p[i] end ; return r end
+  return function (s, lam, side)
+    local T = tanh(side*s/lam)
+    return pv(D[0],T), side*pv(D[1],T)/lam, pv(D[2],T)/lam^2, side*pv(D[3],T)/lam^3
+  end
+end
+local se_lin, se_nl = se_prof(SE.a), se_prof(0)
+
+local function se_lorentz (prof, lam, side, k, q, edir, b)
+  local beta, f = b.beta, k*q*edir
+  return function (s, z)
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+    local xp, yp, tp = px/pz, py/pz, (1/beta + pt)/pz
+    local g, g1, g2, g3 = prof(s, lam, side)
+    local x2, y2 = x*x, y*y
+    local bx = g*y - g2/12*(3*x2*y + y2*y)
+    local by = g*x - g2/12*(x2*x + 3*x*y2)
+    local bs = g1*x*y - g3/12*(x2*x*y + x*y2*y)
+    local r = z:same()
+    r[1], r[2] = xp, f*(yp*bs - by)
+    r[3], r[4] = yp, f*(bx - xp*bs)
+    r[5], r[6] = 1/beta - tp, 0*pt
+    return r
+  end
+end
+
+local function se_rk (prof, lam, side, b, edir, sdir, mo, nstep)
+  local S = SE.ns*lam
+  local s0, s1 = -S, S ; if sdir < 0 then s0, s1 = S, -S end
+  return rkint.integrate(se_lorentz(prof, lam, side, 0.25/abs(b.charge), b.charge, edir, b), s0, s1,
+                         damap{nv=6, mo=mo}:set0(SE.X), {order=8, nstep=nstep})
+end
+
+local function se_map (lam, side, b, edir, sdir, mo, cm, frng, f1, f2)
+  local S = SE.ns*lam
+  local e = E.quadrupole { l=S, k1=0.25/abs(b.charge), fringe=frng, f1=f1 or 0, f2=f2 or 0, method=8, nslice=2,
+                           kill_exi_fringe=side == 1, kill_ent_fringe=side == -1, at=side == 1 and S or 0 }
+  local _, m = track { sequence=sequence 'seq' { l=2*S, refer='entry', dir=edir, e }, beam=b, dir=sdir, cmap=cm,
+                       save=false, X0=damap{nv=6, mo=mo}:set0(SE.X) }
+  return m[1]
+end
+
+local se_grp = { -- linear coefficients {row, column}; orders: no SAD parameters, f1, f1 and f2
+  { 'R11,R22,R33,R44', {{1,1},{2,2},{3,3},{4,4}}, {2,4,4} },
+  { 'R12,R34'        , {{1,2},{3,4}}            , {3,3,5} },
+  { 'R21,R43'        , {{2,1},{4,3}}            , {3,3,3} },
+}
+local se_lcfg = { -- name, fringe, f1 and f2 factors, column of the orders, control (group expected to fail)
+  { 'no SAD', 0, nil, nil, 1 }, { 'f1', fringe.qsad, 1, nil, 2 }, { 'f1, f2', fringe.qsad, 1, 1, 3 },
+  { 'f1 x (1+1e-2)', fringe.qsad, 1+1e-2, nil, 2, ctl=1 }, { 'f1, f2 x (1+1e-2)', fringe.qsad, 1, 1+1e-2, 3, ctl=2 },
+}
+
+local function se_dco (a, b, ij)
+  local d = 0
+  for _,c in ipairs(ij) do d = max(d, abs(a[c[1]]:get(c[2]+1) - b[c[1]]:get(c[2]+1))) end
+  return d
+end
+
+local function se_do (a, b, o)
+  local d = 0
+  for i=1,6 do d = max(d, (a[i]-b[i]):getord(o):norm()) end
+  return d
+end
+
+function TestTrackMaps:testFringeSoftEdge ()
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    for _,side in ipairs{1,-1} do
+      local sn = side == 1 and 'entrance' or 'exit'
+      local rl, rn = {}, {}
+      for i,lam in ipairs(SE.lin) do rl[i] = se_rk(se_lin, lam, side, b, edir, sdir, 1, 160) end
+      for i,lam in ipairs(SE.nl ) do rn[i] = se_rk(se_nl , lam, side, b, edir, sdir, 4,  80) end
+      for _,cm in ipairs{true,false} do
+        local msg = sn..cfg..' '..(cm and 'C++' or 'Lua')..' '
+        for _,c in ipairs(se_lcfg) do -- linear part, SAD parameters
+          local d = {}
+          for i,lam in ipairs(SE.lin) do
+            local m = se_map(lam, side, b, edir, sdir, 1, cm, c[2], c[3] and c[3]*pi*lam, c[4] and c[4]*SE.a*lam^3)
+            d[i] = {} ; for k,g in ipairs(se_grp) do d[i][k] = se_dco(m, rl[i], g[2]) end
+          end
+          for k,g in ipairs(se_grp) do
+            local p = g[3][c[5]]
+            for i=2,#SE.lin do
+              local q = order(d[i-1][k], d[i][k])
+              if report.fringese then report.fringese(b, edir, sdir, cm, side, c[1], g[1], SE.lin[i], q, p, c.ctl == k) end
+              if c.ctl == k then
+                if i == #SE.lin then assertTrue(abs(q-p) >= 0.5, msg..c[1]..', '..g[1]..
+                                                string.format(': control not seen, order %.2f', q)) end
+              elseif not c.ctl then
+                assertTrue(abs(q-p) < 0.5, msg..c[1]..', '..g[1]..string.format(': order %.2f, theory %d', q, p))
+              end
+            end
+          end
+        end
+        for _,c in ipairs{ {'mult', fringe.mult}, {'no fringe', 0, ctl=true} } do -- degrees 3 and 4, hard edge
+          local d = {}
+          for i,lam in ipairs(SE.nl) do
+            local m = se_map(lam, side, b, edir, sdir, 4, cm, c[2])
+            d[i] = { se_do(m, rn[i], 3), se_do(m, rn[i], 4) }
+          end
+          for o=1,2 do
+            for i=2,#SE.nl do
+              local q = order(d[i-1][o], d[i][o])
+              if report.fringese then report.fringese(b, edir, sdir, cm, side, c[1], 'degree '..(o+2), SE.nl[i], q,
+                                                      nil, c.ctl) end
+              if c.ctl then
+                if i == #SE.nl then assertTrue(q < 0.5, msg..string.format('no fringe, degree %d: control not seen, '
+                                                                           ..'order %.2f', o+2, q)) end
+              else
+                assertTrue(q >= 0.5 and q <= 2.5, msg..string.format('mult, degree %d: order %.2f, theory 1 to 2',
+                                                                     o+2, q))
+              end
+            end
+          end
+        end
+        rcell('testFringeSoftEdge', b, edir, sdir, cm)
+      end
+    end
+  end)
+end
+
+-- bend fringe against a soft edge: one straight edge (e1 = 0) of the straight dipole b(s) = k0 P(T), P = (1+T)/2,
+-- k0 = 0.05/|q|, field of the potential b y - b2 y^3/6 (By = b - b2 y^2/2, Bs = b1 y - b3 y^3/6, Bx = 0: exact
+-- for the maps of order 3 on the axis), Runge-Kutta as above, against the quadrupole of field k0 (no gradient)
+-- with fringe=bend. Theory (paraxial: px = -K + b1 y^2/2 with K = int b, py' = K b1 y - K b3 y^3/6 - b1^2 y^3/2):
+-- - R43 (vertical focusing of the edge, second order in k0): k0^2 int P(1-P) ds = k0^2 lam/2, order 1 without the
+--   SAD term; with 2 fint hgap = lam/2 (fint = 1/4, hgap = lam) the leading term is removed: order above 1.5.
+--   Control: fint times 1 + 1e-2 (order 1, rejected).
+-- - degree 2: converges with or without the SAD term, order in [0.5, 2.5]. Control: without the fringe it does
+--   not (order below 0.5 at the last halving).
+-- - degree 3: the term -(2/3) int b1^2 y^3 ~ k0^2 y^3/lam has no hard-edge limit: without the SAD term the degree
+--   3 diverges (order below -0.5 at the last halving); the SAD term c3 = b0^2/(36 fh), fh = 2 fint hgap, is that
+--   term (int b1^2 = k0^2/(3 lam), fh = lam/2). The boundary terms of int K b3 s ds = k0^2 + int b1^2 s ds add,
+--   for every profile, soft minus hard: py by -k0^2 y^2 py/2, y by +k0^2 y^3/6 at the entrance (opposite at the
+--   exit), divided by pz^2: the generator k0^2 y^3 py/6 that the bend fringe lacks (D6, decision of the user
+--   pending; numbers in the notes of the validation). With this term subtracted from the difference the degree 3
+--   converges: order in [0.5, 2.5].
+-- Orders at lam = 1/80, 1/160, 1/320, maps of order 3 on the axis (pt = 1e-3), over the matrix, Lua and C++.
+local function se_blorentz (lam, side, k, q, edir, b)
+  local beta, f = b.beta, k*q*edir
+  return function (s, z)
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+    local xp, yp, tp = px/pz, py/pz, (1/beta + pt)/pz
+    local g, g1, g2, g3 = se_nl(s, lam, side)
+    local by, bs = g - g2*y*y/2, g1*y - g3*y*y*y/6
+    local r = z:same()
+    r[1], r[2] = xp, f*(yp*bs - by)
+    r[3], r[4] = yp, -f*xp*bs
+    r[5], r[6] = 1/beta - tp, 0*pt
+    return r
+  end
+end
+
+local function se_brk (lam, side, b, edir, sdir)
+  local S = SE.ns*lam
+  local s0, s1 = -S, S ; if sdir < 0 then s0, s1 = S, -S end
+  return rkint.integrate(se_blorentz(lam, side, 0.05/abs(b.charge), b.charge, edir, b), s0, s1,
+                         damap{nv=6, mo=3}:set0(SE.X), {order=8, nstep=120})
+end
+
+local function se_bmap (lam, side, b, edir, sdir, cm, frng, fint)
+  local S = SE.ns*lam
+  local e = E.quadrupole { l=S, k0=0.05/abs(b.charge), fringe=frng, fint=fint or 0, hgap=lam, method=8, nslice=2,
+                           kill_exi_fringe=side == 1, kill_ent_fringe=side == -1, at=side == 1 and S or 0 }
+  local _, m = track { sequence=sequence 'seq' { l=2*S, refer='entry', dir=edir, e }, beam=b, dir=sdir, cmap=cm,
+                       save=false, X0=damap{nv=6, mo=3}:set0(SE.X) }
+  return m[1]
+end
+
+function TestTrackMaps:testFringeSoftEdgeBend ()
+  local Z = damap{nv=6, mo=3}
+  local cfgs = { -- name, fringe, fint; checks: R43 order (1: one, 2: above 1.5), degree 3 (-1: diverges, 1: converges)
+    { 'no fringe', 0, nil, ctl2=true }, { 'bend', fringe.bend, nil, r43=1, d3=-1 },
+    { 'bend, SAD', fringe.bend, 1/4, r43=2, d3=1 },
+    { 'bend, SAD fint x (1+1e-2)', fringe.bend, 1/4*(1+1e-2), ctl43=true },
+  }
+  local terms = {'R43', 'degree 2', 'degree 3'}
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local pt, beta = SE.X.pt, b.beta
+    local b2 = 0.05^2/(1 + 2*pt/beta + pt*pt) -- (k0/pz)^2 on the axis
+    for _,side in ipairs{1,-1} do
+      local sn, sg = side == 1 and 'entrance' or 'exit', side*sdir
+      local r = {}
+      for i,lam in ipairs(SE.nl) do r[i] = se_brk(lam, side, b, edir, sdir) end
+      for _,cm in ipairs{true,false} do
+        for _,c in ipairs(cfgs) do
+          local msg = sn..cfg..' '..(cm and 'C++' or 'Lua')..' '..c[1]..': %s order %.2f%s'
+          local d = {}
+          for i,lam in ipairs(SE.nl) do
+            local m = se_bmap(lam, side, b, edir, sdir, cm, c[2], c[3])
+            local d3 = 0
+            local dy, dpy = (m[3]-r[i][3]):getord(3), (m[4]-r[i][4]):getord(3)
+            if c.d3 == 1 then dy, dpy = dy + Z.y^3*(sg*b2/6), dpy - Z.y^2*Z.py*(sg*b2/2) end -- D6
+            for _,j in ipairs{1,2,5,6} do d3 = max(d3, (m[j]-r[i][j]):getord(3):norm()) end
+            d[i] = { abs(m[4]:get(4) - r[i][4]:get(4)), se_do(m, r[i], 2), max(d3, dy:norm(), dpy:norm()) }
+          end
+          for i=2,#SE.nl do
+            local q, last = {}, i == #SE.nl
+            for k=1,3 do q[k] = order(d[i-1][k], d[i][k]) end
+            if report.fringeseb then report.fringeseb(b, edir, sdir, cm, side, c[1], terms, SE.nl[i], q) end
+            if c.r43 == 1 then assertTrue(abs(q[1]-1) < 0.5, msg:format('R43', q[1], ', theory 1')) end
+            if c.r43 == 2 then assertTrue(q[1] > 1.5, msg:format('R43', q[1], ', theory 2 or more')) end
+            if c.ctl43 and last then assertTrue(q[1] <= 1.5, msg:format('control not seen, R43', q[1], '')) end
+            if c.r43 then assertTrue(q[2] >= 0.5 and q[2] <= 2.5, msg:format('degree 2', q[2], ', theory 1 to 2')) end
+            if c.ctl2 and last then assertTrue(q[2] < 0.5, msg:format('control not seen, degree 2', q[2], '')) end
+            if c.d3 == 1 then assertTrue(q[3] >= 0.5 and q[3] <= 2.5, msg:format('degree 3', q[3], ', theory 1 to 2')) end
+            if c.d3 == -1 and last then assertTrue(q[3] < -0.5, msg:format('degree 3', q[3], ', theory -1')) end
+          end
+        end
+        rcell('testFringeSoftEdgeBend', b, edir, sdir, cm)
+      end
+    end
+  end)
+end
+
+-- solenoid fringe against a soft edge: one edge of the solenoid b(s) = ks P(T), P = (1+T)/2, ks = 0.5/|q|, field
+-- of Maxwell to the degree 3 (Bs = b - r^2 b2/4, Br = -r b1/2 + r^3 b3/16: exact for the maps of order 3 on the
+-- axis), Runge-Kutta in the kinetic momenta (canonical = kinetic outside, A = Bs/2 (-y, x) inside the body),
+-- against the solenoid of the code: hard edge (identity in canonical coordinates) or the paraxial soft edge of
+-- Gorlov (sol_fringe) with the moments of the profile per edge: m1 = int (theta - P^2) ds/2 = lam/4, m2 = int
+-- (theta - P^2) s ds = pi^2 lam^2/24, p0 = int P'^2 ds = 1/(3 lam) (the current loop of the manual gives the
+-- values of the manual by the same integrals). Theory: in the Larmor frame the edge is a quadrupole edge of
+-- gradient (ks P/2)^2, whose moments I0, I1 are m1, m2 (testFringeSoftEdge): linear terms (degrees 1, 2 with
+-- pt) order 1 (hard edge) -> 2 (m1) -> 3 (m1, m2); degree 3: the term int b1^2 r^2 ~ 1/lam (spherical
+-- aberration) has no hard-edge limit: diverges without p0 (order below -0.5 at the last halving), converges
+-- with p0 (order in [0.5, 2.5]). Controls: m1, m2, p0 times 1 + 1e-2 lose their order (last halving). Orders
+-- at lam = 1/80, 1/160, 1/320, over the matrix, Lua and C++.
+local function se_slorentz (lam, side, k, q, edir, b)
+  local beta, f = b.beta, k*q*edir
+  return function (s, z)
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+    local xp, yp, tp = px/pz, py/pz, (1/beta + pt)/pz
+    local g, g1, g2, g3 = se_nl(s, lam, side)
+    local r2 = x*x + y*y
+    local bs, br = g - r2*g2/4, -g1/2 + r2*g3/16 -- Bs, Br/r
+    local r = z:same()
+    r[1], r[2] = xp, f*(yp*bs - y*br)
+    r[3], r[4] = yp, f*(x*br - xp*bs)
+    r[5], r[6] = 1/beta - tp, 0*pt
+    return r
+  end
+end
+
+local function se_srk (lam, side, b, edir, sdir)
+  local S, k = SE.ns*lam, 0.5/abs(b.charge)
+  local s0, s1 = -S, S ; if sdir < 0 then s0, s1 = S, -S end
+  local a, inside = k*b.charge*edir/2, (side == 1) == (sdir < 0) -- the start is in the body
+  local function kin (z, c) local r = z:copy() ; r[2], r[4] = z[2] + c*z[3], z[4] - c*z[1] ; return r end
+  local z = damap{nv=6, mo=3}:set0(SE.X)
+  if inside then z = kin(z, a) end
+  z = rkint.integrate(se_slorentz(lam, side, k, b.charge, edir, b), s0, s1, z, {order=8, nstep=120})
+  return inside and z or kin(z, -a)
+end
+
+local function se_smap (lam, side, b, edir, sdir, cm, f)
+  local S = SE.ns*lam
+  local e = E.solenoid { l=S, ks=0.5/abs(b.charge), sol_fringe=f ~= nil, method=8, nslice=2,
+                         m1=f and f[1]*lam/4 or 0, m2=f and f[2]*pi^2*lam^2/24 or 0, p0=f and f[3]/(3*lam) or 0,
+                         kill_exi_fringe=side == 1, kill_ent_fringe=side == -1, at=side == 1 and S or 0 }
+  local _, m = track { sequence=sequence 'seq' { l=2*S, refer='entry', dir=edir, e }, beam=b, dir=sdir, cmap=cm,
+                       save=false, X0=damap{nv=6, mo=3}:set0(SE.X) }
+  return m[1]
+end
+
+function TestTrackMaps:testFringeSoftEdgeSol ()
+  local cfgs = { -- name, factors of m1, m2, p0 (nil: hard edge); orders of the linear terms, degree 3 (-1: diverges)
+    { 'hard edge', nil, lin=1, d3=-1 }, { 'm1', {1,0,0}, lin=2, d3=-1 }, { 'm1, m2', {1,1,0}, lin=3, d3=-1 },
+    { 'm1, m2, p0', {1,1,1}, lin=3, d3=1 }, { 'm1 x (1+1e-2), m2, p0', {1+1e-2,1,1}, ctl=3 },
+    { 'm1, m2 x (1+1e-2), p0', {1,1+1e-2,1}, ctl=3 }, { 'm1, m2, p0 x (1+1e-2)', {1,1,1+1e-2}, ctl3=true },
+  }
+  local terms = {'degree 1', 'degree 2', 'degree 3'}
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    for _,side in ipairs{1,-1} do
+      local sn = side == 1 and 'entrance' or 'exit'
+      local r = {}
+      for i,lam in ipairs(SE.nl) do r[i] = se_srk(lam, side, b, edir, sdir) end
+      for _,cm in ipairs{true,false} do
+        for _,c in ipairs(cfgs) do
+          local msg = sn..cfg..' '..(cm and 'C++' or 'Lua')..' '..c[1]..': %s order %.2f%s'
+          local d = {}
+          for i,lam in ipairs(SE.nl) do
+            local m = se_smap(lam, side, b, edir, sdir, cm, c[2])
+            d[i] = { se_do(m, r[i], 1), se_do(m, r[i], 2), se_do(m, r[i], 3) }
+          end
+          for i=2,#SE.nl do
+            local q, last = {}, i == #SE.nl
+            for k=1,3 do q[k] = order(d[i-1][k], d[i][k]) end
+            if report.fringeses then report.fringeses(b, edir, sdir, cm, side, c[1], terms, SE.nl[i], q) end
+            for k=1,2 do
+              if c.lin then assertTrue(abs(q[k]-c.lin) < 0.5, msg:format(terms[k], q[k], ', theory '..c.lin)) end
+              if c.ctl and last then assertTrue(abs(q[k]-c.ctl) >= 0.5, msg:format('control not seen, '..terms[k],
+                                                                                    q[k], '')) end
+            end
+            if c.d3 == 1 then assertTrue(q[3] >= 0.5 and q[3] <= 2.5, msg:format('degree 3', q[3], ', theory 1 to 2')) end
+            if c.d3 == -1 and last then assertTrue(q[3] < -0.5, msg:format('degree 3', q[3], ', theory -1')) end
+            if c.ctl3 and last then assertTrue(q[3] < 0.5, msg:format('control not seen, degree 3', q[3], '')) end
+          end
+        end
+        rcell('testFringeSoftEdgeSol', b, edir, sdir, cm)
+      end
+    end
+  end)
 end
 
 -- thin bend -------------------------------------------------------------------o

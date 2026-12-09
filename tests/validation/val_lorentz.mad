@@ -90,6 +90,12 @@
                            and Runge-Kutta along the chord, control
   - lorentz_rf.csv         RF bodies: map vs Runge-Kutta of the fields of a vector
                            potential, control
+  - lorentz_fringe_quad.csv  quadrupole fringe (mult, SAD f1, f2) vs a soft edge of
+                           Maxwell by Runge-Kutta: observed orders in the edge length
+  - lorentz_fringe_bend.csv  bend fringe (with and without the SAD term) vs a soft
+                           edge: observed orders of R43 and of the degrees 2 and 3
+  - lorentz_fringe_sol.csv   solenoid fringe (hard edge, Gorlov m1, m2, p0) vs a soft
+                           edge: observed orders of the degrees 1 to 3
   - lorentz_matrix.csv     checks per cell of the matrix
   - lorentz_negative.csv   negative control, one line per body: failed checks
                            over checks, smallest |map - RK| over its bound
@@ -195,6 +201,81 @@ V.csv('lorentz_rbend', {'body', 'element', 'checks', 'largest |map - ref| / boun
 local rfrows, rfmat, rfn, rfc = more('testLorentzRF', 'lorentzrf', R.rfields)
 V.csv('lorentz_rf', {'body', 'element', 'checks', 'largest |map - RK| / bound', '|map - RK|', 'bound',
                      'control: smallest |map - RK| / bound'}, rfrows)
+
+-- fringes against a soft edge (quadrupole, bend) -----------------------------------------o
+
+local function orders (test, hook, nq)
+  local st, keys, mt, n = {}, {}, V.matrix(), 0
+  R.report[hook] = function (b, edir, sdir, cm, side, cname, gname, lam, q, p, ctl)
+    local qs = type(q) == 'table' and q or {q}
+    for k,v in ipairs(qs) do
+      local g = type(gname) == 'table' and gname[k] or gname
+      local key = cname..'|'..g..'|'..lam
+      local s = st[key]
+      if not s then s = { cname, g, string.format('1/%d', math.floor(1/lam+0.5)), math.huge, -math.huge, 0,
+                          p, ctl } ; st[key] = s ; keys[#keys+1] = key end
+      s[4], s[5], s[6] = math.min(s[4], v), math.max(s[5], v), s[6]+1
+    end
+    n = n+1 ; mt:add(b, edir, sdir, 0, cm)
+  end
+  V.run(T, test)
+  R.report[hook] = nil
+  local rows = {}
+  for i,k in ipairs(keys) do rows[i] = st[k] end
+  return rows, mt, n
+end
+
+local fqrows, fqmat, fqn = orders('testFringeSoftEdge', 'fringese')
+for _,r in ipairs(fqrows) do
+  r[7] = r[2]:sub(1,6) == 'degree' and (r[8] and 'control: below 0.5' or '1 to 2')
+         or string.format(r[8] and 'control: not %d' or '%d', r[7])
+  r[8] = nil
+end
+V.csv('lorentz_fringe_quad', {'configuration', 'terms', 'halving to lam', 'smallest observed order',
+                              'largest observed order', 'checks', 'theory'}, fqrows)
+local fbrows, fbmat, fbn = orders('testFringeSoftEdgeBend', 'fringeseb')
+V.csv('lorentz_fringe_bend', {'configuration', 'terms', 'halving to lam', 'smallest observed order',
+                              'largest observed order', 'checks'}, fbrows)
+
+local fsrows, fsmat, fsn = orders('testFringeSoftEdgeSol', 'fringeses')
+V.csv('lorentz_fringe_sol', {'configuration', 'terms', 'halving to lam', 'smallest observed order',
+                             'largest observed order', 'checks'}, fsrows)
+
+V.ctx('lorentz_fringe_quad', string.format([[
+Quadrupole fringe against a soft edge: one edge (entrance or exit) of the gradient g(s) = k1 P(tanh(s/lam)), k1 =
+0.25/|q|, field of the scalar potential g x y - g''/12 (x^3 y + x y^3) (Laplace to the degree 3, Bs = g' x y - g'''/12
+(x^3 y + x y^3)), Runge-Kutta of order 8 over [-14 lam, 14 lam], against the hard edge of the code at s = 0 (drift,
+fringe of the edge, body). Observed order log2(d(2 lam)/d(lam)) of the differences d. Linear part (maps of order 1 on
+the axis, pt = 1e-3), P = (1+T)/2 + 0.3 (sech^2 - 3/2 sech^4): at first order in k1 only the moments I1 = -pi^2 lam^2
+k1/24 and I2 = 0.3 lam^3 k1 of g - k1 theta(s) enter; the SAD parameters f1 = pi lam, f2 = 0.3 lam^3 remove them:
+R11, R22, R33, R44 order 2 -> 4, R12, R34 order 3 -> 5, R21, R43 order 3 (second order in k1), within 0.5 at lam =
+1/80, 1/160. Controls: f1 or f2 times 1 + 1e-2 lose the order (last halving). Degrees 3 and 4 (maps of order 4 on the
+axis), P = (1+T)/2, fringe = mult (Lee-Whiting): order between 1 (k1^2 lam) and 2 (k1 lam^2), in [0.5, 2.5];
+control: without the fringe the degrees 3 and 4 do not converge (the terms k1 x^3/12 are missing). %s: %d
+measures.]], fqmat:cells(), fqn))
+V.ctx('lorentz_fringe_bend', string.format([[
+Bend fringe against a soft edge: one straight edge of the straight dipole b(s) = k0 (1 + tanh(s/lam))/2, k0 =
+0.05/|q|, field of the potential b y - b'' y^3/6 (By = b - b'' y^2/2, Bs = b' y - b''' y^3/6), Runge-Kutta of order 8
+over [-14 lam, 14 lam], against the quadrupole of field k0 with fringe = bend, maps of order 3 on the axis (pt =
+1e-3), observed orders at lam = 1/160, 1/320. Terms: R43 (vertical focusing of the edge, k0^2 int P(1-P) ds = k0^2
+lam/2): order 1 without the SAD term, above 1.5 with 2 fint hgap = lam/2 (control: fint times 1 + 1e-2 falls back
+to order 1); degree 2: converges (order in [0.5, 2.5]; control without the fringe: below 0.5); degree 3: the term
+k0^2 y^3/lam (int b'^2) has no hard-edge limit: without the SAD term it diverges (order below -0.5), with it it
+converges once the term k0^2 y^3 py/(6 pz^2), absent from the bend fringe of the code, is subtracted (boundary terms
+of the soft edge for every profile: reported, not corrected; order in [0.5, 2.5]). %s: %d measures.]],
+fbmat:cells(), fbn))
+V.ctx('lorentz_fringe_sol', string.format([[
+Solenoid fringe against a soft edge: one edge of b(s) = ks (1 + tanh(s/lam))/2, ks = 0.5/|q|, field of Maxwell to
+the degree 3 (Bs = b - r^2 b''/4, Br = -r b'/2 + r^3 b'''/16), Runge-Kutta of order 8 in the kinetic momenta over
+[-14 lam, 14 lam] (canonical momenta in the body, A = Bs/2 (-y, x)), against the solenoid of the code: hard edge
+(identity in canonical coordinates) or the paraxial soft edge of Gorlov (sol_fringe) with the moments of the
+profile per edge, m1 = int (theta - P^2) ds/2 = lam/4, m2 = int (theta - P^2) s ds = pi^2 lam^2/24, p0 = int P'^2 ds
+= 1/(3 lam) (the same integrals give the coefficients of the current loop quoted for the element). Maps of order 3
+on the axis (pt = 1e-3), observed orders at lam = 1/160, 1/320. Theory (Larmor frame: quadrupole edge of gradient
+(ks P/2)^2): degrees 1 and 2 (linear terms and their pt dependence) order 1 for the hard edge, 2 with m1, 3 with m1
+and m2; degree 3: the spherical aberration int b'^2 r^2 ~ 1/lam has no hard-edge limit, diverges without p0 (order
+below -0.5), converges with p0 (order in [0.5, 2.5]). Controls: m1, m2, p0 times 1 + 1e-2 lose their order. %s: %d
+measures.]], fsmat:cells(), fsn))
 
 local setup = [[
 Bodies alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3, y = 1.5e-2,
@@ -340,6 +421,22 @@ V.coverage('lorentz', {
     ref='Runge-Kutta of order 8 of the Lorentz force of the fields of a vector potential a = -A(x,y) cos(ph)',
     ctl='testLorentzRF', what='volt, knl, ksl times 1 + 1e-5 and lag + 1e-6 turn exceed the bound in every '
   ..'check', cells=rfmat },
+  { 'The quadrupole fringe of the code is the limit of a soft edge of Maxwell as its length lam goes to 0: the SAD '
+  ..'parameters f1, f2 remove the first order terms of the linear map (orders 2 -> 4 and 3 -> 5), the Lee-Whiting '
+  ..'fringe (mult) gives the terms of degree 3 and 4.', test='testFringeSoftEdge', ref='Runge-Kutta of order 8 '
+  ..'through the field of a soft edge (scalar potential to the degree 3), orders from the moments of the profile',
+    ctl='testFringeSoftEdge', what='f1, f2 times 1 + 1e-2 and the fringe off lose the orders', cells=fqmat },
+  { 'The bend fringe of the code is the limit of a soft edge of Maxwell: vertical focusing with the SAD term '
+  ..'(fint hgap) at the order 2 or more, degree 2 converges, degree 3 converges with the SAD term except the term '
+  ..'k0^2 y^3 py/6 that the code lacks (reported), and diverges without it as the theory says.',
+    test='testFringeSoftEdgeBend', ref='Runge-Kutta of order 8 through the field of a soft edge, orders from the '
+  ..'integrals of the profile', ctl='testFringeSoftEdgeBend', what='fint times 1 + 1e-2 and the fringe off lose the '
+  ..'orders', cells=fbmat },
+  { 'The solenoid fringe of the code is the limit of a soft edge of Maxwell: hard edge at the order 1 of the linear '
+  ..'terms, the soft edge of Gorlov with the moments m1, m2 of the profile at the orders 2 and 3, the degree 3 '
+  ..'converges with p0 and diverges without it as the theory says.', test='testFringeSoftEdgeSol',
+    ref='Runge-Kutta of order 8 through the field of a soft edge, orders from the moments of the profile',
+    ctl='testFringeSoftEdgeSol', what='m1, m2, p0 times 1 + 1e-2 lose their order', cells=fsmat },
   { 'The line of thin bends converges to the sector bend at the order 2 for every field and charge. Chain: the '
   ..'reference is the exact map of the sector bend of the same code, validated by testLorentz.', test='testThinBend',
     runs={'testThinBend', 'testLorentz'}, ref='exact map of the sector bend (model TKT, no integrator)',
