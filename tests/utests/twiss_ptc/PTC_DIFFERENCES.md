@@ -171,8 +171,13 @@ px'=2.1655e-4 = knl0*(sqrt(1+2pt/beta+pt^2)-1)`, `knl0=0.075`, `lrad=1.5`; the a
 in the Hamiltonian of a curved element (`strex_kickhs`, selected by `angle != 0`). The
 maps of `MULT` (`angle=0.075`) differ by 2.25e-3 on the linear map (`c11`, element on,
 largest over the 64 configurations of the test against `seqxmult.txt`) and by 6.27e-5 on
-the orbit (`c10`); the law in the angle is not measured (MADX-PTC results at this angle
-only). A chain of `N` thin bends converges to the exact sector bend as `1/N^2` (error on
+the orbit (`c10`), MADX-PTC results at this angle only. MAD-NG applies the field kick
+between two exact rotations of the frame by `angle/2` (`strex_kickhs`): at zero orbit,
+against the formula of MADX-PTC above, `R21` differs by `-k1l (1/cos^2(angle/2) - 1) -
+angle^4/(4 lrad) ~ -k1l angle^2/4` (`k1l=0.375`, `lrad=1.5`, proton 450 GeV, `knl0=angle`:
+measured -3.298e-5, -1.322e-4, -5.334e-4, -2.206e-3 for `angle` = 0.01875, 0.0375, 0.075,
+0.15, law -3.298e-5, -1.322e-4, -5.331e-4, -2.202e-3). A chain of `N` thin bends
+converges to the exact sector bend as `1/N^2` (error on
 the reference orbit 2.1e-4, 5.3e-5, 1.3e-5, 3.3e-6 for `N=1,2,4,8`). Tests: `MULT` and
 `MULTs` are not compared, `testThinBendChain` and `testThinBendMap` in `trackconv.mad`.
 
