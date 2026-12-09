@@ -238,6 +238,8 @@
     At cnll = 0 the lens is the line, its knob of value zero has derivative 0,
     no order 2, no map on the axis (testNllensZero); at sigx = sigy = 0 the beam
     is the line, its knobs the Taylor series in the widths (testBeambeamZero).
+    Ribbon (one width zero): limit of the elliptic beam, its knobs the Taylor
+    series off its plane, no map on the plane with knobs (testBeambeamRibbon).
   - Method of the command for the wiggler, the wire and the AC kickers
     (testOrderCommand): observed order at least the method. Thin separator
     (testSeparatorThin): first order in the field of the thick separator of
@@ -2251,6 +2253,87 @@ function TestTrackMaps:testBeambeamZero ()
     err = tostring(err)
     assertTrue(not ok and err:find('invalid beambeam: map on the axis', 1, true) ~= nil,
                msg..': damap on the axis, '..err:sub(1,80))
+  end)
+end
+
+-- beambeam ribbon (one width zero), before 1.2 NaN on its plane and an error with a knob of either width: the
+-- limit of the elliptic beam as its width h goes to 0 (h = 1e-6, 1e-7, 1e-8, sigx = 1e-4, at x = sigx/2 from
+-- the other beam): order 2 off the plane (y = 0.6 sigx), order 1 on it (Ey = 0 there, the term of the plane
+-- in |h|); knob h = 0 + p off the plane: the map of the number at the order 0, derivative 0 in p, the series
+-- of order 4 evaluated at h = 8e-6, 4e-6, 2e-6 against the particle with sigy = h: order 6 (control: the
+-- series of order 2 is not); knob of the other width: derivative against the central difference (law h^2);
+-- the ribbon along y (sigx = 0) is the same field, x and y exchanged; on the plane, knob or damap: named
+-- error. Over the matrix
+function TestTrackMaps:testBeambeamRibbon ()
+  local at = { xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true, enabled=true }
+  local sx = 1e-4
+  local Xp = \x,y -> {x=at.xma+x, px=0, y=at.yma+y, py=0, t=Xs.t, pt=Xs.pt}
+  local function run (t, X, b, edir, sdir)
+    local a = {} ; for k,v in pairs(at) do a[k] = v end ; for k,v in pairs(t) do a[k] = v end
+    local seq = sequence 'seq' { l=3, refer='entry', dir=edir, E.beambeam(a) { at=0.5 } }
+    local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, nslice=2, save=false }
+    return m[1]
+  end
+  local kmap = \mo,x,y -> damap{nv=6, mo=mo, np=1, po=mo, ko=mo, pn={'p'}}:set0(Xp(x, y))
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local msg = 'beambeam ribbon'..cfg
+    rcell('testBeambeamRibbon', b, edir, sdir, false)
+    for _,c in ipairs{ {'off the plane', 0.6*sx, 2}, {'on the plane', 0, 1} } do
+      local r, e = run({sigx=sx, sigy=0}, Xp(sx/2, c[2]), b, edir, sdir), {}
+      for i,h in ipairs{1e-6, 1e-7, 1e-8} do
+        local m = run({sigx=sx, sigy=h}, Xp(sx/2, c[2]), b, edir, sdir)
+        e[i] = max(abs(m.px/r.px-1), c[2] ~= 0 and abs(m.py/r.py-1) or 0)
+      end
+      for i=1,2 do
+        local q = log(e[i]/e[i+1])/log(10)
+        assertTrue(abs(q-c[3]) < 0.25, string.format('%s %s: limit of the elliptic beam, order %.2f', msg, c[1], q))
+      end
+      if c[2] == 0 then assertEquals(r.py, 0, msg..': Ey on the plane') end
+    end
+    local r = run({sigx=sx, sigy=0}, Xp(sx/2, 0.6*sx), b, edir, sdir)
+    local X = kmap(1, sx/2, 0.6*sx)
+    local m = run({sigx=sx, sigy=0+X.p}, X, b, edir, sdir)
+    for _,k in ipairs(names) do
+      assertTrue(abs(m[k]:get(1)-r[k]) <= 4*eps*(abs(r[k])+1e-3), msg..': knob vs number, '..k) -- offsets 1e-3
+      assertEquals(m[k]:get('0000001'), 0, msg..': derivative in the zero width, '..k)
+    end
+    local X4 = kmap(4, sx/2, 0.6*sx)
+    local m4 = run({sigx=sx, sigy=0+X4.p}, X4, b, edir, sdir)
+    local e, e2 = {}, {}
+    for i,h in ipairs{8e-6, 4e-6, 2e-6} do
+      local ph = run({sigx=sx, sigy=h}, Xp(sx/2, 0.6*sx), b, edir, sdir)
+      e[i], e2[i] = 0, 0
+      for _,k in ipairs{'px','py'} do
+        local v, v2 = 0, 0
+        for a=0,4 do local t = m4[k]:get('000000'..a)*h^a ; v = v + t ; if a <= 2 then v2 = v2 + t end end
+        e[i], e2[i] = max(e[i], abs(v/ph[k]-1)), max(e2[i], abs(v2/ph[k]-1))
+      end
+    end
+    for i=1,2 do
+      local q, q2 = log(e[i]/e[i+1])/log(2), log(e2[i]/e2[i+1])/log(2)
+      assertTrue(abs(q-6) < 0.5, string.format('%s: series of order 4 vs elliptic beam, observed order %.2f', msg, q))
+      assertTrue(abs(q2-6) >= 0.5, string.format('%s: control, series of order 2 seen as order %.2f', msg, q2))
+    end
+    local Xk = kmap(1, sx/2, 0.6*sx)
+    local mk = run({sigx=sx+Xk.p, sigy=0}, Xk, b, edir, sdir).px:get('0000001')
+    local function fd (h)
+      return (run({sigx=sx+h, sigy=0}, Xp(sx/2, 0.6*sx), b, edir, sdir).px -
+              run({sigx=sx-h, sigy=0}, Xp(sx/2, 0.6*sx), b, edir, sdir).px)/(2*h)
+    end
+    local d1, d2 = abs(fd(2e-6)-mk), abs(fd(1e-6)-mk)
+    assertTrue(d2 < d1/3 and d2 < 1e-3*abs(mk), string.format('%s: knob of sigx vs central differences, %.2e %.2e',
+                                                              msg, d1, d2))
+    local a1 = run({sigx=sx, sigy=0}, Xp(sx/2, 0.6*sx), b, edir, sdir)
+    local a2 = run({sigx=0, sigy=sx}, Xp(0.6*sx, sx/2), b, edir, sdir)
+    assertTrue(abs(a1.px-a2.py) <= 1e-13*abs(a1.px) and abs(a1.py-a2.px) <= 1e-13*abs(a1.py),
+               msg..': ribbon along y') -- rounding of the offsets xma, yma
+    for _,kn in ipairs{true, false} do -- knob of the zero width, damap across the plane
+      local Xq = kmap(1, sx/2, 0)
+      local ok, err = pcall(run, {sigx=sx, sigy=kn and 0+Xq.p or 0}, Xq, b, edir, sdir)
+      err = tostring(err)
+      assertTrue(not ok and err:find('invalid beambeam: map on the plane of a ribbon', 1, true) ~= nil,
+                 msg..(kn and ': knob' or ': damap')..' on the plane, '..err:sub(1,80))
+    end
   end)
 end
 
