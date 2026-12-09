@@ -4118,6 +4118,29 @@ function TestTrackEdir:testGenmapThinLens ()
   end end
 end
 
+-- point (x, y) inside the closed polygon px, py (last vertex = first): winding number, the sum of the angles of
+-- the edges seen from the point (2 pi inside, 0 outside); distance of the point to the boundary
+local function pol_wind (x, y, px, py)
+  local w = 0
+  for i=1,#px-1 do
+    local d = math.atan2(py[i+1]-y, px[i+1]-x) - math.atan2(py[i]-y, px[i]-x)
+    if d > pi then d = d-2*pi elseif d < -pi then d = d+2*pi end
+    w = w + d
+  end
+  return abs(w) > pi
+end
+
+local function pol_edist (x, y, px, py)
+  local m = math.huge
+  for i=1,#px-1 do
+    local ax, ay, bx, by = px[i], py[i], px[i+1], py[i+1]
+    local t = ((x-ax)*(bx-ax) + (y-ay)*(by-ay))/((bx-ax)^2 + (by-ay)^2)
+    t = math.max(0, math.min(1, t))
+    m = math.min(m, sqrt((x-ax-t*(bx-ax))^2 + (y-ay-t*(by-ay))^2))
+  end
+  return m
+end
+
 function TestTrackBack:testPolygonBoundaries ()
   local vector,_C in MAD
   local marker in element
@@ -4139,6 +4162,34 @@ function TestTrackBack:testPolygonBoundaries ()
   vx,vy=vector{0,2,0,-2,0},vector{2,0,-2,0,2}
   for _,p in ipairs{{1,1},{1,-1},{-1,-1},{-1,1},{0,2}} do
     assertTrue(_C.mad_pol_inside(p[1],p[2],#vx,vx._dat,vy._dat))
+  end
+  -- non-convex polygon (L, reflex vertex at (1, 1)), both orientations: grid of 41 x 41 points against the
+  -- winding number written here (sum of the angles seen from the point: 2 pi inside, 0 outside), points within
+  -- 1e-9 of an edge skipped, in mad_pol_inside and in track (aperture of a marker, lost status per id);
+  -- control: the convex hull (square) disagrees in the notch
+  local lx, ly = {0,2,2,1,1,0,0}, {0,0,1,1,2,2,0}
+  local wind, edist = pol_wind, pol_edist
+  for _,rv in ipairs{false,true} do
+    local px, py = {}, {}
+    for i=1,#lx do local j = rv and #lx+1-i or i ; px[i], py[i] = lx[j], ly[j] end
+    local vx, vy = vector(px), vector(py)
+    local X0, ref, n, nin, nc = {}, {}, 0, 0, 0
+    for i=0,40 do for j=0,40 do
+      local x, y = -0.5+i*0.075, -0.5+j*0.075
+      if edist(x, y, px, py) > 1e-9 then
+        local w = wind(x, y, px, py)
+        n = n+1 ; X0[n], ref[n] = {x,0,y,0,0,0}, w
+        assertEquals(_C.mad_pol_inside(x, y, #vx, vx._dat, vy._dat), w, string.format('L (%g, %g)', x, y))
+        if w then nin = nin+1 end
+        if wind(x, y, {0,2,2,0,0}, {0,0,2,2,0}) ~= w then nc = nc+1 end
+      end
+    end end
+    local seq = sequence {l=0, marker 'p' {aperture={kind='polygon', vx=vx, vy=vy}}}
+    local _, m = track {sequence=seq, beam=beam{}, X0=X0, save=false, aperture={kind='square', 10}}
+    local lost = {} for i=1,m.tpar do lost[m[i].id] = m[i].status == 'lost' end
+    for i=1,n do assertEquals(not lost[i], ref[i], 'track L point '..i) end
+    assertTrue(n > 1500 and nin > 300 and n-nin > 300, 'grid '..n..' '..nin)
+    assertTrue(nc > 50, 'control: convex hull not seen '..nc)
   end
 end
 
@@ -6623,6 +6674,25 @@ function TestTrackBack:testOctagonZeroCuts ()
       assertEquals(m.npar,p[3] and 1 or 0)
     end end end end
   end
+  -- octagon {a, b, c, d} = the polygon of the vertices (+-(a-c), +-b), (+-a, +-(b-d)): grid of 41 x 41 points
+  -- against its winding number (pol_wind), points within 1e-9 of an edge skipped; control: the rectangle (no
+  -- cut) disagrees at the corners
+  local a, b, c, d = .02, .01, .004, .003
+  local px = { a-c, -(a-c), -a, -a, -(a-c), a-c, a, a, a-c }
+  local py = { b, b, b-d, -(b-d), -b, -b, -(b-d), b-d, b }
+  local X0, ref, n, nc = {}, {}, 0, 0
+  for i=0,40 do for j=0,40 do
+    local x, y = -.025+i*.00125, -.0125+j*.000625
+    if pol_edist(x, y, px, py) > 1e-9 then
+      n = n+1 ; X0[n], ref[n] = {x,0,y,0,0,0}, pol_wind(x, y, px, py)
+      if pol_wind(x, y, {a,-a,-a,a,a}, {b,b,-b,-b,b}) ~= ref[n] then nc = nc+1 end
+    end
+  end end
+  local seq=sequence{element.marker{aperture={kind='octagon',a,b,c,d}}}
+  local _,m=track{sequence=seq,beam=bm,X0=X0,save=false,aperture={kind='square',1}}
+  local lost = {} for i=1,m.tpar do lost[m[i].id] = m[i].status == 'lost' end
+  for i=1,n do assertEquals(not lost[i], ref[i], 'octagon point '..i) end
+  assertTrue(n > 1500 and nc > 20, 'grid '..n..', corners '..nc)
 end
 
 -- damap with mo=0: parameters only (no variables part), the orbit and its derivatives
