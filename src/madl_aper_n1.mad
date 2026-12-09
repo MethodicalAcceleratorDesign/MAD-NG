@@ -21,6 +21,10 @@
     (same halo and pipe polygons, closed orbit tolerance and dispersions).
   - The optics is computed by twiss at the slices of the elements (interval),
     i.e. in the frame of the elements as the aperture check of track.
+  - For a pipe polygon (apertype polygon, possibly non-convex), the halo swept
+    along the design dispersion between its two ends must fit: no edge across
+    the path of the centers, no pipe vertex inside (MAD-X: halo apex rays and
+    9 dispersions). The built-in shapes are convex: their two ends suffice.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -29,7 +33,7 @@
 
 local assert, ipairs, table in _G
 
-local abs, sqrt, sin, cos, tan, atan2, acos, floor, max, pi in math
+local abs, sqrt, sin, cos, tan, atan2, acos, floor, min, max, pi in math
 
 local _C, command, mtable, twiss, vector                         in MAD
 local printf, tblcat, tblrep                                     in MAD.utility
@@ -201,6 +205,51 @@ local function ratio (cx, cy, hx, hy, nh, vx, vy, polygon)
   return rmin
 end
 
+-- gauge of the halo (convex, origin inside, either orientation) at (wx,wy): smallest t, (wx,wy) in t*halo
+local function gauge (wx, wy, hx, hy, nh)
+  local g = 0
+  for j=0,nh-2 do
+    local nx, ny = hy[j+1]-hy[j], hx[j]-hx[j+1] -- normal of the edge j
+    local d = nx*hx[j] + ny*hy[j]
+    if d ~= 0 then
+      local v = (nx*wx + ny*wy)/d
+      if v > g then g = v end
+    end
+  end
+  return g
+end
+
+-- non-convex pipe (polygon), halo t*H swept along the centers c1 to c2 (design dispersion): with the rays
+-- of ratio from c1 and c2 through the halo apexes, the sweep fits iff the path c1 c2 crosses no edge and no
+-- pipe vertex v enters it, i.e. t below the gauge of v-c for all c on c1 c2: smallest at c1, at c2, or
+-- where an apex j of the halo of c1+s(c2-c1), 0<s<1, reaches v (t h_j + s (c2-c1) = v-c1)
+local function sweep_ratio (x1, y1, x2, y2, hx, hy, nh, vx, vy)
+  local n, px, py = #vx, vx._dat, vy._dat
+  local ux, uy = x2-x1, y2-y1
+  local rmin = 999999
+  for i=0,n-2 do
+    local wx, wy = px[i]-x1, py[i]-y1
+    if ux ~= 0 or uy ~= 0 then
+      local ex, ey = px[i+1]-px[i], py[i+1]-py[i]
+      local den = ux*ey - uy*ex
+      if den ~= 0 then -- path c1 c2 across the edge i
+        local s, u = (wx*ey - wy*ex)/den, (wx*uy - wy*ux)/den
+        if s >= 0 and s <= 1 and u >= 0 and u <= 1 then return 0 end
+      end
+    end
+    local g = min(gauge(wx, wy, hx, hy, nh), gauge(px[i]-x2, py[i]-y2, hx, hy, nh))
+    for j=0,nh-2 do
+      local den = hx[j]*uy - hy[j]*ux
+      if den ~= 0 then
+        local t, s = (wx*uy - wy*ux)/den, (hx[j]*wy - hy[j]*wx)/den
+        if t > 0 and s > 0 and s < 1 and t < g then g = t end
+      end
+    end
+    if g < rmin then rmin = g end
+  end
+  return rmin
+end
+
 local function save_slice (e, m, lw, i)
   return atfull(e,m,lw,i) or (not e or e.l == 0) and atend(e,m,lw,i)
 end
@@ -352,6 +401,17 @@ local function exec (self)
             local tx, ty = quad(a, race(xs+dpx, ys+dpy, cor+r, a))
             local rt = ratio(tx+xo+sgn*ddx, ty+yo+sgn*ddy, shx._dat, shy._dat, nh,
                              pp.vx, pp.vy, polygon)
+            if rt < rmin then rmin = rt end
+            a = a + dang
+          end
+        end
+        if polygon then -- non-convex pipe: halo swept along the design dispersion, pipe vertices
+          local a = 0
+          while a < twopi do
+            local tx, ty = quad(a, race(xs+dpx, ys+dpy, cor+r, a))
+            local cx, cy = tx+xo, ty+yo
+            local rt = sweep_ratio(cx+dp*ddx, cy+dp*ddy, cx-dp*ddx, cy-dp*ddy, shx._dat, shy._dat, nh,
+                                   pp.vx, pp.vy)
             if rt < rmin then rmin = rt end
             a = a + dang
           end

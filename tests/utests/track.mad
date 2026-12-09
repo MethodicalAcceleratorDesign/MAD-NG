@@ -3054,6 +3054,126 @@ function TestTrackMADX:testAperN1ConcavePolygon ()
   end
 end
 
+-- Non-convex pipe (polygon): the halo swept along the design dispersion (centers c-D to c+D) fits in the
+-- pipe, against an independent reference: the largest t such that the convex hull of the two extreme halos
+-- (monotone chain) has its boundary inside the pipe (dense sampling) and no pipe vertex inside, bisection.
+-- Spike between two halo apex rays, spike in the band swept by the dispersion only, spike across the path
+-- of the centers (n1=0); vertex lists rotated and reversed, both dispersion signs; a convex polygon gives
+-- the rectangle (was: n1 twice too large, rays of the halo apexes only and the two dispersion ends)
+function TestTrackMADX:testAperN1SweptPolygon ()
+  local aper_n1, mtable in MAD
+  local cos, sin in math
+  local marker in element
+  local bm = beam { particle='proton', energy=7, ex=1, ey=1 }
+  local hx, hy = {}, {} -- halo {1,1,1,1}: 36 apexes on the unit circle (MAD-X)
+  for k=0,35 do hx[k+1], hy[k+1] = cos(k*pi/18), sin(k*pi/18) end
+  local function inpoly (x, y, vx, vy) -- crossing number
+    local c, j = false, #vx
+    for i=1,#vx do
+      if (vy[i] > y) ~= (vy[j] > y) and x < (vx[j]-vx[i])*(y-vy[i])/(vy[j]-vy[i]) + vx[i] then c = not c end
+      j = i
+    end
+    return c
+  end
+  local function hull (p) -- monotone chain, counterclockwise
+    table.sort(p, \a,b -> a[1] < b[1] or a[1] == b[1] and a[2] < b[2])
+    local cr = \o,a,b -> do return (a[1]-o[1])*(b[2]-o[2]) - (a[2]-o[2])*(b[1]-o[1]) end
+    local h = {}
+    for _,q in ipairs(p) do
+      while #h >= 2 and cr(h[#h-1], h[#h], q) <= 0 do h[#h] = nil end
+      h[#h+1] = q
+    end
+    local m = #h+1
+    for i=#p-1,1,-1 do
+      local q = p[i]
+      while #h >= m and cr(h[#h-1], h[#h], q) <= 0 do h[#h] = nil end
+      h[#h+1] = q
+    end
+    h[#h] = nil
+    return h, cr
+  end
+  local function fits (t, cs, vx, vy)
+    local p = {}
+    for _,c in ipairs(cs) do for k=1,36 do p[#p+1] = {c[1]+t*hx[k], c[2]+t*hy[k]} end end
+    local h, cr = hull(p)
+    for i=1,#h do
+      local a, b = h[i], h[i % #h + 1]
+      for k=0,399 do
+        local f = k/400
+        if not inpoly(a[1]+f*(b[1]-a[1]), a[2]+f*(b[2]-a[2]), vx, vy) then return false end
+      end
+    end
+    for i=1,#vx do
+      local inside = true
+      for j=1,#h do
+        if cr(h[j], h[j % #h + 1], {vx[i], vy[i]}) <= 0 then inside = false ; break end
+      end
+      if inside then return false end
+    end
+    return true
+  end
+  local function reference (x, y, ddx, ddy, vx, vy)
+    local cs = {{x+ddx, y+ddy}, {x-ddx, y-ddy}}
+    local lo, hi = 0, 10
+    for _=1,60 do local t = (lo+hi)/2 ; if fits(t, cs, vx, vy) then lo = t else hi = t end end
+    return lo
+  end
+  local function margin (vx, vy, x, y, ddx, ddy)
+    local seq = sequence { l=1, refer='entry',
+      marker 'a' { at=0, apertype='polygon', aperture={vx=vx, vy=vy} } }
+    local t = mtable { {'name'}, 'kind', 's', 'slc', 'eidx', 'x', 'y', 'pt',
+                       'beta11', 'beta22', 'dx', 'dy' }
+    t = t + { 'a', 'marker', 0, -2, seq:index_of('a'), x, y, 0, 1, 1, ddx, ddy }
+    return aper_n1 { sequence=seq, beam=bm, mtable=t, halo={1,1,1,1},
+                     bbeat=1, cor=0, dp=1, dparx=0, dpary=0 }.n1min
+  end
+  -- box with a thin spike from the top wall: base (bx+-w, 3), tip (tx, ty)
+  local function spiked (bx, w, tx, ty)
+    return {{-4,-3}, {4,-3}, {4,3}, {bx+w,3}, {tx,ty}, {bx-w,3}, {-4,3}}
+  end
+  local ta = 95*pi/180
+  local cases = { -- name, vertices, center, dispersion, n1 of the old rule (halo apex rays at the two ends)
+    { 'spike between apex rays', spiked(1.5*cos(ta)*2, 0.01, 1.5*cos(ta), 1.5*sin(ta)), 0, 0, 0, 0, 3 },
+    { 'spike in the swept band', spiked(0.5, 0.01, 0.2, 1.3), 0, 0, 1, 0.3, 1.4931 },
+    { 'spike in the band, offset', spiked(-1.2, 0.02, -0.7, 0.9), 0.3, -0.2, 0.8, -0.4, 2.3536 },
+    { 'spike across the path', spiked(0.3, 0.01, 0.3, -0.2), 0, 0, 1, 0, 0.6994 },
+  }
+  for _,c in ipairs(cases) do
+    local v, x, y, ddx, ddy = c[2], c[3], c[4], c[5], c[6]
+    local vx0, vy0 = {}, {}
+    for i=1,#v do vx0[i], vy0[i] = v[i][1], v[i][2] end
+    for _,sg in ipairs{1,-1} do
+      local ref = reference(x, y, sg*ddx, sg*ddy, vx0, vy0)
+      for _,dir in ipairs{1,-1} do
+        for start=1,#v do
+          local vx, vy = {}, {}
+          for i=1,#v do
+            local q = v[(start-1+dir*(i-1)) % #v+1]
+            vx[i], vy[i] = q[1], q[2]
+          end
+          local n1 = margin(vx, vy, x, y, sg*ddx, sg*ddy)
+          local msg = string.format('%s dir=%d start=%d sign=%d: n1 %.15g, reference %.15g',
+                                    c[1], dir, start, sg, n1, ref)
+          if ref < 1e-9 then assertEquals(n1, 0, msg) -- path across the pipe
+          else assertTrue(abs(n1-ref) <= 1e-9*ref, msg) end
+          assertTrue(ref < 0.9*c[7], msg..' (case not discriminating)')
+        end
+      end
+    end
+  end
+  -- convex polygon: the rectangle up to rounding, with and without dispersion
+  for _,d in ipairs{{0,0}, {0.5,-0.3}} do
+    local seq = sequence { l=1, refer='entry', marker 'a' { at=0, apertype='rectangle', aperture={4,3} } }
+    local t = mtable { {'name'}, 'kind', 's', 'slc', 'eidx', 'x', 'y', 'pt',
+                       'beta11', 'beta22', 'dx', 'dy' }
+    t = t + { 'a', 'marker', 0, -2, seq:index_of('a'), 0.4, -0.3, 0, 1, 1, d[1], d[2] }
+    local nr = aper_n1 { sequence=seq, beam=bm, mtable=t, halo={1,1,1,1},
+                         bbeat=1, cor=0, dp=1, dparx=0, dpary=0 }.n1min
+    local np = margin({-4,4,4,-4}, {-3,-3,3,3}, 0.4, -0.3, d[1], d[2])
+    assertTrue(abs(np-nr) <= 1e-14*nr, string.format('convex polygon %.17g, rectangle %.17g', np, nr))
+  end
+end
+
 -- damaps of less than 6 variables are rejected (they crashed in the C++ flow: no t, pt)
 function TestTrackMADX:testInvalidDamapNv ()
   local assertErrorMsgContains in MAD.utest
