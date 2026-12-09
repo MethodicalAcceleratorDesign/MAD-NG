@@ -76,7 +76,9 @@
     on all the maps, the parents and the assemblies: the survey frames are
     those of the attribute of the resulting values, bit for bit (edir, sdir,
     misalign true and false), the ray is continuous across their patches
-    (testSeqMisalign). Sub-elements: an
+    (testSeqMisalign). A misalignment written on the entry or the exit of an
+    assembly in the sequence (seq[i]) is written on both, as seq.A, local to
+    the sequence, also on its copy (testAssemblyEndsMisalign). Sub-elements: an
     element with sub-elements (marker, tilted thin multipole, thick element) is
     the element cut in pieces at the sub-elements (fringes at its ends only,
     tilt of the parent added to the sub-elements), the misaligned element is
@@ -4043,6 +4045,102 @@ function TestTrackMaps:testSeqMisalign ()
     assertTrue(dp > 24, 'control: wrong ray not seen')
   end
   if report.seqmis then report.seqmis(nsv, nray) end
+end
+
+-- misalign of an assembly written on its entry or its exit (seq[i]) is written on both, as seq.A (the name
+-- of the two, local to the sequence): survey frames (edir, sdir) and maps (order 3, particle; the matrix,
+-- Lua and C++) equal to those of seq.A bit for bit, and to the attribute at construction, for a pose on the
+-- entry, on the exit, nil after a pose, nil on an attribute at construction; another sequence holding the
+-- same assembly is unchanged; the copy of the sequence links its own entry and exit; over the 4 assemblies
+-- (each nested assembly by its own ends); the survey ends on the nominal frame (was: closure of the exit
+-- missing, end frame 9.0e-3 away; the copy linked to the original: seq:misalign failed on it)
+function TestTrackMaps:testAssemblyEndsMisalign ()
+  local col = {'x','y','z','theta','phi','psi'}
+  local function build (t, attr)
+    local c = {}
+    for i=5,#t do c[#c+1] = type(t[i]) == 'table' and build(t[i], attr) or asm_elems[t[i]](1, 1) end
+    c.at, c.l, c.misalign = t[2], t[3], attr and t[4] or nil
+    return E.assembly (t[1]) (c)
+  end
+  local seqof = \o,edir -> sequence 'sasm' { l=5, refer='entry', dir=edir, o }
+  local mk    = \a,edir,attr -> seqof(build(a[2], attr), edir)
+  local function ends (s, nm)
+    local i1, i2 ; for i=1,#s do if s[i].name == nm then i1, i2 = i1 or i, i end end
+    return i1, i2
+  end
+  local function asms (t, r)
+    r = r or {} ; r[#r+1] = {t[1], t[4]}
+    for i=5,#t do if type(t[i]) == 'table' then asms(t[i], r) end end
+    return r
+  end
+  local function sv_diff (s1, s2, sdir)
+    local t1 = survey { sequence=s1, dir=sdir, misalign=true, save='atall', observe=0 }
+    local t2 = survey { sequence=s2, dir=sdir, misalign=true, save='atall', observe=0 }
+    assertTrue(#t1 == #t2)
+    local n = 0
+    for i=1,#t1 do for _,v in ipairs(col) do if t1[v][i] ~= t2[v][i] then n = n+1 end end end
+    return n
+  end
+  local function trk_same (s1, s2, b, sdir, cm)
+    local M, N = seq_run(s1, b, sdir, cm, 3), seq_run(s2, b, sdir, cm, 3)
+    local p, q = seq_run(s1, b, sdir, cm, 0), seq_run(s2, b, sdir, cm, 0)
+    local d = dist(M, N)
+    for _,k in ipairs(names) do d = max(d, abs(p[k]-q[k])) end
+    return d == 0
+  end
+  for _,a in ipairs(assemblies) do
+    local am = asms(a[2])
+    -- name, sequence by seq[i], reference by seq.A
+    local cases = {
+      { 'entry pose', \e -> do local s = mk(a,e) ; for _,x in ipairs(am) do s[(ends(s,x[1]))].misalign = x[2] end
+                               return s end,
+                      \e -> do local s = mk(a,e) ; for _,x in ipairs(am) do s[x[1]].misalign = x[2] end ; return s end },
+      { 'exit pose', \e -> do local s = mk(a,e)
+                              for _,x in ipairs(am) do local _,i2 = ends(s,x[1]) ; s[i2].misalign = x[2] end
+                              return s end,
+                     \e -> mk(a,e,true) },
+      { 'nil after pose', \e -> do local s = mk(a,e)
+                                   for _,x in ipairs(am) do s[x[1]].misalign = x[2] ; s[(ends(s,x[1]))].misalign = nil end
+                                   return s end,
+                          \e -> mk(a,e) },
+      { 'nil on attribute', \e -> do local s = mk(a,e,true)
+                                     for _,x in ipairs(am) do local _,i2 = ends(s,x[1]) ; s[i2].misalign = nil end
+                                     return s end,
+                            \e -> do local s = mk(a,e,true) ; for _,x in ipairs(am) do s[x[1]].misalign = nil end
+                                     return s end },
+      { 'other sequence', \e -> do local o = build(a[2]) ; local s1, s2 = seqof(o,e), seqof(o,e)
+                                   for _,x in ipairs(am) do s1[(ends(s1,x[1]))].misalign = x[2] end
+                                   return s2 end,
+                          \e -> mk(a,e) },
+      { 'copy', \e -> do local s = mk(a,e):copy()
+                         for _,x in ipairs(am) do local _,i2 = ends(s,x[1]) ; s[i2].misalign = x[2] end
+                         return s end,
+                \e -> mk(a,e,true) },
+    }
+    for _,c in ipairs(cases) do
+      for _,edir in ipairs{1,-1} do
+        local s, r = c[2](edir), c[3](edir)
+        for _,sdir in ipairs{1,-1} do
+          local msg = string.format('assembly %s %s edir=%d sdir=%d', a[1], c[1], edir, sdir)
+          local n = sv_diff(s, r, sdir)
+          assertTrue(n == 0, string.format('%s: %d survey values differ from seq.A', msg, n))
+        end
+        local r0 = exit_dist(s, mk(a,edir), 1)
+        assertTrue(r0 <= 24, string.format('assembly %s %s edir=%d: survey end %.1f eps', a[1], c[1], edir, r0))
+      end
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        local s, r = c[2](edir), c[3](edir)
+        for _,cm in ipairs{true,false} do
+          assertTrue(trk_same(s, r, b, sdir, cm), string.format('assembly %s %s%s %s: maps differ from seq.A',
+                                                                 a[1], c[1], cfg, cm and 'C++' or 'Lua'))
+        end
+      end)
+    end
+    -- seq:misalign on the copy (was: unexpected error, link to the original)
+    local s = mk(a,1):copy()
+    for _,x in ipairs(am) do s:misalign('place', x[2], s[(ends(s,x[1]))]) end
+    assertEquals(sv_diff(s, mk(a,1,true), 1), 0)
+  end
 end
 
 -- control: the equivalences see a misalignment, a strength or a ray wrong by a relative 1e-10, a thin
