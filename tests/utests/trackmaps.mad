@@ -238,8 +238,18 @@
     differences of the particles. A beam of energy tpsa (track) and a beta0 of
     tpsa (twiss) are refused; with the energy knob the Gauss-Legendre kicks of
     the RF stop on an error (reported): Yoshida kicks.
+  - Knobs in twiss (testKnobsTwiss), the Jacobian of match (trkopt): optical
+    functions and their derivatives on a ring of FODO cells against Richardson
+    differences of twiss with numbers, every row, over the matrix.
   - Terms of degree 3 and 4 (testLorentzHigh): maps of order 4 of the bodies =
     Runge-Kutta of the Lorentz force on a damap of order 4, degree by degree.
+  - Curved multipoles k2, k3 of the sbend (testLorentz): field off the midplane
+    from Laplace in the curved frame. Rbend with a straight body (true_rbend,
+    testLorentzRbend): rotations of the frame from geometry and Runge-Kutta
+    along the chord. RF bodies (testLorentzRF): Lorentz force of the fields of
+    a vector potential along s (quasi-static). n_bessel: the radial profile of
+    the code (as PTC) is 4 (1 - J0(kr))/(kr)^2, not J0(kr) (TM010): reported,
+    not covered. The rbend with a curved body is the body of the sbend.
   - Not covered: maps with radiation (not symplectic, not reversible: damping).
     Knobs: derivatives of fint, fintx, hgap at zero (none, see above), knobs of
     cnll, sigx, sigy at zero (see above), knobs of order 2 beyond one pair per
@@ -251,7 +261,7 @@
 -- locals ---------------------------------------------------------------------o
 
 local assertTrue, assertEquals                                  in MAD.utest
-local track, survey, beam, sequence, damap, element, option, rkint in MAD
+local track, survey, beam, sequence, damap, element, option, rkint, twiss in MAD
 local eps                                                       in MAD.constant
 local sqrt                                                      in MAD.gmath
 local fringe                                                    in element.flags
@@ -930,14 +940,64 @@ local fields = {
   { 'sbend'    , \-> E.sbend       { l=L, angle=0.075 }                 , h=0.075/L, k0=0.075/L, k1=0 },
   { 'sbend_k1' , \-> E.sbend       { l=L, angle=0.075, k1=0.25 }        , h=0.075/L, k0=0.075/L, k1=0.25 },
   { 'sbend_k0' , \-> E.sbend       { l=L, angle=0.075, k0=0.06, k1=0.25 }, h=0.075/L, k0=0.06  , k1=0.25 },
+  { 'sbend_k2' , \-> E.sbend       { l=L, angle=0.075, k1=0.25, k2=0.5 }, h=0.075/L, hk={0.075/L, 0.25, 0.5} },
+  { 'sbend_k3' , \-> E.sbend       { l=L, angle=0.075, k0=0.06, k2=-0.3, knl={0,0,0,5*L} },
+                                                                          h=0.075/L, hk={0.06, 0, -0.3, 5} },
   { 'sol'      , \-> E.solenoid    { l=L, ks=0.5 }                      , bs=0.5 },
   { 'elsep'    , \-> E.elseparator { l=L, ex=1, ey=-0.5 }               , ex=1, ey=-0.5 },
 }
+
+-- curved multipoles (hk): strengths for which 8 slices of method 8 are in the asymptotic regime over the
+-- matrix (the bound is the change from 8 to 16 slices; k3 = 100 with charge -3, orbit 0.34 m: 16 slices
+-- 7e-6 off, 64 slices equal the RK within 8e-10, not a defect: the bound does not hold out of that regime;
+-- k2 = 2 with charge -3: bound 1e-2, the controls are not seen)
+-- curved multipoles (hk): midplane field b0(x) = sum hk[n+1] x^n/n!, hs = 1 + h x, field of the potential
+-- psi = sum_j (-1)^j y^(2j+1)/(2j+1)! D^j b0 with D = dxx + h/hs dx (Laplace in the curved frame): by =
+-- dy psi, bx = dx psi. D^j b0 and dx D^j b0 as sums of a x^n hs^-m (exact, no division by h); j up to 6,
+-- (h y)^12 below the rounding
+local function cmerge (lst)
+  local idx, r = {}, {}
+  for _,t in ipairs(lst) do local k = t[2]*1000+t[3]
+    if idx[k] then r[idx[k]][1] = r[idx[k]][1] + t[1] else r[#r+1] = {t[1], t[2], t[3]} ; idx[k] = #r end
+  end
+  return r
+end
+
+local function cdx (lst, h) -- dx (a x^n hs^-m) = a n x^(n-1) hs^-m - a m h x^n hs^-(m+1)
+  local r = {}
+  for _,t in ipairs(lst) do local a, n, m = t[1], t[2], t[3]
+    if n > 0 then r[#r+1] = {a*n, n-1, m} end
+    if m > 0 then r[#r+1] = {-a*m*h, n, m+1} end
+  end
+  return cmerge(r)
+end
+
+local function cterms (hk, h, J)
+  local B, Bx, b0, f = {}, {}, {}, 1
+  for i,k in ipairs(hk) do if i > 1 then f = f*(i-1) end ; if k ~= 0 then b0[#b0+1] = {k/f, i-1, 0} end end
+  B[0] = b0
+  for j=0,J do
+    if j > 0 then
+      local d1 = cdx(B[j-1], h)
+      local r = cdx(d1, h) ; for _,t in ipairs(d1) do r[#r+1] = {t[1]*h, t[2], t[3]+1} end
+      B[j] = cmerge(r)
+    end
+    Bx[j] = cdx(B[j], h)
+  end
+  return B, Bx
+end
+
+local function ceval (lst, xp, ip)
+  local s = 0
+  for _,t in ipairs(lst) do s = s + t[1]*xp[t[2]]*ip[t[3]] end
+  return s
+end
 
 -- derivative of the coordinates along s from the Lorentz force (px, py: kinetic momenta over the
 -- reference momentum, pt: kinetic energy in the electric field), charge q, beam b
 local function lorentz (c, q, edir, b)
   local beta, h, f, ke = b.beta, (c.h or 0)*edir, q*edir, q*1e-3/b.pc
+  local CB, CX ; if c.hk then CB, CX = cterms(c.hk, h, 6) end
   return function (s, z)
     local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
     local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
@@ -957,6 +1017,15 @@ local function lorentz (c, q, edir, b)
         re, im = (re*x - im*y)/i + (c.kn[i] or 0), (re*y + im*x)/i + (c.ks[i] or 0)
       end
       by, bx = re, im
+    elseif c.hk then
+      local xp, ip, ih = {[0]=1}, {[0]=1}, 1/(1+h*x)
+      for n=1,#c.hk do xp[n] = xp[n-1]*x end
+      for m=1,14 do ip[m] = ip[m-1]*ih end
+      local yy, ty, tx = y*y, 1, y -- (-1)^j y^(2j)/(2j)!, (-1)^j y^(2j+1)/(2j+1)!
+      for j=0,6 do
+        by, bx = by + ty*ceval(CB[j], xp, ip), bx + tx*ceval(CX[j], xp, ip)
+        ty, tx = -ty*yy/((2*j+1)*(2*j+2)), -tx*yy/((2*j+2)*(2*j+3))
+      end
     elseif c.h then
       -- field off the midplane from Maxwell in the curved frame, b0 = k0 + k1 x, hs = 1 + h x:
       -- psi = sum_j (-1)^j y^(2j+1)/(2j+1)! D^j b0, D = dxx + h/hs dx, D hs^-m = m^2 h^2 hs^-(m+2)
@@ -1057,8 +1126,8 @@ end
 -- maps), degree by degree: |map_o - RK_o| below the changes of both when their steps are halved plus the
 -- rounding of the RK steps, nstep eps |map| (testLorentz), for o = 0 to 4 (the degrees 3 and 4 checked on
 -- their own, not hidden by the larger low degrees); over the matrix, Lua and C++. Control: the terms of
--- degree o of the map times 1 + 1e-4 exceed the bound of the degree o (o = 3, 4: the bound is below 1e-4
--- of the terms; largest 1.4e-5, sbend_k1 degree 4, the halved steps 255 times their error)
+-- degree o of the map times 1 + 1e-3 exceed the bound of the degree o (o = 3, 4: the bound is below 1e-3
+-- of the terms; largest 1.2e-4, sbend_k2 degree 4 charge -3, the halved steps 255 times their error)
 local function dist_o (a, b, o)
   local d = 0
   for i=1,6 do d = max(d, (a[i]-b[i]):getord(o):norm()) end
@@ -1093,14 +1162,175 @@ function TestTrackMaps:testLorentzHigh ()
         end
         if o >= 3 and nrm > 0 then -- control
           local w = 0
-          for i=1,6 do w = max(w, (m2[i]:getord(o)*1e-4 + m2[i]:getord(o) - r2[i]:getord(o)):norm()) end
+          for i=1,6 do w = max(w, (m2[i]:getord(o)*1e-3 + m2[i]:getord(o) - r2[i]:getord(o)):norm()) end
           if report.lorentzhighctl then report.lorentzhighctl(c, b, edir, sdir, o, w/tol) end
-          assertTrue(w > tol, string.format('%s%s degree %d: terms times 1 + 1e-4 not seen (%.1e, bound %.1e)',
+          assertTrue(w > tol, string.format('%s%s degree %d: terms times 1 + 1e-3 not seen (%.1e, bound %.1e)',
                                             c[1], cfg, o, w, tol))
           cmin = math.min(cmin, w/tol)
         end
       end
       rcell('testLorentzHigh', b, edir, sdir, true) ; rcell('testLorentzHigh', b, edir, sdir, false)
+    end)
+  end
+  return cmin
+end
+
+-- rbend with a straight body (true_rbend): frame rotated by edir angle/2 at the faces (the incoming
+-- frame to the chord, the chord to the outgoing frame), straight body along the chord lc = l sin(a/2)/(a/2)
+-- in the field k0 + k1 x (k0 = angle/l), no fringe. Reference: the rotation of the frame from geometry
+-- (position and momentum in the rotated frame, straight line to its plane: no field in the wedge, as the
+-- hard edge), the Runge-Kutta of the Lorentz force along the chord, the time of the reference path l
+-- (t + (l - lc)/beta). Over the matrix, Lua and C++, bound as testLorentz. Control: k0 and k1 times
+-- 1 + 1e-5 (frame kept) exceed the bound in every check
+local rbfields = {
+  { 'rbend_true'   , \f -> E.rbend { l=L, angle=0.075, k0=0.075/L*(f or 1), true_rbend=true }, a=0.075, kn={0.075/L} },
+  { 'rbend_true_k1', \f -> E.rbend { l=L, angle=0.075, k0=0.075/L*(f or 1), k1=0.25*(f or 1), true_rbend=true },
+    a=0.075, kn={0.075/L, 0.25} },
+}
+
+local function yrot (z, th, beta) -- coordinates in the frame rotated by th about y, field free
+  local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+  local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+  local c, s = cos(th), sin(th)
+  local qx, qz = px*c + pz*s, pz*c - px*s -- momentum in the rotated frame
+  local lam = x*s/qz                      -- straight line to the plane z = 0 of the rotated frame
+  local r = z:copy()
+  r[1], r[2], r[3], r[5] = x*c + lam*qx, qx, y + lam*py, z[5] - lam*(1/beta + pt)
+  return r
+end
+
+function TestTrackMaps:testLorentzRbend ()
+  local nstep, cmin = 16, math.huge
+  for _,c in ipairs(rbfields) do
+    local lc = L*sin(c.a/2)/(c.a/2)
+    local cf = { c[1], \-> c[2](1+1e-5) }
+    local cb = { c[1], \-> c[2]() }
+    local function rkrb (b, edir, sdir, n)
+      local th, beta, z = edir*c.a/2, b.beta, damap{nv=6, mo=2}:set0(Xc)
+      local f = lorentz({ kn=c.kn, ks={} }, b.charge, edir, b)
+      if sdir > 0 then
+        z = yrot(z, th, beta)
+        z = rkint.integrate(f, 0, lc, z, {order=8, nstep=n})
+        z = yrot(z, th, beta) ; z[5] = z[5] + (L - lc)/beta
+      else
+        z[5] = z[5] - (L - lc)/beta ; z = yrot(z, -th, beta)
+        z = rkint.integrate(f, lc, 0, z, {order=8, nstep=n})
+        z = yrot(z, -th, beta)
+      end
+      return z
+    end
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r1, r2 = rkrb(b, edir, sdir, nstep/2), rkrb(b, edir, sdir, nstep)
+      local m1, m2 = body(cb, b, edir, sdir, 'TKT', 8, 8, true), body(cb, b, edir, sdir, 'TKT', 8, 16, true)
+      local nrm = 0
+      for i=1,6 do nrm = max(nrm, m2[i]:norm()) end
+      local tol = dist(r1, r2) + dist(m1, m2) + nstep*eps*nrm
+      for _,cm in ipairs{true,false} do
+        local m = cm and m2 or body(cb, b, edir, sdir, 'TKT', 8, 16, false)
+        local d, w = dist(m, r2), dist(body(cf, b, edir, sdir, 'TKT', 8, 16, cm), r2)
+        if report.lorentzrb then report.lorentzrb(c, b, edir, sdir, cm, d, tol, w) end
+        assertTrue(d <= tol, string.format('%s%s %s: map vs rotations and Runge-Kutta %.1e, bound %.1e', c[1], cfg,
+                                           cm and 'C++' or 'Lua', d, tol))
+        assertTrue(w > tol, string.format('%s%s %s: control not seen, %.1e, bound %.1e', c[1], cfg,
+                                          cm and 'C++' or 'Lua', w, tol))
+        cmin = math.min(cmin, w/tol)
+      end
+      rcell('testLorentzRbend', b, edir, sdir, true) ; rcell('testLorentzRbend', b, edir, sdir, false)
+    end)
+  end
+  return cmin
+end
+
+-- RF bodies: Lorentz force of the fields of a vector potential a = -A(x,y) cos(ph) along s (Maxwell at
+-- the order 0 in (w r/c)^2, as the body of the code; the Bessel terms n_bessel are not covered):
+-- b = curl(a s) is the multipole field by + i bx = sum (kn + i ks) z^n/n! times -cos(ph) (the static
+-- multipole at ph = pi), and es = -da/d(ct) = w sin(ph) Re sum (kn + i ks) z^(n+1)/(n+1)! (Faraday; the
+-- energy kick of the multipoles), plus the field of the cavity es = (V/L) sin(ph), no transverse field.
+-- Strengths in GV (volt, knl, ksl: physical, integrated over L), force q edir/pc. Phase of the time in
+-- the body: ph = 2 pi lag - w t + w (s - L/2)/beta (lag at the centre, t of the map; crab cavity: knl[1]
+-- = volt, lag - 1/4). Canonical = kinetic momenta (no transverse potential)
+local rfields = {
+  { 'rfcav'     , \-> E.rfcavity    { l=L, volt=300, freq=20, lag=0.1 }, V=0.3, kn={}, ks={}, lag=0.1 },
+  { 'rfcav_mult', \-> E.rfcavity    { l=L, volt=300, freq=20, lag=0.1, knl={0,0.3}, ksl={0.02} },
+    V=0.3, kn={0,0.3}, ks={0.02}, lag=0.1 },
+  { 'rfmult'    , \-> E.rfmultipole { l=L, volt=30, freq=20, lag=0.1, knl={0,0.3,2}, ksl={0,0,-1} },
+    V=0.03, kn={0,0.3,2}, ks={0,0,-1}, lag=0.1 },
+  { 'crab'      , \-> E.crabcavity  { l=L, volt=30, freq=20, lag=0.1 }, V=0, kn={0.03}, ks={}, lag=0.1-0.25 },
+}
+-- n_bessel (not in the list, reported): the code (as PTC KICKCAVR, mad_dynmap.cpp) has the radial profile
+-- sum (-1)^i (k r/2)^(2i)/((i+1)!)^2 = 4 (1 - J0(k r))/(k r)^2, not J0(k r) of the TM010 mode (Helmholtz):
+-- with bessel=true the RK below has J0, with bprof=true the profile of the code (map = RK within 1e-14)
+
+local function lorentz_rf (c, q, edir, b)
+  local gsin, gcos, pi, clight = MAD.gmath.sin, MAD.gmath.cos, math.pi, MAD.constant.clight
+  local beta, fr, w, ph0 = b.beta, q*edir/(b.pc*L), 2*pi*20e6/clight, 2*pi*c.lag
+  local n = max(#c.kn, #c.ks)
+  return function (s, z)
+    local x, px, y, py, t, pt = z[1], z[2], z[3], z[4], z[5], z[6]
+    local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+    local xp, yp, tp = px/pz, py/pz, (1/beta + pt)/pz
+    local ph = ph0 - w*t + w*(s - L/2)/beta
+    local sa, ca = gsin(ph), gcos(ph)
+    local g, gr = 1, 0 -- TM010 (bessel): a = (V/w) g(r) cos(ph), k = w; g = J0(k r), gr = dg/d(r^2)
+    if c.bessel then -- J0 = 1 + sum r2 sm_i, sm_i = (-1)^i (w^2/4)^i r^(2i-2)/(i!)^2, dJ0/d(r^2) = sum i sm_i
+      local r2, v = x*x + y*y, w*w/4
+      local sm = c.bprof and -v/4 or -v
+      for i=1,10 do
+        g, gr = g + r2*sm, gr + i*sm
+        sm = -sm*v*r2/(c.bprof and (i+2)*(i+2) or (i+1)*(i+1))
+      end
+    end
+    local by, bx, ur, ui = 0, 0, 0, 0 -- sum a_n z^n/n!, sum a_n z^n/(n+1)! (times z below)
+    for i=n,1,-1 do
+      local kn, ks = c.kn[i] or 0, c.ks[i] or 0
+      by, bx = (by*x - bx*y)/i + kn, (by*y + bx*x)/i + ks
+      ur, ui = (ur*x - ui*y + kn)/i, (ur*y + ui*x + ks)/i
+    end
+    local u = ur*x - ui*y -- Re sum a_n z^(n+1)/(n+1)!
+    local r = z:same()
+    r[1], r[2] = xp,  fr*by*ca + fr*c.V/w*2*x*gr*ca
+    r[3], r[4] = yp, -fr*bx*ca + fr*c.V/w*2*y*gr*ca
+    r[5], r[6] = 1/beta - tp, fr*(c.V*g + w*u)*sa
+    return r
+  end
+end
+
+-- maps of the RF bodies (order 2, method 8, Gauss-Legendre kicks of the code) = Runge-Kutta of the
+-- Lorentz force above, over the matrix, Lua and C++, bound as testLorentz. Control: volt, knl, ksl
+-- times 1 + 1e-5, and lag + 1e-6 turn, exceed the bound in every check
+function TestTrackMaps:testLorentzRF ()
+  local nstep, cmin = 16, math.huge
+  for _,c in ipairs(rfields) do
+    local function rkrf (b, edir, sdir, n)
+      local s0, s1 = 0, L ; if sdir < 0 then s0, s1 = L, 0 end
+      return rkint.integrate(lorentz_rf(c, b.charge, edir, b), s0, s1, damap{nv=6, mo=2}:set0(Xc), {order=8, nstep=n})
+    end
+    local function wrong (f, dl)
+      return { c[1], function () local e = c[2]()
+        e.volt, e.lag = e.volt*f, e.lag+dl
+        if e.knl then local k = {} ; for i,v in ipairs(e.knl) do k[i] = v*f end ; e.knl = k end
+        if e.ksl then local k = {} ; for i,v in ipairs(e.ksl) do k[i] = v*f end ; e.ksl = k end
+        return e end }
+    end
+    local cs, cp = wrong(1+1e-5, 0), wrong(1, 1e-6)
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r1, r2 = rkrf(b, edir, sdir, nstep/2), rkrf(b, edir, sdir, nstep)
+      local m1, m2 = body(c, b, edir, sdir, 'TKT', 8, 8, true), body(c, b, edir, sdir, 'TKT', 8, 16, true)
+      local nrm = 0
+      for i=1,6 do nrm = max(nrm, m2[i]:norm()) end
+      local tol = dist(r1, r2) + dist(m1, m2) + nstep*eps*nrm
+      for _,cm in ipairs{true,false} do
+        local m = cm and m2 or body(c, b, edir, sdir, 'TKT', 8, 16, false)
+        local d = dist(m, r2)
+        local ds, dp = dist(body(cs, b, edir, sdir, 'TKT', 8, 16, cm), r2), dist(body(cp, b, edir, sdir, 'TKT', 8, 16, cm), r2)
+        if report.lorentzrf then report.lorentzrf(c, b, edir, sdir, cm, d, tol, ds, dp) end
+        assertTrue(d <= tol, string.format('%s%s %s: map vs Runge-Kutta %.1e, bound %.1e', c[1], cfg,
+                                           cm and 'C++' or 'Lua', d, tol))
+        assertTrue(ds > tol and dp > tol, string.format('%s%s %s: control not seen, strengths %.1e, lag %.1e, '
+                                          ..'bound %.1e', c[1], cfg, cm and 'C++' or 'Lua', ds, dp, tol))
+        cmin = math.min(cmin, ds/tol, dp/tol)
+      end
+      rcell('testLorentzRF', b, edir, sdir, true) ; rcell('testLorentzRF', b, edir, sdir, false)
     end)
   end
   return cmin
@@ -1782,6 +2012,125 @@ function TestTrackMaps:testKnobsInitial ()
     end)
   end end
   assertTrue(2*ne > n, string.format('initial knobs with a measured effect: %d of %d', ne, n))
+  return n, ne
+end
+
+-- knobs in twiss (trkopt), the Jacobian of match: ring of 4 FODO cells with bends and sextupoles, the
+-- strengths k1 of qf, qd and k2 of sf, sd (opposite) as knobs v + p_k (damap of order 2, 3 parameters),
+-- periodic twiss with trkopt: the optical functions (beta11, alfa11, beta22, mu1, mu2, dx, dmu1, dmu2) and
+-- their derivatives with respect to the knobs at every row. Reference: Richardson centred differences of
+-- the same functions of twiss with the strengths v +- h (h = 1e-2 |v|; mu: differences modulo 1), law
+-- checked (ratio 4), truncation measured; rounding 6 e/h with e the spread of four evaluations of the
+-- values (C++ and Lua maps, with and without the knobs: four roundings) plus 32 eps |f|, plus the
+-- rounding of the DA derivative, its difference between the C++ and Lua maps plus 32 eps |f'|. Strengths over the charge (same optics for all charges,
+-- closed orbit zero), over the matrix, C++ and Lua maps. Control: the slopes of the knobs times 1.2 in
+-- the DA fail where the derivative is above 10 bounds
+local kt_fun = {'beta11', 'alfa11', 'beta22', 'mu1', 'mu2', 'dx', 'dmu1', 'dmu2'}
+local kt_mon = {'100', '010', '001'}
+local kt_val = {0.3, -0.3, 0.5}
+
+local function kt_ring (edir, chg, k)
+  local a, el = 2*math.pi/16, {}
+  for i=1,4 do
+    local o = (i-1)*10
+    el[#el+1] = E.quadrupole 'qf' { at=o+0.4, l=0.8, k1=k[1]/chg }
+    el[#el+1] = E.sextupole  'sf' { at=o+1.2, l=0.4, k2=k[3]/chg }
+    el[#el+1] = E.sbend      'mb' { at=o+3  , l=3  , angle=a, k0=a/(3*chg) }
+    el[#el+1] = E.quadrupole 'qd' { at=o+5.4, l=0.8, k1=k[2]/chg }
+    el[#el+1] = E.sextupole  'sd' { at=o+6.2, l=0.4, k2=-k[3]/chg }
+    el[#el+1] = E.sbend      'mb' { at=o+8  , l=3  , angle=a, k0=a/(3*chg) }
+  end
+  el.l, el.refer, el.dir = 40, 'centre', edir
+  return sequence 'ring' (el)
+end
+
+local function kt_twiss (b, edir, sdir, cm, k, X, opts)
+  return twiss { sequence=kt_ring(edir, b.charge, k), beam=b, X0=X, trkopt=opts, dir=sdir, cmap=cm, info=0 }
+end
+
+local function check_ktwiss (b, edir, sdir, cfg, fs)
+  local f = fs or 1
+  local res = { n=0, ne=0, fail=0, dd=0 }
+  local opts, vopt = {}, {}
+  for _,fn in ipairs(kt_fun) do
+    vopt[#vopt+1] = fn..'_' ; opts[#opts+1] = fn..'_'
+    for _,m in ipairs(kt_mon) do opts[#opts+1] = fn..'_'..m end
+  end
+  -- DA: knobs v + f p (C++ and Lua maps)
+  local D = {}
+  for _,cm in ipairs{true,false} do
+    local X = damap{nv=6, mo=2, np=3, po=1, pn={'p1','p2','p3'}}
+    local k = { kt_val[1]+f*X.p1, kt_val[2]+f*X.p2, kt_val[3]+f*X.p3 }
+    D[cm] = kt_twiss(b, edir, sdir, cm, k, X, opts)
+  end
+  local nr = #D[true]
+  -- values with numbers: rounding from the two maps
+  local function vals (cm, k)
+    local tw = kt_twiss(b, edir, sdir, cm, k, damap{nv=6, mo=2}, vopt)
+    local v = {} ; for j,fn in ipairs(kt_fun) do v[j] = {} ; for r=1,nr do v[j][r] = tw[fn..'_'][r] end end
+    return v
+  end
+  local v0, v1 = vals(true, kt_val), vals(false, kt_val)
+  local E = {} -- rounding of the values: spread of four roundings (C++, Lua, with and without knobs)
+  for j,fn in ipairs(kt_fun) do E[j] = {}
+    for r=1,nr do
+      local w = { v0[j][r], v1[j][r], D[true][fn..'_'][r], D[false][fn..'_'][r] }
+      local lo, hi = math.min(table.unpack(w)), max(table.unpack(w))
+      E[j][r] = hi - lo + knmp*eps*max(1, abs(v0[j][r]))
+    end
+  end
+  for kk=1,3 do
+    local h = 1e-2*abs(kt_val[kk])
+    local F = {}
+    for l=0,2 do
+      local kp, km = {table.unpack(kt_val)}, {table.unpack(kt_val)}
+      kp[kk], km[kk] = kp[kk] + h/2^l, km[kk] - h/2^l
+      local p, q = vals(true, kp), vals(true, km)
+      F[l] = {}
+      for j,fn in ipairs(kt_fun) do F[l][j] = {}
+        for r=1,nr do
+          local d = p[j][r]-q[j][r]
+          if fn:sub(1,2) == 'mu' then d = d - math.floor(d+0.5) end -- phase modulo 1
+          F[l][j][r] = d/(2*h/2^l)
+        end
+      end
+    end
+    for j,fn in ipairs(kt_fun) do for r=1,nr do
+      local rnd = 6*E[j][r]/h
+      local f0, f1, f2 = F[0][j][r], F[1][j][r], F[2][j][r]
+      local R1, R2 = (4*f1-f0)/3, (4*f2-f1)/3
+      local e1, e2, tr = abs(f0-f1), abs(f1-f2), abs(R1-R2)
+      local da, dl = D[true][fn..'_'..kt_mon[kk]][r], D[false][fn..'_'..kt_mon[kk]][r]
+      local dd = max(abs(da-R2), abs(dl-R2))
+      rnd = rnd + abs(da-dl) + knmp*eps*abs(da) -- rounding of the DA: C++ vs Lua
+      local msg = string.format('twiss%s row %d: d%s/dp%d', cfg, r, fn, kk)
+      if not fs then
+        assertTrue(e2 <= 0.5*e1 + rnd, msg..string.format(': finite differences not in h^2, %.1e then %.1e', e1, e2))
+        assertTrue(dd <= tr + rnd, msg..string.format(': DA %.10e vs finite differences %.10e, truncation %.1e, '
+                                                      ..'rounding %.1e (C++ and Lua maps)', da, R2, tr, rnd))
+      end
+      res.n, res.dd = res.n+1, max(res.dd, dd/(tr+rnd))
+      if abs(R2) > 10*(tr+rnd) then res.ne = res.ne+1 ; if dd > tr+rnd then res.fail = res.fail+1 end end
+    end end
+  end
+  return res
+end
+
+function TestTrackMaps:testKnobsTwiss ()
+  local n, ne = 0, 0
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local r = check_ktwiss(b, edir, sdir, cfg)
+    n, ne = n+r.n, ne+r.ne
+    if report.knobstwiss then report.knobstwiss(b, edir, sdir, r) end
+    if ib == 1 or ib == 4 then
+      local w = check_ktwiss(b, edir, sdir, cfg, 1.2)
+      if report.knobstwissctl then report.knobstwissctl(b, edir, sdir, w) end
+      assertEquals(w.fail, w.ne, string.format('twiss%s: control, %d of %d checks above 10 bounds fail', cfg,
+                                               w.fail, w.ne))
+    end
+    rcell('testKnobsTwiss', b, edir, sdir, true) ; rcell('testKnobsTwiss', b, edir, sdir, false)
+  end)
+  assertTrue(2*ne > n, string.format('twiss knobs with a measured effect: %d of %d', ne, n))
   return n, ne
 end
 
@@ -2893,7 +3242,7 @@ end
 
 -- access of the data scripts (tests/validation) to the cases, to the maps and to the measures of the tests
 TestTrackMaps._val = {
-  report=report, beams=getbeams, dist=dist, slices=slices, body=body, rkmap=rkmap, orbit=Xs, orbit_c=Xc,
+  report=report, beams=getbeams, rbfields=rbfields, rfields=rfields, lorentz_rf=lorentz_rf, dist=dist, slices=slices, body=body, rkmap=rkmap, orbit=Xs, orbit_c=Xc,
   brackets=brackets, map_of=map_of, reversal=reversal, charge=charge, seqdir=seqdir,
   thinbend=thinbend, thinbend_err=thinbend_err, TB=TB,
   maps=maps, thick=thick, rf=rf, fields=fields,

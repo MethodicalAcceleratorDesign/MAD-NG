@@ -86,6 +86,10 @@
                            the Lorentz equation at the order of the method
   - lorentz_high.csv       one line per body: largest |map - RK| / bound per
                            degree 0 to 4 (maps of order 4)
+  - lorentz_rbend.csv      rbend with a straight body: map vs rotations of the frame
+                           and Runge-Kutta along the chord, control
+  - lorentz_rf.csv         RF bodies: map vs Runge-Kutta of the fields of a vector
+                           potential, control
   - lorentz_matrix.csv     checks per cell of the matrix
   - lorentz_negative.csv   negative control, one line per body: failed checks
                            over checks, smallest |map - RK| over its bound
@@ -166,10 +170,36 @@ for i,c in ipairs(R.fields) do
 end
 V.csv('lorentz_high', {'body', 'element', 'degree 0', 'degree 1', 'degree 2', 'degree 3', 'degree 4'}, hrows)
 
+-- rbend with a straight body, RF bodies ------------------------------------------------------o
+
+local function more (test, hook, list)
+  local st, mt, n, cmin = {}, V.matrix(), 0, math.huge
+  R.report[hook] = function (c, b, edir, sdir, cm, d, tol, w, w2)
+    local s = st[c[1]] or { n=0, r=-1 } ; st[c[1]] = s
+    s.n, n = s.n+1, n+1
+    if d/tol > s.r then s.r, s.d, s.tol = d/tol, d, tol end
+    local cw = math.min(w/tol, w2 and w2/tol or math.huge)
+    s.c, cmin = math.min(s.c or math.huge, cw), math.min(cmin, cw)
+    mt:add(b, edir, sdir, d/tol, cm)
+  end
+  V.run(T, test)
+  R.report[hook] = nil
+  local rows = {}
+  for i,c in ipairs(list) do local s = st[c[1]] ; rows[i] = { c[1], V.kind(c), s.n, s.r, s.d, s.tol, s.c } end
+  return rows, mt, n, cmin
+end
+
+local rbrows, rbmat, rbn, rbc = more('testLorentzRbend', 'lorentzrb', R.rbfields)
+V.csv('lorentz_rbend', {'body', 'element', 'checks', 'largest |map - ref| / bound', '|map - ref|', 'bound',
+                        'control: smallest |map - ref| / bound'}, rbrows)
+local rfrows, rfmat, rfn, rfc = more('testLorentzRF', 'lorentzrf', R.rfields)
+V.csv('lorentz_rf', {'body', 'element', 'checks', 'largest |map - RK| / bound', '|map - RK|', 'bound',
+                     'control: smallest |map - RK| / bound'}, rfrows)
+
 local setup = [[
 Bodies alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3, y = 1.5e-2,
 py = 4e-3, t = 0, pt = 1e-3. Reference: Runge-Kutta of order 8 (MAD.rkint) of the equations of motion written
-from the Lorentz force in the field of the element (straight multipoles, sector bend with gradient continued off
+from the Lorentz force in the field of the element (straight multipoles, sector bend with multipoles continued off
 the midplane by the equations of Maxwell in the curved frame, solenoid, electric field), kinetic momenta, the same
 damap as state. Distance: largest over the 6 coordinates of the sum of the |differences| of all the coefficients.
 ]]
@@ -257,8 +287,28 @@ Terms of degree above 2: map of order 4 (method 8, model TKT, 16 slices) against
 the same damap of order 4 (16 steps), degree by degree: largest |map_o - RK_o| / bound_o over the cells, for the
 degrees o = 0 to 4, bound_o = change of the RK from 8 to 16 steps plus change of the map from 8 to 16 slices of
 the degree o, plus the rounding 16 eps |map| (as the table lorentz). %s: %d checks. Control: the terms of degree
-3 and 4 of the map times 1 + 1e-4 exceed the bound of their degree in every cell (smallest ratio %.2f): the
+3 and 4 of the map times 1 + 1e-3 exceed the bound of their degree in every cell (smallest ratio %.2f): the
 degrees 3 and 4 are checked on their own, not hidden by the larger low degrees.]], hmat:cells(), hn, hc))
+
+V.ctx('lorentz_rbend', string.format([[
+Rbend with a straight body (true_rbend), angle 0.075, length 1.5 m, k0 = angle/l, with and without k1 = 0.25, no
+fringe fields, damap of order 2 around the orbit of the table lorentz. Map: method 8, model TKT, 16 slices.
+Reference, from geometry and the Lorentz force only: the frame rotated by edir angle/2 about y at each face
+(position and momentum written in the rotated frame, straight line to its plane: no field in the wedge, as the
+hard edge), the Runge-Kutta of order 8 along the chord l sin(a/2)/(a/2) in the field k0 + k1 x (16 steps), the
+time of the reference path l. Bound as the table lorentz. %s: %d checks. Control: k0 and k1 times 1 + 1e-5,
+frame kept, exceed the bound in every check (smallest ratio %.3g).]], rbmat:cells(), rbn, rbc))
+
+V.ctx('lorentz_rf', string.format([[
+RF bodies (rfcavity, rfcavity with knl, ksl, rfmultipole, crabcavity), length 1.5 m, 20 MHz, lag 0.1, no fringe
+fields, damap of order 2 around the orbit of the table lorentz. Map: method 8, model TKT, 16 slices,
+Gauss-Legendre kicks of the code. Reference: Runge-Kutta of order 8 (16 steps) of the Lorentz force of the
+fields of the vector potential a = -A(x,y) cos(ph) along s, at the order 0 in (w r/c)^2 as the body of the code
+(n_bessel not covered: the radial profile of the code, as PTC, is 4 (1 - J0(kr))/(kr)^2, not J0(kr) of TM010,
+reported): b = curl(a s), the multipole field times -cos(ph), and es = -da/d(ct), the energy kick
+of the multipoles (Faraday, Panofsky-Wenzel), plus the field of the cavity (V/L) sin(ph); phase of the time in the
+body, lag at the centre. Bound as the table lorentz. %s: %d checks. Control: volt, knl, ksl times 1 + 1e-5, and
+lag + 1e-6 turn, exceed the bound in every check (smallest ratio %.3g).]], rfmat:cells(), rfn, rfc))
 
 V.ctx('lorentz_matrix', setup..string.format([[
 Number of checks and largest |map - RK| / bound per cell of the matrix: %s.]], mat:cells()))
@@ -269,16 +319,27 @@ the frame (angle) kept; same map, Runge-Kutta and bound as the table lorentz, %s
 must fail (|map - RK| above the bound). Smallest ratio over the cells of each body.]], nmat:cells(), nneg))
 
 V.coverage('lorentz', {
-  { 'The maps of the bodies (method 8, model TKT, order 2: straight multipoles, sector bends with k0 and k1, '
-  ..'kicker, solenoid, electrostatic separator) are the solution of the equations of motion of the Lorentz force '
+  { 'The maps of the bodies (method 8, model TKT, order 2: straight multipoles, sector bends with k0 to k3 '
+  ..'(curved multipoles), kicker, solenoid, electrostatic separator) are the solution of the equations of motion of the Lorentz force '
   ..'in their field.', test='testLorentz', ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force, kinetic '
   ..'momenta, no Hamiltonian', ctl='testLorentzControl', what='strengths times 1 + 1e-5 exceed the bound in every '
   ..'check', cells=mat, ctlcells=nmat },
   { 'The terms of degree 3 and 4 of the maps of the bodies (method 8, model TKT, maps of order 4) are those of the '
   ..'solution of the equations of motion of the Lorentz force, degree by degree.', test='testLorentzHigh',
     ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force on a damap of order 4', ctl='testLorentzHigh',
-    what=string.format('terms of degree 3 and 4 times 1 + 1e-4 exceed the bound of their degree, smallest ratio '
+    what=string.format('terms of degree 3 and 4 times 1 + 1e-3 exceed the bound of their degree, smallest ratio '
   ..'%.2f', hc), cells=hmat },
+  { 'The maps of the rbend with a straight body (true_rbend, with and without k1) are the rotations of the frame '
+  ..'at the faces and the solution of the equations of motion of the Lorentz force along the chord.',
+    test='testLorentzRbend', ref='rotation of the frame from geometry (straight line to the rotated plane) and '
+  ..'Runge-Kutta of order 8 of the Lorentz force along the chord', ctl='testLorentzRbend',
+    what='k0 and k1 times 1 + 1e-5 exceed the bound in every check', cells=rbmat },
+  { 'The maps of the RF bodies (rfcavity, with multipoles, rfmultipole, crabcavity) are the solution of the '
+  ..'equations of motion of the Lorentz force of their fields (vector potential along s, quasi-static: the '
+  ..'transverse kick and the energy kick of the multipoles from one potential).', test='testLorentzRF',
+    ref='Runge-Kutta of order 8 of the Lorentz force of the fields of a vector potential a = -A(x,y) cos(ph)',
+    ctl='testLorentzRF', what='volt, knl, ksl times 1 + 1e-5 and lag + 1e-6 turn exceed the bound in every '
+  ..'check', cells=rfmat },
   { 'The line of thin bends converges to the sector bend at the order 2 for every field and charge. Chain: the '
   ..'reference is the exact map of the sector bend of the same code, validated by testLorentz.', test='testThinBend',
     runs={'testThinBend', 'testLorentz'}, ref='exact map of the sector bend (model TKT, no integrator)',
