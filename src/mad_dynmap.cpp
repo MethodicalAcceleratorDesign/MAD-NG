@@ -1950,12 +1950,20 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
     T  relp = invsqrt(dpp);
     T  tfac = -1/m.beta - p.pt;
     T    c3 = fsad*sqr(b0)*relp;
+    // soft edge at the order k0^2: generator c4 y^3 py, exact flow (see bend_fringe in madl_dynmap.mad)
+    T    c4 = (lw*m.sdir/6.)*sqr(b0)*sqr(relp);
+    T   c4t = 2*c4*tfac*sqr(relp);
     T fi0(p.x), kx(p.x), ky(p.x), kz(p.x);
 
     if (m.sdir == 1) {
       bend_fringe_coefficients<T>(dpp, p.px, p.py, c2, b0, tfac,
                                   fi0, &kx, &ky, &kz);
     } else {
+      T w4 = 1 + 2*c4*sqr(p.y); // inverse of the order k0^2 first
+      p.t  -= c4t*sqr(p.y)*p.y*p.py;
+      p.py *= w4*sqrt(w4);
+      p.y  *= invsqrt(w4);
+
       T y2 = sqr(p.y);
 
       // Recover the incoming py using only the fringe angle. The complete
@@ -1976,8 +1984,10 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
 
       p.x  += 0.5*kx*y2;
       p.py -= (4*c3*y2 + b0*tan(fi0))*y;
-      p.t  += (0.5*kz  + c3*y2*sqr(relp)*tfac)*y2;
-      p.y   = y;
+      p.t  += (0.5*kz  + c3*y2*sqr(relp)*tfac)*y2 + c4t*y2*y*p.py;
+      T w4 = 1 - 2*c4*y2;
+      p.py *= w4*sqrt(w4);
+      p.y   = y*invsqrt(w4);
     } else { // need to reverse y-dependence
       T y2 = sqr(p.y);
 

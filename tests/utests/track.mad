@@ -1980,22 +1980,118 @@ function TestTrackBack:testQuadAngleFastmap ()
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue(math.abs(f[k]-e[k]) < 1e-5, k) end
 end
 
--- Finite-gap fringe: match the physical second-order kick and its rigidity
--- dependence; on-momentum linear optics remains consistent with MAD-X/PTC.
+-- Independent scalar reference of a sbend with finite-gap fringes (k0 = angle/l, charge +1, forward),
+-- written from the physics, not from the maps of dynmap. Plane (X,Z) of the bend, frame of angle a:
+-- x = (cos a, sin a), s = (-sin a, cos a); the bend turns the frame by +angle around (-rho, 0); face 1 is
+-- the entrance frame turned by e1, face 2 the exit frame turned back by e2 (e1 = e2 = angle/2: parallel).
+-- Exact geometry: straight lines from the entrance plane to face 1 and from face 2 to the exit plane,
+-- helix in the uniform field h between the faces (the horizontal momentum turns at the rate h/pp,
+-- pp^2 = (1+delta)^2 - py^2; crossing of face 2 by Newton). Each face, field step b (+h entering, -h
+-- leaving), K = fint*hgap or fintx*hgap: mixed generating function F(Q,p) = Q.p - G(Y;p) of Forest's
+-- fringe with the finite gap and the SAD term, G = b tan(psi) Y^2/2 + b^2 Y^4/(72 K (1+delta)),
+-- psi = atan(u) - 2bK v/pz, u = xp/(1+yp^2), v = (1+xp^2(2+yp^2))/(1+u^2), xp, yp = px/pz, py/pz;
+-- q = Q - dG/dp, P = p - dG/dQ, Y implicit (Newton), derivatives by complex step; then (wc4) the soft-edge
+-- flow of order k0^2, generator c4 y^3 py, c4 = +-b^2/(6(1+delta)^2), exact: y/sqrt(1-2 c4 y^2),
+-- py (1-2 c4 y^2)^(3/2), t + dc4/dpt y^3 py (y^3 py invariant).
+local function bend_fringe_ref (X0, o, beta, wc4)
+  local complex in MAD
+  local csqrt, catan, ctan = MAD.gmath.sqrt, MAD.gmath.atan, MAD.gmath.tan
+  local sin, cos, sqrt, abs = math.sin, math.cos, math.sqrt, math.abs
+  local l, ang, hg = o.l, o.angle, o.hgap
+  local h = ang/l
+  local x, px, y, py, t, pt = X0[1], X0[2], X0[3], X0[4], X0[5], X0[6]
+  local dpp, ct, cs = 1 + 2*pt/beta + pt*pt, 1/beta + pt, 1e-100
+
+  local function fringe (b, K)
+    local function G (Y, px_, py_, pt_)
+      local dpp_ = 1 + 2*pt_/beta + pt_*pt_
+      local pz   = csqrt(dpp_ - px_*px_ - py_*py_)
+      local xp, yp = px_/pz, py_/pz
+      local u = xp/(1 + yp*yp)
+      local v = (1 + xp*xp*(2 + yp*yp))/(1 + u*u)
+      return ctan(catan(u) - 2*b*K*v/pz)*b*Y*Y/2 + b*b/(72*K)/csqrt(dpp_)*(Y*Y)*(Y*Y) -- no ^ (complex step)
+    end
+    local function dG (i, Y) -- derivative of G with respect to (Y, px, py, pt)[i], old momenta
+      local a = {Y, px, py, pt} ; a[i] = complex(a[i], cs)
+      return G(a[1], a[2], a[3], a[4]).im/cs
+    end
+    local ky, Y = 2*dG(3, 1), y -- dG/dpy = ky Y^2/2: solve Y - ky Y^2/2 = y
+    for _=1,20 do
+      local d = (Y - ky*Y*Y/2 - y)/(1 - ky*Y) ; Y = Y - d
+      if abs(d) <= 1e-18 then break end
+    end
+    x, py, t, y = x + dG(2, Y), py - dG(1, Y), t + dG(4, Y), Y
+    if wc4 then
+      local function c4 (p) return (b > 0 and 1 or -1)*b*b/(6*(1 + 2*p/beta + p*p)) end
+      local w = 1 - 2*c4(pt)*y*y
+      t = t + c4(complex(pt, cs)).im/cs*(y*y*y)*py
+      y, py = y/sqrt(w), py*w*sqrt(w)
+    end
+  end
+
+  local function rot  (a, v) return {cos(a)*v[1] - sin(a)*v[2], sin(a)*v[1] + cos(a)*v[2]} end
+  local function dot  (a, b) return a[1]*b[1] + a[2]*b[2] end
+  local function axpy (s, a, b) return {s*a[1] + b[1], s*a[2] + b[2]} end -- s a + b
+  local function frame (a) return rot(a, {1,0}), rot(a, {0,1}) end
+  local O1, O2 = {0,0}, {l/ang*(cos(ang) - 1), l/ang*sin(ang)}
+  local x0, s0 = frame(0)
+  local x1, s1 = frame(o.e1)
+  local x2, s2 = frame(ang - o.e2)
+  local xe, se = frame(ang)
+  local function line (Oa, xa, sa, Ob, xb, sb) -- straight line from plane (Oa, xa, sa) to plane (Ob, xb, sb)
+    local r = axpy(x, xa, Oa)
+    local P = axpy(sqrt(dpp - px*px - py*py), sa, axpy(px, xa, {0,0}))
+    local lam = -dot(sb, axpy(-1, Ob, r))/dot(sb, P)
+    r = axpy(lam, P, r)
+    x, px, y, t = dot(xb, axpy(-1, Ob, r)), dot(xb, P), y + lam*py, t - lam*ct
+  end
+
+  line(O1, x0, s0, O1, x1, s1)
+  fringe(h, o.fint*hg)
+  do -- helix from face 1 to face 2
+    local pp = sqrt(dpp - py*py)
+    local r  = axpy(x, x1, O1)
+    local u0 = axpy(sqrt(dpp - px*px - py*py)/pp, s1, axpy(px/pp, x1, {0,0}))
+    local R, Ju0 = pp/h, {-u0[2], u0[1]}
+    local function pos (a) return axpy(R*(1 - cos(a)), Ju0, axpy(R*sin(a), u0, r)) end
+    local a = ang
+    for _=1,20 do
+      local d = dot(s2, axpy(-1, O2, pos(a)))/(R*dot(s2, rot(a, u0))) ; a = a - d
+      if abs(d) <= 1e-18 then break end
+    end
+    x, px, y, t = dot(x2, axpy(-1, O2, pos(a))), pp*dot(x2, rot(a, u0)), y + py*a/h, t - ct*a/h
+  end
+  fringe(-h, o.fintx*hg)
+  line(O2, x2, s2, O2, xe, se)
+  return {x, px, y, py, t + l/beta, pt} -- design length l at the speed beta
+end
+
+-- Finite-gap fringe (fint, fintx, hgap), faces e1, e2, off momentum: orbits of the C++ and Lua maps
+-- against bend_fringe_ref (above) at 1e-12. Its form without the k0^2 flow is calibrated on the values
+-- of 397c6baa (independent generating-function reference, script not kept) and must fail against the
+-- maps (control: y off by 1e-8). On-momentum linear optics consistent with MAD-X/PTC.
 function TestTrackBack:testBendFringe ()
   local damap in MAD
   local bm  = beam { particle='positron', energy=3 }
-  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=2, angle=2*pi/8, e1=0.1, e2=-0.15,
-                         hgap=0.03, fint=0.7, fintx=0.4, at=0 } }
+  local o   = { l=2, angle=2*pi/8, e1=0.1, e2=-0.15, hgap=0.03, fint=0.7, fintx=0.4 }
+  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=o.l, angle=o.angle, e1=o.e1, e2=o.e2,
+                         hgap=o.hgap, fint=o.fint, fintx=o.fintx, at=0 } }
   local X0  = { {3e-3,-2e-3,-4e-3,3e-3,1e-4,2e-3}, {-5e-3,1e-3,6e-3,-2e-3,0,-3e-3} }
-  -- Independent scalar generating-function reference (complex-step derivatives).
-  local ref = { { 0.00022484466845977107, -0.00076826308391045317, 0.0022469842107639419, 0.0032694439812599599, -0.0010307233290347407, 0.002 },
-                { -0.0043233392446499781, 8.7725761240775579e-05, 0.0015965146092973891, -0.0020978253316685232, 0.0035246725854089366, -0.0030000000000000001 } }
-  local _, f = track { sequence=seq, beam=bm, X0=X0, save=false }
+  local v397 = { { 0.00022484466845977107, -0.00076826308391045317, 0.0022469842107639419, 0.0032694439812599599, -0.0010307233290347407, 0.002 },
+                 { -0.0043233392446499781, 8.7725761240775579e-05, 0.0015965146092973891, -0.0020978253316685232, 0.0035246725854089366, -0.0030000000000000001 } }
+  local nm, ref, ref0 = {'x','px','y','py','t','pt'}, {}, {}
   for i=1,2 do
-    local p = f[i]
-    for j,k in ipairs{'x','px','y','py','t','pt'} do
-      assertAlmostEquals(p[k], ref[p.id][j], 1e-12, k)
+    ref[i], ref0[i] = bend_fringe_ref(X0[i], o, bm.beta, true), bend_fringe_ref(X0[i], o, bm.beta, false)
+    for j,k in ipairs(nm) do assertAlmostEquals(ref0[i][j], v397[i][j], 1e-12, 'calibration '..k) end
+  end
+  for _,cmap in ipairs{true, false} do
+    local _, f = track { sequence=seq, beam=bm, X0=X0, cmap=cmap, save=false }
+    for i=1,2 do
+      local p = f[i]
+      for j,k in ipairs(nm) do
+        assertAlmostEquals(p[k], ref[p.id][j], 1e-12, k..' cmap='..tostring(cmap))
+      end
+      assertTrue(math.abs(p.y - ref0[p.id][3]) > 1e-9, 'control: k0^2 flow not seen')
     end
   end
   local seq = sequence { l=2, refer='entry', sbend 'mb' { l=2, angle=2*pi/8, e1=0.1, e2=0.1,
