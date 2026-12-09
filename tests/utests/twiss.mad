@@ -2989,52 +2989,67 @@ function TestTwiss:testQ3SignTracked ()
   end
 end
 
--- synch_6 = int k1^2 beta11 ds over the quadrupoles (no gradient in the bends), against the Simpson quadrature of
--- the rows of twiss at the slices 0..n of each quadrupole (n = 16, 32: error estimate |Q32 - Q16|/15), edir, sdir =
--- +-1; control: k1 of one quadrupole times 1 + 1e-6 is seen. (synch_8 = int k1^2 Dx^2 ds and the combined bends
--- are not checked: trapezoidal average of Dx^2 and focusing without h^2, defect D10 reported)
+-- synch_6 = int k1^2 beta11 ds and synch_8 = int k1^2 Dx^2 ds (Dx = dx beta: dispersion in delta) over the elements
+-- with a gradient: quadrupoles, and sector bends with k1 and faces e1, e2 (combined), against the Simpson quadrature
+-- of the rows of the same twiss (radint, rows at the slices 0..32 of these elements: the optics of the integrator
+-- shared; error estimate |Q32 - Q16|/15, Q16 on every other row), edir, sdir = +-1. Before 1.2: synch_8 took the
+-- trapezoidal average of Dx^2 (-2.5 % in this ring), the combined bends had neither h^2 in the focusing nor the
+-- source h of the dispersion (synch_6 +1.1 %, synch_8 -4.3 %). Control: k1 of one quadrupole times 1 + 1e-6 is
+-- seen in both
 function TestTwiss:testSynch6Quadrature ()
   local abs in math
   local E  = MAD.element
   local bm = MAD.beam { particle='positron', energy=3 }
-  local function ring (edir, f)
+  local n  = 32
+  local function ring (edir, f, kb)
     local el, ang = {}, 2*pi/16
+    local e1, e2 = kb and 0.05 or 0, kb and -0.03 or 0
     for i=0,7 do
       el[#el+1] = E.quadrupole 'qf' { at=10*i+0.5, l=1, k1= 0.25*(i == 0 and f or 1) }
-      el[#el+1] = E.sbend      'mb' { at=10*i+2.0, l=2, angle=ang, k0=ang/2 }
+      el[#el+1] = E.sbend      'mb' { at=10*i+2.0, l=2, angle=ang, k0=ang/2, k1=kb and 0.1 or 0, e1=e1, e2=e2 }
       el[#el+1] = E.quadrupole 'qd' { at=10*i+5.5, l=1, k1=-0.22 }
-      el[#el+1] = E.sbend      'mb' { at=10*i+7.0, l=2, angle=ang, k0=ang/2 }
+      el[#el+1] = E.sbend      'mb' { at=10*i+7.0, l=2, angle=ang, k0=ang/2, k1=kb and -0.08 or 0, e1=e1, e2=e2 }
     end
     el.l, el.refer, el.dir = 80, 'entry', edir
     return MAD.sequence 'sring' (el)
   end
-  local function quad (seq, sdir, n) -- Simpson over the slices 0..n of the elements with k1
-    local tw = MAD.twiss { sequence=seq, beam=bm, dir=sdir, nslice=n, save='atslice', implicit=false, info=0 }
-    local eid, i6, i = tw:getcol'eidx', 0, 1
+  local function quad (seq, sdir) -- radint and Simpson over the rows 0..n (step 1) and 0,2..n (step 2)
+    local tw = MAD.twiss { sequence=seq, beam=bm, dir=sdir, nslice=n, save='atslice', implicit=false, radint=true,
+                           info=0 }
+    local eid, q, i = tw:getcol'eidx', { {0,0}, {0,0} }, 1
     while i <= #tw do
       local j = i ; while j < #tw and eid[j+1] == eid[i] do j = j+1 end
       local elm = seq[eid[i]]
       local k1 = elm and elm.k1 or 0
       if k1 ~= 0 and j-i == n then
-        for r=i,j do
-          local w = (r == i or r == j) and 1 or ((r-i)%2 == 1 and 4 or 2)
-          i6 = i6 + w*elm.l/n/3*k1^2*tw.beta11[r]
+        for st=1,2 do
+          for r=i,j,st do
+            local k = (r-i)/st
+            local w = (r == i or r == j) and 1 or (k%2 == 1 and 4 or 2)
+            local h = st*elm.l/n/3*k1^2
+            q[st][1] = q[st][1] + w*h*tw.beta11[r]
+            q[st][2] = q[st][2] + w*h*(tw.dx[r]*bm.beta)^2
+          end
         end
       end
       i = j+1
     end
-    return i6
+    return tw, q
   end
+  for _,kb in ipairs{false, true} do
   for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
-    local seq = ring(edir, 1)
-    local tr  = MAD.twiss { sequence=seq, beam=bm, dir=sdir, radint=true, info=0 }
-    local q1, q2 = quad(seq, sdir, 16), quad(seq, sdir, 32)
-    local bnd = abs(q2-q1)/15*2 + 1e-14*q2
-    local msg = string.format('edir=%d sdir=%d: synch_6 %.12g, quadrature %.12g', edir, sdir, tr.synch_6, q2)
-    assertTrue(abs(tr.synch_6-q2) <= bnd, msg..string.format(', bound %.1e', bnd))
-    local tc = MAD.twiss { sequence=ring(edir, 1+1e-6), beam=bm, dir=sdir, radint=true, info=0 }
-    assertTrue(abs(tc.synch_6-q2) > bnd, 'control: k1 x (1+1e-6), '..msg)
+    local tr, q = quad(ring(edir, 1, kb), sdir)
+    local tc    = quad(ring(edir, 1+1e-6, kb), sdir)
+    for k,s in ipairs{'synch_6', 'synch_8'} do
+      local q2, q1 = q[1][k], q[2][k]
+      local bnd = abs(q2-q1)/15*2 + 1e-14*q2
+      local msg = string.format('%s edir=%d sdir=%d: %s %.12g, quadrature %.12g', kb and 'combined' or 'quadrupoles',
+                                edir, sdir, s, tr[s], q2)
+      assertTrue(abs(tr[s]-q2) <= bnd, msg..string.format(', bound %.1e', bnd))
+      assertTrue(abs(tc[s]-q2) > bnd, 'control: k1 x (1+1e-6), '..msg)
+    end
   end end
+  end
 end
 
 -- radiation integrals of the straight rbend (straight_field: body along the chord, eh = 0): synch_1..6 equal those
