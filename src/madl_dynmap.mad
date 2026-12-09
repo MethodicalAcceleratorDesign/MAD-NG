@@ -86,7 +86,7 @@ local abs, min in math
 local vector, option, warn                                       in MAD
 local is_number, is_damap, is_table                              in MAD.typeid
 local minlen, minang, minstr, clight, qelect, pi, twopi, mu0     in MAD.constant
-local printf                                                     in MAD.utility
+local printf, errorf                                             in MAD.utility
 local fnil                                                       in MAD.gfunc
 
 local abs, sqrt, invsqrt, exp, log, sin, cos, tan, asin, asinc,
@@ -1852,6 +1852,29 @@ end
 
 -- DKD, TKT [NLLENS] ----------------------------------------------------------o
 
+-- cnll -> 0 off axis: (knll/c) F'(z/c) -> knll/(x+iy), the field of a line (F'(w) = 1/w + O(log w/w^3)),
+-- error O(c^2 log c): value and first derivative in cnll at zero are those of the line (0), the higher
+-- derivatives do not exist (named error); on the axis the kick is 0 (common value of all c), no map there
+local function nllens_line (elm, m, knll, cnll, chg, edir, sdir)
+  if fchk(cnll*cnll, 0) then
+    errorf("invalid nllens '%s': no derivative of order 2 in cnll at cnll = 0 (c^2 log c)", elm.name)
+  end
+  if not fchk(knll, 0) then return end
+
+  for i=1,m.npar do
+    local x, px, y, py, beam in m[i]
+    local chg = beam and beam.charge*edir*sdir or chg
+
+    if fval(x) ~= 0 or fval(y) ~= 0 then
+      local r2 = x*x + y*y
+      m[i].px = px + (chg*knll)*x/r2
+      m[i].py = py + (chg*knll)*y/r2
+    elseif not (is_number(x) and is_number(y)) then
+      errorf("invalid nllens '%s': map on the axis at cnll = 0 (gradient knll/cnll^2)", elm.name)
+    end
+  end
+end
+
 function M.nllens_kick (elm, m, lw, istp)                                     -- unchecked
   m.atdebug(elm, m, 'nllens_kick:0')
 
@@ -1859,7 +1882,12 @@ function M.nllens_kick (elm, m, lw, istp)                                     --
   local edir, sdir, beam in m
   local chg = beam.charge*edir*sdir
 
-  assert(cnll ~= 0, "invalid cnll (non-zero expected)")
+  if fval(cnll) == 0 then
+    nllens_line(elm, m, knll, cnll, chg, edir, sdir)
+    m.atdebug(elm, m, 'nllens_kick:1')
+    return
+  end
+
   knll = knll/cnll
 
   -- Danilov-Nagaitsev potential U = Re F(z), F(z) = -z asin(z)/sqrt(1-z^2), z = (x+iy)/cnll;

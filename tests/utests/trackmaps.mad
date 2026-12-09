@@ -235,8 +235,9 @@
   - Limits at zero of cnll (nllens) and sigx, sigy (beambeam) (testLimitsZero):
     off axis both fields tend to the field of a line q (x, y)/r^2, at the order
     2 (lens: (c/r)^2 log(r/c); flat beam: quadrupole moment (sigx^2-sigy^2)/r^2).
-    The code refuses cnll = 0 (number), and the knobs of value zero of cnll and
-    of sigx, sigy give NaN or an error: reported, not covered.
+    At cnll = 0 the lens is the line, its knob of value zero has derivative 0,
+    no order 2, no map on the axis (testNllensZero); the knobs of value zero of
+    sigx, sigy give NaN or an error: reported, not covered.
   - Method of the command for the wiggler, the wire and the AC kickers
     (testOrderCommand): observed order at least the method. Thin separator
     (testSeparatorThin): first order in the field of the thick separator of
@@ -271,7 +272,7 @@
     convergence and the equilibrium emittance of the stochastic tracking
     (crosscheck: testRadiation, testRadiationSlices, testRadiationEquilibrium).
     Knobs: derivatives of fint, fintx, hgap at zero (none, see above), knobs of
-    cnll, sigx, sigy at zero (see above), knobs of order 2 beyond one pair per
+    sigx, sigy at zero (see above), knobs of order 2 beyond one pair per
     family, orders above 2.
 
  o-----------------------------------------------------------------------------o
@@ -1919,7 +1920,7 @@ end
 -- limits at zero of the size of the nllens (cnll) and of the beambeam (sigx, sigy): off axis (r > 0) both
 -- fields tend to the field of a line, (x, y)/r^2. Lens: kick (knll/c) F'(z/c), F'(w) = 1/w + O(log w/w^3),
 -- error (c/r)^2 log(r/c): c = 1e-3 10^-k, the differences of successive c fall by 10^2 (observed order
--- log10 of their ratio rounds to 2; cnll = 0 is refused by the code). Beam: a gaussian of second moments
+-- log10 of their ratio rounds to 2; cnll = 0 itself: testNllensZero). Beam: a gaussian of second moments
 -- sigx^2, sigy^2 has the field of the line plus (sigx^2 - sigy^2)/z^2 relative (quadrupole moment, the
 -- exponential tail exp(-r^2/2 sig^2) below the rounding): flat beam (2 sig, sig) against sig = 0, order 2;
 -- round beam = the line at the rounding (Gauss). Particles over the matrix, Lua and C++; errors used above
@@ -2154,6 +2155,49 @@ local function knob_orbit (sc)
   return { x=Xs.x*sc, px=Xs.px*sc, y=Xs.y*sc, py=Xs.py*sc, t=Xs.t, pt=Xs.pt }
 end
 local function knob_map (sc) return damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(knob_orbit(sc)) end
+
+-- nllens at cnll = 0, before 1.2 refused (number) or NaN (knob): the field of the line, kick q knll (x, y)/r^2
+-- (lens at the entry, edir = sdir = 1, at the rounding; control: knll times 1 + 1e-7 is seen); knob cnll = 0 + p:
+-- the map of the number at the order 0, derivatives 0 in p (the remainder is O(c^2 log c)); order 2 in p: named
+-- error (no second derivative); on the axis: kick 0 (particle), named error (damap, gradient knll/c^2). Over the
+-- matrix (Lua: the lens has no C++ map)
+function TestTrackMaps:testNllensZero ()
+  local c  = { 'nllens', 'nllens', { knll=1e-4, enabled=true } }
+  local X0 = \x,y,px,py -> {x=x, px=px, y=y, py=py, t=Xs.t, pt=Xs.pt}
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local msg = 'nllens cnll=0'..cfg
+    rcell('testNllensZero', b, edir, sdir, false)
+    local p = knob_run(c, 'cnll', nil, 0, X0(Xs.x, Xs.y, Xs.px, Xs.py), b, edir, sdir, false)
+    local X = knob_map()
+    local m = knob_run(c, 'cnll', nil, 0+X.p, X, b, edir, sdir, false)
+    for _,k in ipairs(names) do
+      assertTrue(abs(m[k]:get(1)-p[k]) <= 4*eps*abs(p[k]), msg..': knob vs number, '..k)
+      assertEquals(m[k]:get('0000001'), 0, msg..': derivative in cnll, '..k)
+    end
+    local X2 = damap{nv=6, mo=2, np=1, po=2, ko=2, pn={'p'}}:set0(Xs)
+    local ok, err = pcall(knob_run, c, 'cnll', nil, 0+X2.p, X2, b, edir, sdir, false)
+    err = tostring(err)
+    assertTrue(not ok and err:find("invalid nllens 'nllens': no derivative of order 2", 1, true) ~= nil,
+               msg..': knob of order 2, '..err:sub(1,80))
+    local a = knob_run(c, 'cnll', nil, 0, X0(0, 0, 0, 0), b, edir, sdir, false)
+    assertTrue(a.px == 0 and a.py == 0, msg..': kick on the axis')
+    ok, err = pcall(knob_run, c, 'cnll', nil, 0, damap{nv=6, mo=1}:set0(X0(0, 0, 0, 0)), b, edir, sdir, false)
+    err = tostring(err)
+    assertTrue(not ok and err:find("invalid nllens 'nllens': map on the axis", 1, true) ~= nil,
+               msg..': damap on the axis, '..err:sub(1,80))
+    if edir == 1 and sdir == 1 then -- value: lens at the entry
+      local r2, q = Xs.x^2+Xs.y^2, b.charge*1e-4
+      local bnd = 8*eps*abs(q)/sqrt(r2)
+      for _,f in ipairs{1, 1+1e-7} do
+        local sq = sequence 'seq' { l=1, refer='entry', E.nllens { knll=1e-4*f, cnll=0, enabled=true } { at=0 } }
+        local _, mm = track { sequence=sq, beam=b, X0=X0(Xs.x, Xs.y, Xs.px, Xs.py), save=false }
+        local d = max(abs(mm[1].px-Xs.px - q*Xs.x/r2), abs(mm[1].py-Xs.py - q*Xs.y/r2))
+        if f == 1 then assertTrue(d <= bnd, msg..': kick vs line')
+        else assertTrue(d > bnd, msg..': control, knll x (1+1e-7) not seen') end
+      end
+    end
+  end)
+end
 
 -- derivative of the map with respect to the knob a0 + p: DA (Lua and C++) vs finite differences; fs
 -- (control): the knob a0 + fs p in the DA only, returns the failure of the check instead of asserting it;
