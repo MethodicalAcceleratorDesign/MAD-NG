@@ -88,7 +88,7 @@ mad_cvec_irfft (const cpx_t x[], num_t r[], ssz_t n)
   mad_vec_muln(r, 1.0/n, r, n);
 }
 
-void // x [m x n] -> r [m, n/2+1]
+void // x [m x n] -> r [m x n]
 mad_mat_fft (const num_t x[], cpx_t r[], ssz_t m, ssz_t n)
 {
   CHKXR;
