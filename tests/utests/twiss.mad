@@ -648,6 +648,17 @@ function TestTwiss:testTwissRowsSync ()
       end
     end
   end
+  -- control: the ring with k1 of one quadrupole times 1 + 1e-6 is seen at the exit rows (beta11)
+  local function rbeta (r) return twiss { sequence=r, beam=bm, method=4, nslice=3, implicit=true, X0={0,0,0,0,0,0},
+                                          cofind=true, info=0, coupling=true, save='atend' } end
+  local t0 = rbeta(ring)
+  local q = ring[ring:index_of('mq2')] -- first mq2 of the ring (one per cell)
+  local k1 = q.k1
+  q.k1 = k1*(1+1e-6)
+  local t1 = rbeta(ring)
+  q.k1 = k1
+  local d = 0 for i=1,#t0 do d = math.max(d, math.abs(t1.beta11[i]-t0.beta11[i])/math.max(1, t0.beta11[i])) end
+  assertTrue(d > 1e-9, 'control: k1 x (1+1e-6) not seen at the exit rows '..d)
 end
 
 -- rows inside a rolled element are in the lab frame: the roll of the frame is edir*tilt + dpsi
@@ -1290,7 +1301,11 @@ function TestTwiss:testTwissRestartMapMu3 ()
   for i1=3,#tf-1 do
     if tf.kind[i1] ~= 'drift' then
       local X0 = tf.__map[i1-1]:copy() ; X0.status = 'Aset'
-      if math.abs(X0.t:get(7)) > 1e-3 then nchk = nchk+1 end
+      if math.abs(X0.t:get(7)) > 1e-3 then nchk = nchk+1
+        -- control: the offset of the old bug (initial phase of A, atan2(A56, A55)/2pi) is above the bound
+        local off = math.atan2(X0.t:get(7), X0.t:get(6))/(2*pi)
+        assertTrue(math.abs(off) > 1e-10, 'control: initial phase of A '..off..' row '..i1)
+      end
       local tr = twiss { sequence=seq, beam=bm, method=4, mapdef=1, info=0, range={nf[i1], '#e'}, X0=X0 }
       for j=1,#tr-1 do
         for _,k in ipairs{'mu1','mu2','mu3'} do
@@ -2876,4 +2891,35 @@ function TestTwiss:testPhaseLostTurnWarn ()
       assertEquals((run(mk, 1, sdir)), 0) ; assertEquals((run(mk, 8, sdir)), 0)
     end
   end
+end
+
+-- integer part of the phase advance: the betatron oscillation x = sqrt(2 J beta) cos(phi) of a tracked
+-- particle has one zero per half turn of phase, counted by the sign changes over N turns at the rows of the
+-- slices (phase step below half a turn between rows, so at most one zero between two rows): |zeros - 2 N mu|
+-- < 1 for mu1, mu2 at the end of the ring, edir, sdir = +-1; independent of the phase of twiss (A, atan2);
+-- control: mu - 1 rejected
+function TestTwiss:testPhaseIntegerTracked ()
+  local E  = MAD.element
+  local bm = MAD.beam { particle='proton', energy=2 }
+  local N  = 20
+  for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local el = {}
+    for i=0,9 do
+      el[#el+1] = E.quadrupole 'qf' { at=10*i+0.5, l=1, k1= 0.25 }
+      el[#el+1] = E.quadrupole 'qd' { at=10*i+5.5, l=1, k1=-0.22 }
+    end
+    el.l, el.refer, el.dir = 100, 'entry', edir
+    local seq = MAD.sequence 'pring' (el)
+    local tw  = MAD.twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local trk = MAD.track { sequence=seq, beam=bm, dir=sdir, nturn=N, nslice=4, save='atbody', observe=0,
+                            X0={1e-4,0,1e-4,0,0,0} }
+    for p,c in ipairs{'x','y'} do
+      local v, z = trk[c], 0
+      for i=2,#trk do if v[i-1]*v[i] < 0 then z = z+1 end end
+      local mu = math.abs(tw['mu'..p][#tw])
+      local msg = string.format('mu%d edir=%d sdir=%d: %d zeros over %d turns, mu %.6f', p, edir, sdir, z, N, mu)
+      assertTrue(mu > 1 and math.abs(z - 2*N*mu) < 1, msg)
+      assertTrue(math.abs(z - 2*N*(mu-1)) > 1, 'control: '..msg)
+    end
+  end end
 end
