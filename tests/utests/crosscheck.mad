@@ -703,6 +703,78 @@ function TestCrossCheck:testRadiation ()
   end
 end
 
+-- radiation, convergence in the slices: ring of testRadiation (h = 200), damping per mode of the radiating
+-- one-turn map (as testRadiation) for nslice = 1, 2, 4, 8, 16 (method 4). Theory of the code (synrad, R27):
+-- at first order in the radiation, the damping kicks at the slice ends are the trapezoidal rule of the
+-- damping along the bodies, order 2 in the slices (option.noradcor), and the end correction of
+-- Euler-Maclaurin raises it to order 4. Checks: without the correction, the successive differences of
+-- alpha_x and alpha_z decrease at the observed order rounded to 2 (n = 1 to 16); with it, alpha_x at the
+-- observed order rounded to 4 (n = 1, 2, 4; below, the terms of second order in the radiation, not
+-- modelled, of relative size 1e-2 U0/E0); the limit of order 2 (Richardson n = 8, 16) equals alpha_x with the
+-- correction at n = 16 within U0/E0 alpha_x. alpha_y = U0/(2 E0) with U0 the energy lost by the closed orbit
+-- at each n, and the change of U0 from 1 to 16 slices below U0/E0 U0 (first order theory: second order in
+-- the radiation not modelled; measured: order 1 in the slices, 1.7e-7 U0 from 1 to 2 slices). Control: the
+-- order 2 claimed with the correction is rejected (observed order rounded to 4)
+function TestCrossCheck:testRadiationSlices ()
+  local ebeams = {} -- as testRadiation
+  for i,p in ipairs{'positron', 'electron', 'e+2', 'e-3'} do
+    ebeams[i] = beams({p}, 1/sqrt(abs(beams{p}[1].charge)))[1]
+  end
+  local Cg, ns = 4*pi/3*eradius/emass^3, {1, 2, 4, 8, 16}
+  local function order (d1, d2) return log(abs(d1/d2))/log(2) end
+  local nrc = option.noradcor
+  for _,c in ipairs(cases(ebeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {rf={0.1, 200, 0.4}})
+    local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radint=true, info=0 }
+    local u   = bm.charge^2*Cg*bm.energy^3*ti.synch_2/(2*pi) -- U0/E0 of the integrals
+    local A, U = { [true]={}, [false]={} }, {}
+    for _,rc in ipairs{true, false} do
+      option.noradcor = not rc
+      for k,n in ipairs(ns) do
+        local o  = { radiate=true, nslice=n, method=4 }
+        local tw = twp { sequence=seq, beam=bm, dir=sdir, nslice=n, method=4, radiate=true, info=0 }
+        local X  = corbit(seq, bm, sdir, nil, o)
+        local X0 = damap{nv=6, mo=1} ; X0:set0(X)
+        local _, mm = trp { sequence=seq, beam=bm, dir=sdir, X0=X0, save=false, info=0, radiate=true, nslice=n,
+                            method=4 }
+        local w, al = mm[1]:get1():eigen(), {}
+        for p,q in ipairs{tw.q1%1, tw.q2%1, abs(tw.q3)%1} do -- as testRadiation
+          for i=1,6 do
+            if abs(abs(w[i]:carg())/(2*pi) - min(q, 1-q)) < 1e-6 then al[p] = -sdir*log(w[i]:cabs()) end
+          end
+          assertTrue(al[p] ~= nil, cs..' mode '..p)
+        end
+        A[rc][k] = al
+        if rc then
+          local _, mf = track { sequence=seq, beam=bm, dir=sdir, X0=X, range='rf/rf', save=false, info=0 }
+          U[k] = sdir*(mf[1].pt-X[6])*bm.pc/bm.energy -- U0/E0 tracked
+          check('testRadiationSlices', 'alpha_y/(U0/2E0), U0 tracked', cs..' n='..n, al[2]/(U[k]/2), 1, u)
+        end
+      end
+    end
+    option.noradcor = nrc
+    check('testRadiationSlices', 'U0(n=1)/U0(n=16) - 1', cs, U[1]/U[5]-1, 0, u)
+    for _,p in ipairs{1, 3} do -- trapezoidal rule: order 2
+      local a = A[false]
+      for k=1,3 do
+        local q = order(a[k][p]-a[k+1][p], a[k+1][p]-a[k+2][p])
+        check('testRadiationSlices', 'order, alpha_'..({'x','y','z'})[p]..' without R27', cs..' n='..ns[k], q, 2, 0.5)
+      end
+    end
+    local a, b = A[true], A[false]
+    for k=1,1 do -- end correction: order 4 above the second order in the radiation
+      local q = order(a[k][1]-a[k+1][1], a[k+1][1]-a[k+2][1])
+      check('testRadiationSlices', 'order, alpha_x with R27', cs..' n='..ns[k], q, 4, 0.5)
+      if not neg then -- control: the order 2 of the trapezoidal rule is rejected
+        assertTrue(abs(q-2) >= 0.5, cs..': order 2 not rejected with the correction ('..q..')')
+      end
+    end
+    local lim = (4*b[5][1]-b[4][1])/3 -- Richardson of order 2 without the correction
+    check('testRadiationSlices', 'alpha_x(R27, n=16)/limit(no R27) - 1', cs, a[5][1]/lim-1, 0, u)
+  end
+end
+
 -- match of the tunes by twiss (k1 of the quadrupoles, strengths edir kf/q, edir kd/q of the equivalent
 -- rings) against the FD tunes of tracking; twiss gives the signed tunes sdir q (sdir=-1: the one-turn map
 -- is the inverse), the target is sdir q
