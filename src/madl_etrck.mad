@@ -1619,11 +1619,40 @@ local function grd_choose (elm, m, method, l, kck, gl)
   return method
 end
 
+-- method of the element or DKD asked ((q), COORD 2026-12-09): the method is kept and the rule of grd_choose
+-- only warns when the phase of a slice is above the bound of this method (first such element of the command,
+-- flag wgrd; each element checked once per command, table wgchk), with the equal slices that meet the bound
+-- (adaptive: raised, never under DKD asked); DKD: the same bounds (gradient in the kicks)
+local function grd_warn (elm, m, method, l, gl)
+  local chk = m.wgchk
+  if not chk then chk = {} ; m.wgchk = chk end
+  chk[elm] = true
+  if gl == 0 then return end
+  local nsl, wmx, slc = get_slicing(elm, m, 1)
+  if not wmx then wmx = 0 ; for i=1,nsl do wmx = max(wmx, fabs(slc[i])) end end
+  local bnd = (m.mthtol and grdwrn.bounds(m) or grdmax)[method]
+  local pht = sqrt(gl*fabs(l))
+  if pht*wmx <= bnd then return end
+  local n = max(1, ceil(pht/bnd)) ; while pht/n > bnd do n = n+1 end
+  if grdwrn.adapt(elm, m, n) then return end
+  m.wgrd = n
+  local advice = grdwrn.advice(n, wmx*nsl > 1+1e-12, slc and elm.nslice)
+  if grdwrn.changed(elm, method, nsl, advice) then
+    warn("%s '%s': gradient integrated too coarsely, sqrt(|k1|)*l/nslice = %.3g > %.3g for method %d of the %s "
+       .."(k1: local gradient of the kicks at %g m; first such element, reported once), method kept; to meet the "
+       .."per-slice phase limit, %s", elm.kind, elm.name, pht*wmx, bnd, method,
+         m.mdkd and "command (DKD)" or "element", rref, advice)
+  end
+end
+
 -- multipoles of the kicks from the order n0 (2: gradient; 3: no gradient), kck_: knl[1] is a kick
 -- of the kicks, scl_: physical strengths (RF: 1/pc), gm_: |K l| of the exact map (focusing), nk_:
--- first order of the kicks (3: the gradient is in the exact map). DKD asked: the method as it is
+-- first order of the kicks (3: the gradient is in the exact map). Method of the element or DKD asked:
+-- the method as it is, warning only (grd_warn)
 local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
-  if elm.method or not grdmax[method] or m.mdkd then return method end
+  if not grdmax[method] then return method end
+  local fix = elm.method or m.mdkd
+  if fix and (m.wgrd or m.wgchk and m.wgchk[elm]) then return method end
   local n0, nmul, knl, ksl = n0_ or 2, m.nmul, m.knl, m.ksl
   local chg = fabs(m.beam.charge)*(scl_ or 1)
   local kck = kck_ and nmul >= 1 and sqrt(fval(knl[1])^2 + fval(ksl[1])^2)*chg or 0
@@ -1632,6 +1661,7 @@ local function grd_method (elm, m, method, l, n0_, kck_, scl_, gm_, nk_)
     gl, r = gl + (n-1)*sqrt(fval(knl[n])^2 + fval(ksl[n])^2)*r, r*rref
     grd = grd or n >= (nk_ or n0) and (fchk(knl[n], minstr) or fchk(ksl[n], minstr))
   end
+  if fix then grd_warn(elm, m, method, l, gl*chg + (gm_ or 0)) ; return method end
   if grd and method < 4 then method = 4 end -- linear optics exact in the body
   return grd_choose(elm, m, method, l, kck, gl*chg + (gm_ or 0))
 end

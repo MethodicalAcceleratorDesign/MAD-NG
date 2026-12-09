@@ -1539,11 +1539,11 @@ function TestTrackBack:testBendGradientMethod ()
     assertTrue(xk2() ~= xk2({method=6}))
     assertTrue(abs(xk2() - xk2({method=2})) > 1e-7)
     assertTrue(abs(xk2() - xk2(nil, {method=8, nslice=8})) < 2e-7)
-    local n = ffi.C.mad_warn_count                            -- element and named methods kept
-    assertTrue(err(0.057019, cmap, {method=2}) > 1e-2)
+    local n = ffi.C.mad_warn_count                            -- element and named methods kept: method 2
+    assertTrue(err(0.057019, cmap, {method=2}) > 1e-2)        -- warned by the rule ((q)), teapot2 has no bound
     assertTrue(err(0.057019, cmap, {method='teapot2'}) > 0)
     assertTrue(err(0.057019, cmap, nil, {method='teapot2'}) > 0)
-    assertEquals(ffi.C.mad_warn_count - n, 0)
+    assertEquals(ffi.C.mad_warn_count - n, 1)
     assertTrue(err(0.057019, cmap, nil, {nslice=3}) < 1e-4)   -- phi = 0.175: method 6, 3 slices
     local kw = (0.4/l)^2                                      -- slices as the integrators see them:
     local w = {0.8, 0.1, 0.1}                                 -- weights, longest slice phi = 0.32: method 6
@@ -6127,6 +6127,44 @@ function TestTrackReview:testCoarseNsliceAdvice ()
   assertTrue(run('quadrupole', with(e, 'nslice', 2)) == nil)
 end
 
+-- the warning above for a method set on the element or under DKD asked ((q), before 1.2: none, e.g. sbend k1 =
+-- -9, l = 1.5, method 8 at one slice, R21 wrong by 1.4e9 relative): the method is kept (method 8 on the element
+-- gives the map of the rule, which takes 8 there, bit for bit), one warning, number recommended ceil(phase/bound
+-- of the method) (phase 4.5, bounds 0.02, 0.18, 0.5, 0.7 of the methods 2, 4, 6, 8), no warning at that
+-- number; DKD asked: the same with the method of the command (at one slice, methods 4 to 8 also leave the domain
+-- of the map: a second warning). Control: an element below the bound does not warn (k1 = 1e-4, method 2)
+function TestTrackReview:testCoarseNsliceExplicit ()
+  local track, sequence, beam, damap, element in MAD
+  local ffi = require 'ffi'
+  local ceil in math
+  local bm = beam { particle='proton', energy=450 }
+  local function run (e, c) -- recommended nslice (nil: no warning), matrix, number of warnings
+    local a = {at=0, fringe=0, l=1.5, angle=0.01} ; for k,v in pairs(e) do a[k] = v end
+    local t = {sequence=sequence{l=a.l, refer='entry', element.sbend(a)}, beam=bm, X0=damap{nv=6, mo=1},
+               save=false, mthtol=false} -- bounds of the rule at 3e-5
+    for k,v in pairs(c or {}) do t[k] = v end
+    local n = ffi.C.mad_warn_count
+    local _, m = track(t)
+    return m.wgrd, m[1]:get1(), ffi.C.mad_warn_count-n
+  end
+  local bnd = { [2]=0.02, [4]=0.18, [6]=0.5, [8]=0.7 }
+  local _, ma = run{k1=-9}
+  for _,mth in ipairs{2, 4, 6, 8} do
+    local msg = 'method '..mth
+    local n, mm, w = run{k1=-9, method=mth}
+    assertEquals(n, ceil(4.5/bnd[mth]), msg) ; assertEquals(w, 1, msg)       -- 225, 25, 9, 7
+    if mth == 8 then assertEquals((mm-ma):maxabs(), 0, msg..': map of the rule') end
+    local n1, _, w1 = run{k1=-9, method=mth, nslice=n}
+    assertTrue(n1 == nil and w1 == 0, msg..': at the number recommended')
+    n, _, w = run({k1=-9}, {model='DKD', method=mth})
+    assertEquals(n, ceil(4.5/bnd[mth]), msg..' DKD') ; assertEquals(w, mth == 2 and 1 or 2, msg..' DKD')
+    n1, _, w1 = run({k1=-9}, {model='DKD', method=mth, nslice=n})
+    assertTrue(n1 == nil and w1 == 0, msg..' DKD: at the number recommended')
+  end
+  local n, _, w = run{k1=1e-4, method=2}
+  assertTrue(n == nil and w == 0, 'control: below the bound')
+end
+
 -- warning "thick step of the curved body above pi" (USER 2026-12-05: a warning recommends nslice, never
 -- changed, no unfolding): the path length of the exact body (sbend_thick, Lua and C++ maps) is atan2 of the
 -- angle travelled in a thick step, folded by 2 pi beyond pi: R34 = l - k 2 pi/h instead of l (pt = 0, k steps).
@@ -6182,8 +6220,9 @@ function TestTrackReview:testTktStepPiAdvice ()
       {'sbend', {angle=4, nslice={0.6, 0.4}}, 1, nil} } do
     local cls, e, nsl, nref = t[1], t[2], t[3], t[4]
     local msg = string.format(' %s angle %g nslice %d method %s', cls, e.angle, nsl, tostring(e.method))
-    local n, r, w = run(cls, e, {beam=bm, nslice=nsl})
-    assertEquals(n, nref, msg) ; assertEquals(w, nref and 1 or 0, msg)
+    local n, r, w = run(cls, e, {beam=bm, nslice=nsl}) -- method 2 on the element: also the warning of the
+    assertEquals(n, nref, msg)                         -- gradient rule (k2 at rref above its bound, (q))
+    assertEquals(w, (nref and 1 or 0) + (e.method == 2 and 1 or 0), msg)
     assertTrue(nref and folded(r, e.angle) or not nref and exact(r), msg..' '..r)
   end
 
