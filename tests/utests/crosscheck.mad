@@ -30,7 +30,8 @@
                                |Im(v^H S v)| = 2: beta_ik = |v_i|^2
       twiss 6D (no radiation)  same with the FD Jacobian (6x6) at the 6D orbit
       RDT (normal form)        first order sum over thin sextupoles (degree 3:
-                               exact), moduli of h and f
+                               exact), moduli of h and f; degrees 4 and 5: thin
+                               octupoles, decapoles (exact at their degree)
       detuning (normal form)   rotation numbers of tracked particles (weighted
                                Birkhoff averages of the angle steps) against their
                                action (Fourier coefficients of the invariant curve)
@@ -38,7 +39,9 @@
                                against the radiation integrals (Robinson sum, jy=1,
                                jx, je), energy loss U0 tracked against I2,
                                equilibrium ex against I5, et against I3 and the FD
-                               beta_pt of the mode 3
+                               beta_pt of the mode 3; slice convergence of the
+                               damping (orders 2, 4); equilibrium emittance of the
+                               stochastic tracking (photons) against twiss and I5
       match                    matched tunes against FD tunes of tracking
   - Criteria: an FD or an extrapolation f(h) has an error estimated by Richardson,
     r = (4 f(h/2) - f(h))/3 for a centred FD, and |r - ref| <= |r - f(h/2)| + rnd,
@@ -146,7 +149,8 @@ local qbeams = beams{'proton', 'antiproton', 'ion+2', 'ion-3'} -- charges +1, -1
 -- ring of 10 FODO cells with sector bends, equivalent for edir and the charge q
 -- o.kick: kickers hk at 1, vk at 5.75 in each cell; o.oct: thin octupole k3l at 0.75;
 -- o.rf: rfcavity {volt, harmon, lag} at 100; o.skew: thin skew quadrupole ksl[2] at 4.5;
--- o.ks: solenoid l = 0.5 at 9; o.sext: thin sextupoles knl[3] at 4.25 in the cells 0, 3, 6
+-- o.ks: solenoid l = 0.5 at 9; o.sext: thin sextupoles knl[3] at 4.25 in the cells 0, 3, 6; o.hm = {n, {k1,
+-- k2, k3}}: thin multipoles knl[n] at 3.75 in the cells 1, 4, 7
 local function ring (edir, q, o)
   local els, ang, k = {}, edir*2*pi/20, edir/q
   local sx = o.sext and { [0]=o.sext[1], [3]=o.sext[2], [6]=o.sext[3] } or {}
@@ -156,6 +160,10 @@ local function ring (edir, q, o)
     if o.kick then els[#els+1] = hkicker('hk'..i) { at=10*i+1 } end
     els[#els+1] = sbend('b1'..i) { l=2, angle=ang, k0=ang/2/q, at=10*i+1.5 }
     if sx[i] then els[#els+1] = multipole('sx'..i) { knl={0,0,sx[i]*k}, at=10*i+4.25 } end
+    if o.hm and i%3 == 1 then -- thin multipole of order o.hm[1] (knl[o.hm[1]] = o.hm[2][1..3]) in the cells 1, 4, 7
+      local kn = {} ; for n=1,o.hm[1]-1 do kn[n] = 0 end ; kn[o.hm[1]] = o.hm[2][(i+2)/3]*k
+      els[#els+1] = multipole('hm'..i) { knl=kn, at=10*i+3.75 }
+    end
     if i == 0 and o.skew then els[#els+1] = multipole 'sq' { ksl={0,o.skew*k}, at=4.5 } end
     els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35*k, at=10*i+5 }
     if o.kick then els[#els+1] = vkicker('vk'..i) { at=10*i+5.75 } end
@@ -485,6 +493,58 @@ function TestCrossCheck:testRDT ()
       local lr = 2*pi*((j-k)*Q1 + (l-m)*Q2)
       local den = sqrt((1-cos(lr))^2 + sin(lr)^2) -- |1 - lambda^m|
       check('testRDT', '|f'..ms..'|', cs, zabs(nf:gnfu(ms)-n0:gnfu(ms)), ha/den, bd/den)
+    end
+  end
+end
+
+-- RDTs of degree 4 and 5 of the normal form (maps of order 4 and 5) against the first order sum over thin
+-- octupoles k3l = 20, -30, 15 or thin decapoles k4l = 200, -300, 150 (cells 1, 4, 7, at 3.75): the terms of
+-- degree N of the one-turn Hamiltonian of the ring with the multipoles of order N minus the ring without them
+-- are exactly the sum of the multipoles (their commutators with the terms of degree >= 3 of the ring are of
+-- degree >= N+1, the thin multipoles leave the linear optics unchanged), as testRDT for N = 3. From H = k Re
+-- (x + i y)^N/N! and x = sqrt(Jx bx) cos(phx) (PTC action): h_jklm = k/N! binom(N,p) (-1)^(p/2) bx^(a/2)
+-- by^(p/2) binom(a,j) binom(p,l)/2^N, a = j+k, p = l+m even, phase exp(i 2pi ((j-k) mux + (l-m) muy)) of
+-- twiss at the multipole, for every term that is not a detuning (j ~= k or l ~= m), one of each conjugate
+-- pair. Moduli compared and f = h/(1 - lambda^m) as testRDT. Rounding bound nel M eps (|h| + |h0| + sum
+-- |h_n|), M = 210, 462 monomials of the maps of order 4, 5 in 6 variables.
+local rdth = { {4, {20, -30, 15}, 210}, {5, {200, -300, 150}, 462} }
+function TestCrossCheck:testRDTHigh ()
+  local function zabs (z) return type(z) == 'number' and abs(z) or z:cabs() end
+  local function binom (n, k) local r = 1 ; for i=1,k do r = r*(n-k+i)/i end ; return r end
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local se0 = ring(edir, bm.charge, {})
+    for _,hd in ipairs(rdth) do
+      local N, ks, M = table.unpack(hd)
+      local seq = ring(edir, bm.charge, {hm={N, ks}})
+      local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+      local nf  = {}
+      for i,sq in ipairs{seq, se0} do
+        local _, mf = trp { sequence=sq, beam=bm, dir=sdir, mapdef=N, info=0 }
+        nf[i] = normal(mf[1]) ; nf[i]:analyse()
+      end
+      local fN = 1 ; for i=2,N do fN = fN*i end
+      for a=N,0,-1 do local p = N-a ; if p%2 == 0 then
+        for j=a,0,-1 do local k = a-j ; for l=p,0,-1 do local m = p-l
+          if j > k or j == k and l > m then
+            local ms = string.format('%d%d%d%d', j, k, l, m)
+            local hr, hi, hs = 0, 0, 0
+            for ic,ci in ipairs{1, 4, 7} do
+              local e = tw['hm'..ci]
+              local h = ks[ic]*edir/fN*binom(N,p)*(-1)^(p/2)*e.beta11^(a/2)*e.beta22^(p/2)*binom(a,j)*binom(p,l)/2^N
+              local ph = 2*pi*((j-k)*e.mu1 + (l-m)*e.mu2)
+              hr, hi, hs = hr + h*cos(ph), hi + h*sin(ph), hs + abs(h)
+            end
+            local ha = sqrt(hr^2+hi^2)
+            local h1, h0 = nf[1]:haml(ms), nf[2]:haml(ms)
+            local bd = #seq*M*eps*(zabs(h1) + zabs(h0) + hs)
+            check('testRDTHigh', '|h'..ms..'|', cs, zabs(h1-h0), ha, bd)
+            local lr = 2*pi*((j-k)*tw.q1 + (l-m)*tw.q2)
+            local den = sqrt((1-cos(lr))^2 + sin(lr)^2) -- |1 - lambda^m|
+            check('testRDTHigh', '|f'..ms..'|', cs, zabs(nf[1]:gnfu(ms)-nf[2]:gnfu(ms)), ha/den, bd/den)
+          end
+        end end
+      end end
     end
   end
 end
@@ -896,6 +956,9 @@ function TestCrossCheck:testNegativeControls ()
     { 'testRDT',           { err=qf , d='qf0 k1 x (1+1e-3), maps' },
                            {'|h3000|','|h2100|','|h1020|','|h1011|','|h1002|',
                             '|f3000|','|f2100|','|f1020|','|f1011|','|f1002|'} },
+    { 'testRDTHigh',       { err=qf , d='qf0 k1 x (1+1e-3), maps' },
+                           {'|h4000|','|h3100|','|h2020|','|h1120|','|h0031|','|f4000|','|f2002|',
+                            '|h5000|','|h3200|','|h2111|','|h1040|','|f4100|','|f3002|','|f1013|'} },
     { 'testDetuning',      { err=qf2, d='qf0 k1 x (1+1e-2), map' }, {'anhx10','anhx01','anhy01','anhx20/2'} },
     { 'testRadiation',     { err=bdi, d='bends k0, angle x (1+1e-3), radint' },
                            {'alpha_y/(U0/2E0)','Robinson sum/(2U0/E0)','U0 track/U0 I2',
