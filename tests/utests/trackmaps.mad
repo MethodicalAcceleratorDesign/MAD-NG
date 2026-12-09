@@ -71,7 +71,12 @@
     here by an independent frame algebra (all the maps). Ray continuity: the
     global ray of the particle (point and direction from the survey frames and
     the track coordinates) is the same on both sides of the patches of the
-    misalignments and of the patch elements (all the maps). Sub-elements: an
+    misalignments and of the patch elements (all the maps). Misalignments held
+    by the sequence (seq:misalign: placement, error, both with the attribute)
+    on all the maps, the parents and the assemblies: the survey frames are
+    those of the attribute of the resulting values, bit for bit (edir, sdir,
+    misalign true and false), the ray is continuous across their patches
+    (testSeqMisalign). Sub-elements: an
     element with sub-elements (marker, tilted thin multipole, thick element) is
     the element cut in pieces at the sub-elements (fringes at its ends only,
     tilt of the parent added to the sub-elements), the misaligned element is
@@ -3859,6 +3864,185 @@ function TestTrackMaps:testThickThin ()
       end
     end)
   end
+end
+
+-- misalignments held by the sequence (seq:misalign, 'place' and 'error') on the elements of the maps, the
+-- parents with sub-elements and the assemblies (straight, curved, nested, with a parent): the survey frames
+-- are those of the attribute misalign of the resulting values, bit for bit (the attribute replaces the
+-- placement, the error is added component by component, used with misalign=true only), edir, sdir +-1,
+-- misalign true and false; the ray of the particle is continuous across the patches of the misalignments
+-- (survey frames, track coordinates), over the matrix, Lua and C++, misalign true and false (placement);
+-- control: a value of seq:misalign wrong by a relative 1e-10 is seen by the survey and by the ray
+function TestTrackMaps:testSeqMisalign ()
+  local sum = {} ; for k,v in pairs(misT) do sum[k] = v + misC[k] end
+  local function scl (m, f) local r = {} ; for k,v in pairs(m) do r[k] = v*f end ; return r end
+  -- name, attribute, seq:misalign, reference with misalign=true, with misalign=false
+  local cases = { { 'place', nil, {{'place', misT}}, misT, misT }, { 'error', nil, {{'error', misT}}, misT, nil },
+                  { 'attribute+place+error', misT, {{'place', misB}, {'error', misC}}, sum, misT } }
+  local col = {'x','y','z','theta','phi','psi'}
+  local nsv, nray = 0, 0
+  local function sv_diff (s1, s2, sdir, mf, msg)
+    local t1 = survey { sequence=s1, dir=sdir, misalign=mf, save='atall', observe=0 }
+    local t2 = survey { sequence=s2, dir=sdir, misalign=mf, save='atall', observe=0 }
+    assertTrue(#t1 == #t2, msg..': survey rows')
+    local n = 0
+    for i=1,#t1 do for _,v in ipairs(col) do if t1[v][i] ~= t2[v][i] then n = n+1 end end end
+    nsv = nsv+1
+    return n
+  end
+  local function chk_sv (mk, mkref, k, edir, tag)
+    for _,sdir in ipairs{1,-1} do for _,mf in ipairs{true,false} do
+      local msg = string.format('%s %s edir=%d sdir=%d misalign=%s', tag, k[1], edir, sdir, tostring(mf))
+      local n = sv_diff(mk(k, edir), mkref(mf and k[4] or k[5], k, edir), sdir, mf, msg)
+      assertTrue(n == 0, string.format('%s: %d survey values differ from the attribute', msg, n))
+    end end
+  end
+  -- ray with misalign mf in survey and track (ray_seq: misalign=true)
+  local function ray_mf (seq, nm, pairs_, b, sdir, cm, mf, tag)
+    if mf then return ray_seq(seq, nm, pairs_, b, sdir, cm, nil, tag) end
+    local sv = survey { sequence=seq, misalign=false, save='atall', observe=0 }
+    local fr = {}
+    for i=1,#sv do if sv.ename[i] == nm then fr[sv.slc[i]] = frm_row(sv, i) end end
+    local _, tt = seq_run(seq, b, sdir, cm, 0, {save='atall', observe=0, misalign=false})
+    local p = {}
+    for i=1,#tt do if tt.ename[i] == nm then
+      p[tt.slc[i]] = {x=tt.x[i], px=tt.px[i], y=tt.y[i], py=tt.py[i], pt=tt.pt[i]}
+    end end
+    local dp, dd = 0, 0
+    for _,q in ipairs(pairs_) do
+      local F1, F2, p1, p2 = fr[q[1]], fr[q[2]], p[q[1]], p[q[2]]
+      assertTrue((F1 and F2 and p1 and p2) ~= nil, string.format('%s: rows %d, %d missing', tag, q[1], q[2]))
+      local P1, d1 = ray(F1, b, p1)
+      local P2, d2 = ray(F2, b, p2)
+      local D = {P2[1]-P1[1], P2[2]-P1[2], P2[3]-P1[3]}
+      local x = {D[2]*d1[3]-D[3]*d1[2], D[3]*d1[1]-D[1]*d1[3], D[1]*d1[2]-D[2]*d1[1]}
+      local s = max(1, abs(P1[1]), abs(P1[2]), abs(P1[3]))
+      dp = max(dp, abs(x[1])/s, abs(x[2])/s, abs(x[3])/s)
+      dd = max(dd, abs(d2[1]-d1[1]), abs(d2[2]-d1[2]), abs(d2[3]-d1[3]))
+    end
+    return dp/eps, dd/eps
+  end
+  local function chk_ray (seq, nm, pairs_, b, sdir, cm, k, cfg, tag)
+    for _,mf in ipairs{true,false} do if mf or k[5] then
+      local dp, dd = ray_mf(seq, nm, pairs_, b, sdir, cm, mf, tag)
+      local msg = string.format('%s %s%s %s misalign=%s: ray across the patches', tag, k[1], cfg,
+                                cm and 'C++' or 'Lua', tostring(mf))
+      assertTrue(dp <= 24, string.format('%s, point %.1f eps', msg, dp))
+      assertTrue(dd <= 24, string.format('%s, direction %.1f eps', msg, dd))
+      nray = nray+1
+    end end
+  end
+
+  -- elements of the maps
+  for _,c in ipairs(maps) do if c[1] ~= 'quad_mis' then
+    local l = c[2]().l or 0
+    local function mkref (m, k, edir)
+      return sequence 'sref' { l=l, refer='entry', dir=edir, c[2]() 'b' { at=0, misalign=m } }
+    end
+    local function mk (k, edir)
+      local s = mkref(k[2], k, edir)
+      for _,m in ipairs(k[3]) do s:misalign(m[1], m[2], 'b') end
+      return s
+    end
+    local prs = patches[c[1]] and {{-1,-2}} or {{-1,-3}, {-4,-2}}
+    for _,k in ipairs(cases) do
+      for _,edir in ipairs{1,-1} do chk_sv(mk, mkref, k, edir, c[1]) end
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        local seq = mk(k, edir)
+        for _,cm in ipairs{true,false} do chk_ray(seq, 'b', prs, b, sdir, cm, k, cfg, c[1]) end
+      end)
+    end
+  end end
+
+  -- parents with sub-elements
+  for _,p in ipairs(parents) do
+    for _,straight in ipairs{ false, p.curved or nil } do
+      local tag = p[1]..(straight and ' straight sub-element' or '')
+      local function mkref (m, k, edir) return parent_seq(p, edir, m, straight) end
+      local function mk (k, edir)
+        local s = parent_seq(p, edir, k[2], straight)
+        for _,m in ipairs(k[3]) do s:misalign(m[1], m[2], 'P') end
+        return s
+      end
+      for _,k in ipairs(cases) do
+        for _,edir in ipairs{1,-1} do chk_sv(mk, mkref, k, edir, tag) end
+        matrix_of(function (ib, b, edir, sdir, cfg)
+          local seq = mk(k, edir)
+          for _,cm in ipairs{true,false} do chk_ray(seq, 'P', {{-1,-3}, {-4,-2}}, b, sdir, cm, k, cfg, tag) end
+        end)
+      end
+    end
+  end
+
+  -- assemblies: misalignment of each assembly given by av(t) (attribute) and by seq:misalign (k[3]); the
+  -- elements keep their own attribute misalign
+  for _,a in ipairs(assemblies) do
+    local names, rays = {}, {}
+    local function build (t, av)
+      local c = {}
+      names[#names+1] = t[1]
+      for i=5,#t do
+        if type(t[i]) == 'table' then c[#c+1] = build(t[i], av) else
+          c[#c+1] = asm_elems[t[i]](1, 1)
+          if c[#c].kind ~= 'marker' then rays[t[i]] = true end
+        end
+      end
+      c.at, c.l, c.misalign = t[2], t[3], av(t)
+      return E.assembly (t[1]) (c)
+    end
+    local function mkref (m, k, edir) -- m: assembly misalignments of the reference (k[4] or k[5])
+      local function avsum (t) local r = {} ; for x,v in pairs(t[4]) do r[x] = v + misC[x] end ; return r end
+      local av = m == sum and avsum or m and (\t -> t[4]) or (\-> nil)
+      return sequence 'sasm' { l=5, refer='entry', dir=edir, build(a[2], av) }
+    end
+    local function mk (k, edir, f)
+      names = {}
+      local s = sequence 'sasm' { l=5, refer='entry', dir=edir, build(a[2], k[2] and (\t -> t[4]) or (\-> nil)) }
+      local mis = {}
+      local function walk (t) mis[t[1]] = t[4] ; for i=5,#t do if type(t[i]) == 'table' then walk(t[i]) end end end
+      walk(a[2])
+      for _,nm in ipairs(names) do
+        local idx ; for i=1,#s do if s[i].name == nm then idx = i ; break end end
+        for _,m in ipairs(k[3]) do
+          local v = m[2] == misT and mis[nm] or m[2]
+          s:misalign(m[1], f and scl(v, f) or v, s[idx])
+        end
+      end
+      return s
+    end
+    if a[1] == 'nested' then -- control: seq:misalign of the assemblies wrong by a relative 1e-10
+      local k = cases[1]
+      assertTrue(sv_diff(mk(k, -1, 1+1e-10), mkref(k[4], k, -1), -1, true, 'control') > 0,
+                 'control: wrong placement of the assemblies not seen by the survey')
+    end
+    for _,k in ipairs(cases) do
+      for _,edir in ipairs{1,-1} do chk_sv(mk, mkref, k, edir, 'assembly '..a[1]) end
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        local seq = mk(k, edir)
+        for _,cm in ipairs{true,false} do
+          for nm in pairs(rays) do chk_ray(seq, nm, {{-1,-3}, {-4,-2}}, b, sdir, cm, k, cfg, 'assembly '..a[1]..' '..nm) end
+        end
+      end)
+    end
+  end
+
+  -- control: a value of seq:misalign wrong by a relative 1e-10
+  local c = maps[1] ; for _,x in ipairs(maps) do if x[1] == 'quad_tilt' then c = x end end
+  local function one (m, smis)
+    local s = sequence 'sctl' { l=c[2]().l, refer='entry', dir=-1, c[2]() 'b' { at=0, misalign=m } }
+    if smis then s:misalign(smis[1], smis[2], 'b') end
+    return s
+  end
+  assertTrue(sv_diff(one(nil, {'place', scl(misT, 1+1e-10)}), one(misT), -1, true, 'control') > 0,
+             'control: wrong placement not seen by the survey')
+  assertTrue(sv_diff(one(nil, {'error', scl(misT, 1+1e-10)}), one(misT), -1, true, 'control') > 0,
+             'control: wrong error not seen by the survey')
+  local b = getbeams()[4]
+  for _,cm in ipairs{true,false} do
+    local dp = ray_seq(one(nil, {'place', misT}), 'b', {{-1,-3}, {-4,-2}}, b, -1, cm, 1+1e-10, 'control')
+    assertTrue(dp > 24, 'control: wrong ray not seen')
+  end
+  if report.seqmis then report.seqmis(nsv, nray) end
 end
 
 -- control: the equivalences see a misalignment, a strength or a ray wrong by a relative 1e-10, a thin
