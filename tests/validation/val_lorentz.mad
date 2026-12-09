@@ -84,6 +84,8 @@
   - lorentz_<case>.pdf (.png)  |map - RK| against the slices of the map for the
                            methods 2 to 8: the maps converge to the solution of
                            the Lorentz equation at the order of the method
+  - lorentz_high.csv       one line per body: largest |map - RK| / bound per
+                           degree 0 to 4 (maps of order 4)
   - lorentz_matrix.csv     checks per cell of the matrix
   - lorentz_negative.csv   negative control, one line per body: failed checks
                            over checks, smallest |map - RK| over its bound
@@ -145,6 +147,24 @@ for i,c in ipairs(R.fields) do
   nrows[i] = { c[1], V.kind(c), s.f, s.n, s.r }
 end
 V.csv('lorentz_negative', {'body', 'element', 'failed checks', 'checks', 'smallest |map - RK| / bound'}, nrows)
+
+-- terms of degree above 2: maps of order 4, degree by degree --------------------------------o
+
+local hst, hmat, hn, hc = {}, V.matrix(), 0, math.huge
+R.report.lorentzhigh = function (c, b, edir, sdir, cm, o, d, tol, nrm)
+  local s = hst[c[1]] or {} ; hst[c[1]] = s
+  s[o] = max(s[o] or 0, d/tol) ; hn = hn+1 ; hmat:add(b, edir, sdir, d/tol, cm)
+end
+R.report.lorentzhighctl = function (c, b, edir, sdir, o, w) hc = math.min(hc, w) end
+V.run(T, 'testLorentzHigh')
+R.report.lorentzhigh, R.report.lorentzhighctl = nil, nil
+
+local hrows = {}
+for i,c in ipairs(R.fields) do
+  local s = hst[c[1]]
+  hrows[i] = { c[1], V.kind(c), s[0], s[1], s[2], s[3], s[4] }
+end
+V.csv('lorentz_high', {'body', 'element', 'degree 0', 'degree 1', 'degree 2', 'degree 3', 'degree 4'}, hrows)
 
 local setup = [[
 Bodies alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3, y = 1.5e-2,
@@ -232,6 +252,14 @@ of the map from 8 to 16 slices (each 255 times the error left, at the order 8) p
 each body, the cell of the matrix where |map - RK| / bound is the largest: %s: %d bodies, %d
 checks.]], mat:cells(), #R.fields, nchk))
 
+V.ctx('lorentz_high', (setup:gsub('damap of order 2', 'damap of order 4'))..string.format([[
+Terms of degree above 2: map of order 4 (method 8, model TKT, 16 slices) against the Runge-Kutta of order 8 of
+the same damap of order 4 (16 steps), degree by degree: largest |map_o - RK_o| / bound_o over the cells, for the
+degrees o = 0 to 4, bound_o = change of the RK from 8 to 16 steps plus change of the map from 8 to 16 slices of
+the degree o, plus the rounding 16 eps |map| (as the table lorentz). %s: %d checks. Control: the terms of degree
+3 and 4 of the map times 1 + 1e-4 exceed the bound of their degree in every cell (smallest ratio %.2f): the
+degrees 3 and 4 are checked on their own, not hidden by the larger low degrees.]], hmat:cells(), hn, hc))
+
 V.ctx('lorentz_matrix', setup..string.format([[
 Number of checks and largest |map - RK| / bound per cell of the matrix: %s.]], mat:cells()))
 
@@ -246,6 +274,11 @@ V.coverage('lorentz', {
   ..'in their field.', test='testLorentz', ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force, kinetic '
   ..'momenta, no Hamiltonian', ctl='testLorentzControl', what='strengths times 1 + 1e-5 exceed the bound in every '
   ..'check', cells=mat, ctlcells=nmat },
+  { 'The terms of degree 3 and 4 of the maps of the bodies (method 8, model TKT, maps of order 4) are those of the '
+  ..'solution of the equations of motion of the Lorentz force, degree by degree.', test='testLorentzHigh',
+    ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force on a damap of order 4', ctl='testLorentzHigh',
+    what=string.format('terms of degree 3 and 4 times 1 + 1e-4 exceed the bound of their degree, smallest ratio '
+  ..'%.2f', hc), cells=hmat },
   { 'The line of thin bends converges to the sector bend at the order 2 for every field and charge. Chain: the '
   ..'reference is the exact map of the sector bend of the same code, validated by testLorentz.', test='testThinBend',
     runs={'testThinBend', 'testLorentz'}, ref='exact map of the sector bend (model TKT, no integrator)',

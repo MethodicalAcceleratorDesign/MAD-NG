@@ -19,7 +19,7 @@
   - Write the tables and the figure of the validation of the misalignments, of
     the sub-elements, of the assemblies and of the thin limits of the thick
     elements, from the cases and the measures of the unit tests
-    testMisalignPatches, testRayContinuity, testSubelemPieces, testSubelemZero,
+    testMisalignPatches, testRayContinuity, testSubelemPieces, testSubelemZero, testRFPieces,
     testSubelemNested, testAssembly, testThickThin and testEquivalenceControl
     (utests/trackmaps.mad).
 
@@ -102,6 +102,8 @@
                                 ray across the patches (point, direction)
   - equiv_subelem.csv           one line per parent and configuration
   - equiv_subzero.csv           one line per thick map
+  - equiv_rfpieces.csv          one line per thick RF map: element vs its two
+                                halves with shifted lags
   - equiv_assembly.csv          one line per assembly and check
   - equiv_thin.csv              errors of the thin elements against the length
   - equiv_thin_order.csv        observed orders on the finest lengths
@@ -207,6 +209,22 @@ for _,c in ipairs(R.maps) do
 end
 V.csv('equiv_subzero', {'map', 'element', 'distance / (eps |G^2|)',
                         'control: kick 1e-10, smallest distance / (eps |G^2|)'}, rows)
+
+-- RF elements cut in two ---------------------------------------------------------------------o
+
+local orfp, nrfp, crfp = {}, {}, math.huge
+R.report.rfpieces = function (c, b, edir, sdir, cm, r, w)
+  upd(orfp, c[1], r) ; nrfp[c[1]] = math.min(nrfp[c[1]] or math.huge, w) ; crfp = math.min(crfp, w)
+  count('rfpieces', b, edir, sdir, cm) ; mat:add(b, edir, sdir, r)
+end
+V.run(T, 'testRFPieces')
+
+rows = {}
+for _,c in ipairs(R.maps) do
+  if orfp[c[1]] then rows[#rows+1] = { c[1], V.kind(c), orfp[c[1]], nrfp[c[1]] } end
+end
+V.csv('equiv_rfpieces', {'map', 'element', 'distance / (eps |G^2|)',
+                         'control: lag + 1e-9, smallest distance / (eps |G^2|)'}, rows)
 
 -- assemblies ------------------------------------------------------------------------------o
 
@@ -333,6 +351,16 @@ Each thick element alone in a sequence of 3 m, method 4: a marker, a multipole o
 Control: the middle multipole with knl[1] = 1e-10 (charge -3, both directions, Lua and C++), %d checks, each must
 exceed the bound 1.]], orbit, cnt.subzero, measure, matrix'subzero', nzctl))
 
+V.ctx('equiv_rfpieces', string.format([[
+Each thick RF element alone in a sequence of 3 m, method 4, 2 slices, against its two halves of 1 slice each:
+length l/2, volt, knl and ksl halved, lag - d for the first half and lag + d for the second, d = f l/(4 beta c)
+turns (f the frequency, beta of the reference), exit fringe of the first half and entry fringe of the second
+killed. In the body t is the total path and the lag is taken at the centre of the element, so the phase of the
+reference runs from lag - 2 pi f l/(2 beta c) to lag + 2 pi f l/(2 beta c): the half of lag - d (resp. lag + d)
+has the phase of the first (resp. second) half of the element at every point. %s; %d checks. %s %s Control: the
+lag of the second half moved by 1e-9 turns exceeds the bound 1 in every check (smallest %.0f).]], orbit,
+  cnt.rfpieces, measure, matrix'rfpieces', crfp))
+
 V.ctx('equiv_assembly', string.format([[
 Sequence of 5 m: straight assembly (quadrupole tilted, multipole) at 0.5 m of length 1.5 m; curved assembly
 (sbend of angle 0.05 with faces and fringes, itself misaligned, marker, sextupole) at 1.8 m of length 2.1 m;
@@ -400,6 +428,10 @@ V.coverage('equivalence', {
   { 'Sub-elements of zero strength with one slice per step are the element in as many slices (RF included).',
     test='testSubelemZero', ref='the element in slices', ctl='testSubelemZero', what='a kick of 1e-10 of the '
   ..'middle sub-element detected', cells=kmat.subzero, ctlcells=kmat.subzeroctl },
+  { 'An RF element (cavity, RF multipole, crab cavity, with Bessel terms, multipoles and fringes) cut in two is '
+  ..'its two halves with the lags shifted by -d and +d, d = f l/(4 beta c) turns (the phase runs in the body).',
+    test='testRFPieces', ref='the element in one piece', ctl='testRFPieces', what='lag of the second half moved '
+  ..'by 1e-9 turns detected', cells=kmat.rfpieces },
   { 'Nested sub-elements are rejected; a sub-element without sub-elements is accepted.', test='testSubelemNested',
     ctl='testSubelemNested' },
   { 'An assembly is its flattened sequence; its misalignment moves its content as a rigid body.',

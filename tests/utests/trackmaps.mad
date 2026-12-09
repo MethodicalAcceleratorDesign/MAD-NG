@@ -22,7 +22,13 @@
     dir), edir = +-1 (sequence dir), charges +1, -1, +2, -3, particles and damaps,
     Lua and C++ maps.
   - Symplecticity: the 15 Poisson brackets of the map are those of the identity
-    at every order below the order of the damap (order 0 is the matrix).
+    at every order below the order of the damap (order 0 is the matrix): orders
+    0 to 2 (testSymplectic, testSymplecticMethods) and 0 to 5 with maps of order
+    6 (testSymplecticHigh). Maps of the user: a symplectic map given to genmap is
+    the map applied (inverse backward) and symplectic, linmap is symplectic
+    (testUserMaps); an AC kicker at the turn k is the kicker of its kick at k
+    (testACKickerTurn); changenrj, not symplectic in the variables of its two
+    references, conserves x, y, t, Px, Py, P (1 + delta) (testChangenrj).
   - Order of convergence: the error against the number of slices follows the
     order of the method (2, 4, 6, 8) for all the thick elements.
   - Lorentz force: the bodies are the maps of the equations of motion in the
@@ -214,14 +220,30 @@
     (paraxial): K e1/(2 pp^3) (px^2+py^2) in px and -K e1/pp^3 x px in x are
     left out (exact symplectic explicit kick). The sector bend and its thin
     multipoles with angle: testThinBend.
-  - Not covered: maps with radiation, changenrj (not symplectic by design; its
-    knob is covered), linmap, genmap (maps of the user, over the matrix in
-    track.mad: testLinmapMatrix, testGenmapThinLens), ackicker (depends on
-    the turn). Knobs: derivatives of fint, fintx, hgap at zero (none, see
-    above), cnll of nllens and sigx, sigy of beambeam at zero (singular fields),
-    orders above 1, knobs of the beam and of the initial conditions.
-    Equivalences: the RF elements cut in pieces (the phase runs in the body,
-    the pieces are other cavities; sub-elements of zero strength instead).
+  - RF elements cut in two (testRFPieces): in the body t is the total path and
+    the lag is taken at the centre, the phase of the reference runs from lag -
+    w l/2bc to lag + w l/2bc: the halves of lags lag - d and lag + d, d = f l/
+    (4 beta c) turns, are the element.
+  - Limits at zero of cnll (nllens) and sigx, sigy (beambeam) (testLimitsZero):
+    off axis both fields tend to the field of a line q (x, y)/r^2, at the order
+    2 (lens: (c/r)^2 log(r/c); flat beam: quadrupole moment (sigx^2-sigy^2)/r^2).
+    The code refuses cnll = 0 (number), and the knobs of value zero of cnll and
+    of sigx, sigy give NaN or an error: reported, not covered.
+  - Knobs of order 2 (testKnobsSecond): two attributes per family of elements
+    as knobs of a damap of order 2 (ko = 2): d2z/da2, d2z/da db, d2z/da dx
+    against Richardson differences of the tracked maps (RF: Yoshida kicks, the
+    number of Gauss-Legendre kicks follows the sum of the |coefficients|).
+  - Knobs of the initial coordinates and of the reference energy (changenrj in
+    front of the element) (testKnobsInitial): derivatives against Richardson
+    differences of the particles. A beam of energy tpsa (track) and a beta0 of
+    tpsa (twiss) are refused; with the energy knob the Gauss-Legendre kicks of
+    the RF stop on an error (reported): Yoshida kicks.
+  - Terms of degree 3 and 4 (testLorentzHigh): maps of order 4 of the bodies =
+    Runge-Kutta of the Lorentz force on a damap of order 4, degree by degree.
+  - Not covered: maps with radiation (not symplectic, not reversible: damping).
+    Knobs: derivatives of fint, fintx, hgap at zero (none, see above), knobs of
+    cnll, sigx, sigy at zero (see above), knobs of order 2 beyond one pair per
+    family, orders above 2.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -403,7 +425,7 @@ local function brackets (M)
       res[o] = max(res[o],q)
     end
   end end
-  return res
+  return res, S
 end
 
 local function assertSymplectic (M, msg)
@@ -491,6 +513,36 @@ function TestTrackMaps:testSymplecticControl ()
       M[2] = M[2]*(1+1e-12)
       assertTrue(brackets(M)[0] > 1, name..(cm and ' C++' or ' Lua')..': not symplectic map not seen')
     end end end
+  end
+end
+
+-- brackets at the orders 0 to 5 (maps of order 6) for all the maps over the matrix, Lua maps = C++ maps
+-- (all the coefficients); control: a term e dpx^4 added to px, {x,px} = 1 + 4 e dpx^3 wrong at the orders
+-- 3 to 5 only, e = 1e-12 |G^2|_3 (relative defect 1e-12 at the order 3, as px scaled by 1 + 1e-12 at the
+-- order 0 in testSymplecticControl), is seen at the order 3, the orders 0 to 2 unchanged
+function TestTrackMaps:testSymplecticHigh ()
+  local mo = 6
+  for _,c in ipairs(maps) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local out = {}
+      for i,cm in ipairs{true,false} do
+        local msg = c[1]..cfg..(cm and ' C++' or ' Lua')
+        local M = map_of(c[2](), b, edir, sdir, mo, cm)
+        local res = assertSymplectic(M, msg..' order 6')
+        out[i] = M
+        if cm then -- control: {x, px + e dpx^4} = 1 + 4 e dpx^3, orders 3 to 5 only
+          local _, S = brackets(M)
+          local d = M[2]-M[2]:get(1)
+          M = M:copy() ; M[2] = M[2] + (1e-12*S:getord(3):norm())*d^4
+          local ctl = brackets(M)
+          for o=0,2 do assertTrue(ctl[o] < 1, msg..': control, order '..o..' changed') end
+          assertTrue(ctl[3] > 1, msg..': control, order 3 defect not seen')
+          if report.symphigh then report.symphigh(c, b, edir, sdir, res, ctl[3]) end
+        end
+      end
+      assertEquals(dist(out[1], out[2]), 0, c[1]..cfg..': Lua vs C++ (order 6)')
+      rcell('testSymplecticHigh', b, edir, sdir, true) ; rcell('testSymplecticHigh', b, edir, sdir, false)
+    end)
   end
 end
 
@@ -1000,6 +1052,60 @@ function TestTrackMaps:testLorentzControl ()
   end
 end
 
+-- terms of degree above 2: maps of order 4 (method 8) = Runge-Kutta of the Lorentz force on a damap of
+-- order 4 (the integration of the equations of motion in the arithmetic of the damap, independent of the
+-- maps), degree by degree: |map_o - RK_o| below the changes of both when their steps are halved plus the
+-- rounding of the RK steps, nstep eps |map| (testLorentz), for o = 0 to 4 (the degrees 3 and 4 checked on
+-- their own, not hidden by the larger low degrees); over the matrix, Lua and C++. Control: the terms of
+-- degree o of the map times 1 + 1e-4 exceed the bound of the degree o (o = 3, 4: the bound is below 1e-4
+-- of the terms; largest 1.4e-5, sbend_k1 degree 4, the halved steps 255 times their error)
+local function dist_o (a, b, o)
+  local d = 0
+  for i=1,6 do d = max(d, (a[i]-b[i]):getord(o):norm()) end
+  return d
+end
+
+function TestTrackMaps:testLorentzHigh ()
+  local nstep, mo, cmin = 16, 4, math.huge
+  for _,c in ipairs(fields) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local function rk (n)
+        local z = ends(c, b.charge, edir, b, damap{nv=6, mo=mo}:set0(Xc), 1)
+        local s0, s1 = 0, L ; if sdir < 0 then s0, s1 = L, 0 end
+        z = rkint.integrate(lorentz(c, b.charge, edir, b), s0, s1, z, {order=8, nstep=n})
+        return ends(c, b.charge, edir, b, z, -1)
+      end
+      local r1, r2 = rk(nstep/2), rk(nstep)
+      local m1, m2 = body(c, b, edir, sdir, 'TKT', 8, 8, true, mo), body(c, b, edir, sdir, 'TKT', 8, 16, true, mo)
+      local ml = body(c, b, edir, sdir, 'TKT', 8, 16, false, mo)
+      local nrf = 0 -- rounding of the RK steps on the whole map (testLorentz)
+      for i=1,6 do nrf = max(nrf, m2[i]:norm()) end
+      for o=0,mo do
+        local nrm = 0
+        for i=1,6 do nrm = max(nrm, m2[i]:getord(o):norm()) end
+        local tol = dist_o(r1, r2, o) + dist_o(m1, m2, o) + nstep*eps*nrf
+        for _,cm in ipairs{true,false} do
+          local m = cm and m2 or ml
+          local d = dist_o(m, r2, o)
+          if report.lorentzhigh then report.lorentzhigh(c, b, edir, sdir, cm, o, d, tol, nrm) end
+          assertTrue(d <= tol, string.format('%s%s %s degree %d: map vs Runge-Kutta %.1e, bound %.1e (terms %.1e)',
+                                             c[1], cfg, cm and 'C++' or 'Lua', o, d, tol, nrm))
+        end
+        if o >= 3 and nrm > 0 then -- control
+          local w = 0
+          for i=1,6 do w = max(w, (m2[i]:getord(o)*1e-4 + m2[i]:getord(o) - r2[i]:getord(o)):norm()) end
+          if report.lorentzhighctl then report.lorentzhighctl(c, b, edir, sdir, o, w/tol) end
+          assertTrue(w > tol, string.format('%s%s degree %d: terms times 1 + 1e-4 not seen (%.1e, bound %.1e)',
+                                            c[1], cfg, o, w, tol))
+          cmin = math.min(cmin, w/tol)
+        end
+      end
+      rcell('testLorentzHigh', b, edir, sdir, true) ; rcell('testLorentzHigh', b, edir, sdir, false)
+    end)
+  end
+  return cmin
+end
+
 -- thin bend -------------------------------------------------------------------o
 
 local TB = { l=1, a=0.02, k0=0.015, nmax=32 } -- k0 differs from the curvature h = a/l
@@ -1053,6 +1159,81 @@ function TestTrackMaps:testThinBend ()
                    string.format('thin bend%s nslice=%d: Lua vs C++', cfg, n))
     end
   end)
+end
+
+-- limits at zero of the size of the nllens (cnll) and of the beambeam (sigx, sigy): off axis (r > 0) both
+-- fields tend to the field of a line, (x, y)/r^2. Lens: kick (knll/c) F'(z/c), F'(w) = 1/w + O(log w/w^3),
+-- error (c/r)^2 log(r/c): c = 1e-3 10^-k, the differences of successive c fall by 10^2 (observed order
+-- log10 of their ratio rounds to 2; cnll = 0 is refused by the code). Beam: a gaussian of second moments
+-- sigx^2, sigy^2 has the field of the line plus (sigx^2 - sigy^2)/z^2 relative (quadrupole moment, the
+-- exponential tail exp(-r^2/2 sig^2) below the rounding): flat beam (2 sig, sig) against sig = 0, order 2;
+-- round beam = the line at the rounding (Gauss). Particles over the matrix, Lua and C++; errors used above
+-- 100 times the rounding of the kick. Control: knll, npart of the limit times 1 + 1e-7 leave an error
+-- independent of the size (observed order below 0.5)
+local lim_cases = {
+  { 'nllens', \c,f -> E.nllens { knll=1e-4*(f or 1), cnll=c, enabled=true }, lim=false },
+  { 'beambeam', \c,f -> E.beambeam { sigx=2*c, sigy=c, xma=1e-3, yma=-5e-4, npart=1e11*(f or 1),
+                                     kckorbit=true, enabled=true }, lim=true },
+}
+
+local function lim_errs (lc, b, edir, sdir, cm, f)
+  local function p (c, g) return map_of(lc[2](c, g), b, edir, sdir, 0, cm) end
+  local e, s, sz = {}, 0, {}
+  for k=2,6 do sz[#sz+1] = 1e-3*10^-k end
+  local ref = lc.lim and p(0, f)
+  for i=1,#sz-1 do
+    local a, z = p(sz[i]), ref or p(sz[i+1], f)
+    local d = 0
+    for _,k in ipairs(names) do d, s = max(d, abs(a[k]-z[k])), max(s, abs(a[k])) end
+    e[i] = d
+  end
+  return e, sz, 100*eps*s
+end
+
+local function lim_order (e, r)
+  local n = #e
+  while n > 2 and e[n] <= r do n = n-1 end
+  return log(e[n-1]/e[n])/log(10), n
+end
+
+function TestTrackMaps:testLimitsZero ()
+  for _,lc in ipairs(lim_cases) do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      for _,cm in ipairs{true,false} do
+        local msg = lc[1]..cfg..(cm and ' C++' or ' Lua')
+        local e, sz, r = lim_errs(lc, b, edir, sdir, cm)
+        local q, n = lim_order(e, r)
+        local ec, _, rc = lim_errs(lc, b, edir, sdir, cm, 1+1e-7)
+        local qc = lim_order(ec, rc)
+        if report.limits then report.limits(lc, b, edir, sdir, cm, e, sz, r, q, qc) end
+        assertTrue(e[n] > r and abs(q-2) < 0.5, string.format('%s: limit at zero, observed order %.2f', msg, q))
+        assertTrue(qc < 0.5, string.format('%s: control, limit wrong by 1e-7 not seen, order %.2f', msg, qc))
+        if not lc.lim and sdir == 1 and edir == 1 then -- value: lens at the entry, kick q knll (x, y)/r^2
+          local c = 1e-9
+          local sq = sequence 'seq' { l=1, refer='entry', lc[2](c) { at=0 } }
+          local _, m = track { sequence=sq, beam=b, X0={x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt},
+                               cmap=cm, save=false }
+          -- |F'(w) - 1/w| <= (1 + |log 2w| + pi/2)/|w|^3 (1/w^3 of -w/(1-w^2), |asin w| <= |log 2w| + pi/2),
+          -- |log 2w| <= sqrt(log^2 2|w| + pi^2): relative to the line |q knll/z|, plus the rounding
+          local r2, q = Xs.x^2+Xs.y^2, b.charge*1e-4
+          local lw = log(2*sqrt(r2)/c)
+          local bnd = (c*c/r2)*(1 + sqrt(lw*lw + math.pi^2) + math.pi/2) + 8*eps
+          local dx, dy = m[1].px-Xs.px - q*Xs.x/r2, m[1].py-Xs.py - q*Xs.y/r2
+          assertTrue(sqrt(dx*dx+dy*dy) <= bnd*abs(q)/sqrt(r2), msg..': lens vs line')
+        end
+        if lc.lim then -- round beam: the field of the line (Gauss), at the rounding
+          local m0 = map_of(E.beambeam { sigx=0, sigy=0, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true,
+                                          enabled=true }, b, edir, sdir, 0, cm)
+          local m1 = map_of(E.beambeam { sigx=1e-4, sigy=1e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true,
+                                          enabled=true }, b, edir, sdir, 0, cm)
+          for _,k in ipairs(names) do
+            assertTrue(abs(m0[k]-m1[k]) <= r/100*8, msg..': round beam vs line, '..k)
+          end
+        end
+      end
+      rcell('testLimitsZero', b, edir, sdir, true) ; rcell('testLimitsZero', b, edir, sdir, false)
+    end)
+  end
 end
 
 -- control: a field of the sector bend wrong by 1e-3 is seen (the line does not converge to it)
@@ -1330,6 +1511,278 @@ function TestTrackMaps:testKnobs ()
     end)
   end
   assertTrue(2*ne > n, string.format('knobs with a measured effect: %d of %d', ne, n)) -- not blind
+end
+
+-- knobs of order 2: two attributes a, b of an element as knobs a0 + p, b0 + q (damap of order 2 in the
+-- coordinates and the knobs): d2z/da2, d2z/db2, d2z/dadb and d2z/dadx_j, d2z/dbdx_j against the finite
+-- differences of the maps tracked with numbers (order 1 in the coordinates: values and their derivatives),
+-- each with Richardson (O(h^4)) and its measured truncation |R(h) - R(h/2)|, law checked before use (ratio
+-- 4), plus the rounding of the differences of z known within e = knmp eps zs: second difference 91 e/h^2
+-- (4 64/3 + 16/3), mixed 23 e/(h k) (4 16/3 + 4/3), first difference of the derivatives 6 e'/h (testKnobs).
+-- One pair per family of elements, at the values of the case, step 1e-2 of the value (1e-3 at zero).
+-- Control: the slopes of the knobs times 1.2 in the DA move the second derivatives by 0.44 and the
+-- mixed ones with a coordinate by 0.2: fail where the derivative is above 10 bounds
+local knobs2 = {
+  {'sbend', 'k1', 'angle'}, {'rbend', 'k1', 'angle'}, {'quad', 'k1', 'k1s'}, {'quad_angle', 'k1', 'angle'},
+  {'quad_mis', 'misalign.dx', 'misalign.dtheta'}, {'sext', 'k2', 'k2s'}, {'octu', 'k3', 'k3s'},
+  {'deca', 'k4', 'k4s'}, {'dodeca', 'k5', 'k5s'}, {'sol', 'ks', 'l'}, {'kicker', 'hkick', 'vkick'},
+  {'tkicker', 'hkick', 'knl[2]'}, {'wiggler', 'hkick', 'vkick'}, {'elsep', 'ex', 'ey'},
+  {'rfcav', 'volt', 'lag'}, {'rfmult', 'volt', 'knl[2]'}, {'crab', 'volt', 'lag'},
+  {'mult', 'knl[2]', 'knl[3]'}, {'nllens', 'knll', 'cnll'}, {'beambeam', 'npart', 'sigx'},
+  {'wire', 'current', 'xma'}, {'translate', 'dx', 'dz'}, {'changeref', 'dx', 'dtheta'},
+  {'xrotation', 'angle', 'angle'}, {'changenrj', 'dnrj', 'dnrj'},
+}
+
+local function knob2_run (c, set, X, b, edir, sdir, cm) -- set: { {a, i, v}, .. }
+  local t = {} ; for k,x in pairs(c[3]) do t[k] = x end
+  for _,s in ipairs(set) do
+    local a, i, v = s[1], s[2], s[3]
+    if i == nil then t[a] = v else
+      local u = {} ; for k,x in pairs(t[a] or {}) do u[k] = x end
+      if type(i) == 'number' then for j=1,i do u[j] = u[j] or 0 end end
+      u[i] = v ; t[a] = u
+    end
+  end
+  local seq = sequence 'seq' { l=3, refer='entry', dir=edir, E[c[2]](t) { at=0.5 } }
+  local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, cmap=cm, nslice=2, save=false,
+                       misalign=c[3].misalign ~= nil }
+  return m[1]
+end
+
+local function check_knob2 (c, ka, kb, b, edir, sdir, cfg, fs)
+  local a, ia = knob_key(ka)
+  local bb, ib = knob_key(kb)
+  local same = ka == kb
+  local va, vb = knob_val(c[3], a, ia), knob_val(c[3], bb, ib)
+  local msg = string.format('%s %s, %s%s', c[1], ka, kb, cfg)
+  local f = fs or 1
+  -- DA, Lua and C++: H[k] = { aa, bb, ab, ax[j], bx[j] }
+  local H = {}
+  for _,cm in ipairs{true,false} do
+    local X = damap{nv=6, mo=2, np=2, po=2, ko=2, pn={'p','q'}}:set0(Xs)
+    local m = knob2_run(c, same and { {a, ia, va+f*X.p} } or { {a, ia, va+f*X.p}, {bb, ib, vb+f*X.q} },
+                        X, b, edir, sdir, cm)
+    local h = {} ; H[cm] = h
+    for k=1,6 do
+      local ax, bx = {}, {}
+      for j=1,6 do
+        local ma, mb = {0,0,0,0,0,0,1,0}, {0,0,0,0,0,0,0,1} ; ma[j], mb[j] = 1, 1
+        ax[j], bx[j] = m[k]:get(ma), m[k]:get(mb)
+      end
+      h[k] = { aa=2*m[k]:get{0,0,0,0,0,0,2,0}, bb=2*m[k]:get{0,0,0,0,0,0,0,2}, ab=m[k]:get{0,0,0,0,0,0,1,1},
+               ax=ax, bx=bx }
+    end
+  end
+  local dmx, dlc = 0, 0
+  for k=1,6 do
+    local p, q = H[true][k], H[false][k]
+    for _,n in ipairs{'aa','bb','ab'} do dmx, dlc = max(dmx, abs(p[n])), max(dlc, abs(p[n]-q[n])) end
+    for j=1,6 do
+      dmx = max(dmx, abs(p.ax[j]), abs(p.bx[j]))
+      dlc = max(dlc, abs(p.ax[j]-q.ax[j]), abs(p.bx[j]-q.bx[j]))
+    end
+  end
+  assertTrue(dlc <= knmp*eps*dmx*10, string.format('%s: order 2, Lua vs C++ %.1e, derivative %.1e', msg, dlc, dmx))
+  if fs then H = H[true] else H = H[true] end
+
+  -- finite differences (C++, numbers in the knobs, order 1 in the coordinates)
+  local zs, cs = 3/b.beta, 1
+  local function val (da, db)
+    local p = knob2_run(c, same and { {a, ia, va+da+db} } or { {a, ia, va+da}, {bb, ib, vb+db} },
+                        damap{nv=6, mo=1}:set0(Xs), b, edir, sdir, true)
+    local z, d = {}, {}
+    for k=1,6 do
+      z[k] = p[k]:get0() ; zs = max(zs, abs(z[k])) ; d[k] = {}
+      for j=1,6 do d[k][j] = p[k]:get(j+1) ; cs = max(cs, abs(d[k][j])) end
+    end
+    return z, d
+  end
+  local ha = 1e-2*(va ~= 0 and abs(va) or max(abs(knob_val(c[3], a, ia)), 1e-1))
+  local hb = 1e-2*(vb ~= 0 and abs(vb) or max(abs(knob_val(c[3], bb, ib)), 1e-1))
+  local z0 = val(0, 0)
+  local L = {} -- levels j = 0, 1, 2: steps h/2^j
+  for j=0,2 do
+    local s, t = ha/2^j, hb/2^j
+    local l = {}
+    l.ap, l.apd = val( s, 0) ; l.am, l.amd = val(-s, 0)
+    l.bp, l.bpd = val(0,  t) ; l.bm, l.bmd = val(0, -t)
+    if not same then
+      l.pp = val(s, t) ; l.pm = val(s, -t) ; l.mp = val(-s, t) ; l.mm = val(-s, -t)
+    end
+    L[j] = l
+  end
+  local e, ec = knmp*eps*zs, knmp*eps*cs
+  local res = { dd=0, bnd=0, n=0, ne=0, fail=0 }
+  -- one quantity: D[j] the differences at the levels, x its DA value, r the rounding of R(h/2)
+  local function chk (D, x, r, name)
+    local R1, R2 = (4*D[1]-D[0])/3, (4*D[2]-D[1])/3
+    local e1, e2 = abs(D[0]-D[1]), abs(D[1]-D[2])
+    local tr, dd = abs(R1-R2), abs(x-R2)
+    if not fs then
+      assertTrue(e2 <= 0.5*e1 + r, string.format('%s %s: finite differences not in h^2, %.1e then %.1e '
+                                                 ..'(rounding %.1e)', msg, name, e1, e2, r))
+      assertTrue(dd <= tr + r, string.format('%s %s: DA %.6e vs finite differences %.6e, truncation %.1e, '
+                                             ..'rounding %.1e', msg, name, x, R2, tr, r))
+    end
+    res.n, res.dd, res.bnd = res.n+1, max(res.dd, dd/(tr+r)), max(res.bnd, (tr+r)/max(abs(R2), 1e-300))
+    if abs(R2) > 10*(tr+r) then res.ne = res.ne+1 ; if dd > tr+r then res.fail = res.fail+1 end end
+  end
+  for k=1,6 do
+    local function d2 (pk, mk, h) local D = {} ; for j=0,2 do
+      D[j] = (L[j][pk][k] - 2*z0[k] + L[j][mk][k])/(h/2^j)^2 end ; return D end
+    chk(d2('ap','am',ha), H[k].aa, 91*e/ha^2, 'd2z'..k..'/da2')
+    if not same then
+      chk(d2('bp','bm',hb), H[k].bb, 91*e/hb^2, 'd2z'..k..'/db2')
+      local D = {} ; for j=0,2 do local l = L[j]
+        D[j] = (l.pp[k] - l.pm[k] - l.mp[k] + l.mm[k])/(4*ha*hb/4^j) end
+      chk(D, H[k].ab, 23*e/(ha*hb), 'd2z'..k..'/dadb')
+    end
+    for jx=1,6 do
+      local D = {} ; for j=0,2 do D[j] = (L[j].apd[k][jx] - L[j].amd[k][jx])/(2*ha/2^j) end
+      chk(D, H[k].ax[jx], 6*ec/ha, 'd2z'..k..'/dadx'..jx)
+      if not same then
+        local Db = {} ; for j=0,2 do Db[j] = (L[j].bpd[k][jx] - L[j].bmd[k][jx])/(2*hb/2^j) end
+        chk(Db, H[k].bx[jx], 6*ec/hb, 'd2z'..k..'/dbdx'..jx)
+      end
+    end
+  end
+  return res
+end
+
+-- RF elements: the Yoshida kicks (option.nocavglk). The number of Gauss-Legendre kicks follows the bound of
+-- the strengths, with a knob the sum of the |coefficients| of the strength (madl_etrck track_cavity): the DA
+-- and the numbers take two quadratures (crab volt x: d2x/dvdx 4e-4 apart, each smooth); the test is about
+-- the derivatives (testKnobs: the same, then the Gauss-Legendre kicks within the difference of the two)
+local function check_knob2r (c, ...)
+  if not c.rf then return check_knob2(c, ...) end
+  local glk = option.nocavglk
+  option.nocavglk = true
+  local ok, r = pcall(check_knob2, c, ...)
+  option.nocavglk = glk
+  if not ok then error(r, 0) end
+  return r
+end
+
+function TestTrackMaps:testKnobsSecond ()
+  local byname = {} ; for _,c in ipairs(knobs) do byname[c[1]] = c end
+  local n, ne, nf, nc = 0, 0, 0, 0
+  for _,k2 in ipairs(knobs2) do
+    local c = assert(byname[k2[1]], k2[1])
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r = check_knob2r(c, k2[2], k2[3], b, edir, sdir, cfg)
+      if report.knobs2 then report.knobs2(c, k2[2], k2[3], b, edir, sdir, r) end
+      n, ne = n+r.n, ne+r.ne
+      if ib == 1 or ib == 4 then -- control: charges +1 and -3, both directions
+        local w = check_knob2r(c, k2[2], k2[3], b, edir, sdir, cfg, 1.2)
+        nf, nc = nf+w.fail, nc+w.ne
+        if report.knobs2ctl then report.knobs2ctl(c, k2[2], k2[3], b, edir, sdir, w) end
+        assertEquals(w.fail, w.ne, string.format('%s %s, %s%s: control, %d of %d checks above 10 bounds fail',
+                                                 c[1], k2[2], k2[3], cfg, w.fail, w.ne))
+      end
+      rcell('testKnobsSecond', b, edir, sdir, true) ; rcell('testKnobsSecond', b, edir, sdir, false)
+    end)
+  end
+  assertTrue(4*ne > n, string.format('knobs of order 2 with a measured effect: %d of %d', ne, n)) -- not blind
+  return n, ne, nf, nc
+end
+
+-- knobs of the initial conditions and of the reference energy: the coordinates of X0 as knobs Xs_k + p_k
+-- (damap with 6 parameters, the order 0 of each coordinate shifted by its parameter; C++ and Lua maps), and
+-- the reference energy as the knob dnrj = e of a changenrj in front of the element (Lua maps: a beam of
+-- energy tpsa is refused by track, as a beta0 of tpsa by twiss). Reference: centred differences of the
+-- particles tracked with Xs_k +- h (h = 1e-5) and with dnrj = +-h (h = 1e-4 E), Richardson and its
+-- measured truncation, law checked (ratio 4), rounding 6 e/h (testKnobs). The base map of each kind of
+-- element (name without '_'), over the matrix; the wire with kckorbit = true (false: the particles are not
+-- kicked, the damaps keep the gradient of the kick, by design). Control: the slopes times 1.2 in the DA fail
+-- where the derivative is above 10 bounds
+local function init_run (c, b, edir, sdir, cm, X, dn)
+  local elm = c[2]() ; if elm.method == nil and (elm.l or 0) > 0 then elm.method = 4 end
+  if elm.kind == 'wire' then elm.kckorbit = true end -- false: particles not kicked, damaps keep the gradient
+  local seq = sequence 'seq' { l=3, refer='entry', dir=edir, E.changenrj 'n' { at=0.25, dnrj=dn or 0 }, elm { at=0.5 } }
+  local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, cmap=cm, nslice=2, save=false, misalign=true }
+  return m[1]
+end
+
+local function check_init (c, b, edir, sdir, cfg, fs)
+  local f, pn = fs or 1, {'p1','p2','p3','p4','p5','p6','e'}
+  local res = { n=0, ne=0, fail=0, dd=0 }
+  -- DA: coordinates (C++ and Lua), energy (Lua)
+  local D, dmx = {}, 0
+  for _,cm in ipairs{true,false} do
+    local X = damap{nv=6, mo=1, np=7, po=1, pn=pn}:set0(Xs)
+    for k=1,6 do X[k] = X[k] + f*X[pn[k]] end
+    local m = init_run(c, b, edir, sdir, cm, X, f*X.e)
+    local d = {} ; D[cm] = d
+    for i=1,6 do d[i] = {}
+      for k=1,7 do local mn = {0,0,0,0,0,0,0,0,0,0,0,0,0} ; mn[6+k] = 1 ; d[i][k] = m[i]:get(mn)
+        dmx = max(dmx, abs(d[i][k])) end
+    end
+  end
+  for i=1,6 do for k=1,7 do
+    assertTrue(abs(D[true][i][k]-D[false][i][k]) <= knmp*eps*dmx, c[1]..cfg..': initial knobs, Lua vs C++')
+  end end
+  -- finite differences (C++, particles)
+  local zs = 3/b.beta
+  local function val (k, h)
+    local X = {x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt}
+    if k <= 6 then X[names[k]] = X[names[k]] + h end
+    local p = init_run(c, b, edir, sdir, true, X, k == 7 and h or 0)
+    local z = {} ; for i=1,6 do z[i] = p[names[i]] ; zs = max(zs, abs(z[i])) end
+    return z
+  end
+  for k=1,7 do
+    local h = k <= 6 and 1e-5 or 1e-4*b.energy
+    local F = {}
+    for j=0,2 do local p, q = val(k, h/2^j), val(k, -h/2^j) ; F[j] = {}
+      for i=1,6 do F[j][i] = (p[i]-q[i])/(2*h/2^j) end end
+    local rnd = 6*knmp*eps*zs/h
+    for i=1,6 do
+      local R1, R2 = (4*F[1][i]-F[0][i])/3, (4*F[2][i]-F[1][i])/3
+      local e1, e2, tr, dd = abs(F[0][i]-F[1][i]), abs(F[1][i]-F[2][i]), abs((4*F[1][i]-F[0][i])/3-R2), abs(D[true][i][k]-R2)
+      local msg = string.format('%s%s: d%s/d%s', c[1], cfg, names[i], k <= 6 and names[k]..'0' or 'E')
+      if not fs then
+        assertTrue(e2 <= 0.5*e1 + rnd, msg..string.format(': finite differences not in h^2, %.1e then %.1e', e1, e2))
+        assertTrue(dd <= tr + rnd, msg..string.format(': DA %.6e vs finite differences %.6e, truncation %.1e, '
+                                                     ..'rounding %.1e', D[true][i][k], R2, tr, rnd))
+      end
+      res.n, res.dd = res.n+1, max(res.dd, dd/(tr+rnd))
+      if abs(R2) > 10*(tr+rnd) then res.ne = res.ne+1 ; if dd > tr+rnd then res.fail = res.fail+1 end end
+    end
+  end
+  return res
+end
+
+-- RF elements: the Yoshida kicks (option.nocavglk), as testKnobsSecond; the Gauss-Legendre kicks after the
+-- energy knob stop on an error (estimate of the quadrature, cos of the phase per unit weight in tpsa): reported
+local function check_initr (c, ...)
+  local k = c[2]().kind
+  if k ~= 'rfcavity' and k ~= 'rfmultipole' and k ~= 'crabcavity' then return check_init(c, ...) end
+  local glk = option.nocavglk
+  option.nocavglk = true
+  local ok, r = pcall(check_init, c, ...)
+  option.nocavglk = glk
+  if not ok then error(r, 0) end
+  return r
+end
+
+function TestTrackMaps:testKnobsInitial ()
+  local n, ne = 0, 0
+  for _,c in ipairs(maps) do if not c[1]:find('_') then
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local r = check_initr(c, b, edir, sdir, cfg)
+      n, ne = n+r.n, ne+r.ne
+      if report.knobsinit then report.knobsinit(c, b, edir, sdir, r) end
+      if ib == 1 or ib == 4 then
+        local w = check_initr(c, b, edir, sdir, cfg, 1.2)
+        if report.knobsinitctl then report.knobsinitctl(c, b, edir, sdir, w) end
+        assertEquals(w.fail, w.ne, string.format('%s%s: control, %d of %d checks above 10 bounds fail', c[1], cfg,
+                                                 w.fail, w.ne))
+      end
+      rcell('testKnobsInitial', b, edir, sdir, true) ; rcell('testKnobsInitial', b, edir, sdir, false)
+    end)
+  end end
+  assertTrue(2*ne > n, string.format('initial knobs with a measured effect: %d of %d', ne, n))
+  return n, ne
 end
 
 -- directions and charges ---------------------------------------------------------o
@@ -1856,6 +2309,225 @@ function TestTrackMaps:testSubelemZero ()
   end end
 end
 
+-- RF element cut in two: in the body t is the total path and the lag is taken at the centre (lag - w l/2bc
+-- at the entry, madl_dynmap rfcav_fringe), the phase runs as w s/bc: the element of length l, volt V,
+-- multipoles knl is the half (l/2, V/2, knl/2) of lag - d then the half of lag + d, d = f l/(4 beta c)
+-- [turns], same slice length (same kicks), fringes killed at the cut; over the matrix, Lua and C++.
+-- Control: the lag of the second half moved by 1e-9 turns is seen
+local function rf_half (e, dl, kill)
+  local t = { l=e.l/2, volt=e.volt/2, lag=e.lag+dl, method=4, nslice=1 }
+  for _,k in ipairs{'freq','n_bessel','fringe','harmon'} do t[k] = e[k] end
+  for _,k in ipairs{'knl','ksl'} do
+    if e[k] then t[k] = {} ; for i,v in ipairs(e[k]) do t[k][i] = v/2 end end
+  end
+  t[kill] = true
+  return E[e.kind](t)
+end
+
+function TestTrackMaps:testRFPieces ()
+  local clight in MAD.constant
+  local cmin = math.huge
+  for _,c in ipairs(maps) do
+    local e0 = c[2]()
+    if (e0.l or 0) > 0 and (e0.kind == 'rfcavity' or e0.kind == 'rfmultipole' or e0.kind == 'crabcavity') then
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        local e = c[2]() ; e.method, e.nslice = 4, 2
+        local d = e.freq*1e6*e.l/(4*b.beta*clight)
+        local sw = sequence 'sw' { l=3, refer='entry', dir=edir, e { at=0.5 } }
+        local function halves (dc)
+          return sequence 'sh' { l=3, refer='entry', dir=edir, rf_half(e, -d, 'kill_exi_fringe') { at=0.5 },
+                                 rf_half(e, d+dc, 'kill_ent_fringe') { at=0.5+e.l/2 } }
+        end
+        for _,cm in ipairs{true,false} do
+          local msg = c[1]..cfg..(cm and ' C++' or ' Lua')
+          local r = seq_dist(sw, halves(0), b, sdir, cm, {nslice=1})
+          local w = seq_dist(sw, halves(1e-9), b, sdir, cm, {nslice=1})
+          if report.rfpieces then report.rfpieces(c, b, edir, sdir, cm, r, w) end
+          assertTrue(r <= 1, string.format('%s: element vs its two halves %.2f rounding', msg, r))
+          assertTrue(w > 1, string.format('%s: lag moved by 1e-9 not seen (%.2f rounding)', msg, w))
+          cmin = math.min(cmin, w)
+        end
+      end)
+    end
+  end
+  return cmin
+end
+
+-- maps of the user and AC kickers ----------------------------------------------o
+
+-- symplectic map of the user M = K o L: L linear symplectic (rotations of the planes x, y of phases 0.3,
+-- 0.7 rad and betas 2, 3, t + 0.1 pt, then a thin skew quadrupole 0.05), K a sextupole kick k2 = 0.8: a
+-- polynomial of degree 2, exactly symplectic, its inverse L^-1 o K^-1 too (exact in a damap of order 3);
+-- z: list or damap of the coordinates, inv: the inverse
+local um_c1, um_s1, um_c2, um_s2 = cos(0.3), sin(0.3), cos(0.7), sin(0.7)
+local function um_map (z, inv)
+  local x, px, y, py, t, pt = z[1], z[2], z[3], z[4], z[5], z[6]
+  if not inv then
+    x, px = um_c1*x + 2*um_s1*px, -um_s1/2*x + um_c1*px
+    y, py = um_c2*y + 3*um_s2*py, -um_s2/3*y + um_c2*py
+    t = t + 0.1*pt
+    px, py = px + 0.05*y, py + 0.05*x
+    px, py = px - 0.4*(x*x - y*y), py + 0.8*x*y
+  else
+    px, py = px + 0.4*(x*x - y*y), py - 0.8*x*y
+    px, py = px - 0.05*y, py - 0.05*x
+    t = t - 0.1*pt
+    x, px = um_c1*x - 2*um_s1*px, um_s1/2*x + um_c1*px
+    y, py = um_c2*y - 3*um_s2*py, um_s2/3*y + um_c2*py
+  end
+  return { x, px, y, py, t, pt }
+end
+local function um_damap (m) -- the map M in the descriptor of the tracked damap (or of order 3)
+  local D = MAD.typeid.is_damap(m) and m:copy() or damap{nv=6, mo=3}
+  for i=1,6 do D[i]:setvar(0, i) end
+  local r = um_map({D[1], D[2], D[3], D[4], D[5], D[6]})
+  for i=1,6 do D[i] = r[i] end
+  return D
+end
+local um_upd = \e,m -> e:setvar{damap=um_damap(m[1])}
+
+-- genmap of the symplectic map M: the map applied is M (backward M^-1) computed by hand on the coordinates
+-- (all the coefficients, particles: values), symplectic (brackets of the orders 0 to 2), whatever the
+-- charge and the direction of the sequence (a map of the user has no field), over the matrix, Lua and C++;
+-- linmap (from tm_bet0, tm_bet1): brackets of the orders 0 to 2 over the matrix. Control: one coefficient
+-- of the given map times 1 + 1e-10 is seen (the map applied is not M and not symplectic)
+function TestTrackMaps:testUserMaps ()
+  local genmap, linmap in E
+  local cmax = 0
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    for _,cm in ipairs{true,false} do
+      local msg = cfg..(cm and ' C++' or ' Lua')
+      local function gseq (u) return sequence 'sgm' { l=0, refer='entry', dir=edir, genmap 'gm' { at=0, l=0, update=u } } end
+      local M = seq_run(gseq(um_upd), b, sdir, cm, 3)
+      local P = seq_run(gseq(um_upd), b, sdir, cm, 0)
+      local X = damap{nv=6, mo=3}:set0(Xs)
+      local R = um_map({X[1], X[2], X[3], X[4], X[5], X[6]}, sdir < 0)
+      local Q = um_map({Xs.x, Xs.px, Xs.y, Xs.py, Xs.t, Xs.pt}, sdir < 0)
+      local G = gscale(M)
+      local d = 0
+      for i=1,6 do d = max(d, (M[i]-R[i]):norm(), abs(P[names[i]]-Q[i])) end
+      local res = assertSymplectic(M, 'genmap'..msg)
+      if report.usermaps then report.usermaps('genmap', b, edir, sdir, cm, d/G, res) end
+      assertTrue(d <= G, string.format('genmap%s: map applied vs M by hand %.2f rounding', msg, d/G))
+      local L = seq_run(sequence 'slm' { l=0, refer='entry', dir=edir, linmap 'lm' { at=0, l=0, bet0=tm_bet0,
+                                         bet1=tm_bet1 } }, b, sdir, cm, 3)
+      local rl = assertSymplectic(L, 'linmap'..msg)
+      if report.usermaps then report.usermaps('linmap', b, edir, sdir, cm, 0, rl) end
+      if ib == 4 then -- control
+        local upd = \e,m -> do local D = um_damap(m[1]) ; D[2]:set({0,1,0,0,0,0}, D[2]:get{0,1,0,0,0,0}*(1+1e-10))
+                               e:setvar{damap=D} end
+        local N = seq_run(gseq(upd), b, sdir, cm, 3)
+        local w = 0 ; for i=1,6 do w = max(w, (N[i]-R[i]):norm()) end
+        assertTrue(w > G and brackets(N)[0] > 1, 'genmap'..msg..': control, wrong coefficient not seen')
+        cmax = max(cmax, w/G)
+      end
+    end
+    rcell('testUserMaps', b, edir, sdir, true) ; rcell('testUserMaps', b, edir, sdir, false)
+  end)
+end
+
+-- AC kickers at the turn k: the hackicker (vackicker) of volt V, freq f, lag g, ramp r over n turns is the
+-- sequence of the n kickers of kicks 0.3 v(k) V sin(2 pi (k f + g))/pc, k = 1..n (turn counted from 1 at
+-- the start of the sequence), v the ramp (rising, flat, falling, off), same body and kicks (method 4);
+-- over the matrix, particles and damaps, Lua and C++, at the rounding eps |G^2|. Control: the lag of the AC
+-- kicker moved by 1e-7 turns is seen
+local ack = { l=0.5, volt=1e-3, freq=0.31, lag=0.1, ramp={1, 3, 5, 7}, n=8 }
+local function ack_ramp (k, r)
+  if k < r[1] or k >= r[4] then return 0 end
+  if k < r[2] then return (k-r[1])/(r[2]-r[1]) elseif k < r[3] then return 1 end
+  return (r[4]-k)/(r[4]-r[3])
+end
+
+function TestTrackMaps:testACKickerTurn ()
+  local hackicker, vackicker, hkicker, vkicker in E
+  local cmin = math.huge
+  for _,pl in ipairs{ {hackicker, hkicker, 'h'}, {vackicker, vkicker, 'v'} } do
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local function ac (dg)
+        return sequence 'sac' { l=ack.l, refer='entry', dir=edir, pl[1] 'ac' { at=0, l=ack.l, volt=ack.volt,
+                                freq=ack.freq, lag=ack.lag+dg, ramp=ack.ramp, method=4 } }
+      end
+      local ks = {}
+      for k=1,ack.n do
+        local kk = sdir > 0 and k or ack.n+1-k -- backward: the turns in the reverse order of the kickers
+        ks[k] = pl[2] { at=(k-1)*ack.l, l=ack.l, kick=0.3*ack_ramp(kk, ack.ramp)*ack.volt
+                                       *sin(2*math.pi*(kk*ack.freq+ack.lag))/b.pc, method=4 }
+      end
+      local ref = sequence 'skk' { l=ack.n*ack.l, refer='entry', dir=edir, unpack(ks) }
+      for _,cm in ipairs{true,false} do
+        local msg = pl[3]..'ackicker'..cfg..(cm and ' C++' or ' Lua')
+        local function run (seq, mo, nt)
+          return seq_run(seq, b, sdir, cm, mo, {nturn=nt, nslice=1})
+        end
+        local A, R = run(ac(0), 3, ack.n), run(ref, 3, 1)
+        local p, q = run(ac(0), 0, ack.n), run(ref, 0, 1)
+        local d = dist(A, R)
+        for _,k in ipairs(names) do d = max(d, abs(p[k]-q[k])) end
+        local G = gscale(R)
+        local w = dist(run(ac(1e-7), 3, ack.n), R)/G
+        if report.ackicker then report.ackicker(pl[3], b, edir, sdir, cm, d/G, w) end
+        assertTrue(d <= G, string.format('%s: AC kicker over %d turns vs kickers %.2f rounding', msg, ack.n, d/G))
+        assertTrue(w > 1, string.format('%s: control, lag + 1e-7 not seen (%.2f rounding)', msg, w))
+        cmin = math.min(cmin, w)
+      end
+      rcell('testACKickerTurn', b, edir, sdir, true) ; rcell('testACKickerTurn', b, edir, sdir, false)
+    end)
+  end
+  return cmin
+end
+
+-- changenrj changes the reference momentum P0 -> P1: not symplectic in the variables px = Px/P, pt of the
+-- two references (by design); the physics is conserved: x, y, t, Px = px P, Py = py P and the momentum
+-- P (1 + delta), (1 + delta)^2 = 1 + 2 pt/beta + pt^2; changenrj of +d then of -d is the identity. Over the
+-- matrix (E1 = E0 + d sdir edir), particles and damaps (order 3, all the coefficients), Lua and C++, at the
+-- rounding: 16 eps of the largest coordinate (the operations of the map and of the check, at most 16
+-- roundings). Control: the second dnrj times 1 + 1e-10 breaks the identity
+function TestTrackMaps:testChangenrj ()
+  local changenrj in E
+  local cmin = math.huge
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local d = 2e-3*b.energy
+    local function one () return sequence 'snj' { l=0, refer='entry', dir=edir, changenrj 'n1' { at=0, dnrj=d } } end
+    local function two (f) return sequence 'snj2' { l=0, refer='entry', dir=edir, changenrj 'n1' { at=0, dnrj=d },
+                                                    changenrj 'n2' { at=0, dnrj=-d*(f or 1) } } end
+    local E1 = b.energy + d*sdir*edir
+    local p0, p1 = b.pc, sqrt((E1-b.mass)*(E1+b.mass))
+    local b0, b1 = b.beta, p1/E1
+    for _,cm in ipairs{true,false} do
+      local msg = 'changenrj'..cfg..(cm and ' C++' or ' Lua')
+      for _,mo in ipairs{3, 0} do
+        local X = mo > 0 and damap{nv=6, mo=mo}:set0(Xs) or {x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt}
+        local function nrm (v) return mo > 0 and v:norm() or abs(v) end
+        local M = seq_run(one(), b, sdir, cm, mo)
+        local z = mo > 0 and { M[1], M[2], M[3], M[4], M[5], M[6] } or { M.x, M.px, M.y, M.py, M.t, M.pt }
+        local x = mo > 0 and { X[1], X[2], X[3], X[4], X[5], X[6] } or { X.x, X.px, X.y, X.py, X.t, X.pt }
+        local P0 = p0*p0*(1 + 2*x[6]/b0 + x[6]*x[6])
+        local P1 = p1*p1*(1 + 2*z[6]/b1 + z[6]*z[6])
+        local r = { nrm(z[1]-x[1]), nrm(z[3]-x[3]), nrm(z[5]-x[5]), nrm(z[2]*p1-x[2]*p0)/p0,
+                    nrm(z[4]*p1-x[4]*p0)/p0, nrm(P1-P0)/(p0*p0) }
+        local s = 0 ; for i=1,6 do s = max(s, nrm(x[i])) end
+        local w = 0 ; for i=1,6 do w = max(w, r[i]) end
+        assertTrue(w <= 16*eps*max(1, s), string.format('%s order %d: physical coordinates not conserved %.1e',
+                                                        msg, mo, w))
+        local N = seq_run(two(), b, sdir, cm, mo)
+        local Nc = seq_run(two(1+1e-10), b, sdir, cm, mo)
+        local e, ec = 0, 0
+        for i,k in ipairs(names) do
+          local a, ac, xi = mo > 0 and N[i] or N[k], mo > 0 and Nc[i] or Nc[k], x[i]
+          e, ec = max(e, nrm(a-xi)), max(ec, nrm(ac-xi))
+        end
+        if report.changenrj then report.changenrj(b, edir, sdir, cm, mo, w/(eps*max(1, s)), e/(eps*max(1, s)),
+                                                  ec/(eps*max(1, s))) end
+        assertTrue(e <= 16*eps*max(1, s), string.format('%s order %d: +d then -d vs identity %.1e', msg, mo, e))
+        assertTrue(ec > 16*eps*max(1, s), string.format('%s order %d: control not seen %.1e', msg, mo, ec))
+        cmin = math.min(cmin, ec/(16*eps*max(1, s)))
+      end
+    end
+    rcell('testChangenrj', b, edir, sdir, true) ; rcell('testChangenrj', b, edir, sdir, false)
+  end)
+  return cmin
+end
+
 -- nested sub-elements are rejected by the sequence (and by survey and track: same check)
 function TestTrackMaps:testSubelemNested ()
   local ok, err = pcall(function ()
@@ -2225,7 +2897,7 @@ TestTrackMaps._val = {
   brackets=brackets, map_of=map_of, reversal=reversal, charge=charge, seqdir=seqdir,
   thinbend=thinbend, thinbend_err=thinbend_err, TB=TB,
   maps=maps, thick=thick, rf=rf, fields=fields,
-  knobs=knobs, knob_run=knob_run, knob_map=knob_map, knob_key=knob_key, knob_val=knob_val, knob_nmap=knmp,
+  knobs=knobs, knobs2=knobs2, knob_run=knob_run, knob_map=knob_map, knob_key=knob_key, knob_val=knob_val, knob_nmap=knmp,
   gscale=gscale, misT=misT, patches=patches, seq_run=seq_run, seq_dist=seq_dist, mis_pair=mis_pair,
   ray_jumps=ray_jumps, parents=parents, pieces_dist=pieces_dist, assemblies=assemblies, asm_seq=asm_seq,
   asm_flat=asm_flat, seq_reversal=seq_reversal, thin=thin, lthin=lthin, thin_err=thin_err,
