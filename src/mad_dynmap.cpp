@@ -1490,11 +1490,11 @@ inline void rfcav_kickn (cflw<M> &m, num_t lw, int is)
     T f(p.x); f = 1.;
 
     if (fchk(vl, 0)) {
-      if (m.nbsl > 0) {
+      if (m.nbsl > 0) { // radial profile J0(k r) of the TM010 mode (as madl_dynmap.mad)
         T df(f), r2(f); df = 0., r2 = 1.;
 
         FOR(i,1,m.nbsl+1) {
-          r2  = -r2*(sqr(w)/(4*sqr(i+1)));
+          r2  = -r2*(sqr(w)/(4*sqr(i)));
           df +=  r2*(i*2);
           r2  =  r2*(sqr(p.x)+sqr(p.y));
           f  +=  r2;
