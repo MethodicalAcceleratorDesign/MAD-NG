@@ -236,8 +236,8 @@
     off axis both fields tend to the field of a line q (x, y)/r^2, at the order
     2 (lens: (c/r)^2 log(r/c); flat beam: quadrupole moment (sigx^2-sigy^2)/r^2).
     At cnll = 0 the lens is the line, its knob of value zero has derivative 0,
-    no order 2, no map on the axis (testNllensZero); the knobs of value zero of
-    sigx, sigy give NaN or an error: reported, not covered.
+    no order 2, no map on the axis (testNllensZero); at sigx = sigy = 0 the beam
+    is the line, its knobs the Taylor series in the widths (testBeambeamZero).
   - Method of the command for the wiggler, the wire and the AC kickers
     (testOrderCommand): observed order at least the method. Thin separator
     (testSeparatorThin): first order in the field of the thick separator of
@@ -272,8 +272,7 @@
     convergence and the equilibrium emittance of the stochastic tracking
     (crosscheck: testRadiation, testRadiationSlices, testRadiationEquilibrium).
     Knobs: derivatives of fint, fintx, hgap at zero (none, see above), knobs of
-    sigx, sigy at zero (see above), knobs of order 2 beyond one pair per
-    family, orders above 2.
+    order 2 beyond one pair per family, orders above 2.
 
  o-----------------------------------------------------------------------------o
 ]=]
@@ -2196,6 +2195,62 @@ function TestTrackMaps:testNllensZero ()
         else assertTrue(d > bnd, msg..': control, knll x (1+1e-7) not seen') end
       end
     end
+  end)
+end
+
+-- beambeam at zero widths, before 1.2 NaN or an error with knobs: sigx = sigy = 0 + p, and sigx = 0 + p with
+-- sigy = 0: the map of the numbers at zero widths (the line) at the order 0, derivatives 0 in p; the Taylor
+-- series of order 4 in the widths (sigx = 0 + p, sigy = 0 + q) evaluated at sigx = s, sigy = 0.3 s against the
+-- particle with these widths (elliptic beam): observed order 6 in s (s = 2e-5, 1e-5, 5e-6 at (1e-3, 5e-4) from
+-- the other beam; control: the series of order 2 is not); on the axis of the other beam: kick 0 (particle),
+-- named error (damap, gradient 1/sig^2). Over the matrix
+function TestTrackMaps:testBeambeamZero ()
+  local at = { xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true, enabled=true }
+  local Xp = \x,y -> {x=at.xma+x, px=0, y=at.yma+y, py=0, t=Xs.t, pt=Xs.pt}
+  local function run (t, X, b, edir, sdir)
+    local a = {} ; for k,v in pairs(at) do a[k] = v end ; for k,v in pairs(t) do a[k] = v end
+    local seq = sequence 'seq' { l=3, refer='entry', dir=edir, E.beambeam(a) { at=0.5 } }
+    local _, m = track { sequence=seq, beam=b, X0=X, dir=sdir, nslice=2, save=false }
+    return m[1]
+  end
+  matrix_of(function (ib, b, edir, sdir, cfg)
+    local msg = 'beambeam zero widths'..cfg
+    rcell('testBeambeamZero', b, edir, sdir, false)
+    local p = run({sigx=0, sigy=0}, Xp(1e-3, 5e-4), b, edir, sdir)
+    for _,w in ipairs{ {'sigx=sigy=0+p', true}, {'sigx=0+p, sigy=0', false} } do
+      local X = damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(Xp(1e-3, 5e-4))
+      local m = run({sigx=0+X.p, sigy=w[2] and 0+X.p or 0}, X, b, edir, sdir)
+      for _,k in ipairs(names) do
+        assertTrue(abs(m[k]:get(1)-p[k]) <= 4*eps*abs(p[k]), msg..' '..w[1]..': knob vs number, '..k)
+        assertEquals(m[k]:get('0000001'), 0, msg..' '..w[1]..': derivative, '..k)
+      end
+    end
+    local X4 = damap{nv=6, mo=4, np=2, po=4, ko=4, pn={'p','q'}}:set0(Xp(1e-3, 5e-4))
+    local m4 = run({sigx=0+X4.p, sigy=0+X4.q}, X4, b, edir, sdir)
+    local e, e2 = {}, {}
+    for i,s in ipairs{2e-5, 1e-5, 5e-6} do
+      local ps = run({sigx=s, sigy=0.3*s}, Xp(1e-3, 5e-4), b, edir, sdir)
+      e[i], e2[i] = 0, 0
+      for _,k in ipairs{'px','py'} do
+        local v, v2 = 0, 0
+        for a=0,4 do for q=0,4-a do
+          local t = m4[k]:get('000000'..a..q)*s^a*(0.3*s)^q
+          v = v + t ; if a+q <= 2 then v2 = v2 + t end
+        end end
+        e[i], e2[i] = max(e[i], abs(v/ps[k]-1)), max(e2[i], abs(v2/ps[k]-1))
+      end
+    end
+    for i=1,2 do
+      local q, q2 = log(e[i]/e[i+1])/log(2), log(e2[i]/e2[i+1])/log(2)
+      assertTrue(abs(q-6) < 0.5, string.format('%s: series of order 4 vs elliptic beam, observed order %.2f', msg, q))
+      assertTrue(abs(q2-6) >= 0.5, string.format('%s: control, series of order 2 seen as order %.2f', msg, q2))
+    end
+    local a = run({sigx=0, sigy=0}, Xp(0, 0), b, edir, sdir)
+    assertTrue(a.px == 0 and a.py == 0, msg..': kick on the axis')
+    local ok, err = pcall(run, {sigx=0, sigy=0}, damap{nv=6, mo=1}:set0(Xp(0, 0)), b, edir, sdir)
+    err = tostring(err)
+    assertTrue(not ok and err:find('invalid beambeam: map on the axis', 1, true) ~= nil,
+               msg..': damap on the axis, '..err:sub(1,80))
   end)
 end
 

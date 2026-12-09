@@ -29,6 +29,7 @@ local twopi, sqrtpi, epsilon0           in MAD.constant
 local abs, exp, sqrt, cplx, sinhc, fval, fchk in MAD.gmath
 local min, max                          in math
 local is_number                         in MAD.typeid
+local errorf                            in MAD.utility
 
 local  twopi_eps0 = twopi*epsilon0
 local _twopi_eps0 = 1/twopi_eps0
@@ -173,9 +174,45 @@ local function ExEy_gauss_ellip (x, y, sigx, sigy)
   return Ex, Ey
 end
 
+-- Zero widths (values): the field of the line 1/zb, zb = x - iy, smoothed by the gaussian, exp((sigx^2
+-- d2/dx2 + sigy^2 d2/dy2)/2) = exp(delta/2 d2/dzb2) on the functions of zb (d2/dy2 = -d2/dx2), delta =
+-- sigx^2 - sigy^2: Ex + iEy = sum_n (delta/2)^n (2n)!/n! / zb^(2n+1), the Taylor series at zero widths
+-- (the tail exp(-r^2/2 sig^2) is flat there), finite with knobs (delta^n of order >= 2n); first
+-- derivatives in the widths 0. On the axis the field is 0 (common value of all widths), no map there.
+local function ExEy_line (x, y, sigx, sigy)
+  if fval(x) == 0 and fval(y) == 0 then
+    if not (is_number(x) and is_number(y)) then
+      errorf("invalid beambeam: map on the axis of a beam of zero widths (gradient 1/sig^2)")
+    end
+    return 0, 0
+  end
+
+  local r2 = x^2 + y^2
+  local t  = _twopi_eps0/r2
+  local a, b = t*x, t*y -- 1/zb
+  if is_number(sigx) and is_number(sigy) then return a, b end
+
+  local u, v = x/r2, y/r2
+  local qr, qi = u*u-v*v, 2*u*v -- 1/zb^2
+  local d, c, Ex, Ey = (sigx^2-sigy^2)/2, 1, a, b
+  for n=1,math.huge do
+    c = c*d*(2*(2*n-1)) -- (delta/2)^n (2n)!/n!
+    if not fchk(c, 0) then break end
+    a, b = a*qr-b*qi, a*qi+b*qr
+    Ex, Ey = Ex+c*a, Ey+c*b
+  end
+  return Ex, Ey
+end
+M.ExEy_line = ExEy_line
+
 function M.ExEy_GxGy_gauss (x, y, sigx, sigy, sigdif, do_Gs)
   local mindif = sigdif or 1e-12
+  local sx, sy = fval(sigx), fval(sigy)
   local Ex, Ey, Gx, Gy
+
+  if not do_Gs and sx == 0 and sy == 0 then
+    return ExEy_line(x, y, sigx, sigy)
+  end
 
   -- At zero displacement the nonlinear spatial terms start at total degree 3.
   if not do_Gs and not (is_number(x) and is_number(y)) and
@@ -189,7 +226,6 @@ function M.ExEy_GxGy_gauss (x, y, sigx, sigy, sigdif, do_Gs)
 
   if not do_Gs and sigx == sigy then return ExEy_gauss_round(x,y,sigx) end
 
-  local sx, sy = fval(sigx), fval(sigy)
   if sx == sy or abs(sx - sy) < mindif*max(sx, sy) then
     local sig = 0.5*(sigx + sigy)
 
