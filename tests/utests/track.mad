@@ -2032,6 +2032,10 @@ local function bend_fringe_ref (X0, o, beta, wc4)
       local w = 1 - 2*c4(pt)*y*y
       t = t + c4(complex(pt, cs)).im/cs*(y*y*y)*py
       y, py = y/sqrt(w), py*w*sqrt(w)
+      -- orbit shift of the soft edge (tanh profile): exact flow of csh px/pz, csh = -(pi^2/6) (2 K)^2 b
+      local pz = sqrt(dpp - px*px - py*py)
+      local cz = -(math.pi^2/6)*(2*K)^2*b/(pz*pz*pz)
+      x, y, t = x + cz*(dpp - py*py), y + cz*px*py, t - cz*px*ct
     end
   end
 
@@ -2074,8 +2078,8 @@ end
 
 -- Finite-gap fringe (fint, fintx, hgap), faces e1, e2, off momentum: orbits of the C++ and Lua maps
 -- against bend_fringe_ref (above) at 1e-12. Its form without the k0^2 flow is calibrated on the values
--- of 397c6baa (independent generating-function reference, script not kept) and must fail against the
--- maps (control: y off by 1e-8). On-momentum linear optics consistent with MAD-X/PTC.
+-- of 397c6baa (independent generating-function reference, script not kept, without the k0^2 flow and the
+-- orbit shift of the soft edge) and must fail against the maps (control: y off by 1e-8). On-momentum linear optics consistent with MAD-X/PTC.
 function TestTrackBack:testBendFringe ()
   local damap in MAD
   local bm  = beam { particle='positron', energy=3 }
@@ -2100,13 +2104,24 @@ function TestTrackBack:testBendFringe ()
       assertTrue(math.abs(p.y - ref0[p.id][3]) > 1e-9, 'control: k0^2 flow not seen')
     end
   end
-  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=2, angle=2*pi/8, e1=0.1, e2=0.1,
-                         hgap=0.02, fint=0.5, at=0 } }
+  -- linear optics: the reference without the orbit shift is MAD-X/PTC; the shift shortens the path in
+  -- the body, hence the vertical edge focusing (M33 +7.6e-6): maps against the reference with the shift
+  local o2  = { l=2, angle=2*pi/8, e1=0.1, e2=0.1, hgap=0.02, fint=0.5, fintx=0.5 }
+  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=o2.l, angle=o2.angle, e1=o2.e1, e2=o2.e2,
+                         hgap=o2.hgap, fint=o2.fint, at=0 } }
+  local function dy (j, wc4) -- d(y, py)/dy at the origin, central differences of the reference
+    local d = 1e-5
+    local p = bend_fringe_ref({0,0, d,0,0,0}, o2, bm.beta, wc4)
+    local q = bend_fringe_ref({0,0,-d,0,0,0}, o2, bm.beta, wc4)
+    return (p[j]-q[j])/(2*d)
+  end
+  assertAlmostEquals(dy(3, false),  0.9275167071 , 1e-9, 'M33 MAD-X/PTC')
+  assertAlmostEquals(dy(4, false), -0.06985637906, 1e-9, 'M43 MAD-X/PTC')
   for _,cmap in ipairs{true, false} do
     local _, m = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=1}, cmap=cmap, save=false }
     local M = m[1]:get1()
-    assertAlmostEquals(M:get(3,3),  0.9275167071 , 1e-10)
-    assertAlmostEquals(M:get(4,3), -0.06985637906, 1e-11)
+    assertAlmostEquals(M:get(3,3), dy(3, true), 1e-9, 'M33')
+    assertAlmostEquals(M:get(4,3), dy(4, true), 1e-9, 'M43')
   end
 end
 
