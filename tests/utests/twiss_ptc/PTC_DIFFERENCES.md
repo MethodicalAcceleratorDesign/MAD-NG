@@ -169,10 +169,17 @@ px'=0.1` exactly; `x=0.01 -> px'=-3.75e-5 = -knl0^2/lrad*x`; `pt=1e-3 ->
 px'=2.1655e-4 = knl0*(sqrt(1+2pt/beta+pt^2)-1)`, `knl0=0.075`, `lrad=1.5`; the attribute
 `angle` itself has no effect on the orbit). MAD-NG uses the `pz` of the full momentum, as
 in the Hamiltonian of a curved element (`strex_kickhs`, selected by `angle != 0`). The
-maps differ by `O(angle^3)`: 2.3e-2 on `MULT` for `angle=0.075`. A chain of `N` thin bends
-converges to the exact sector bend as `1/N^2` (error on the reference orbit 2.1e-4, 5.3e-5,
-1.3e-5, 3.3e-6 for `N=1,2,4,8`). Tests: `MULT` and `MULTs` are not compared,
-`testThinBendChain` and `testThinBendMap` in `trackconv.mad`.
+maps of `MULT` (`angle=0.075`) differ by 2.25e-3 on the linear map (`c11`, element on,
+largest over the 64 configurations of the test against `seqxmult.txt`) and by 6.27e-5 on
+the orbit (`c10`), MADX-PTC results at this angle only. MAD-NG applies the field kick
+between two exact rotations of the frame by `angle/2` (`strex_kickhs`): at zero orbit,
+against the formula of MADX-PTC above, `R21` differs by `-k1l (1/cos^2(angle/2) - 1) -
+angle^4/(4 lrad) ~ -k1l angle^2/4` (`k1l=0.375`, `lrad=1.5`, proton 450 GeV, `knl0=angle`:
+measured -3.298e-5, -1.322e-4, -5.334e-4, -2.206e-3 for `angle` = 0.01875, 0.0375, 0.075,
+0.15, law -3.298e-5, -1.322e-4, -5.331e-4, -2.202e-3). A chain of `N` thin bends
+converges to the exact sector bend as `1/N^2` (error on
+the reference orbit 2.1e-4, 5.3e-5, 1.3e-5, 3.3e-6 for `N=1,2,4,8`). Tests: `MULT` and
+`MULTs` are not compared, `testThinBendChain` and `testThinBendMap` in `trackconv.mad`.
 
 ## 6. Gradient in the wedge of a pole face (bends with `k1` and `e1`, `e2`)
 
@@ -220,10 +227,11 @@ orbit of 27 mm at the last edge with one slice); with the small angle limit they
     quadrupole without `k1s`; the final `px`, `py` of MADX-PTC and MAD-NG are identical to 12
     digits (`-5.697867154988e-04`, `-1.336470101890e-03`), which is why `QUADs` agrees to
     2e-14;
-  - with a sextupole component `knl={0,0,0.01}`: MAD-NG changes the final `px` by 1.2e-8
+  - with a sextupole component `knl={0,0,0.01}`: MAD-NG changes the final `px` by 7.1e-9
     (the size of the sextupole kick) whereas MADX-PTC changes it by 6.5e-5 (`py`: 5.3e-5 against
-    6.0e-8), consistent with `k1s` being handled as a field error by the conversion when
-    another multipole is present;
+    6.3e-8; MAD-NG raises the method of the element to 8 by default, 1.2e-8 and 6.0e-8 with
+    the method 2 forced on the element), consistent with `k1s` being handled as a field error
+    by the conversion when another multipole is present;
   - `ksl` on a quadrupole has no effect in MADX-PTC through MAD-X (result identical to the case
     without `ksl`), and changes the result in MAD-NG.
   For the bends, `k1s` is a thin multipole kick in both codes (`SBENDfhs`, `RBENDfhs` agreed

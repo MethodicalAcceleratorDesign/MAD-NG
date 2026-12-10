@@ -1,0 +1,187 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: identities of the directions and of the charge
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figure of the validation of the maps under the
+    change of the track direction, of the charge and of the direction of the
+    sequence, from the cases and the measures of the unit tests testReversal,
+    testCharge, testSequenceDir and testDirectionsControl (utests/trackmaps.mad).
+
+  Physics:
+  - Reversal (sdir). The equations of motion without radiation are reversible:
+    integrated from the exit of an element back to its entry, they return every
+    particle to where it came from. Tracking backward (sdir = -1) is therefore
+    the inverse of the map, not another map: backward of forward is the
+    identity, for the orbit and for every coefficient of the damap. The
+    symmetric integrators have this property exactly, S(h) S(-h) = 1, whatever
+    their accuracy; fringes, patches and misalignments must be inverted in the
+    reverse order. This is what makes backward tracking and the propagation of
+    optics from the end of a line trustworthy.
+  - Charge. The force is q (E + v x B): the charge enters the motion only
+    through its products with the fields. A particle of charge q in an element
+    of strengths k (per unit charge and reference momentum) has the map of a
+    particle of charge +1, same mass and energy, in the element of strengths
+    q k: magnetic strengths, kicks, electric field, voltage, current of the
+    wire, charge of the opposite beam. A term of a map that forgets the charge,
+    or takes it twice, breaks the identity: it covers what the comparison with
+    the Lorentz force covers for the bodies only (fringes, thin elements, RF,
+    beam-beam, wire), for charges of both signs and |q| > 1 (ions).
+  - Direction of the sequence (edir). An element in a sequence of direction -1
+    is seen by the beam with its curvatures (angle, pole faces e1, e2, rotations
+    about x and y) and its magnetic and RF strengths of opposite sign; the tilt,
+    the rotation about s, the translations, the misalignments, h1, h2 and the
+    electric field of the separator are kept. The identity states that every
+    term of every map follows this one definition: the map in a sequence of
+    direction -1 is the map of the flipped element in a sequence of direction +1.
+
+  Criterion (derived, nothing tuned):
+  - The two sides of an identity are two computations of the same map, apart
+    by their rounding. Each coefficient of a map composed of maps is a sum of
+    products of the derivatives of its factors, each rounded at eps times its
+    size: the distance of the two sides (largest over the 6 coordinates of the
+    sum of the |differences| of the coefficients) is below eps |G^2|, G being
+    the sum of the 36 derivatives of the map with the |coefficients| (the
+    scale of the Poisson brackets). For the reversal, the inverse of a
+    symplectic matrix M is -J M^T J, with the entries of M: the backward map
+    has the derivatives of the forward map, and G^2 is their product.
+  - Control: with px of the forward map, or the strengths of one side, scaled
+    by 1 + 1e-10, the identities must fail.
+
+  Output:
+  - dircharge.csv           one line per map: largest distance over its rounding
+                            scale for the three identities
+  - dircharge.pdf (.png)    the same against the index of the map in the table
+  - dircharge_control.csv   the same for the controls
+  - dircharge_matrix.csv    checks per cell of the matrix
+  - <name>.ctx.rst          context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_dircharge.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+
+-- the three identities over the matrix ---------------------------------------------------o
+
+local stat, mat, cnt = {}, V.matrix(), { reversal=0, charge=0, seqdir=0 }
+local kmat = { reversal=V.matrix(), charge=V.matrix(), seqdir=V.matrix() } -- cells run per identity
+local function hook (id)
+  return function (c, b, edir, sdir, cm, r)
+    local s = stat[c[1]] ; if not s then s = { reversal=0, charge=0, seqdir=0 } ; stat[c[1]] = s end
+    s[id], cnt[id] = max(s[id], r), cnt[id]+1
+    mat:add(b, edir, sdir, r) ; kmat[id]:add(b, edir, sdir, r, cm)
+  end
+end
+R.report.reversal, R.report.charge, R.report.seqdir = hook 'reversal', hook 'charge', hook 'seqdir'
+
+V.run(T, 'testReversal', 'testCharge', 'testSequenceDir') -- an assertion that fails stops the script
+R.report.reversal, R.report.charge, R.report.seqdir = nil, nil, nil
+
+local rows, x, y1, y2, y3, one = {}, {}, {}, {}, {}, {}
+for i,c in ipairs(R.maps) do
+  local s = stat[c[1]]
+  rows[i] = { c[1], V.kind(c), s.reversal, s.charge, s.seqdir }
+  x[i], y1[i], y2[i], y3[i], one[i] = i, s.reversal, s.charge, s.seqdir, 1
+end
+V.csv('dircharge', {'map', 'element', 'backward of forward', 'charge q vs fields q k',
+                    'direction of the sequence'}, rows)
+mat:write('dircharge_matrix')
+
+V.figure('dircharge', { x=V.vec(x), log='y', xrange={0, #rows+1}, yrange={1e-6, 10},
+  curves={ { y=V.vec(y1, 1e-6), label='backward of forward'      , style='points' },
+           { y=V.vec(y2, 1e-6), label='charge q vs fields q k'   , style='points' },
+           { y=V.vec(y3, 1e-6), label='direction of the sequence', style='points' },
+           { y=V.vec(one)     , label='bound'                    , style='lines'  } },
+  title='Identities of the directions and of the charge: distance over the rounding scale',
+  xlabel='map (index in the table)', ylabel='distance / (eps |G^2|)' })
+
+-- control ------------------------------------------------------------------------------o
+
+V.run(T, 'testDirectionsControl')
+
+local crow, b = {}, R.beams()[1]
+for _,name in ipairs{'quad', 'sbend_k1', 'sol_mult', 'rfcav', 'elsep_mult'} do
+  for _,c in ipairs(R.maps) do if c[1] == name then
+    local f = 1+1e-10
+    local d1, s1 = R.reversal(c, b, 1, true, f)
+    local d2, s2 = R.charge(c, 4, 1, 1, true, f)
+    local d3, s3 = R.seqdir(c, b, 1, true, f)
+    crow[#crow+1] = { name, V.kind(c), d1/s1, d2/s2, d3/s3 }
+  end end
+end
+V.csv('dircharge_control', {'map', 'element', 'backward of forward', 'charge q vs fields q k',
+                            'direction of the sequence'}, crow)
+
+-- contexts -----------------------------------------------------------------------------o
+
+local setup = [[
+Each element alone in a sequence of 3 m, 2 slices, method and model of the element by default, damap of order 3
+around the orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4, t = 1e-5, pt = 2e-4. Measure: distance of the two
+sides of the identity (largest over the 6 coordinates of the sum of the |differences| of all the coefficients)
+divided by the rounding scale eps |G^2|, G being the sum of the 36 derivatives of the map with the
+|coefficients|; the identity holds to the rounding when the measure is below 1. ]]
+
+local ids = string.format([[
+Backward of forward: the map tracked forward (sdir = +1) then backward (sdir = -1) from the exit, against the
+identity; charges +1, -1 (2 GeV), +2 (mass 3.7 GeV, 20 GeV), -3 (mass 10 GeV, 50 GeV), edir = +1, -1, Lua and C++
+maps: %d checks. Charge: the map of the particle of charge q against the map of a particle of charge +1, same
+mass and energy, in the element with its strengths times q; the same charges, sdir and edir = +1, -1, Lua and C++
+maps: %d checks (thin multipole with angle: charges +1, -1 only). Direction of the sequence: the map in a
+sequence of direction -1 against the map of the element with its curvatures and its magnetic and RF strengths of
+opposite sign in a sequence of direction +1; the same charges, sdir = +1, -1, Lua and C++ maps: %d checks. ]],
+  cnt.reversal, cnt.charge, cnt.seqdir)
+
+V.ctx('dircharge', setup..ids..[[
+Largest measure of each identity per map. The figure shows the three columns against the index of the map in
+the table; a measure of zero (the two sides equal for all the coefficients) is drawn on the lower edge.]])
+
+V.ctx('dircharge_control', setup..[[
+Controls, Lua and C++ maps, sdir = edir = +1: px of the forward map scaled by 1 + 1e-10 before tracking backward
+(proton); strengths of the side of charge +1 scaled by 1 + 1e-10 (charge -3); strengths of the flipped element
+scaled by 1 + 1e-10 (proton). The identities must fail: measures above 1.]])
+
+V.ctx('dircharge_matrix', setup..ids..[[
+Number of checks and largest measure per cell of the matrix (the identity of the direction of the sequence is
+counted in the cells edir = -1, the reversal in the cells sdir = +1).]])
+
+-- Additional assertions for this chapter, without tabulated results.
+V.run(T, 'testFaceCurvatureMirror')
+
+local dctl = 'px of the forward map, or the scaled or flipped strengths, wrong by 1e-10 (relative) are seen'
+V.coverage('dircharge', {
+  { 'Backward of forward is the identity for every map of the table.', test='testReversal', ref='the identity map '
+  ..'(time reversal of the motion)', ctl='testDirectionsControl', what=dctl, cells=kmat.reversal,
+    ctlcells=V.cells('testDirectionsControl.reversal') },
+  { 'The map of charge q equals the map of charge +1 with the fields times q: the treatment of the charge is '
+  ..'validated, not the map.', test='testCharge', ref='the same code, the element with its fields scaled and '
+  ..'tracked with charge +1; criterion: the scaling of the Lorentz force', ctl='testDirectionsControl',
+    what=dctl, cells=kmat.charge, ctlcells=V.cells('testDirectionsControl.charge') },
+  { 'The map in a sequence of direction -1 equals the map of the flipped element in direction +1: the treatment of '
+  ..'the direction of the sequence is validated, not the map.', test='testSequenceDir', ref='the same code, the '
+  ..'element with its curvatures, faces and magnetic strengths flipped; criterion: the mirror symmetry',
+    ctl='testDirectionsControl', what=dctl, cells=kmat.seqdir, ctlcells=V.cells('testDirectionsControl.seqdir') },
+  { 'The face curvatures h1, h2 are invariant in the mirror that flips angle, e1, e2 and k0.',
+    test='testFaceCurvatureMirror', kind='verification' },
+})
+
+V.close()
+print(string.format('dircharge: %d maps, %d + %d + %d checks -> %s', #rows, cnt.reversal, cnt.charge, cnt.seqdir, V.dir))

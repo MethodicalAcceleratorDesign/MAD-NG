@@ -33,6 +33,12 @@ local pi, eps, deg2rad                                           in MAD.constant
 local sinc                                                       in MAD.gmath
 local pause                                                      in MAD.utility
 local abs                                                        in math
+-- largest of the values with a NaN kept: math.max(nan, x) is x in LuaJIT, a NaN would pass a check d <= tol
+local function nmax (d, n, ...)
+  if d == d and not (n <= d) then d = n end
+  if select('#', ...) > 0 then return nmax(d, ...) end
+  return d
+end
 local sequence, sbend, quadrupole, srotation, yrotation          in MAD.element
 
 local toolbox = require 'toolbox'
@@ -128,6 +134,104 @@ function TestSurvey:testW0 ()
   for _,c in ipairs{'x','y','z','theta','phi','psi'} do
     for i=1,#t1 do assertAlmostEquals(t2[c][i], t1[c][i], 1e-15) end
   end
+end
+
+-- W of A0 = {theta, phi, psi} is the product Theta Phi Psi of the elementary rotations written here (MAD-X
+-- convention, independent of the rotations of the library): Theta about y by theta, Phi about x by -phi, Psi
+-- about z by psi; its third column, the direction of the beam, is (cos phi sin theta, sin phi, cos phi cos
+-- theta); control: phi of the opposite sign rejected
+function TestSurvey:testW0Composition ()
+  local cos, sin in math
+  local seq = sequence 'seq' { l=10, refer='entry', sbend 'b' { at=2, l=2, angle=0.2, tilt=0.1 } }
+  local function mul (A, B)
+    local C = {}
+    for i=1,3 do C[i] = {} for j=1,3 do C[i][j] = A[i][1]*B[1][j] + A[i][2]*B[2][j] + A[i][3]*B[3][j] end end
+    return C
+  end
+  local function wmat (th, ph, ps)
+    local T = {{ cos(th), 0, sin(th)}, {0, 1, 0}, {-sin(th), 0, cos(th)}}
+    local F = {{1, 0, 0}, {0, cos(ph), sin(ph)}, {0, -sin(ph), cos(ph)}}
+    local P = {{cos(ps), -sin(ps), 0}, {sin(ps), cos(ps), 0}, {0, 0, 1}}
+    return mul(mul(T, F), P)
+  end
+  for _,a in ipairs{ {0.3, 0.2, 0.1}, {-0.4, 0.7, -1.2}, {2.5, -0.3, 0.6} } do
+    local t = survey { sequence=seq, A0=a, savemap=true }
+    local W, R = t.__map[1], wmat(a[1], a[2], a[3])
+    local Rc = wmat(a[1], -a[2], a[3])
+    local d, dc = 0, 0
+    for i=1,3 do for j=1,3 do
+      d, dc = nmax(d, abs(W:get(i,j)-R[i][j])), nmax(dc, abs(W:get(i,j)-Rc[i][j]))
+    end end
+    local msg = string.format('A0={%g,%g,%g}', a[1], a[2], a[3])
+    assertTrue(d < 4e-16, msg..': W vs Theta Phi Psi '..d)
+    local e = {cos(a[2])*sin(a[1]), sin(a[2]), cos(a[2])*cos(a[1])}
+    for i=1,3 do assertAlmostEquals(W:get(i,3), e[i], 4e-16, msg..': direction '..i) end
+    assertTrue(dc > 1e-2, msg..': control, phi of the opposite sign not seen')
+  end
+end
+
+-- thin bends (multipole angle) with thick bends in the horizontal plane: the sequence of dir=-1 (curvatures
+-- flipped by edir) has the mirror survey of dir=1 (x, theta negated, z equal), and the backward survey
+-- (sdir=-1) from the exit frame W returns to the entry frame, both within the rounding (the angles A of the
+-- flow: testSurveyAnglesNoSave); control: the angle of one thin bend times 1 + 1e-10 is seen
+function TestSurvey:testThinBendMirrorBack ()
+  local multipole in MAD.element
+  local function mk (edir, f)
+    return sequence 'thin' { l=12, refer='entry', dir=edir,
+      multipole 'm1' { at=1, angle= 0.05*(f or 1), knl={0.05, 0.01} },
+      sbend     'b1' { at=2, l=2, angle=0.1 },
+      multipole 'm2' { at=5, angle=-0.03, lrad=0.5 },
+      sbend     'b2' { at=7, l=1.5, angle=-0.2, e1=0.05 },
+      multipole 'm3' { at=10, angle=0.07 } }
+  end
+  local fwd = survey { sequence=mk(1), save='atexit' }
+  local fwm = survey { sequence=mk(-1), save='atexit' }
+  local fwc = survey { sequence=mk(1, 1+1e-10), save='atexit' }
+  local d, dc = 0, 0
+  for i=1,#fwd do
+    d = nmax(d, abs(fwm.x[i]+fwd.x[i]), abs(fwm.z[i]-fwd.z[i]), abs(fwm.theta[i]+fwd.theta[i]),
+                    abs(fwm.y[i]), abs(fwm.phi[i]), abs(fwm.psi[i]))
+    dc = math.max(dc, abs(fwc.x[i]-fwd.x[i]), abs(fwc.z[i]-fwd.z[i]))
+  end
+  assertTrue(d < 16*eps, 'mirror '..d/eps..' eps')
+  assertTrue(dc > 16*eps, 'control: thin bend angle x (1+1e-10) not seen '..dc/eps..' eps')
+  for _,edir in ipairs{1,-1} do
+    local _, mf = survey { sequence=mk(edir), save=false }
+    local W = mf.W
+    assertTrue(abs(W:get(1,3)-math.sin(0.01*edir)) < 1e-15, 'total angle') -- theta = -sum of the angles
+    local _, mb = survey { sequence=mk(edir), dir=-1, save=false, s0=mf.spos, X0=mf.V:totable(), A0=W:copy() }
+    assertAllAlmostEquals(mb.V:totable(), 0, 16*eps, 'back V edir='..edir)
+    local d = 0 for i=1,3 do for j=1,3 do d = nmax(d, abs(mb.W:get(i,j)-(i == j and 1 or 0))) end end
+    assertTrue(d < 16*eps, 'back W edir='..edir..' '..d/eps..' eps')
+  end
+end
+
+-- angles A of the flow after the command: those of save=true (continuity from row to row) whatever the rows
+-- saved (before 1.2: updated at the saved rows only, A0 with save=false), and W = rotzxy(-phi, theta, psi):
+-- two tilted sbends and thin bends (theta, phi, psi non zero), both directions of the sequence and of the
+-- survey; control: A far from A0 = 0
+function TestSurvey:testSurveyAnglesNoSave ()
+  local multipole in MAD.element
+  local function mk (edir)
+    return sequence 'angs' { l=10, refer='entry', dir=edir,
+      sbend     'b1' { at=1, l=1, angle=-0.004, tilt=0.3 },
+      multipole 'm1' { at=3, knl={-0.002}, angle=-0.002 },
+      sbend     'b2' { at=5, l=1, angle=-0.003, tilt=-0.2 },
+      multipole 'm2' { at=7, knl={-0.001}, angle=-0.001, tilt=0.1 },
+      multipole 'm3' { at=9 } }
+  end
+  for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local msg = string.format('edir=%d sdir=%d', edir, sdir)
+    local _, ms = survey { sequence=mk(edir), dir=sdir, save=true }
+    assertTrue(abs(ms.A[1]) > 1e-3 and abs(ms.A[2]) > 1e-4, msg..': control, A far from A0')
+    for _,sv in ipairs{false, 'atentry'} do
+      local _, mf = survey { sequence=mk(edir), dir=sdir, save=sv }
+      for i=1,3 do assertEquals(mf.A[i], ms.A[i], msg..' save='..tostring(sv)..': A['..i..']') end
+      local W = MAD.matrix(3):rotzxy(-mf.A[2], mf.A[1], mf.A[3])
+      local d = 0 for i=1,3 do for j=1,3 do d = nmax(d, abs(W:get(i,j)-mf.W:get(i,j))) end end
+      assertTrue(d < 4*eps, msg..' save='..tostring(sv)..': W vs angles '..d/eps..' eps')
+    end
+  end end
 end
 
 function TestSurvey:testReserve ()

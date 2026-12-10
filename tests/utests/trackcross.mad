@@ -1,0 +1,2240 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Track contexts crossed with the directions and charges
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Every kind of element track can traverse, in every context of track (tilt,
+    misalignment, slices, model, integration methods 2, 4, 6, 8 in both
+    models (symplecticity per method and model), fringe fields, killed fringes
+    and body, total path, parent with sub-elements at the entry, inside and at
+    the exit, sub-element of a parent, assemblies, misaligned and nested
+    assemblies, changedir, small and large beta, radiation), over the matrix
+    of the directions and charges: sdir = +-1, edir = +-1, charges +1, -1, +2,
+    -3, and the three flows (particle in Lua, damap in Lua, damap in C++), off
+    momentum (pt of the orbit 2e-4).
+  - The kinds of drift (collimator, instrument, monitor, hmonitor, vmonitor,
+    placeholder; thick and thin) in every context: the drift of the same
+    length in the same context, bit for bit; maps with a knob (np = 1) in the
+    orbit and in the length (testDriftKnob): signed dx/dp equal to the drift of
+    the line, sdir l ((1+delta)^2 - py^2)/pz^3, within 16 eps; control: the line
+    longer by 1e-10 (relative) fails.
+  - Each context changes the map of each case, except where the physics
+    predicts an invariance, then checked (testContextEffect, the kinds of drift
+    as the drift, thick, or the marker, thin): the crossing is not blind.
+  - Position of a sub-element as a knob (sat = s0 + p): order 0 and derivative
+    (testSatKnob).
+  - Attributes of the elements (zero or false by default), each over the kinds
+    that read it and the matrix (TestTrackCrossAttr, testKtap): faces (e1, e2,
+    h1, h2, fint, fintx, hgap, f1, f2) with killed fringes, frngmax, dknl,
+    dksl, k0s, secnmul, straight_field, ksi, wpole, chkck, cvkck, dpx, dpy, the
+    RF attributes (knorm, n_bessel, no_cavity_totalpath, pnl, psl, harmon),
+    ktap with radiation, plane, ac_bet, nat_q, drv_q of the AC kickers; the
+    attributes not read (faces, fringes, frngmax, secnmul of the straight
+    bodies, lrad of the kinds of drift) where they have no object; kill_body
+    without fringe (testKillBodyNoFringe); the attributes of the thin maps
+    (testThinMapAttr); the driven tune of the AC dipole (testAcQuadTune).
+  - Misalignments held by the sequence (seq:misalign, placements and errors) of
+    the elements and of the assemblies, plain and nested.
+
+  Theory (the criteria of TestTrackMaps, extended to the contexts):
+  - Symplecticity: the maps without radiation are symplectic (Poisson brackets).
+  - Reversal: tracking backward from the exit is the inverse map, backward of
+    forward is the identity (equations of motion reversible), all the flows.
+  - Charge: the force is q (E + v x B), a particle of charge q in fields k is a
+    particle of charge +1 (same mass and energy) in fields q k. With radiation
+    the radiated power goes as q^2: a particle of charge q in fields k is a
+    particle of charge -q in fields -k (same trajectory, same power).
+  - Direction of the sequence: an element of a sequence of direction -1 is the
+    element with its curvatures, faces and magnetic and RF strengths of opposite
+    sign in a sequence of direction +1 (tilt, misalignments, sub-element
+    positions and electric fields unchanged), with or without radiation.
+  - Lua = C++, particle = order 0 of the damap.
+  - Equivalences (independent constructions of the same motion): an element as
+    sub-element of a drift at sat = the element in the sequence at the entry
+    position (implicit drifts); an assembly = its content; a misaligned
+    assembly with the element at its entry = the element with the misalignment
+    of the assembly, M (nested: M_A M_B, frame composition, the element of
+    nominal entry F has the misalignment F^-1 G F with G = F M_A M_B F^-1);
+    changedir, element, changedir in a sequence of direction e = the element in
+    a sequence of direction -e (changedir flips edir and tdir); the integration
+    model has no effect on the straight bodies of drift-kick in both models
+    (sextupole to dodecapole, solenoid, kickers, wiggler) and on the elements
+    that do not read it (RF, separator, AC kickers, wire): DKD = TKT of the
+    same method exactly (DKD asked takes the method as it is, no rule raises
+    it: TKT with the method 2 of the command set on the element).
+  - Knob: the derivative of the map with respect to the position of a
+    sub-element (DA) is the limit of the finite differences (Richardson).
+  - The kinds of drift are drifts (same track function): equal to the drift of
+    the same length bit for bit; a length knob has no effect (positions fixed,
+    the next implicit drift is shorter by the same amount).
+  - Attributes (equivalences): the bend fringe depends on fint*hgap only
+    (fint, fintx, hgap scaled by 0.6, 0.6, 5/3); a killed fringe removes the
+    fringe terms of its face (fint at the entry, fintx at the exit; both:
+    fint, fintx, hgap, f1, f2), not the face itself (rotation e1, e2 and
+    curvature h1, h2: geometry of the field boundary, as PTC); frngmax = 1 is
+    no multipolar fringe for the straight kinds without dipole field (fringe
+    bits bend, rfcav, solen); knl + dknl, ksl + dksl; the kick of a corrector
+    plus its correction kick (chkck, cvkck); ks l + ksi for the thick solenoid;
+    harmon: frequency harmon beta c / L; secnmul above the automatic degree of
+    the curved field = the automatic degree (converged field); ktap with
+    radiation: the magnetic strengths times 1 + ktap (magnets, kickers,
+    wiggler, multipoles, RF multipoles, deflecting voltage of the crab
+    cavity, solenoid ks and ksi), not the electric fields of the separator nor
+    the accelerating voltage (USER 2026-12-06). Attributes not read: the
+    element without them, bit for bit (faces, fringes, frngmax where the track
+    function passes no fringe, secnmul of the straight bodies, lrad of the
+    kinds of drift, angle and lrad of the linmap without misalignment);
+    kill_body without fringe: the identity, a marker in the sequence shorter by
+    the length of the element, bit for bit. AC kickers: plane 'y' of the
+    hackicker = the vackicker and conversely, bit for bit; the AC dipole as
+    its equivalent quadrupole (ac_bet, nat_q, drv_q), of gradient g in the
+    frame of the beam (neither its charge nor the element direction), from
+    the reference ac_ref: after a turn of tune nat_q at the beta ac_bet,
+    cos 2 pi drv_q = cos 2 pi nat_q + g ac_bet sin(2 pi nat_q)/2 for any
+    charge and direction.
+  - Misalignments of the sequence: the placement ('place', always used) and the
+    error ('error', with misalign=true only) = the attribute misalign of the
+    same values; the attribute takes precedence over the placement and is
+    summed with the error component by component (refman, Misalignment). The
+    same values reach the same code: equal bit for bit ((0+a)+b = a+b). The
+    error without misalign=true is ignored (= base). Assemblies: the
+    misalignments of the sequence on the entry of the assembly (nested: of
+    both) = its attribute misalign, bit for bit.
+
+  Criteria (no tuned tolerance):
+  - The two sides of an identity or of an equivalence are two computations of
+    the same map, apart by their rounding only: distance (sum of the
+    |differences| of the coefficients, order 2; 4 and 5 for the decapole and
+    the dodecapole, where their fields act) and particles below eps |G^2|,
+    G the sum of the 36 derivatives of the map with the |coefficients| (scale of
+    TestTrackMaps). Brackets: residual of each order below eps |R|^2 (scale of
+    TestTrackMaps).
+  - Controls: the strengths of one side of each identity and equivalence scaled
+    by 1 + 1e-10, or px of the forward map, are seen, at amplitudes where the
+    force acts (hkicker kick 3e-4; wiggler kicks times 20 without its faces;
+    RF and AC voltages times 1e3 at gamma = 1000). Not seen, physical reason:
+    no field (kinds of drift, marker, patches: the charge identity holds for
+    any strength); killed body (without the body between them, the exit
+    fringe, of opposite strength, undoes the entry fringe up to terms of second
+    order in the strengths, exactly for the RF); invariance predicted (acquad).
+
+  Not applicable (physical justification, used by the inventory of coverage):
+  - J1: model, method and nslice are not read without integration (thin
+    elements, patches, marker, nllens, beambeam; model of the drift).
+  - J2: an element of zero length has no sub-element (rejected by the element).
+  - J3: the track function passes no fringe (thin elements, wire, AC kickers,
+    multipole, nllens, beambeam, drift, marker, patches): fringe and kill have
+    no object.
+  - J4: no field, no radiation (drift, marker, patches).
+  - J5: the misalignment and the tilt of a patch are ignored (USER, Q1:
+    warning once per command, testPatchIgnoredWarn): the tilt, misalign and
+    sequence misalignment contexts check the patch = the patch without them,
+    bit for bit; in a misaligned assembly the patch moves with the content
+    (identities checked, no flattened reference).
+  - J13: the element sets its model ('DKD') by default (wiggler, AC kickers,
+    wire): the model of the command is not read (the model of the element is
+    crossed with the matrix in the context elm_model).
+  - J14: the crab cavity has no fringe: its longitudinal voltage is zero (the
+    voltage is the deflection, knl[1]) and the RF fringe has no multipolar term.
+  - J15: radiation (beams of the mass of the electron, 5 GeV): the thin
+    elements radiate over lrad (0.5 m; no length: curvature of the kick
+    undefined); the octupoles and above get a dipole term (their field at the
+    orbit gives a loss below the rounding); the RF cavity without multipoles
+    has a longitudinal field only (no radiation in the model; its power has no
+    gamma^2 enhancement). The AC kickers, the wire, nllens and beambeam have no
+    radiation in the model (identities checked, radiation not seen; warning
+    once per command, testAttrIgnoredWarn).
+  - J16: the AC kickers, the wire, nllens and beambeam have no multipole in
+    the model (knl, ksl, dknl, dksl not read; warning once per command,
+    testAttrIgnoredWarn).
+  - J17: k0s is a strength of the body of the bends and quadrupoles (not read
+    by the other kinds, no body for the thin quadrupole).
+  - J18: secnmul is the degree of the field of the curved bodies (sbend,
+    rbend, quadrupole with angle and straight_field=false), not read by the
+    straight ones (quadrupole to dodecapole, the quadrupole with angle by
+    default: straight body on the chord, context secnmul_st); straight_field
+    selects the body of the rbend and of the quadrupole with angle (the
+    sbend: ignored with a warning once per command in track and survey,
+    testAttrIgnoredWarn).
+  - J19: ksi is the integrated strength of the solenoids (thick: added to
+    ks l; thin: the case sol_thin; multipole with lrad: mult_angle); wpole
+    belongs to the wiggler.
+  - J20: chkck, cvkck are the correction kicks of the kickers (kicker,
+    hkicker, vkicker, and tkicker as MAD-X twiss and track, not set by
+    correct); dpx, dpy compensate the orbit kick of the wire and beambeam.
+  - J21: knorm, n_bessel, no_cavity_totalpath, pnl, psl, harmon belong to the
+    RF kinds.
+  - J22: secnmul below the automatic degree truncates the curved field (no
+    longer derived from a potential, relative error ~ 1e-3 at the minimum
+    degree): the other identities hold, the symplecticity is not expected
+    (warning once per command, testAttrIgnoredWarn).
+  - J23: the faces, fringes and frngmax act where the track function passes
+    a fringe (contexts fringe, edge, kill_*, frngmax): not read elsewhere
+    (context noedge).
+  - J24: plane, ac_bet, nat_q, drv_q belong to the AC kickers.
+  - sbend, rbend and wiggler of zero length: named error (singular curvature
+    or field direction), checked; thin solenoid: DKD only (named error in TKT);
+    thin solenoid of a multipole (ksi) without lrad: named error.
+
+  Remarks:
+  - Wire without kckorbit: the particles skip the wire and the damaps lose the
+    order 0 of its kick, the derivatives with respect to a knob keep its
+    gradient (no finite differences of particles to compare with): the knob of
+    the position is checked on the wire with kckorbit. Without kckorbit the
+    compensation dpx, dpy of the wire and beambeam is an orbit kick too (no
+    effect, its knobs keep their derivatives).
+  - The wiggler: fint*hgap is the fringe of its inner pole faces too, killing
+    the entry fringe keeps fint (fintx: exit face only, checked); no face
+    otherwise (e1, e2, h1, h2, f1, f2 read without effect).
+  - Tapering (ktap): the solenoid (ks, ksi) is scaled, the electric fields of
+    the separator are not (USER 2026-12-06: "solenoid only").
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertTrue                                   in MAD.utest
+local track, survey, beam, sequence, damap, element, option in MAD
+local eps, emass, clight                           in MAD.constant
+local is_damap                                     in MAD.typeid
+local abs, max, sqrt                               in math
+-- largest of the values with a NaN kept: math.max(nan, x) is x in LuaJIT, a NaN would pass a check d <= tol
+local function nmax (d, n, ...)
+  if d == d and not (n <= d) then d = n end
+  if select('#', ...) > 0 then return nmax(d, ...) end
+  return d
+end
+
+if not TestTrackMaps then require 'trackmaps' end
+local V = TestTrackMaps._val
+local dist, gscale, brackets, Xs, frm_cmp, frm_mis, frm_att =
+      V.dist, V.gscale, V.brackets, V.orbit, V.frm_cmp, V.frm_mis, V.frm_att
+
+local E  = element
+local MO = 2 -- order of the maps (orders 0 and 1 of the brackets)
+local names = {'x','px','y','py','t','pt'}
+
+-- beams: the matrix of TestTrackMaps (energies 2, 2, 20, 50 GeV), small beta (gamma = 1.5), beta -> 1
+-- (gamma = 1000), radiation (mass of the electron, 5 GeV: the loss goes as gamma^4, invisible for the
+-- hadrons of the matrix); twins of charge +1 and -q (same mass and energy)
+local bsets = {}
+local function beamset (tag)
+  if bsets[tag] then return bsets[tag] end
+  local gam = tag == 'small' and 1.5 or tag == 'one' and 1000 or nil
+  local B, B1, BN = {}, {}, {}
+  for i,b in ipairs(V.beams()) do
+    local en = gam and gam*b.mass or b.energy
+    if tag == 'rad' then
+      B[i] = beam { particle='utest_crad'..i, mass=emass, charge=b.charge, energy=5 } ; en = 5
+    else
+      B[i] = gam and beam { particle='utest_c'..tag..i, mass=b.mass, charge=b.charge, energy=en } or b
+    end
+    B1[i] = beam { particle='utest_c1'..tag..i, mass=B[i].mass, charge=1, energy=en }
+    BN[i] = beam { particle='utest_cn'..tag..i, mass=B[i].mass, charge=-b.charge, energy=en }
+  end
+  bsets[tag] = { beams=B, beams1=B1, neg=BN, tag=tag }
+  return bsets[tag]
+end
+
+-- cases: one per kind (thick and thin), attributes before the scaling by the charge and the direction
+local ackick = { volt=1, freq=0.1, lag=0.1, ramp={-1,0,10,20} } -- ramp: full amplitude on the turns 0 to 10
+local wire_  = { current=100, l_phy=1, l_int=1, xma=0.01, yma=-0.005 }
+local function with (t, u) local r = {} ; for k,v in pairs(t or {}) do r[k] = v end
+                                         for k,v in pairs(u or {}) do r[k] = v end ; return r end
+local cases = {
+  { 'sbend'      , 'sbend'      , { l=1, angle=0.05, k1=0.03, k2=0.2 } },
+  { 'rbend'      , 'rbend'      , { l=1, angle=0.05, k1=0.02 } },
+  { 'quad'       , 'quadrupole' , { l=1, k1=0.05, k1s=0.01, knl={0,0,0.3} } },
+  { 'quad_angle' , 'quadrupole' , { l=1, angle=0.02, k1=0.05 } },
+  { 'sext'       , 'sextupole'  , { l=0.3, k2=3, k2s=1 } },
+  { 'octu'       , 'octupole'   , { l=0.3, k3=30, k3s=-10 } },
+  { 'deca'       , 'decapole'   , { l=0.3, k4=300, k4s=100 } },
+  { 'dodeca'     , 'dodecapole' , { l=0.3, k5=3e4, k5s=-1e4 } }, -- fringe ~ k5 r^6: seen
+  { 'sol'        , 'solenoid'   , { l=1, ks=0.3, knl={0,0.05} } },
+  { 'wiggler'    , 'wiggler'    , { l=1, hkick=1e-3, vkick=-2e-3 } },
+  { 'tkicker'    , 'tkicker'    , { l=0.5, hkick=1e-4, vkick=-2e-4, knl={0,0.01} } },
+  { 'kicker'     , 'kicker'     , { l=0.5, hkick=1e-4, vkick=-2e-4 } },
+  { 'hkicker'    , 'hkicker'    , { l=0.5, kick=3e-4 } }, -- 1e-4: control below rounding (TKT, DKD)
+  { 'vkicker'    , 'vkicker'    , { l=0.5, kick=-2e-4 } },
+  { 'rfcav'      , 'rfcavity'   , { l=0.5, volt=8, freq=400, lag=0.1, knl={0,0.02} } },
+  { 'rfmult'     , 'rfmultipole', { l=0.5, volt=2, freq=400, lag=0.1, knl={0,0.1,1}, ksl={0,0.02} } },
+  { 'crab'       , 'crabcavity' , { l=0.5, volt=2, freq=400, lag=0.1 } },
+  { 'elsep'      , 'elseparator', { l=1, ex=5, ey=-3, knl={0,0.1} } },
+  { 'hackicker'  , 'hackicker'  , with(ackick, { l=0.5 }) },
+  { 'vackicker'  , 'vackicker'  , with(ackick, { l=0.5 }) },
+  { 'wire'       , 'wire'       , with(wire_ , { l=1 }) }, -- kckorbit false: particles skip the wire
+  { 'wire_korb'  , 'wire'       , with(wire_ , { l=1, kckorbit=true }) },
+  { 'drift'      , 'drift'      , { l=1 } },
+  -- kinds of drift (T2): the drift of the same length, bit for bit
+  { 'collim'     , 'collimator' , { l=1 } },
+  { 'instr'      , 'instrument' , { l=1 } },
+  { 'monit'      , 'monitor'    , { l=1 } },
+  { 'hmonit'     , 'hmonitor'   , { l=1 } },
+  { 'vmonit'     , 'vmonitor'   , { l=1 } },
+  { 'placeh'     , 'placeholder', { l=1 } },
+  { 'collim_thin', 'collimator' , { l=0 } },
+  { 'instr_thin' , 'instrument' , { l=0 } },
+  { 'monit_thin' , 'monitor'    , { l=0 } },
+  { 'hmonit_thin', 'hmonitor'   , { l=0 } },
+  { 'vmonit_thin', 'vmonitor'   , { l=0 } },
+  { 'placeh_thin', 'placeholder', { l=0 } },
+  -- thin
+  { 'quad_thin'  , 'quadrupole' , { l=0, knl={0,0.3}, ksl={0,0.05} } },
+  { 'sext_thin'  , 'sextupole'  , { l=0, knl={0,0,3} } },
+  { 'octu_thin'  , 'octupole'   , { l=0, knl={0,0,0,5} } },
+  { 'deca_thin'  , 'decapole'   , { l=0, knl={0,0,0,0,50} } },
+  { 'dodeca_thin', 'dodecapole' , { l=0, knl={0,0,0,0,0,500} } },
+  { 'sol_thin'   , 'solenoid'   , { l=0, ksi=0.1, lrad=0.5, model='DKD' } }, -- thin: DKD only
+  { 'kicker_thin', 'kicker'     , { l=0, hkick=1e-4, vkick=-2e-4 } },
+  { 'hkick_thin' , 'hkicker'    , { l=0, kick=3e-4 } },
+  { 'vkick_thin' , 'vkicker'    , { l=0, kick=-2e-4 } },
+  { 'tkick_thin' , 'tkicker'    , { l=0, hkick=1e-4, vkick=-2e-4 } },
+  { 'rfcav_thin' , 'rfcavity'   , { l=0, volt=8, freq=400, lag=0.1 } },
+  { 'rfmult_thin', 'rfmultipole', { l=0, volt=2, freq=400, lag=0.1, knl={0,0.1,1} } },
+  { 'crab_thin'  , 'crabcavity' , { l=0, volt=2, freq=400, lag=0.1 } },
+  { 'elsep_thin' , 'elseparator', { l=0, knl={0,0.1} } },
+  { 'hack_thin'  , 'hackicker'  , with(ackick, { l=0 }) },
+  { 'vack_thin'  , 'vackicker'  , with(ackick, { l=0 }) },
+  { 'wire_thin'  , 'wire'       , with(wire_ , { l=0 }) },
+  { 'mult'       , 'multipole'  , { knl={0.01,0.02,0.3}, ksl={0,0.01} } },
+  { 'mult_angle' , 'multipole'  , { knl={0.01,0.02}, angle=0.01, lrad=0.5 } },
+  { 'nllens'     , 'nllens'     , { knll=1e-4, cnll=0.01, enabled=true } },
+  { 'beambeam'   , 'beambeam'   , { sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true,
+                                    enabled=true } },
+  { 'marker'     , 'marker'     , {} },
+  { 'xrotation'  , 'xrotation'  , { angle=0.01 } },
+  { 'yrotation'  , 'yrotation'  , { angle=-0.02 } },
+  { 'srotation'  , 'srotation'  , { angle=0.3 } },
+  { 'translate'  , 'translate'  , { dx=1e-3, dy=-2e-3, dz=0.01 } },
+  { 'changeref'  , 'changeref'  , { dx=1e-3, dy=-2e-3, dz=0.01, dtheta=0.01, dphi=-0.02, dpsi=0.3 } },
+}
+
+local patch  = { xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 }
+local dlike  = { collimator=1, instrument=1, monitor=1, hmonitor=1, vmonitor=1, placeholder=1 } -- kinds of drift
+local isdrift = \c -> c[2] == 'drift' or dlike[c[2]] ~= nil
+local nofld  = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 }
+local nofrng = { hackicker=1, vackicker=1, wire=1, multipole=1, nllens=1, beambeam=1, drift=1, marker=1,
+                 xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 }
+for k in pairs(dlike) do nofld[k], nofrng[k] = 1, 1 end -- as the drift
+local own    = { wiggler=1, hackicker=1, vackicker=1, wire=1 } -- model and nslice set by the element
+local nomodel = { sextupole=1, octupole=1, decapole=1, dodecapole=1, solenoid=1, tkicker=1, kicker=1, hkicker=1,
+                  vkicker=1, rfcavity=1, rfmultipole=1, crabcavity=1, elseparator=1, hackicker=1, vackicker=1,
+                  wire=1, wiggler=1 } -- model read without effect: drift-kick body in both models, or no model
+local function thick (c) return (c[3].l or 0) > 0 end
+local function J (b, j) return b and j or nil end -- justification j if b
+
+-- fields times f (charge), magnetic and RF strengths, curvatures and faces times g (direction of the
+-- sequence): electric fields and npart times f only, tilt, misalignments, positions unchanged
+local bend = { sbend=1, rbend=1, quadrupole=1 }
+local KF = 'ex ey npart'
+local KM = 'k0 k0s k1 k1s k2 k2s k3 k3s k4 k4s k5 k5s ks ksi hkick vkick kick chkck cvkck volt current knll'
+local KG = 'angle e1 e2 dtheta dphi'
+local function scl (c, f, g, x) -- attributes of the case and extra attributes x
+  local a = {}
+  for k,v in pairs(c[3]) do a[k] = v end
+  for k,v in pairs(x or {}) do a[k] = v end
+  if bend[c[2]] and a.angle and not a.k0 then a.k0 = a.angle/a.l end -- default made explicit (k0 = angle/l)
+  for k in KF:gmatch('%S+') do if a[k] then a[k] = a[k]*f end end
+  for k in KM:gmatch('%S+') do if a[k] then a[k] = a[k]*f*g end end
+  -- AC dipole: ac_bet unscaled, its equivalent gradient is in the frame of the beam (kick as volt)
+  if c[2] ~= 'srotation' then for k in KG:gmatch('%S+') do if a[k] then a[k] = a[k]*g end end end
+  for _,k in ipairs{'knl','ksl','dknl','dksl'} do
+    if a[k] then local r = {} ; for i,x in ipairs(a[k]) do r[i] = x*f*g end ; a[k] = r end
+  end
+  if c[2] == 'wire' then -- kick subtracted along the direction of the element (charge unchanged)
+    for _,k in ipairs{'dpx','dpy'} do if a[k] then a[k] = a[k]*g end end
+  end
+  return a
+end
+
+local L0 = 0.5 -- position of the elements
+local function elm (c, f, g, x, nm)
+  if type(x) == 'function' then x = x(c) end -- extra attributes of the case
+  return E[c[2]] (nm or 'e') (scl(c, f, g, x))
+end
+local function seq1 (e, edir) return sequence 'sx' { l=3, refer='entry', dir=edir, e { at=L0 } } end
+
+-- contexts -------------------------------------------------------------------o
+
+local mis  = { dx=1e-4, dy=-2e-4, dz=1e-4, dtheta=1e-4, dphi=-2e-4, dpsi=3e-4 }
+local misA = { dx=1e-3, dy=-2e-3, dz=3e-3, dtheta=4e-3, dphi=-5e-3, dpsi=6e-3 }
+local misB = { dx=-2e-3, dy=1e-3, dz=-1e-3, dtheta=-3e-3, dphi=2e-3, dpsi=-4e-3 }
+local misAB = frm_att(frm_cmp(frm_mis(misA), frm_mis(misB)), 1)
+
+local function plain (c, edir, f, g, x) return seq1(elm(c, f, g, x.extra), edir) end
+
+-- parent with sub-elements at the entry (sat 0), inside (0.37, 0.6) and at the exit (sat 1)
+local function parent (c, edir, f, g, x)
+  local P = elm(c, f, g, x.extra)
+  P[1] = E.multipole 'p0' { sat=0   , knl={1e-3*f*g} }
+  P[2] = E.multipole 'pi' { sat=0.37, knl={0, 0.02*f*g}, ksl={0, 0.01*f*g}, tilt=0.1 }
+  P[3] = E.marker    'pm' { sat=0.6 }
+  P[4] = E.multipole 'p1' { sat=1   , ksl={2e-4*f*g, 0.01*f*g} }
+  return seq1(P, edir)
+end
+
+-- the element as sub-element of a drift at 0.4 m from its entry (sat: entry of the sub-element), and the
+-- element in the sequence at the same position
+local function subelem (c, edir, f, g, x)
+  local l = c[3].l or 0
+  local D = E.drift 'D' { l=l+1 }
+  D[1] = elm(c, f, g, x.extra) { sat=0.4/(l+1) }
+  return seq1(D, edir)
+end
+local function subelem_ref (c, edir, f, g, x)
+  return sequence 'sx' { l=3, refer='entry', dir=edir, elm(c, f, g, x.extra) { at=L0+0.4 } }
+end
+
+-- the element at the entry of an assembly (nested: of an assembly at the entry of an assembly), positions
+-- in the sequence; misaligned assemblies
+local function assembly (c, edir, f, g, x)
+  local la = max(c[3].l or 0, 0.5)
+  local e  = elm(c, f, g, x.extra) { at=L0 }
+  if x.nest then e = E.assembly 'B' { at=L0, l=la, misalign=x.misB, e } end
+  return sequence 'sx' { l=3, refer='entry', dir=edir, E.assembly 'A' { at=L0, l=la, misalign=x.misA, e } }
+end
+local function assembly_ref (c, edir, f, g, x)
+  local m = x.misA and (x.nest and misAB or x.misA) or nil
+  return seq1(elm(c, f, g, {misalign=m}), edir)
+end
+
+-- changedir, element, changedir (direction e) = the element in a sequence of direction -e
+local function cdir (c, edir, f, g, x)
+  local l = c[3].l or 0
+  return sequence 'sx' { l=3, refer='entry', dir=edir, E.changedir 'c1' { at=L0-0.1 },
+                         elm(c, f, g, x.extra) { at=L0 }, E.changedir 'c2' { at=L0+l+0.1 } }
+end
+local function cdir_ref (c, edir, f, g, x) return seq1(elm(c, f, g, x.extra), -edir) end
+
+-- the element without fringe (command with its defaults)
+local function nofringe_ref (c, edir, f, g, x) return seq1(elm(c, f, g, {fringe=0}), edir) end
+
+local fskip = \c -> J(not thick(c) or nofrng[c[2]], 'J3') or J(c[2] == 'crabcavity', 'J14')
+
+-- radiation: the thin elements radiate over lrad (the curvature of a kick without length is undefined), the
+-- field of the octupoles and above at the orbit gives a loss below the rounding (B ~ x^3): a dipole term
+local norad = { hackicker=1, vackicker=1, wire=1, nllens=1, beambeam=1 } -- no radiation in the model
+local function radcase (c)
+  local a = with(c[3])
+  if not thick(c) then a.lrad = a.lrad or 0.5 end
+  if c[2] == 'octupole' or c[2] == 'decapole' or c[2] == 'dodecapole' then a.knl = {1e-3} end
+  return { c[1], c[2], a }
+end
+local omdl  = \c -> own[c[2]] and 'TKT' or 'DKD' -- other model than the default of the element
+local frng  = { fringe=31, frngmax=6 }
+
+-- name, skip (nil: applicable, else the justification), sequence, reference (refopt: its options of track),
+-- extra attributes, options of track, beams, model (the same context with the other model: no effect for
+-- the kinds nomodel; DKD asked takes the method as it is: the other is TKT with the method 2 of the command
+-- set on the element), eff (testContextEffect: the context of reference, or a function of the case)
+-- J5: the tilt and the misalignment of a patch are ignored: the patch without them, bit for bit
+local patref = \c,edir,f,g -> seq1(elm(c, f, g), edir)
+local nopat  = \c -> not patch[c[2]]
+-- amplitudes where the force acts (else the control is below the rounding): the wiggler (alternating poles)
+-- acts at second order in its kicks without its faces (nofringe): kicks times 20; at gamma = 1000 (beta_one) the RF and AC voltages times 1e3, the energy kick relative to
+-- the energy of the matrix
+local wigamp = \c -> c[2] == 'wiggler' and { c[1], c[2], with(c[3], {hkick=2e-2, vkick=-4e-2}) } or c
+local rfvolt = { rfcavity=1, rfmultipole=1, crabcavity=1, hackicker=1, vackicker=1 }
+local ctxs = {
+  base      = { },
+  tilt      = { extra={tilt=0.3}, ref=patref, noref=nopat, exact=true },
+  misalign  = { extra={misalign=mis}, ref=patref, noref=nopat, exact=true },
+  nslice    = { skip=\c -> not thick(c) and 'J1', opt={nslice=3} }, -- command: at least nslice slices
+  nslicew   = { skip=\c -> not thick(c) and 'J1', extra={nslice={0.25,0.4,0.35}} }, -- not at pole boundaries
+  dkd       = { skip=\c -> J(not thick(c) or isdrift(c), 'J1') or J(own[c[2]], 'J13'), opt={model='DKD'},
+                model=\c,x -> (with(x, {extra={method=2}}), {model='TKT'}), eff='tkt2' },
+  elm_model = { skip=\c -> J(not thick(c) or isdrift(c), 'J1'), extra=\c -> {model=omdl(c)},
+                model=\c,x -> (with(x, {extra=omdl(c) == 'DKD' and {model='TKT', method=2} or {model='DKD'}}), nil),
+                eff=\c -> omdl(c) == 'DKD' and 'tkt2' or 'base' },
+  fringe    = { skip=fskip, extra=frng },
+  nofringe  = { skip=fskip, extra=frng, opt={fringe=false}, ref=nofringe_ref, refopt={}, cmod=wigamp },
+  kill_ent  = { skip=fskip, extra=with(frng, {kill_ent_fringe=true}) },
+  kill_exi  = { skip=fskip, extra=with(frng, {kill_exi_fringe=true}) },
+  kill_body = { skip=fskip, extra=with(frng, {kill_body=true}) },
+  totalpath = { opt={totalpath=true} },
+  parent    = { skip=\c -> not thick(c) and 'J2', seq=parent },
+  subelem   = { seq=subelem, ref=subelem_ref },
+  assembly  = { seq=assembly, ref=assembly_ref },
+  asm_nest  = { seq=assembly, ref=assembly_ref, nest=true },
+  asm_mis   = { seq=assembly, ref=assembly_ref, misA=misA, noref=\c -> patch[c[2]] },
+  asm_nmis  = { seq=assembly, ref=assembly_ref, misA=misA, misB=misB, nest=true, noref=\c -> patch[c[2]] },
+  changedir = { seq=cdir, ref=cdir_ref },
+  beta_small= { beams='small' },
+  beta_one  = { beams='one', extra=\c -> rfvolt[c[2]] and {volt=c[3].volt*1e3} or nil },
+  radiate   = { skip=\c -> nofld[c[2]] and 'J4', opt={radiate=true}, rad=true, beams='rad', cmod=radcase },
+}
+
+-- integration methods 2, 4, 6, 8 set on the element (no rule: the rules raise the method of the command only,
+-- as a minimum) in both models: every criterion per method and model, symplecticity first (each scheme
+-- composes exact maps and symplectic kicks), maps of order 3 (brackets of orders 0 to 2, as
+-- TestTrackMaps:testSymplecticMethods, there over 2 cells of the matrix); effect (testContextEffect): each
+-- method against the method 2 (methods 4 to 8 agree to the rounding where the method 4 has converged:
+-- constant kicks, weak high multipoles), DKD against TKT
+for _,n in ipairs{2,4,6,8} do
+  local skip = \c -> J(not thick(c) or isdrift(c), 'J1')
+  ctxs['tkt'..n] = { skip=skip, extra={model='TKT', method=n}, mo3=true, eff=n > 2 and 'tkt2' or 'tkt4' }
+  ctxs['dkd'..n] = { skip=skip, extra={model='DKD', method=n}, mo3=true, eff='tkt'..n,
+                     model=\c,x -> (with(x, {extra={model='TKT', method=n}}), nil) }
+end
+
+-- attributes of the elements (zero by default), each set of the kinds that read it (eff: the context of
+-- reference of testContextEffect, the same without the attributes)
+
+-- faces: pole face angles and curvatures, bend fringe integrals, soft edge of the quadrupole fringe; the bend
+-- fringe depends on fint*hgap only; a killed fringe removes the fringe terms of its face (fint at the entry,
+-- fintx at the exit, fintx explicit as its default is fint; both killed: fint, fintx, hgap, f1, f2), not the
+-- face (rotation e1, e2 and curvature h1, h2: geometry of the field boundary, as PTC)
+local face = with(frng, { e1=0.03, e2=0.02, h1=0.2, h2=-0.1, fint=0.5, fintx=0.3, hgap=0.03, f1=0.05, f2=1e-4 })
+local kent = with(face, { kill_ent_fringe=true })
+local kexi = with(face, { kill_exi_fringe=true })
+local kall = with(face, { kill_ent_fringe=true, kill_exi_fringe=true })
+local function attr_ref (a) return \c,edir,f,g -> seq1(elm(c, f, g, a), edir) end
+
+-- multipole errors: knl + dknl, ksl + dksl
+local dkn = { dknl={1e-3,0.01,0.1}, dksl={2e-4,0.01} }
+local function dkn_ref (c, edir, f, g)
+  local a = with(c[3])
+  for _,k in ipairs{'knl','ksl'} do
+    local r, s, d = {}, a[k] or {}, dkn['d'..k]
+    for i=1,max(#s, #d) do r[i] = (s[i] or 0) + (d[i] or 0) end
+    a[k] = r
+  end
+  return seq1(elm({c[1], c[2], a}, f, g), edir)
+end
+
+-- correction kicks added to the kicks of the correctors (tkicker too, as MAD-X twiss and track, not set by correct)
+local kcor = { chkck=1e-5, cvkck=-2e-5 }
+local function kcor_ref (c, edir, f, g)
+  local a = with(c[3])
+  if c[2] == 'kicker' or c[2] == 'tkicker' then a.hkick, a.vkick = a.hkick+kcor.chkck, a.vkick+kcor.cvkck
+  elseif c[2] == 'hkicker' then a.kick = a.kick+kcor.chkck
+  else                          a.kick = a.kick+kcor.cvkck end
+  return seq1(elm({c[1], c[2], a}, f, g), edir)
+end
+
+-- integrated strength of the thick solenoid: ks l + ksi
+local function ksi_ref (c, edir, f, g)
+  return seq1(elm({c[1], c[2], with(c[3], {ks=c[3].ks + 0.05/c[3].l})}, f, g), edir)
+end
+
+-- harmonic number: frequency harmon beta c / L (L = 3 m, the sequence)
+local function harm_ref (c, edir, f, g, x, b)
+  return seq1(elm(c, f, g, {freq=2*clight*b.beta/3*1e-6}), edir)
+end
+
+-- tapering with radiation: the magnetic strengths times 1 + ktap, magnets, kickers, wiggler, multipoles, RF
+-- multipoles, crab voltage and the solenoid ks, ksi (USER 2026-12-06); not the electric fields of the separator
+-- (USER 2026-12-06) nor the accelerating voltage
+local KT = 'k0 k0s k1 k1s k2 k2s k3 k3s k4 k4s k5 k5s hkick vkick kick ks ksi'
+local function ktap_ref (c, edir, f, g)
+  local a = with(c[3])
+  if bend[c[2]] and a.angle and not a.k0 then a.k0 = a.angle/a.l end
+  for k in KT:gmatch('%S+') do if a[k] then a[k] = a[k]*1.01 end end
+  for _,k in ipairs{'knl','ksl'} do
+    if a[k] then local r = {} ; for i,x in ipairs(a[k]) do r[i] = x*1.01 end ; a[k] = r end
+  end
+  if c[2] == 'crabcavity' then a.volt = a.volt*1.01 end -- deflecting voltage: knl[1]
+  return seq1(elm({c[1], c[2], a}, f, g), edir)
+end
+
+-- maximum order of the multipolar fringe: frngmax = 1 = no multipolar fringe for the straight kinds without
+-- dipole field (fringe bits bend, rfcav, solen: 25)
+local fmx1 = { quad=1, sext=1, octu=1, deca=1, dodeca=1 }
+
+local kck  = { kicker=1, hkicker=1, vkicker=1, tkicker=1 }
+local rfk  = { rfcavity=1, rfmultipole=1, crabcavity=1 }
+local nomul = { hackicker=1, vackicker=1, wire=1, nllens=1, beambeam=1 } -- no multipole in the model
+local noface = { wiggler=1, rfcavity=1, rfmultipole=1 } -- no face in the model
+local only = \t,j -> \c -> not t[c[2]] and j or nil
+local thkonly = \t,j -> \c -> not (t[c[2]] and thick(c)) and j or nil
+
+ctxs.edge      = { skip=fskip, extra=face, ref=attr_ref(with(face, {fint=0.3, fintx=0.18, hgap=0.05})), eff='fringe' }
+local wgl = \c -> c[2] == 'wiggler' -- fint*hgap: fringe of the inner pole faces too (fintx: exit face)
+ctxs.edge_kent = { skip=fskip, extra=kent, ref=attr_ref(with(kent, {fint=0})), noref=wgl, eff='kill_ent' }
+ctxs.edge_kexi = { skip=fskip, extra=kexi, ref=attr_ref(with(kexi, {fintx=0})), eff='kill_exi' }
+ctxs.edge_kill = { skip=fskip, extra=kall, ref=attr_ref(with(kall, {fint=0, fintx=0, hgap=0, f1=0, f2=0})),
+                   noref=wgl, eff='edge' }
+ctxs.frngmax   = { skip=fskip, extra={fringe=31, frngmax=1}, ref=attr_ref({fringe=25, frngmax=6}),
+                   noref=\c -> not fmx1[c[1]], eff='fringe' }
+ctxs.dknl      = { skip=\c -> J(nofld[c[2]], 'J4') or J(nomul[c[2]], 'J16'), extra=dkn, ref=dkn_ref }
+ctxs.k0s       = { skip=thkonly(bend, 'J17'), extra={k0s=1e-3} }
+-- secnmul: degree of the field of the curved bodies, the sbend, the rbend and the quadrupole with angle and
+-- straight_field=false (curved body, with k2 here: the curved field of a quadrupole alone is exact); not
+-- read by the straight bodies (quadrupole with angle by default, straight_field=true: body on the chord)
+local straight = { quadrupole=1, sextupole=1, octupole=1, decapole=1, dodecapole=1 }
+local qcurv = { straight_field=false, k2=0.3 }
+local curved = \c -> not (thick(c) and (c[2] == 'sbend' or c[2] == 'rbend' or c[1] == 'quad_angle')) and 'J18'
+local function snm (n) return \c -> c[1] == 'quad_angle' and with(qcurv, {secnmul=n}) or {secnmul=n} end
+ctxs.secnmul   = { skip=curved, extra=snm(12), ref=\c,edir,f,g -> seq1(elm(c, f, g, c[1] == 'quad_angle' and qcurv
+                   or nil), edir) }
+ctxs.secnmul_lo= { skip=curved, extra=snm(3), nosymp='J22' }
+ctxs.secnmul_st= { skip=\c -> not straight[c[2]] and 'J18', extra={secnmul=3}, ref=attr_ref({}), exact=true }
+ctxs.straight  = { skip=\c -> not (c[1] == 'rbend' or c[1] == 'quad_angle') and 'J18',
+                   extra=\c -> {straight_field = c[2] == 'rbend'} }
+ctxs.ksi       = { skip=\c -> not (c[1] == 'sol' or c[1] == 'mult_angle') and 'J19', extra={ksi=0.05},
+                   ref=ksi_ref, noref=\c -> c[1] ~= 'sol' }
+ctxs.wpole     = { skip=only({wiggler=1}, 'J19'), extra={wpole={0.3,0.7}} }
+ctxs.kcorr     = { skip=only(kck, 'J20'), extra=kcor, ref=kcor_ref }
+ctxs.dpxy      = { skip=only({wire=1, beambeam=1}, 'J20'), extra={dpx=1e-5, dpy=-1e-5} }
+ctxs.rfattr    = { skip=only(rfk, 'J21'), extra={knorm=true, n_bessel=2, no_cavity_totalpath=true,
+                   pnl={0.1,0.2}, psl={0.3,0.1}} }
+ctxs.harmon    = { skip=only(rfk, 'J21'), extra={freq=0, harmon=2}, ref=harm_ref }
+
+-- attributes not read where the track function passes no fringe (J3, J14): faces, fringe integrals and flags,
+-- frngmax, killed fringes, and lrad of the kinds of drift (no field): the element without them, bit for bit
+local ign = with(face, { frngmax=4, kill_ent_fringe=true, kill_exi_fringe=true })
+ctxs.noedge    = { skip=\c -> not fskip(c) and 'J23', extra=\c -> isdrift(c) and with(ign, {lrad=0.5}) or ign,
+                   ref=attr_ref({}), exact=true }
+
+-- AC kickers: plane 'y' of the hackicker = the vackicker, plane 'x' of the vackicker = the hackicker, bit for
+-- bit; the AC dipole as its equivalent quadrupole (ac_bet, nat_q, drv_q: adiabatic driving), its gradient
+-- in the frame of the beam, neither the charge nor the direction (driven tune: testAcQuadTune)
+local ack = { hackicker='vackicker', vackicker='hackicker' }
+ctxs.plane     = { skip=only(ack, 'J24'), extra=\c -> {plane = c[2] == 'hackicker' and 'y' or 'x'},
+                   ref=\c,edir,f,g -> seq1(elm({c[1], ack[c[2]], c[3]}, f, g), edir), exact=true }
+ctxs.acquad    = { skip=only(ack, 'J24'), extra={ ac_bet=20, nat_q=0.31, drv_q=0.3 },
+                   inv='equivalent gradient in the frame of the beam, volt unused: no strength follows the charge or '..
+                       'the direction' } -- testControl: wrong strengths not seen, checked
+ctxs.ktap      = { skip=\c -> J(nofld[c[2]], 'J4') or J(norad[c[2]], 'J15'), opt={radiate=true}, rad=true,
+                   beams='rad', cmod=radcase, extra={ktap=0.01}, ref=ktap_ref }
+
+-- misalignments held by the sequence (seq:misalign): placements ('place', always used) and errors ('error',
+-- used with misalign=true) = the attribute misalign of the same values; the attribute takes precedence over
+-- the placement, the errors are added component by component (refman, Misalignment); the same values reach
+-- the same code, the maps are equal bit for bit (exact: (0+a)+b = a+b); an error without misalign=true is
+-- ignored (= base); the assembly (entry s[2], nested: s[3]) as its attribute misalign
+local mis2 = { dx=-3e-4, dy=1e-4, dz=-2e-4, dtheta=2e-4, dphi=1e-4, dpsi=-1e-4 }
+local missum = {} ; for k,v in pairs(mis) do missum[k] = v + mis2[k] end
+local function seqmis (c, edir, f, g, x)
+  local s = (x.asm and assembly or plain)(c, edir, f, g, x)
+  for _,m in ipairs(x.smis) do s:misalign(m[1], m[2], s[m[3] or 2]) end
+  return s
+end
+local misref = \m -> \c,edir,f,g -> seq1(elm(c, f, g, not patch[c[2]] and {misalign=m} or nil), edir) -- J5
+ctxs.seq_place = { seq=seqmis, smis={{'place', mis}}, opt={misalign=false}, ref=misref(mis), exact=true }
+ctxs.seq_error = { seq=seqmis, smis={{'error', mis}}, ref=misref(mis), exact=true }
+ctxs.seq_eoff  = { seq=seqmis, smis={{'error', mis}}, opt={misalign=false}, ref=attr_ref({}), exact=true }
+ctxs.seq_sum   = { seq=seqmis, smis={{'place', mis}, {'error', mis2}}, ref=misref(missum), exact=true }
+ctxs.seq_prec  = { seq=seqmis, extra={misalign=mis}, smis={{'place', misB}, {'error', mis2}}, ref=misref(missum),
+                   exact=true }
+ctxs.asm_smis  = { seq=seqmis, asm=true, smis={{'error', misA}}, exact=true,
+                   ref=\c,e,f,g -> assembly(c, e, f, g, {misA=misA}) }
+ctxs.asm_snmis = { seq=seqmis, asm=true, nest=true, smis={{'place', misA}, {'error', misB, 3}}, exact=true,
+                   ref=\c,e,f,g -> assembly(c, e, f, g, {misA=misA, misB=misB, nest=true}) }
+
+-- map (mo > 0) or particle (mo = 0) through the sequence seq, misalignments on
+local function run (seq, b, sdir, cm, mo, opt, X0)
+  local cmd = { sequence=seq, beam=b, dir=sdir, cmap=cm, save=false, misalign=true,
+                X0=X0 or (mo > 0 and damap{nv=6, mo=mo}:set0(Xs) or
+                          {x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt}) }
+  for k,v in pairs(opt or {}) do cmd[k] = v end
+  local _, m = track(cmd)
+  assertTrue(m.npar == 1, 'particle or map lost in '..seq.name)
+  return m[1]
+end
+
+local function rdist (a, b) -- maps: distance; particles: largest |difference|
+  if is_damap(a) then return dist(a, b) end
+  local d = 0
+  for _,k in ipairs(names) do d = nmax(d, abs(a[k]-b[k])) end
+  return d
+end
+
+local function scaled_px (X, f) -- copy of the map or particle X with px times f (control)
+  if is_damap(X) then local Y = X:copy() ; Y[2] = Y[2]*f ; return Y end
+  return {x=X.x, px=X.px*f, y=X.y, py=X.py, t=X.t, pt=X.pt}
+end
+
+local flows = { {'particle', false, 0}, {'damap Lua', false, MO}, {'damap C++', true, MO} }
+local flows3 = { flows[1], {'damap Lua', false, 3}, {'damap C++', true, 3} } -- x.mo3: brackets of orders 0 to 2
+
+-- order of the maps where the field of the case acts, its leading power of x in px (k_n x^n/n!): at order 2
+-- the fields of degree 5 and 6 act only through the particle (x^4, x^5 at 1e-3: their control below the
+-- rounding)
+local fdeg = { decapole=4, dodecapole=5 }
+local flowsn = {}
+local function flows_of (c, x)
+  local mo = max(x.mo3 and 3 or MO, fdeg[c[2]] or 0)
+  if mo == MO then return flows elseif mo == 3 then return flows3 end
+  flowsn[mo] = flowsn[mo] or { flows[1], {'damap Lua', false, mo}, {'damap C++', true, mo} }
+  return flowsn[mo]
+end
+
+-- all the criteria of the case c in the context x for one cell of the matrix (beam ib of the set bs, edir,
+-- sdir); returns the largest ratio to the rounding scale per criterion; f scales the strengths of the
+-- second side of the identities and equivalences (control)
+local function cross (c, x, bs, ib, edir, sdir, f)
+  local b, f = bs.beams[ib], f or 1
+  local sq, opt = x.seq or plain, x.opt
+  local function S (e, ff, g) return sq(c, e, ff or 1, g or 1, x) end
+  local Z, r, flows = {}, {}, flows_of(c, x)
+  local MO = flows[3][3]
+  for i,fl in ipairs(flows) do Z[i] = run(S(edir), b, sdir, fl[2], fl[3], opt) end
+  local s = gscale(Z[3])
+  local function chk (k, d) r[k] = max(r[k] or 0, d/s) end
+  chk('Lua = C++', dist(Z[2], Z[3]))
+  for _,j in ipairs{2,3} do
+    local d = 0
+    for i,k in ipairs(names) do d = nmax(d, abs(Z[1][k]-Z[j][i]:get0())) end
+    chk('particle = order 0', d)
+  end
+  if not (x.rad or x.nosymp) then
+    for _,j in ipairs{2,3} do
+      for _,v in pairs(brackets(Z[j])) do r.brackets = max(r.brackets or 0, v) end
+    end
+  end
+  for i,fl in ipairs(flows) do
+    local cm, mo = fl[2], fl[3]
+    if x.ref and not (x.noref and x.noref(c)) then
+      local d = rdist(Z[i], run(x.ref(c, edir, f, 1, x, b), b, sdir, cm, mo, x.refopt or opt))
+      chk('equivalence', x.exact and (d == 0 and 0 or 2*s) or d) -- exact: same code, bit for bit
+    end
+    if x.rad then -- charge -q in fields -k
+      chk('charge', rdist(Z[i], run(S(edir, -f), bs.neg[ib], sdir, cm, mo, opt)))
+    else          -- charge +1 in fields q k
+      chk('charge', rdist(Z[i], run(S(edir, b.charge*f), bs.beams1[ib], sdir, cm, mo, opt)))
+    end
+    if edir == -1 then
+      chk('direction', rdist(Z[i], run(S(1, f, -1), b, sdir, cm, mo, opt)))
+    end
+    if sdir == 1 and not x.rad then
+      local I = run(S(edir), b, -1, cm, mo, opt, scaled_px(Z[i], f))
+      chk('reversal', rdist(I, mo > 0 and damap{nv=6, mo=mo}:set0(Xs) or Xs))
+    end
+  end
+  if x.rad and not norad[c[2]] and not (c[2] == 'rfcavity' and not c[3].knl) then -- radiation seen
+    local d = dist(Z[3], run(S(edir), b, sdir, true, MO, with(opt, {radiate=false})))
+    chk('radiation unseen', s*s/nmax(d, 1e-300)) -- ratio s/d
+  end
+  if x.model and nomodel[c[2]] then -- model without effect: exact equality
+    local x2, o2 = x.model(c, x)
+    local d = dist(Z[3], run(sq(c, edir, 1, 1, x2), b, sdir, true, MO, with(opt, o2)))
+    chk('DKD = TKT', d == 0 and 0 or 2*s) -- same code: bit for bit
+  end
+  if dlike[c[2]] then -- kinds of drift: the drift of the same length in the same context, bit for bit
+    local cd = { c[1], 'drift', with(c[3], {l=c[3].l*f}) } -- length times f (control)
+    for i,fl in ipairs(flows) do
+      local d = rdist(Z[i], run(sq(cd, edir, 1, 1, x), b, sdir, fl[2], fl[3], opt))
+      chk('= drift', d == 0 and 0 or 2*s)
+    end
+  end
+  return r
+end
+
+local report = {} -- hooks of the data scripts
+local function crossing (name)
+  local x, n = ctxs[name], 0
+  local bs = beamset(x.beams or 'base')
+  for _,c in ipairs(cases) do
+    if x.cmod then c = x.cmod(c) end
+    local j = x.skip and x.skip(c)
+    if not j then
+      for ib,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local r = cross(c, x, bs, ib, edir, sdir)
+        local cfg = string.format('%s %s charge=%d edir=%d sdir=%d', c[1], name, b.charge, edir, sdir)
+        if report.cross then report.cross(c, name, b, edir, sdir, r) end
+        for k,v in pairs(r) do
+          assertTrue(v <= 1, string.format('%s: %s %.2f rounding', cfg, k, v))
+          n = n+1
+        end
+      end end end
+    elseif report.skip then report.skip(c, name, j) end
+  end
+  assertTrue(n > 0, name..': no case')
+end
+
+-- tests ----------------------------------------------------------------------o
+
+TestTrackCross = {}
+
+function TestTrackCross:testBase      () crossing 'base'       end
+function TestTrackCross:testTilt      () crossing 'tilt'       end
+function TestTrackCross:testMisalign  () crossing 'misalign'   end
+function TestTrackCross:testSeqPlace  () crossing 'seq_place'  end
+function TestTrackCross:testSeqError  () crossing 'seq_error'  end
+function TestTrackCross:testSeqErrOff () crossing 'seq_eoff'   end
+function TestTrackCross:testSeqSum    () crossing 'seq_sum'    end
+function TestTrackCross:testSeqPrec   () crossing 'seq_prec'   end
+function TestTrackCross:testTotalpath () crossing 'totalpath'  end
+function TestTrackCross:testBetaSmall () crossing 'beta_small' end
+function TestTrackCross:testBetaOne   () crossing 'beta_one'   end
+
+TestTrackCrossIntg = {}
+
+function TestTrackCrossIntg:testNslice   () crossing 'nslice'    end
+function TestTrackCrossIntg:testNsliceW  () crossing 'nslicew'   end
+function TestTrackCrossIntg:testDKD      () crossing 'dkd'       end
+function TestTrackCrossIntg:testElmModel () crossing 'elm_model' end
+function TestTrackCrossIntg:testTKT2     () crossing 'tkt2'      end
+function TestTrackCrossIntg:testTKT4     () crossing 'tkt4'      end
+function TestTrackCrossIntg:testTKT6     () crossing 'tkt6'      end
+function TestTrackCrossIntg:testTKT8     () crossing 'tkt8'      end
+function TestTrackCrossIntg:testDKD2     () crossing 'dkd2'      end
+function TestTrackCrossIntg:testDKD4     () crossing 'dkd4'      end
+function TestTrackCrossIntg:testDKD6     () crossing 'dkd6'      end
+function TestTrackCrossIntg:testDKD8     () crossing 'dkd8'      end
+function TestTrackCrossIntg:testFringe   () crossing 'fringe'    end
+function TestTrackCrossIntg:testNoFringe () crossing 'nofringe'  end
+function TestTrackCrossIntg:testKillEnt  () crossing 'kill_ent'  end
+function TestTrackCrossIntg:testKillExi  () crossing 'kill_exi'  end
+function TestTrackCrossIntg:testKillBody () crossing 'kill_body' end
+
+TestTrackCrossSub = {}
+
+function TestTrackCrossSub:testParent    () crossing 'parent'    end
+function TestTrackCrossSub:testSubelem   () crossing 'subelem'   end
+function TestTrackCrossSub:testAssembly  () crossing 'assembly'  end
+function TestTrackCrossSub:testAsmNested () crossing 'asm_nest'  end
+function TestTrackCrossSub:testAsmMis    () crossing 'asm_mis'   end
+function TestTrackCrossSub:testAsmNMis   () crossing 'asm_nmis'  end
+function TestTrackCrossSub:testAsmSMis   () crossing 'asm_smis'  end
+function TestTrackCrossSub:testAsmSNMis  () crossing 'asm_snmis' end
+function TestTrackCrossSub:testChangedir () crossing 'changedir' end
+
+TestTrackCrossRad = {}
+
+function TestTrackCrossRad:testRadiate () crossing 'radiate' end
+function TestTrackCrossRad:testKtap    () crossing 'ktap'    end
+
+TestTrackCrossAttr = {}
+
+function TestTrackCrossAttr:testEdge     () crossing 'edge'      end
+function TestTrackCrossAttr:testEdgeKEnt () crossing 'edge_kent' end
+function TestTrackCrossAttr:testEdgeKExi () crossing 'edge_kexi' end
+function TestTrackCrossAttr:testFrngmax  () crossing 'frngmax'   end
+function TestTrackCrossAttr:testDknl     () crossing 'dknl'      end
+function TestTrackCrossAttr:testK0s      () crossing 'k0s'       end
+function TestTrackCrossAttr:testEdgeKill () crossing 'edge_kill' end
+function TestTrackCrossAttr:testSecnmul  () crossing 'secnmul'   end
+function TestTrackCrossAttr:testSecnmulLo() crossing 'secnmul_lo' end
+function TestTrackCrossAttr:testStraight () crossing 'straight'  end
+function TestTrackCrossAttr:testKsi      () crossing 'ksi'       end
+function TestTrackCrossAttr:testWpole    () crossing 'wpole'     end
+function TestTrackCrossAttr:testKcorr    () crossing 'kcorr'     end
+function TestTrackCrossAttr:testDpxy     () crossing 'dpxy'      end
+function TestTrackCrossAttr:testRFattr   () crossing 'rfattr'    end
+function TestTrackCrossAttr:testHarmon   () crossing 'harmon'    end
+function TestTrackCrossAttr:testNoEdge   () crossing 'noedge'    end
+function TestTrackCrossAttr:testSecnmulSt() crossing 'secnmul_st' end
+function TestTrackCrossAttr:testPlane    () crossing 'plane'     end
+function TestTrackCrossAttr:testAcQuad   () crossing 'acquad'    end
+
+-- J5: the tilt and the misalignments of a patch are ignored (= the patch, bit for bit, in the crossings) with
+-- a warning once per command (first such element: two such patches and 3 turns, one warning), not repeated
+-- on the next command for the same element and attributes; none for the error without misalign=true, nor
+-- for a zero tilt or misalignment; changedir and changenrj as the patches; survey: the same warnings, the
+-- frames of the patch without them, bit for bit
+function TestTrackCross:testPatchIgnoredWarn ()
+  local C, n = require'ffi'.C, 0
+  local b = beamset('base').beams[1]
+  local function nwarn (s, mf, sv)
+    local w = C.mad_warn_count
+    if sv then survey { sequence=s, nturn=3, misalign=mf }
+    else track { sequence=s, beam=b, nturn=3, save=false, misalign=mf, X0={x=1e-3, px=0, y=0, py=0, t=0, pt=0} }
+    end
+    return C.mad_warn_count - w
+  end
+  local function sframes (s)
+    local t, r = survey { sequence=s, misalign=true }, {}
+    for _,k in ipairs{'x','y','z','theta','phi','psi'} do r[#r+1] = t[k][#t] end
+    return table.concat(r, ' ')
+  end
+  local function pseq (k, a, smis)
+    n = n+1 -- new name: no memory of the previous tests
+    local s = sequence 'sx' { l=3, refer='entry', E[k] ('w'..n) (with(a)), E[k] ('v'..n) (with(a)),
+                              E.quadrupole 'q' { at=2, l=0.5, k1=0.1 } }
+    if smis then s:misalign(smis, mis, s[2]) ; s:misalign(smis, mis, s[3]) end
+    return s
+  end
+  local pat = { xrotation={angle=1e-3}, yrotation={angle=1e-3}, srotation={angle=0.1}, translate={dx=1e-3},
+                changeref={dx=1e-3, dpsi=0.1}, changedir={}, changenrj={dnrj=0} }
+  for k,a in pairs(pat) do
+    a.at = 0.5
+    for _,v in ipairs{ {'tilt', {tilt=0.1}}, {'misalign', {misalign=mis}}, {'place', nil, 'place'},
+                       {'error', nil, 'error'} } do
+      local s = pseq(k, with(a, v[2]), v[3])
+      for _,sv in ipairs{false, true} do
+        local cmd = k..' '..v[1]..(sv and ' survey' or ' track')
+        assertTrue(nwarn(s, true, sv) == 1, cmd..': one warning per command')
+        assertTrue(nwarn(s, true, sv) == 0, cmd..': not repeated for the same element')
+      end
+      assertTrue(sframes(s) == sframes(pseq(k, a)), k..' '..v[1]..': survey of the patch without it')
+    end
+    for _,sv in ipairs{false, true} do
+      assertTrue(nwarn(pseq(k, a, 'error'), false, sv) == 0, k..': error without misalign=true, no warning')
+      assertTrue(nwarn(pseq(k, with(a, {tilt=0, misalign={dx=0}})), true, sv) == 0, k..': zero, no warning')
+    end
+  end
+end
+
+-- K4 (COORD 2026-12-07, as J5): the tilt of an assembly is ignored (a rigid frame, its roll is misalign.dpsi),
+-- computation unchanged: one warning per command (two such assemblies and 3 turns, one warning), not repeated
+-- on the next command for the same assembly, none for a zero tilt, in track and survey; the misaligned
+-- assemblies with tilt = without tilt, bit for bit: track over the matrix, the particle and the damaps (Lua,
+-- C++), survey (last frame, both directions of the sequence). Control: the tilt of their quadrupoles is seen
+function TestTrackCross:testAssemblyTiltWarn ()
+  local C, n = require'ffi'.C, 0
+  local function aseq (t, edir, qt, one) -- one: the second assembly without tilt
+    n = n+1 -- new names: no memory of the previous tests
+    local function A (nm, at)
+      return E.assembly (nm..n) { at=at, l=1, tilt=(nm == 'A' or not one) and t or 0, misalign={dx=1e-4, dy=-2e-4,
+                                  dpsi=3e-4},
+                                  E.quadrupole ('q'..nm..n) { at=at+0.2, l=0.5, k1=0.3, k1s=0.05, tilt=qt } }
+    end
+    return sequence 'sa' { l=3, refer='entry', dir=edir, A('A', 0.3), A('B', 1.6) }
+  end
+  local b = beamset('base').beams[1]
+  local function nwarn (s, sv)
+    local w = C.mad_warn_count
+    if sv then survey { sequence=s, nturn=3 }
+    else track { sequence=s, beam=b, nturn=3, save=false, X0={x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=0, pt=0} } end
+    return C.mad_warn_count - w
+  end
+  for _,sv in ipairs{false, true} do
+    local cmd, s = sv and 'survey' or 'track', aseq(0.3, 1)
+    assertTrue(nwarn(s, sv) == 1, 'assembly tilt '..cmd..': one warning per command')
+    assertTrue(nwarn(s, sv) == 0, 'assembly tilt '..cmd..': not repeated for the same assembly')
+    assertTrue(nwarn(aseq(0, 1), sv) == 0, 'assembly tilt '..cmd..': zero, no warning')
+  end
+  local function sframe (s)
+    local t, r = survey { sequence=s }, {}
+    for _,k in ipairs{'x','y','z','theta','phi','psi'} do r[#r+1] = t[k][#t] end
+    return table.concat(r, ' ')
+  end
+  for _,edir in ipairs{1,-1} do
+    assertTrue(sframe(aseq(0.3, edir)) == sframe(aseq(0, edir)), 'assembly tilt edir='..edir..': survey')
+  end
+  for _,edir in ipairs{1,-1} do -- sequences built once, runs grouped per sequence: one warning each
+    local st, s0, sq = aseq(0.3, edir, nil, true), aseq(0, edir), aseq(0.3, edir, 0.1, true)
+    local cells, Z = {}, {}
+    for ib,b in ipairs(beamset('base').beams) do for _,sdir in ipairs{1,-1} do for _,fl in ipairs(flows) do
+      cells[#cells+1] = { b, sdir, fl, string.format('assembly tilt charge=%d edir=%d sdir=%d %s', b.charge, edir,
+                                                     sdir, fl[1]) }
+    end end end
+    for i,c in ipairs(cells) do Z[i] = run(st, c[1], c[2], c[3][2], c[3][3]) end
+    for i,c in ipairs(cells) do
+      assertTrue(rdist(Z[i], run(s0, c[1], c[2], c[3][2], c[3][3])) == 0, c[4]..': not the assembly without tilt')
+    end
+    for i,c in ipairs(cells) do if c[3][1] == 'damap C++' then
+      assertTrue(rdist(Z[i], run(sq, c[1], c[2], true, MO)) > gscale(Z[i]), c[4]..': tilt of the quadrupoles not '..
+                 'seen (control)')
+    end end
+  end
+end
+
+-- J15, J16, J22 (COORD 2026-12-05: no silence): no multipole (knl, ksl, dknl, dksl) and no radiation in the
+-- model of the AC kickers, wire, nllens and beambeam; secnmul below the automatic degree (curved field
+-- truncated, not symplectic); straight_field of a sbend (curved body): one warning per command, not repeated
+-- by the next command for the same element, nothing for zero values; the computation is unchanged
+function TestTrackCross:testAttrIgnoredWarn ()
+  local C, n = require'ffi'.C, 0
+  local b = beamset('base').beams[1]
+  local function seqk (k, a)
+    n = n+1 -- new name: no memory of the previous tests
+    return sequence 'sw' { l=3, refer='entry', E[k] ('w'..n) (with(a, {at=1})) }
+  end
+  local function run (s, opt) -- number of warnings, final particle
+    local w = C.mad_warn_count
+    local _, mf = track(with({ sequence=s, beam=b, nturn=1, save=false, mthtol=false, -- no warning of the rule
+                               X0={x=1e-3, px=-2e-4, y=5e-4, py=1e-4, t=0, pt=1e-4} }, opt))
+    local p = mf[1]
+    return C.mad_warn_count - w, string.format('%a %a %a %a %a %a', p.x, p.px, p.y, p.py, p.t, p.pt)
+  end
+  local bb = { sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true, enabled=true }
+  for _,c in ipairs{ {'hackicker', with(ackick, {l=0.5}), {volt=0}}, {'vackicker', with(ackick, {l=0}), {volt=0}},
+                     {'wire', with(wire_, {l=1, kckorbit=true}), {current=0}},
+                     {'wire', with(wire_, {l=0, kckorbit=true}), {current=0}},
+                     {'nllens', {knll=1e-4, cnll=0.01, enabled=true}, {knll=0}}, {'beambeam', bb} } do
+    local k, a, z = c[1], c[2], c[3]
+    local _, ref = run(seqk(k, a))
+    local s = seqk(k, with(a, {knl={0,1e-3}, dksl={1e-4}}))
+    local w1, r1 = run(s) ; local w2 = run(s)
+    assertTrue(w1 == 1 and w2 == 0 and r1 == ref, k..' l='..(a.l or 0)..': knl, dksl without effect, one warning')
+    assertTrue(run(seqk(k, with(a, {knl={0,0}, dknl={0}}))) == 0, k..': zero multipoles, no warning')
+    s = seqk(k, a)
+    w1, r1 = run(s, {radiate=true}) ; w2 = run(s, {radiate=true})
+    assertTrue(w1 == 1 and w2 == 0 and r1 == ref, k..' l='..(a.l or 0)..': radiate without effect, one warning')
+    if z then assertTrue(run(seqk(k, with(a, z)), {radiate=true}) == 0, k..': zero field, no warning') end
+  end
+  local bnd = { l=1, angle=0.1, k1=0.05 }
+  local s = seqk('sbend', with(bnd, {secnmul=1}))
+  assertTrue(run(s) == 1 and run(s) == 0, 'secnmul=1 below the automatic degree: one warning')
+  assertTrue(run(seqk('sbend', bnd), {secnmul=1}) == 1, 'secnmul=1 of the command: one warning')
+  assertTrue(run(seqk('sbend', with(bnd, {secnmul=22}))) == 0, 'secnmul=22: no warning')
+  assertTrue(run(seqk('sbend', bnd)) == 0, 'automatic degree: no warning')
+  s = seqk('sbend', with(bnd, {straight_field=true}))
+  local w1, r1 = run(s) ; local w2 = run(s)
+  assertTrue(w1 == 1 and w2 == 0 and r1 == select(2, run(seqk('sbend', bnd))), 'sbend straight_field: one warning')
+  local function sv (s) local w = C.mad_warn_count ; survey { sequence=s } ; return C.mad_warn_count - w end
+  assertTrue(sv(s) == 1 and sv(s) == 0, 'sbend straight_field: one warning in survey')
+end
+
+-- D1 (COORD 2026-12-05): genmap and linmap are thin maps over a layout length, without body: a sub-element
+-- is a named error (ignored without message before); without sub-element, no error
+function TestTrackCross:testThinMapSubelem ()
+  local b = beamset('base').beams[1]
+  local function run (e)
+    return pcall(track, { sequence=sequence 'sd' { l=3, refer='entry', e }, beam=b, X0={x=1e-3}, save=false })
+  end
+  for _,k in ipairs{'genmap', 'linmap'} do
+    local a = { at=1, l=1, damap=k == 'genmap' and damap{nv=6, mo=1} or nil }
+    local ok, err = run(E[k] 'g' (with(a, { E.multipole 'm' { sat=0.5, knl={1e-3} } })))
+    assertTrue(not ok and tostring(err):find('sub%-elements not supported') ~= nil, k..': sub-element, named error')
+    assertTrue((run(E[k] 'g' (a))), k..': without sub-element, no error')
+  end
+end
+
+-- changedir (COORD 2026-12-07, rule of silence): as a sub-element it was ignored without message (the
+-- other patches apply: the element cut at the sub-element with the patch between its pieces), in an
+-- assembly the positions after it were reversed (build error without its cause): named errors at the
+-- construction of the sequence; changedir between elements and patches as sub-elements: no error
+function TestTrackCross:testChangedirNamedErrors ()
+  local b = beamset('base').beams[1]
+  local function bld (...) local a = {...} ; return pcall(\-> sequence 'sd' { l=4, refer='entry', table.unpack(a) }) end
+  local ok, err = bld(E.quadrupole 'q' { at=1, l=1, k1=0.3, E.changedir 'c' { sat=0.5 } })
+  assertTrue(not ok and tostring(err):find("subelement changedir 'c' in 'q'") ~= nil, 'changedir sub-element')
+  for _,k in ipairs{'changeref', 'changenrj', 'translate', 'srotation'} do
+    assertTrue((bld(E.quadrupole 'q' { at=1, l=1, k1=0.3, E[k] 'p' { sat=0.5 } })), k..' sub-element: no error')
+  end
+  local function asm (...) return E.assembly 'A' { at=0.5, l=2, ... } end
+  ok, err = bld(asm(E.quadrupole 'q' { at=0.5, l=0.5, k1=0.3 }, E.changedir 'c' { at=1.2 }))
+  assertTrue(not ok and tostring(err):find("changedir 'c' in assembly 'A'") ~= nil, 'changedir in assembly')
+  ok, err = bld(E.assembly 'A' { at=0.5, l=2.5, E.quadrupole 'q' { at=0.2, l=0.5, k1=0.3 },
+                                 E.assembly 'B' { at=1, l=1, E.changedir 'c' { at=0.5 } } })
+  assertTrue(not ok and tostring(err):find("changedir 'c' in assembly 'B'") ~= nil, 'changedir in nested assembly')
+  local s ; ok, s = bld(asm(E.quadrupole 'q' { at=0.5, l=0.5, k1=0.3 }), E.changedir 'c' { at=3 })
+  assertTrue(ok, 'changedir after the assembly: no error')
+  assertTrue((pcall(track, { sequence=s, beam=b, X0={x=1e-3}, save=false })), 'changedir after the assembly: tracked')
+end
+
+-- controls: the strengths of the second side scaled by 1 + 1e-10 (px of the forward map for the reversal)
+-- are seen by every criterion of identity and equivalence (the criteria are not blind)
+function TestTrackCross:testControl ()
+  for _,v in ipairs{ {'quad','base'}, {'sbend','parent'}, {'quad','subelem'}, {'sbend','asm_nmis'},
+                     {'quad','changedir'}, {'quad','kill_ent'}, {'sbend','radiate'}, {'sol','nofringe'},
+                     {'sbend','edge'}, {'sbend','edge_kent'}, {'sbend','edge_kexi'}, {'quad','edge_kill'},
+                     {'sext','frngmax'}, {'quad','dknl'}, {'sbend','secnmul'}, {'sol','ksi'}, {'kicker','kcorr'},
+                     {'rfcav','harmon'}, {'sbend','ktap'}, {'collim','base'}, {'quad','seq_prec'},
+                     {'sbend','asm_snmis'} } do
+    local c ; for _,k in ipairs(cases) do if k[1] == v[1] then c = k end end
+    local x = ctxs[v[2]]
+    local r = cross(c, x, beamset(x.beams or 'base'), 4, -1, 1, 1+1e-10)
+    local ks = {'charge', 'direction', x.rad and 'charge' or 'reversal', x.ref and 'equivalence' or 'charge'}
+    if dlike[c[2]] then ks = {'= drift', 'reversal'} end -- no strength: the length of the drift (= drift)
+    for _,k in ipairs(ks) do
+      assertTrue((r[k] or 0) > 1, string.format('%s %s: %s with wrong strengths not seen (%.2f)', v[1], v[2], k,
+                                                r[k] or 0))
+    end
+  end
+  -- every pair (case, context) of the crossings, same cell, all the flows: the smallest measure over the
+  -- criteria of the pair, recorded (hook report.control); seen (> 1) in at least one pair of each context.
+  -- Not seen where the strengths do not change the map above its rounding: no field (markers, monitors,
+  -- patches, drift: the charge identity holds for any strength), killed body (without the body between them,
+  -- the exit fringe, of opposite strength, undoes the entry fringe up to terms of second order in the
+  -- strengths; exactly for the RF). A context with an invariance predicted (inv: acquad, the equivalent gradient in the
+  -- frame of the beam) is seen in no pair, checked
+  local cnames = {} ; for k in pairs(ctxs) do cnames[#cnames+1] = k end ; table.sort(cnames)
+  for _,name in ipairs(cnames) do
+    local x, seen = ctxs[name], false
+    local bs = beamset(x.beams or 'base')
+    local ib = math.min(4, #bs.beams)
+    for _,c0 in ipairs(cases) do
+      local c = x.cmod and x.cmod(c0) or c0
+      if not (x.skip and x.skip(c)) then
+        local r = cross(c, x, bs, ib, -1, 1, 1+1e-10)
+        local ks = {'charge', 'direction'}
+        if not x.rad then ks[#ks+1] = 'reversal' end
+        if x.ref and not (x.noref and x.noref(c)) then ks[#ks+1] = 'equivalence' end
+        if dlike[c[2]] then ks = {'= drift', 'reversal'} end
+        local mn = math.huge
+        for _,k in ipairs(ks) do mn = math.min(mn, r[k] or 0) end
+        seen = seen or mn > 1
+        if report.control then report.control(c, name, bs.beams[ib], mn, r) end
+      end
+    end
+    if x.inv then -- invariance predicted (x.inv): the scaled strengths do not change the map, checked
+      assertTrue(not seen, name..': wrong strengths seen, invariance expected ('..x.inv..')')
+    else
+      assertTrue(seen, name..': wrong strengths seen in no case')
+    end
+  end
+end
+
+-- each context changes the map of each case (cells charge +1 and -3, edir -1, sdir +1, damap C++), except where the
+-- physics predicts an invariance, checked then within the rounding: no field (drift, marker: tilt,
+-- misalignment, slices, free space in a moved frame), rotational symmetry about s (thin solenoid, RF cavity
+-- without multipoles: tilt), patches moved with a misaligned assembly (a frame change has no body),
+-- rotations about s and translations commute with the drift (sub-element of a drift), no magnetic field or
+-- field invariant in edir (changedir: drift, marker, srotation, translate, beambeam), the model of the kinds
+-- nomodel (DKD asked against TKT of the same method, checked bit for bit in the crossing), the default fringe of the wiggler (bend, its only fringe),
+-- fringe off = no fringe for the kinds of fringe 0 by default and for the solenoid (hard edge: identity in
+-- canonical variables), assemblies without misalignment (= content), tilt and misalignment of a patch (J5:
+-- ignored, checked bit for bit in the crossing)
+local pinv = \t -> with(t, { xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 })
+local invariant = {
+  tilt      = pinv{ drift=1, marker=1, sol_thin=1, rfcav_thin=1 },
+  misalign  = pinv{ drift=1, marker=1 },
+  seq_place = pinv{ drift=1, marker=1 },
+  seq_error = pinv{ drift=1, marker=1 },
+  seq_sum   = pinv{ drift=1, marker=1 },
+  seq_prec  = pinv{ drift=1, marker=1 },
+  asm_smis  = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 },
+  asm_snmis = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 },
+  nslice    = { drift=1 },
+  nslicew   = { drift=1 },
+  fringe    = { wiggler=1 },
+  nofringe  = { sol=1 }, -- default fringe solen: hard edge of the solenoid, identity in canonical variables
+  subelem   = { drift=1, marker=1, srotation=1, translate=1 },
+  asm_mis   = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 },
+  asm_nmis  = { drift=1, marker=1, xrotation=1, yrotation=1, srotation=1, translate=1, changeref=1 },
+  changedir = { drift=1, marker=1, srotation=1, translate=1, beambeam=1 },
+  edge      = { rfcav=1, rfmult=1 }, -- no face for the RF: its fringe has no face terms
+  edge_kent = { rfcav=1, rfmult=1 },
+  edge_kexi = { rfcav=1, rfmult=1 },
+  frngmax   = { wiggler=1, kicker=1, hkicker=1, vkicker=1, rfcav=1, rfmult=1 }, -- dipole only, RF (J14)
+  secnmul   = { sbend=1, rbend=1 }, -- 12 = the automatic degree (quad_angle: curved body and k2 against the base)
+  dpxy      = { wire=1, wire_thin=1 }, -- kckorbit false: the compensated orbit kick is not applied
+}
+local all_inv = { assembly=1, asm_nest=1, seq_eoff=1, -- seq_eoff: error without misalign=true (= base)
+                  noedge=1, secnmul_st=1 } -- attributes not read
+function TestTrackCross:testContextEffect ()
+  local bs, n = beamset('base').beams, 0
+  for name,x in pairs(ctxs) do if name ~= 'base' and not x.beams then
+    for _,c in ipairs(cases) do if not (x.skip and x.skip(c)) then
+      local r = 0
+      for _,ib in ipairs{1,4} do -- largest effect on the charges +1 and -3 (the rules may raise the method)
+        local M = run((x.seq or plain)(c, -1, 1, 1, x), bs[ib], 1, true, MO, x.opt)
+        local y = ctxs[type(x.eff) == 'function' and x.eff(c) or x.eff or 'base']
+        local N = run(plain(c, -1, 1, 1, y), bs[ib], 1, true, MO, y.opt)
+        r = max(r, dist(M, N)/gscale(N))
+      end
+      local key = dlike[c[2]] and (thick(c) and 'drift' or 'marker') or c[1] -- kinds of drift
+      local inv = all_inv[name] or invariant[name] and invariant[name][key] or
+                  (name == 'dkd' or name == 'elm_model' or name:match'^dkd%d') and nomodel[c[2]] or
+                  name == 'nofringe' and E[c[2]].fringe == 0
+      if inv then assertTrue(r <= 1, string.format('%s %s: invariance %.2f rounding', c[1], name, r))
+      else        assertTrue(r >  1, string.format('%s %s: no effect of the context (%.2f rounding)', c[1], name, r))
+      end
+      n = n+1
+    end end
+  end end
+  assertTrue(n > 500, 'context effects: '..n..' cases')
+end
+
+-- position of a sub-element as a knob: sat = 0.37 + p for the interior multipole of the parents (thick
+-- kinds), over the matrix, Lua and C++: order 0 = the map at sat = 0.37 (rounding), derivative = the centred
+-- finite differences of the map with numbers, Richardson on h, h/2, h/4 (law in h^2 checked, rounding n eps
+-- zs / h of the differences, as TestTrackMaps.testKnobs). RF: Yoshida kicks (the number of Gauss-Legendre
+-- kicks follows the length of the steps, sat +- h may take two integrators, as in testKnobs). Wire with
+-- kckorbit (without, the particles skip the wire and the derivative of the damap keeps its gradient: no
+-- finite differences of particles to compare with)
+function TestTrackCross:testSatKnob ()
+  local bs = beamset 'base'
+  local glk = option.nocavglk
+  local function pseq (c, edir, sat)
+    local P = elm(c, 1, 1)
+    P[1] = E.multipole 'pi' { sat=sat, knl={1e-3, 0.02}, ksl={0, 0.01} }
+    return seq1(P, edir)
+  end
+  local h, n = 1e-3, 0
+  for _,c in ipairs(cases) do if thick(c) and not isdrift(c) and c[1] ~= 'wire' then -- wire: wire_korb
+    option.nocavglk = rfk[c[2]] and true or glk
+    for ib,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s sat knob charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      local d = {}
+      for _,cm in ipairs{true,false} do
+        local X = damap{nv=6, mo=1, np=1, po=1, pn={'p'}}:set0(Xs)
+        local K = run(pseq(c, edir, 0.37+X.p), b, sdir, cm, 1, nil, X)
+        local M = run(pseq(c, edir, 0.37), b, sdir, cm, 1)
+        local e0 = 0
+        for k=1,6 do e0 = max(e0, abs(K[k]:get0()-M[k]:get0())) end
+        assertTrue(e0 <= gscale(M), string.format('%s %s: order 0 %.1e', cfg, cm and 'C++' or 'Lua', e0))
+        d[cm] = {} ; for k=1,6 do d[cm][k] = K[k]:get{0,0,0,0,0,0,1} end
+      end
+      local zs, z = 3/b.beta, {}
+      local function val (s) local p = run(pseq(c, edir, s), b, sdir, true, 0)
+        local r = {} ; for k,nm in ipairs(names) do r[k] = p[nm] ; zs = max(zs, abs(p[nm])) end ; return r end
+      for j=0,2 do local p, q = val(0.37+h/2^j), val(0.37-h/2^j) ; z[j] = {}
+        for k=1,6 do z[j][k] = (p[k]-q[k])/(2*h/2^j) end end
+      local rnd, e1, e2, tr, dd, dlc, dmx = 6*16*eps*zs/h, 0, 0, 0, 0, 0, 0
+      for k=1,6 do
+        local r1, r2 = (4*z[1][k]-z[0][k])/3, (4*z[2][k]-z[1][k])/3
+        e1, e2 = max(e1, abs(z[0][k]-z[1][k])), max(e2, abs(z[1][k]-z[2][k]))
+        tr, dd = max(tr, abs(r1-r2)), max(dd, abs(d[true][k]-r2))
+        dlc, dmx = max(dlc, abs(d[true][k]-d[false][k])), max(dmx, abs(d[true][k]))
+      end
+      assertTrue(dmx > 10*(tr+rnd), cfg..': derivative not seen')
+      assertTrue(dlc <= 16*eps*dmx, string.format('%s: Lua vs C++ %.1e', cfg, dlc))
+      assertTrue(e2 <= 0.5*e1 + rnd, string.format('%s: finite differences not in h^2, %.1e then %.1e', cfg, e1, e2))
+      assertTrue(dd <= tr + rnd, string.format('%s: DA vs finite differences %.1e, truncation %.1e, rounding %.1e',
+                                               cfg, dd, tr, rnd))
+      n = n+1
+    end end end
+    option.nocavglk = glk
+  end end
+  assertTrue(n > 0, 'sat knob: no case')
+end
+
+-- maps with a knob (np = 1) through the kinds of drift, over the matrix, Lua and C++: the parameter in the
+-- orbit (px + p) and in the length of the element (l + p, no effect on the map: positions fixed, the next
+-- implicit drift is shorter by p); the kinds of drift = the drift, bit for bit; the knob is carried:
+-- dx/dp = sdir lq ((1+delta)^2 - py^2)/pz^3 from x' = px/pz over the line of length lq (a length knob that
+-- leaks adds px/pz, -2e-4 relative). Control: the line longer by 1e-10 (relative) fails this check
+local function dxdp (b, sdir, lq)
+  local px, py, pt = Xs.px, Xs.py, Xs.pt
+  local p2 = 1 + 2*pt/b.beta + pt*pt
+  local pz = sqrt(p2 - px*px - py*py)
+  return sdir*lq*(p2 - py*py)/(pz*pz*pz)
+end
+
+function TestTrackCrossAttr:testDriftKnob ()
+  local bs, n, lq = beamset 'base', 0, 3 -- length of the line of seq1
+  for _,c in ipairs(cases) do if dlike[c[2]] then
+    for _,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s knob charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      local Z, ref = {}, dxdp(b, sdir, lq)
+      local tol = 16*eps*abs(ref) -- three drifts (before, element, after), their sum
+      local function knob (k, cm, l)
+        local X = damap{nv=6, mo=MO, np=1, po=1, pn={'p'}}:set0(Xs)
+        X.px = X.px + X.p
+        local seq = sequence 'sx' { l=l or lq, refer='entry', dir=edir, E[k] 'e' { l=c[3].l+X.p, at=L0 } }
+        return run(seq, b, sdir, cm, MO, nil, X)
+      end
+      for _,cm in ipairs{true,false} do for _,k in ipairs{c[2], 'drift'} do Z[#Z+1] = knob(k, cm) end end
+      assertTrue(dist(Z[1], Z[2]) == 0, cfg..': not the drift (C++)')
+      assertTrue(dist(Z[3], Z[4]) == 0, cfg..': not the drift (Lua)')
+      assertTrue(dist(Z[1], Z[3]) <= gscale(Z[1]), cfg..': Lua vs C++')
+      for i=1,3,2 do
+        local d = Z[i][1]:get{0,0,0,0,0,0,1} - ref
+        if report.driftknob then report.driftknob(c, b, edir, sdir, i == 1, d, tol) end
+        assertTrue(abs(d) <= tol, string.format('%s %s: dx/dp - sdir lq ((1+delta)^2-py^2)/pz^3 = %.1e, bound %.1e',
+                                                cfg, i == 1 and 'C++' or 'Lua', d, tol))
+      end
+      local w = knob(c[2], true, lq*(1+1e-10))[1]:get{0,0,0,0,0,0,1} - ref -- control
+      assertTrue(abs(w) > tol, string.format('%s: line longer by 1e-10 not seen (%.1e, bound %.1e)', cfg, w, tol))
+      n = n+1
+    end end end
+  end end
+  assertTrue(n > 0, 'drift knob: no case')
+end
+
+-- kill_body (refman: the body skipped, the frame and the fringes applied) on the kinds without fringe in the
+-- model (J3, J14) and the thin maps: the identity, = a marker in the sequence shorter by the length of the
+-- element, bit for bit, over the matrix, the particle and the damaps (Lua, C++); control: with its body, the
+-- element differs (damap C++; not the thin kinds of drift). Time: totalpath off and on; the RF kinds also with
+-- no_cavity_totalpath (their fringes switch the time of the body: without body, no time to adjust)
+local kbk = { hackicker=1, vackicker=1, wire=1, multipole=1, nllens=1, beambeam=1, drift=1, rfcavity=1,
+              rfmultipole=1, crabcavity=1 }
+for k in pairs(dlike) do kbk[k] = 1 end
+
+-- thin maps: a linear symplectic damap (drift 0.8 m then thin quadrupole 0.3 in x) of the descriptor of the
+-- damap d (update of the genmap: the damap of the tracked descriptor, refman genmap), optics of a linmap
+local function gm_damap (d)
+  local D = is_damap(d) and d:copy() or damap{nv=6, mo=1}
+  for i=1,6 do D[i]:setvar(0, i) end
+  D.x :set({0,1,0,0,0,0}, 0.8)
+  D.px:set({1,0,0,0,0,0}, -0.3) ; D.px:set({0,1,0,0,0,0}, 0.76)
+  return D
+end
+local tmaps = {
+  { 'genmap', 'genmap', { l=1, damap=gm_damap(), update=\e,m -> is_damap(m[1]) and e:setvar{damap=gm_damap(m[1])},
+                          knl={0,0.2,1}, ksl={0,0.05} } },
+  { 'linmap', 'linmap', { l=1, bet0={ beta11=2, alfa11=0.3, beta22=3, alfa22=-0.2 },
+                          bet1={ beta11=2.5, alfa11=-0.1, beta22=2, alfa22=0.4, mu1=0.1, mu2=0.12 } } },
+}
+
+function TestTrackCrossAttr:testKillBodyNoFringe ()
+  local bs, n = beamset 'base', 0
+  local cs = {} ; for _,c in ipairs(cases) do if kbk[c[2]] then cs[#cs+1] = c end end
+  for _,c in ipairs(tmaps) do cs[#cs+1] = c end
+  for _,c in ipairs(cs) do
+    local l = c[3].l or 0
+    for ib,b in ipairs(bs.beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local ref = sequence 'sx' { l=3-l, refer='entry', dir=edir, E.marker 'e' { at=L0 } }
+      for _,tp in ipairs{false, true} do for _,nc in ipairs(rfk[c[2]] and {false, true} or {false}) do
+        local cfg = string.format('%s kill_body charge=%d edir=%d sdir=%d totalpath=%s no_cavity_totalpath=%s',
+                                  c[1], b.charge, edir, sdir, tostring(tp), tostring(nc))
+        local opt, x = {totalpath=tp}, {kill_body=true, no_cavity_totalpath=nc or nil}
+        for _,fl in ipairs(flows) do
+          local Z = run(seq1(elm(c, 1, 1, x), edir), b, sdir, fl[2], fl[3], opt)
+          assertTrue(rdist(Z, run(ref, b, sdir, fl[2], fl[3], opt)) == 0, cfg..' '..fl[1]..': not the identity')
+          if fl[1] == 'damap C++' and not (dlike[c[2]] and l == 0) then
+            assertTrue(rdist(run(seq1(elm(c, 1, 1, {no_cavity_totalpath=nc or nil}), edir), b, sdir, true, MO, opt), Z)
+                       > gscale(Z), cfg..': the body not seen (control)')
+          end
+        end
+        n = n+1
+      end end
+    end end end
+  end
+  assertTrue(n > 0, 'kill_body: no case')
+end
+
+-- attributes of the thin maps over the matrix, the particle and the damaps (Lua, C++): not read (no fringe,
+-- J3): faces, fringe integrals and flags, frngmax, killed fringes, and the angle and lrad of the linmap
+-- without misalignment (geometry of the frame), bit for bit; the multipole errors of the genmap, knl + dknl,
+-- ksl + dksl; with radiation (beams of the electron, J15), ktap of the genmap over lrad: its multipoles times
+-- 1 + ktap, the radiation seen (rounding scale of TestTrackMaps)
+function TestTrackCrossAttr:testThinMapAttr ()
+  local n = 0
+  local function chk (cfg, b, edir, sdir, a1, a2, exact, opt)
+    for _,fl in ipairs(flows) do
+      local Z = run(seq1(elm(a1, 1, 1), edir), b, sdir, fl[2], fl[3], opt)
+      local d = rdist(Z, run(seq1(elm(a2, 1, 1), edir), b, sdir, fl[2], fl[3], opt))
+      local s = fl[3] > 0 and gscale(Z) or eps
+      assertTrue(exact and d == 0 or not exact and d <= s, string.format('%s %s: %.2e', cfg, fl[1], d))
+      n = n+1
+    end
+  end
+  for _,c in ipairs(tmaps) do
+    local g = c[1] == 'genmap'
+    local mk = \x -> { c[1], c[2], with(c[3], x) }
+    for _,bt in ipairs{'base', 'rad'} do
+      for ib,b in ipairs(beamset(bt).beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local cfg = string.format('%s charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+        if bt == 'base' then
+          chk(cfg..' faces', b, edir, sdir, mk(ign), c, true)
+          if g then
+            chk(cfg..' dknl', b, edir, sdir, mk{dknl={1e-3,0.01,0.1}, dksl={2e-4,0.01}},
+                mk{knl={1e-3,0.21,1.1}, ksl={2e-4,0.06}}, false)
+          else
+            chk(cfg..' angle lrad', b, edir, sdir, mk{angle=0.02, lrad=0.5}, c, true)
+          end
+        elseif g then
+          local rad = {radiate=true}
+          chk(cfg..' ktap', b, edir, sdir, mk{lrad=0.5, ktap=0.01}, mk{lrad=0.5, knl={0,0.202,1.01}, ksl={0,0.0505}},
+              false, rad)
+          local Z = run(seq1(elm(mk{lrad=0.5}, 1, 1), edir), b, sdir, true, MO, rad)
+          assertTrue(dist(Z, run(seq1(elm(mk{lrad=0.5}, 1, 1), edir), b, sdir, true, MO)) > gscale(Z),
+                     cfg..': radiation over lrad not seen')
+        end
+      end end end
+    end
+  end
+  assertTrue(n > 0, 'thin maps: no case')
+end
+
+-- thin maps in the sequence (inventory v4), over the matrix, the particle and the damaps (Lua, C++), bit for
+-- bit: misalignment of the sequence, placement (always used) and error (misalign=true) = the attribute
+-- misalign; sub-element of a drift = the map at the same position in the sequence (rounding scale: the drifts
+-- cut by the sub-element); totalpath: their length only sets the geometry (refman), no time of flight for it
+-- (as kill_body): = the map of zero length in the sequence shorter by l, also without totalpath; tilt = the map
+-- between the rotations about s of angles tilt and -tilt (rounding scale). Controls: misalignment dx times
+-- 1 + 1e-6, sat + 1e-6, sequence longer by 1e-6, tilt seen. Radiation (beams of the electron): the linmap has
+-- no field (optics only): radiate = without radiate, no warning (the multipoles of the genmap radiate:
+-- testThinMapAttr)
+function TestTrackCrossAttr:testThinMapSeq ()
+  local C, n = require'ffi'.C, 0
+  local misc = with(mis, {dx=mis.dx*(1+1e-6)})
+  local function chk (cfg, b, sdir, s1, s2, same, opt) -- same: true (bit for bit), 'round' or false (control)
+    local Z, d = {}, {}
+    for i,fl in ipairs(flows) do
+      Z[i] = run(s1(), b, sdir, fl[2], fl[3], opt)
+      d[i] = rdist(Z[i], run(s2(), b, sdir, fl[2], fl[3], opt))
+    end
+    local s = gscale(Z[3]) -- rounding scale of the damap C++ (as cross)
+    for i,fl in ipairs(flows) do
+      if same == true then assertTrue(d[i] == 0, string.format('%s %s: %.2e', cfg, fl[1], d[i]))
+      elseif same then assertTrue(d[i] <= s, string.format('%s %s: %.2f rounding', cfg, fl[1], d[i]/s))
+      else assertTrue(d[i] > s, cfg..' '..fl[1]..': not seen (control)') end
+      n = n+1
+    end
+  end
+  for _,c in ipairs(tmaps) do
+    local l = c[3].l
+    local c0 = { c[1], c[2], with(c[3], {l=0}) }
+    local function smis (edir, k) local s = seq1(elm(c, 1, 1), edir) ; s:misalign(k, mis, s[2]) ; return s end
+    local function sub (edir, ds)
+      local D = E.drift 'D' { l=l+1 } ; D[1] = elm(c, 1, 1) { sat=0.4/(l+1)+(ds or 0) } ; return seq1(D, edir)
+    end
+    local function short (edir, dl) return sequence 'sx' { l=3-l+(dl or 0), refer='entry', dir=edir,
+                                                            elm(c0, 1, 1) { at=L0 } } end
+    local function stilt (edir, t) -- the map between the rotations about s of angles t and -t
+      return sequence 'sx' { l=3, refer='entry', dir=edir, E.srotation 'r1' { at=L0, angle=t }, elm(c, 1, 1) { at=L0 },
+                             E.srotation 'r2' { at=L0+l, angle=-t } }
+    end
+    for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      local ref = \m -> \-> seq1(elm(c, 1, 1, {misalign=m}), edir)
+      chk(cfg..' place', b, sdir, \-> smis(edir, 'place'), ref(mis), true, {misalign=false})
+      chk(cfg..' error', b, sdir, \-> smis(edir, 'error'), ref(mis), true)
+      chk(cfg..' place', b, sdir, \-> smis(edir, 'place'), ref(misc), false, {misalign=false})
+      chk(cfg..' sub-element', b, sdir, \-> sub(edir), \-> subelem_ref(c, edir, 1, 1, {}), 'round')
+      chk(cfg..' sub-element', b, sdir, \-> sub(edir, 1e-6), \-> subelem_ref(c, edir, 1, 1, {}), false)
+      chk(cfg..' tilt', b, sdir, \-> seq1(elm(c, 1, 1, {tilt=0.2}), edir), \-> stilt(edir, 0.2), 'round')
+      chk(cfg..' tilt', b, sdir, \-> seq1(elm(c, 1, 1, {tilt=0.2}), edir), \-> seq1(elm(c, 1, 1), edir), false)
+      for _,tp in ipairs{true, false} do
+        local tc = cfg..' totalpath='..tostring(tp)
+        chk(tc, b, sdir, \-> seq1(elm(c, 1, 1), edir), \-> short(edir), true, {totalpath=tp})
+        chk(tc, b, sdir, \-> seq1(elm(c, 1, 1), edir), \-> short(edir, 1e-6), false, {totalpath=tp})
+      end
+    end end end
+    if c[1] == 'linmap' then
+      for ib,b in ipairs(beamset('rad').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local cfg = string.format('linmap radiate charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+        for _,fl in ipairs(flows) do
+          local w = C.mad_warn_count
+          local Z = run(seq1(elm(c, 1, 1), edir), b, sdir, fl[2], fl[3], {radiate=true})
+          assertTrue(C.mad_warn_count == w, cfg..' '..fl[1]..': warning')
+          assertTrue(rdist(Z, run(seq1(elm(c, 1, 1), edir), b, sdir, fl[2], fl[3])) == 0, cfg..' '..fl[1]..
+                     ': radiation without field')
+          n = n+1
+        end
+      end end end
+    end
+  end
+  assertTrue(n > 0, 'thin maps in the sequence: no case')
+end
+
+-- changedir with knobs (inventory v4): changedir, element, changedir (direction e) = the element in a sequence
+-- of direction -e (context changedir) for damaps with a knob p in the orbit (px + 1e-3 p) and in a strength of
+-- the element (times 1 + 0.1 p), over the matrix, Lua and C++, rounding scale; the knob carried (derivative
+-- of x not zero). Control: the knob of the strength of the reference times 1 + 1e-6
+function TestTrackCrossSub:testChangedirKnob ()
+  local n = 0
+  local kn = { quad='k1', sbend='k1', sol='ks', rfcav='volt', kicker='hkick', mult='knl' }
+  local function knob (c, X, h)
+    local k, a = kn[c[1]], {}
+    if k == 'knl' then a.knl = { c[3].knl[1], c[3].knl[2]*(1+0.1*h*X.p), c[3].knl[3] }
+    else a[k] = c[3][k]*(1+0.1*h*X.p) end
+    return a
+  end
+  for _,c in ipairs(cases) do if kn[c[1]] then
+    for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s changedir knob charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      for _,cm in ipairs{true,false} do
+        local function go (sq, h)
+          local X = damap{nv=6, mo=MO, np=1, po=1, pn={'p'}}:set0(Xs)
+          X.px = X.px + 1e-3*X.p
+          return run(sq(c, edir, 1, 1, {extra=knob(c, X, h or 1)}), b, sdir, cm, MO, nil, X)
+        end
+        local Z = go(cdir)
+        local d, s = dist(Z, go(cdir_ref)), gscale(Z)
+        assertTrue(abs(Z[1]:get{0,0,0,0,0,0,1}) > 0, cfg..': knob not carried')
+        assertTrue(d <= s, string.format('%s %s: %.2f rounding', cfg, cm and 'C++' or 'Lua', d/s))
+        assertTrue(dist(Z, go(cdir_ref, 1+1e-6)) > s, cfg..(cm and ' C++' or ' Lua')..': wrong knob not seen (control)')
+        n = n+1
+      end
+    end end end
+  end end
+  assertTrue(n > 0, 'changedir knob: no case')
+end
+
+-- changedir and changenrj in the configurations incomplete in the inventory v5: changedir with totalpath,
+-- changedir, element, changedir (direction e) = the element in a sequence of direction -e (quad, sbend,
+-- rfcav); changenrj (dnrj = 2e-3 E, a quadrupole after it) as sub-element of a drift = the changenrj at the
+-- same position in the sequence, totalpath off and on; over the matrix, the particle and the damaps (Lua,
+-- C++), rounding scale of the damap C++ (as cross). Controls: strengths, dnrj of the reference times 1 + 1e-6
+function TestTrackCrossSub:testChangedirNrjTotalpath ()
+  local n = 0
+  local function chk (cfg, b, sdir, s1, s2, opt)
+    local Z, d, e = {}, {}, {}
+    for i,fl in ipairs(flows) do
+      Z[i] = run(s1(), b, sdir, fl[2], fl[3], opt)
+      d[i] = rdist(Z[i], run(s2(1), b, sdir, fl[2], fl[3], opt))
+      e[i] = rdist(Z[i], run(s2(1+1e-6), b, sdir, fl[2], fl[3], opt))
+    end
+    local s = gscale(Z[3])
+    for i,fl in ipairs(flows) do
+      assertTrue(d[i] <= s, string.format('%s %s: %.2f rounding', cfg, fl[1], d[i]/s))
+      assertTrue(e[i] > s, cfg..' '..fl[1]..': not seen (control)')
+      n = n+1
+    end
+  end
+  local cs = { quad=1, sbend=1, rfcav=1 }
+  for _,c in ipairs(cases) do if cs[c[1]] then
+    for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s changedir totalpath charge=%d edir=%d sdir=%d', c[1], b.charge, edir, sdir)
+      chk(cfg, b, sdir, \-> cdir(c, edir, 1, 1, {}), \f -> cdir_ref(c, edir, f, 1, {}), {totalpath=true})
+    end end end
+  end end
+  local function nseq (b, edir, sub, f)
+    local nj = E.changenrj 'n' { dnrj=2e-3*b.energy*(f or 1) }
+    local q  = E.quadrupole 'q' { at=2, l=0.5, k1=0.05, k1s=0.01 }
+    if not sub then return sequence 'sx' { l=3, refer='entry', dir=edir, nj { at=L0+0.4 }, q } end
+    local D = E.drift 'D' { l=1 } ; D[1] = nj { sat=0.4 }
+    return sequence 'sx' { l=3, refer='entry', dir=edir, D { at=L0 }, q }
+  end
+  for ib,b in ipairs(beamset('base').beams) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    for _,tp in ipairs{false, true} do
+      local cfg = string.format('changenrj sub-element charge=%d edir=%d sdir=%d totalpath=%s', b.charge, edir, sdir,
+                                tostring(tp))
+      chk(cfg, b, sdir, \-> nseq(b, edir, true), \f -> nseq(b, edir, false, f), {totalpath=tp})
+    end
+  end end end
+  assertTrue(n > 0, 'changedir, changenrj: no case')
+end
+
+-- AC dipole as its equivalent quadrupole (adiabatic driving, refman), a model of the driven beam: the thin
+-- kicker of gradient g = 2 (cos 2pi drv_q - cos 2pi nat_q) / (ac_bet sin 2pi nat_q) in its plane, in the
+-- frame of the beam (neither its charge nor the element direction), kick g (x - ac_ref) from the fixed
+-- reference ac_ref, the same for particles and damaps. Over the beams (charges +1, -1, +2, -3), edir and
+-- sdir, damaps Lua and C++: (1) the gradient of the damap of the kicker = sdir g (inverse backward); (2)
+-- independent: the ring linmap (turn of tune nat_q at the beta ac_bet, alpha 0) + kicker, the half trace of
+-- its one-turn damap = cos 2pi drv_q in both directions; (3) ac_ref = 2e-3: a particle at ac_ref is not
+-- kicked (bit for bit), the damap set at it has the same order 0 and the gradient sdir g, the finite
+-- difference of two particles at ac_ref +- h (h = 1e-6, 1e-5: linear, no h law) = sdir g within 1e-9.
+-- Controls: drv_q + 1e-6 fails (2); ac_ref = 0 kicks the particle at 2e-3 (3). The gradient followed the
+-- charge and the direction before (drv_q only for charge +1, edir +1): (1) and (2) fail there.
+function TestTrackCrossAttr:testAcQuadTune ()
+  local linmap in element
+  local cos, sin, pi = math.cos, math.sin, math.pi
+  local n, ref = 0, 2e-3
+  for _,k in ipairs{'hackicker', 'vackicker'} do
+    local iv = k == 'hackicker' and 1 or 3
+    local cor = iv == 1 and 'x' or 'y'
+    local pco = 'p'..cor
+    for _,q in ipairs{ {20, 0.31, 0.30}, {150, 0.28, 0.285}, {5, 0.12, 0.1} } do
+      local g  = 2*(cos(2*pi*q[3]) - cos(2*pi*q[2])) / (q[1]*sin(2*pi*q[2]))
+      local b0 = { beta11=q[1], alfa11=0, mu1=0   , beta22=q[1], alfa22=0, mu2=0    }
+      local b1 = { beta11=q[1], alfa11=0, mu1=q[2], beta22=q[1], alfa22=0, mu2=q[2] }
+      local function aq (r) return E[k] 'aq' { l=0, ac_bet=q[1], nat_q=q[2], drv_q=q[3], ac_ref=r, at=0 } end
+      for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+        local cfg = string.format('%s ac_bet=%g nat_q=%g drv_q=%g charge=%d edir=%d sdir=%d', k, q[1], q[2], q[3],
+                                  b.charge, edir, sdir)
+        local s1 = sequence 'aq1' { l=0, refer='entry', dir=edir, aq(0) }
+        local sr = sequence 'aqr' { l=0, refer='entry', dir=edir, linmap 'lm' { l=0, bet0=b0, bet1=b1, at=0 }, aq(0) }
+        local sf = sequence 'aqf' { l=0, refer='entry', dir=edir, aq(ref) }
+        for _,cm in ipairs{true, false} do
+          local c = cfg..(cm and ' C++' or ' Lua')
+          local _, m1 = track { sequence=s1, beam=b, X0=damap{nv=6, mo=1}, dir=sdir, cmap=cm, save=false }
+          local gk = m1[1]:get1():get(iv+1, iv)
+          assertTrue(abs(gk - sdir*g) <= 4*eps*abs(g), string.format('%s: gradient %.2e', c, gk - sdir*g))
+          local _, mr = track { sequence=sr, beam=b, X0=damap{nv=6, mo=1}, dir=sdir, cmap=cm, save=false }
+          local M  = mr[1]:get1()
+          local ht = (M:get(iv,iv) + M:get(iv+1,iv+1))/2
+          assertTrue(abs(ht - cos(2*pi*q[3])) <= 64*eps, string.format('%s: driven tune %.2e', c, ht - cos(2*pi*q[3])))
+          assertTrue(abs(ht - cos(2*pi*(q[3]+1e-6))) > 64*eps, c..': control drv_q')
+          n = n+1
+        end
+        -- reference orbit: particle at ac_ref not kicked, damap at it, finite difference of two particles
+        local function X (d) local p = {x=1e-4, px=-2e-5, y=-1e-4, py=3e-5, t=0, pt=1e-4} ; p[cor] = ref+(d or 0)
+                             return p end
+        local function trk (s, x0) local _, m = track { sequence=s, beam=b, X0=x0, dir=sdir, save=false }
+                                   return m[1] end
+        local P = trk(sf, X())
+        assertTrue(P[pco] == X()[pco] and P[cor] == ref, cfg..': particle at ac_ref kicked')
+        local D = trk(sf, damap{nv=6, mo=1}:set0(X()))
+        assertTrue(D[pco]:get0() == P[pco], cfg..': order 0 of the damap at ac_ref')
+        local gd = D:get1():get(iv+1, iv)
+        assertTrue(abs(gd - sdir*g) <= 4*eps*abs(g), cfg..': gradient of the damap at ac_ref')
+        for _,h in ipairs{1e-6, 1e-5} do
+          local fd = (trk(sf, X(h))[pco] - trk(sf, X(-h))[pco]) / (2*h)
+          assertTrue(abs(fd - gd) <= 1e-9*abs(g), string.format('%s h=%g: finite difference %.2e', cfg, h, fd-gd))
+        end
+        assertTrue(abs(trk(s1, X())[pco] - X()[pco] - sdir*g*ref) <= 1e-12*abs(g)*ref, cfg..': control ac_ref=0')
+        assertTrue(trk(s1, X())[pco] ~= X()[pco], cfg..': control ac_ref=0 kicks')
+      end end end
+    end
+  end
+  assertTrue(n > 0, 'AC quadrupole: no case')
+end
+
+-- options of the automatic method (command track, inherited by cofind and twiss; mthtol 1e-8 by default,
+-- false: the bound 3e-5 of the release; mthquad false): mthtol, the error accepted by the rule (phase bounds by
+-- its law, grdmax[m] (mthtol/3e-5)^(1/m), grdmax = 0.02, 0.18, 0.5, 0.7 for 2, 4, 6, 8); mthquad, the pure
+-- straight quadrupole in the rule (model and method of that quadrupole: testQuadModel, testQuadLobatto). Over
+-- the beams (strengths over the charge), edir, sdir, damap of order 1 at x = -y = 1 mm: (1) sextupole l=0.3,
+-- k2=10 (phase l sqrt(k2 1e-3) = 0.03): default = mthtol 1e-8 = method 6, false = method 4, 1e-9 = method 6,
+-- 1e-13 = method 8 (first method of the law in the test), bit for bit; (2) quadrupole l=6.37, k1=0.0086 (MQXA): mthtol alone
+-- and mthquad at the bound 3e-5 = default; both = method 6 with one warning nslice=2, bit for bit; (3) error of the matrix
+-- against method 8 with 32 slices (Yoshida): model KMK, method 4 of the element (3 nodes) below 1/10 of the
+-- single kick (model TKT), method 6 (4 nodes) below 1/50 of 4 (measured 4.4e-9, 1.5e-10, 1.2e-12); the method 2
+-- of the element keeps the single kick whatever the model and the method of the command; (4) invalid options
+function TestTrackCrossAttr:testMethodOptions ()
+  local C, n = require'ffi'.C, 0
+  local grdmax = {0.02, 0.02, 0.18, 0.18, 0.5, 0.5, 0.7, 0.7}
+  local function law (phi, tol) -- first method of the rule at the error tol (independent of the code)
+    for m=2,8,2 do if phi <= grdmax[m]*(tol/3e-5)^(1/m) then return m end end
+  end
+  local X0 = {x=1e-3, px=0, y=-1e-3, py=0, t=0, pt=0}
+  local function dmax (a, r) local d, A, R = 0, a:get1(), r:get1()
+    for i=1,6 do for j=1,6 do d = nmax(d, abs(A:get(i,j)-R:get(i,j))) end end ; return d end
+  for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local cfg = string.format('charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+    local function map (e, opt)
+      local cmd = { sequence=sequence 'so' { l=10, refer='entry', dir=edir, e { at=1 } }, beam=b, dir=sdir,
+                    X0=damap{nv=6, mo=1}:set0(X0), save=false }
+      for k,v in pairs(opt or {}) do cmd[k] = v end
+      local _, m = track(cmd) ; return m[1]
+    end
+    -- (1) sextupole
+    local sx = E.sextupole 'sx' { l=0.3, k2=10*edir/b.charge }
+    local phi = 0.3*sqrt(10*1e-3)
+    assertTrue(law(phi, 1e-8) == 6, cfg..': law of the rule in the test (default)')
+    assertTrue(dmax(map(sx), map(sx, {method=6})) == 0, cfg..': sextupole default = method 6')
+    assertTrue(dmax(map(sx), map(sx, {mthtol=1e-8})) == 0, cfg..': sextupole default = mthtol 1e-8')
+    assertTrue(dmax(map(sx, {mthtol=false}), map(sx, {method=4, mthtol=false})) == 0, cfg..': false = method 4')
+    for _,tol in ipairs{1e-13, 1e-9} do
+      local mt = law(phi, tol)
+      assertTrue(mt == (tol == 1e-13 and 8 or 6), cfg..': law of the rule in the test')
+      assertTrue(dmax(map(sx, {mthtol=tol}), map(sx, {method=mt, mthtol=false})) == 0,
+                 string.format('%s: sextupole mthtol=%g = method %d', cfg, tol, mt))
+    end
+    -- (2) quadrupole in the rule
+    local q = E.quadrupole 'q' { l=6.37, k1=0.0086*edir/b.charge }
+    local D = map(q)
+    assertTrue(dmax(map(q, {mthtol=1e-13}), D) == 0, cfg..': quadrupole mthtol alone = default')
+    assertTrue(dmax(map(q, {mthquad=true, mthtol=false}), map(q, {mthtol=false})) == 0, cfg..': mthquad at 3e-5')
+    local w = C.mad_warn_count
+    local P7 = map(q, {mthtol=1e-13, mthquad=true})
+    assertTrue(C.mad_warn_count - w == 1, cfg..': one warning nslice')
+    assertTrue(dmax(P7, map(q, {method=6})) == 0, cfg..': quadrupole mthtol, mthquad = method 6')
+    assertTrue(dmax(map(q, {mthtol=1e-13, mthquad='orbit'}), map(q, {method=6})) == 0, cfg..': orbit = method 6')
+    -- (3) nodes of the kicks
+    local R = map(q, {method=8, nslice=32})
+    local S = map(q, {model='TKT'})
+    local function qm (mt) return E.quadrupole 'qm' { l=6.37, k1=0.0086*edir/b.charge, method=mt } end
+    local kmk = {model='KMK'}
+    local e2, e4, e6 = dmax(S, R), dmax(map(qm(4), kmk), R), dmax(map(qm(6), kmk), R)
+    assertTrue(e4 < e2/10 and e6 < e4/50, string.format('%s: errors of the nodes %.2e %.2e %.2e', cfg, e2, e4, e6))
+    assertTrue(dmax(map(qm(2), {model='KMK', method=8}), S) == 0 and dmax(map(qm(2)), S) == 0, cfg..': method of the element kept')
+    n = n+1
+  end end end
+  assertTrue(n > 0, 'method options: no case')
+  -- (4) invalid options
+  local s = sequence 'so' { l=10, refer='entry', E.quadrupole 'q' { at=1, l=1, k1=0.1 } }
+  for _,o in ipairs{ {mthtol=2}, {mthtol=0}, {mthquad='x'} } do
+    local k = next(o)
+    local cmd = { sequence=s, beam=V.beams()[1], X0={x=1e-3}, save=false } ; cmd[k] = o[k]
+    local ok, err = pcall(track, cmd)
+    assertTrue(not ok and tostring(err):find('invalid '..k, 1, true) ~= nil, 'invalid '..k)
+  end
+end
+
+-- model not set (default of track, inherited by cofind and twiss): pure straight quadrupole of model KMK at the
+-- method 2 of the command. Its kicks hold the non-paraxial drift V = p^4/8+.., a quadrature of V along the
+-- exact thick map.
+-- The single kick of the middle is kept while its error on the last order tracked is below 1e-9, relative to
+-- the length: matrix tk^2/8 cosh(4 th) (particles, maps of order 1), order 2 tk/4 cosh(4 th) (total order 2),
+-- always treated from the order 3 (cosh(4 th)/4), with tk = |k1 l| r + q the angle of the slice (r, q: radial
+-- position and angle at the entry of the body, frame of the element) and th = sqrt(|k1|) l of the slice; else
+-- the kicks go to the n = 3..6 nodes of Gauss-Lobatto, n the smallest with eps_n(th) <= 1e-5 (law in the test,
+-- th <= 0.157, 0.456, 0.788, 1.133), 6 nodes and one warning recommending nslice above; an element treated once
+-- stays treated until the end of the command. Over the beams (strengths over the charge), edir, sdir,
+-- quadrupole l=6.37, k1=0.0086 (MQXA, th=0.591: 5 nodes), reference method 8 with 32 slices (Yoshida), errors =
+-- largest difference of the coefficients of one order, S = single kick (model TKT), D = default:
+-- (1) on the axis, particle and maps of order 1 and 2: D = S bit for bit;
+-- (2) matrix (law in a^2), x = -y = a: a = 0.3 mm (tk^2/8 cosh = 3.6e-10) D = S bit for bit, particle and map of
+--     order 1; a = 1 mm (4.0e-9): treated, error of D below 1e-4 of S (map) and 1e-2 of S (particle);
+-- (3) order 2 (law in a), map of order 2: a = 1e-10 m D = S bit for bit; a = 10 um (tk/4 cosh = 1.0e-6):
+--     treated, order-2 error of D below 1e-4 of S, where the map of order 1 keeps S bit for bit;
+-- (4) order 3 on the axis: treated, order-3 error of D below 1e-4 of S; Lua and C++ maps agree to 1e-12;
+-- (5) nodes: element alone, lengths at 0.98 and 1.02 of each bound of th (n = 3, 4, 5): the errors of x:px^3 and
+--     y:py^3 (l/2 in a drift) stay below eps_n(th) l/2 with the n of the rule, the order-3 error drops by more
+--     than 10 across the bound; below the first bound D = KMK at the method 4 of the element bit for bit; above the last bound
+--     (1.05): one warning when treated (order 3), none with nslice=2, none when the single kick is kept;
+-- (6) tilt, skew gradient at 1 mm, nslice=3 and sub-element (marker at 0.4, two body steps) at 4 mm: treated,
+--     error of D below 1e-3 of S; nslice=3 at 1 mm (law of the slice: 1.3e-10): D = S bit for bit;
+-- (7) misalignment dx = -dy = 1 mm: a map of order 1 on the axis of the lattice is treated (error below 1e-4 of
+--     S), a map on the axis of the element is not (D = S bit for bit);
+-- (8) not concerned, D = S bit for bit at 1 mm: method of the element, sextupole term (method raised, Yoshida);
+-- (9) treated once: 2 turns, the map entering at 1 mm on the first turn and reset at 0.3 mm at the entry of the
+--     second one (sdir = 1) keeps the nodes: error below 1e-2 of the single kick taken by a new command;
+-- (10) one choice for all the particles of the command: a particle at 0.3 mm tracked with one at 1 mm is
+--     treated, error below 1e-2 of the single kick it takes alone
+function TestTrackCrossAttr:testQuadLobatto ()
+  local C, n = require'ffi'.C, 0
+  local cosh in math
+  local fact in MAD.gmath
+  local function qeps (nn, th) local p = 2*nn-2 -- law of the nodes (independent of the code)
+    return nn*(nn-1)^3*fact(nn-2)^4 / ((2*nn-1)*fact(p)^3) * th^p*(2^(p-1)*cosh(2*th) + 4^p/8*cosh(4*th)) end
+  local thn = {}
+  for nn=3,6 do local a, b = 0, 4
+    for i=1,60 do local c = (a+b)/2 ; if qeps(nn, c) <= 1e-5 then a = c else b = c end end ; thn[nn] = a end
+  local mons = { {}, {}, {} }
+  for i=1,6 do
+    local m = {0,0,0,0,0,0} ; m[i] = 1 ; mons[1][#mons[1]+1] = m
+    for j=i,6 do
+      local m = {0,0,0,0,0,0} ; m[i] = m[i]+1 ; m[j] = m[j]+1 ; mons[2][#mons[2]+1] = m
+      for k=j,6 do
+        local m = {0,0,0,0,0,0} ; m[i] = m[i]+1 ; m[j] = m[j]+1 ; m[k] = m[k]+1 ; mons[3][#mons[3]+1] = m
+      end
+    end
+  end
+  local function cerr (a, r, o) -- largest difference of the coefficients of order o (particle: coordinates)
+    local d = 0
+    for _,k in ipairs(names) do
+      if not is_damap(a) then d = nmax(d, abs(a[k]-r[k]))
+      elseif o == 0      then d = nmax(d, abs(a[k]:get0()-r[k]:get0()))
+      else for _,m in ipairs(mons[o]) do d = nmax(d, abs(a[k]:get(m)-r[k]:get(m))) end end
+    end
+    return d
+  end
+  local function same (a, r) -- bit for bit
+    if not is_damap(a) then return cerr(a, r, 0) == 0 end
+    for o=0,a.__td.mo do if cerr(a, r, o) ~= 0 then return false end end
+    return true
+  end
+  local k1, th0 = 0.0086, sqrt(0.0086)*6.37
+  for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local cfg = string.format('charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+    local kq  = k1*edir/b.charge
+    local function map (e, mo, a, opt, at, sl)
+      local X = {x=a, px=0, y=-a, py=0, t=0, pt=0}
+      local cmd = { sequence=sequence 'so' { l=sl or 20, refer='entry', dir=edir, e { at=at or 1 } }, beam=b, dir=sdir,
+                    X0=mo > 0 and damap{nv=6, mo=mo}:set0(X) or X, save=false }
+      for k,v in pairs(opt or {}) do cmd[k] = v end
+      local _, m = track(cmd) ; return m[1]
+    end
+    local ref, one = {method=8, nslice=32}, {model='TKT'}
+    local q = E.quadrupole 'q' { l=6.37, k1=kq }
+    -- (1) on the axis
+    for mo=0,2 do assertTrue(same(map(q, mo, 0), map(q, mo, 0, one)), cfg..': on the axis, mo='..mo) end
+    -- (2) matrix
+    for mo=0,1 do
+      assertTrue(same(map(q, mo, 3e-4), map(q, mo, 3e-4, one)), cfg..': 0.3 mm kept, mo='..mo)
+      local R = map(q, mo, 1e-3, ref)
+      local eD, eS = cerr(map(q, mo, 1e-3), R, mo), cerr(map(q, mo, 1e-3, one), R, mo)
+      assertTrue(eD < eS*(mo == 0 and 1e-2 or 1e-4), string.format('%s: 1 mm mo=%d, errors %.2e %.2e', cfg, mo, eD, eS))
+    end
+    -- (3) order 2
+    assertTrue(same(map(q, 2, 1e-10), map(q, 2, 1e-10, one)), cfg..': 1e-10 m kept, mo=2')
+    assertTrue(same(map(q, 1, 1e-5 ), map(q, 1, 1e-5 , one)), cfg..': 10 um kept, mo=1')
+    do
+      local R = map(q, 2, 1e-5, ref)
+      local eD, eS = cerr(map(q, 2, 1e-5), R, 2), cerr(map(q, 2, 1e-5, one), R, 2)
+      assertTrue(eD < eS*1e-4, string.format('%s: 10 um mo=2, errors %.2e %.2e', cfg, eD, eS))
+    end
+    -- (4) order 3
+    local R3 = map(q, 3, 0, ref)
+    local D3 = map(q, 3, 0)
+    local eS3 = cerr(map(q, 3, 0, one), R3, 3)
+    assertTrue(cerr(D3, R3, 3) < eS3*1e-4, string.format('%s: mo=3, errors %.2e %.2e', cfg, cerr(D3, R3, 3), eS3))
+    local DL = map(q, 3, 0, {cmap=false})
+    for o=1,3 do assertTrue(cerr(DL, D3, o) < 1e-12, cfg..': Lua and C++ maps, order '..o) end
+    -- (5) nodes
+    for nn=3,5 do
+      local e = {}
+      for i,f in ipairs{0.98, 1.02} do
+        local l = f*thn[nn]/sqrt(k1)
+        local qn = E.quadrupole 'qn' { l=l, k1=kq }
+        local D, R = map(qn, 3, 0, nil, 0, l), map(qn, 3, 0, ref, 0, l)
+        local p3 = max(abs(D.x:get{0,3,0,0,0,0}-R.x:get{0,3,0,0,0,0}), abs(D.y:get{0,0,0,3,0,0}-R.y:get{0,0,0,3,0,0}))
+        local bnd = qeps(nn+i-1, f*thn[nn])*l/2
+        assertTrue(p3 <= bnd, string.format('%s: %d nodes, error %.2e, law %.2e', cfg, nn+i-1, p3, bnd))
+        e[i] = cerr(D, R, 3)
+        if nn == 3 and i == 1 then
+          assertTrue(same(D, map(E.quadrupole 'qn4' { l=l, k1=kq, model='KMK', method=4 }, 3, 0, nil, 0, l)), cfg..': 3 nodes = KMK 4')
+        end
+      end
+      assertTrue(e[2] < e[1]/10, string.format('%s: bound of %d nodes, errors %.2e %.2e', cfg, nn, e[1], e[2]))
+    end
+    do
+      local q7 = E.quadrupole 'q7' { l=1.05*thn[6]/sqrt(k1), k1=kq }
+      local w = C.mad_warn_count ; map(q7, 3, 0)
+      assertTrue(C.mad_warn_count - w == 1, cfg..': one warning nslice above 6 nodes')
+      w = C.mad_warn_count ; map(q7, 3, 0, {nslice=2})
+      assertTrue(C.mad_warn_count - w == 0, cfg..': no warning with nslice=2')
+      w = C.mad_warn_count ; map(q7, 2, 0)
+      assertTrue(C.mad_warn_count - w == 0, cfg..': no warning when the single kick is kept')
+    end
+    -- (6) slices, sub-element, tilt, skew
+    local qs = E.quadrupole 'qs' { l=6.37, k1=kq } ; qs[1] = E.marker 'mk' { sat=0.4 }
+    for _,c in ipairs{ {'nslice=3', q, {nslice=3}, 4e-3}, {'sub-element', qs, nil, 4e-3}, {'tilt', E.quadrupole 'qt' { l=6.37, k1=kq, tilt=0.3 }},
+                       {'skew', E.quadrupole 'qk' { l=6.37, k1s=kq }} } do
+      local a = c[4] or 1e-3
+      local R = map(c[2], 1, a, ref)
+      local eD, eS = cerr(map(c[2], 1, a, c[3]), R, 1), cerr(map(c[2], 1, a, with(c[3], one)), R, 1)
+      assertTrue(eD < eS*1e-3, string.format('%s: %s, errors %.2e %.2e', cfg, c[1], eD, eS))
+    end
+    assertTrue(same(map(q, 1, 1e-3, {nslice=3}), map(q, 1, 1e-3, with({nslice=3}, one))), cfg..': nslice=3, 1 mm kept')
+    -- (7) misalignment
+    do
+      local qa = E.quadrupole 'qa' { l=6.37, k1=kq, misalign={dx=1e-3, dy=-1e-3} }
+      local mis = {misalign=true}
+      local R = map(qa, 1, 0, with(ref, mis))
+      local eD, eS = cerr(map(qa, 1, 0, mis), R, 1), cerr(map(qa, 1, 0, with(one, mis)), R, 1)
+      assertTrue(eD < eS*1e-4, string.format('%s: misaligned, errors %.2e %.2e', cfg, eD, eS))
+      assertTrue(same(map(qa, 1, 1e-3, mis), map(qa, 1, 1e-3, with(one, mis))), cfg..': on the axis of the element')
+    end
+    -- (8) not concerned
+    for _,e in ipairs{ E.quadrupole 'qm' { l=6.37, k1=kq, method=2 }, E.quadrupole 'qx' { l=6.37, k1=kq, k2=0.1*edir/b.charge } } do
+      assertTrue(same(map(e, 1, 1e-3), map(e, 1, 1e-3, one)), cfg..': not concerned, '..e.name)
+    end
+    -- (9) treated once
+    if sdir == 1 then
+      local np = 0
+      local function reset (e, m, _, i)
+        if e.name == 'q' and i == -1 then np = np+1 ; if np == 2 then m[1]:setvar{3e-4, 0, -3e-4, 0, 0, 0} end end
+      end
+      local R, F = map(q, 1, 3e-4, ref, 0), map(q, 1, 3e-4, nil, 0)
+      assertTrue(same(F, map(q, 1, 3e-4, one, 0)), cfg..': new command at 0.3 mm = single kick')
+      local T = map(q, 1, 1e-3, {nturn=2, atentry=reset}, 0)
+      assertTrue(np == 2, cfg..': two entries')
+      local eT, eF = cerr(T, R, 1), cerr(F, R, 1)
+      assertTrue(eT < eF*1e-2, string.format('%s: treated once, errors %.2e %.2e', cfg, eT, eF))
+    end
+    -- (10) one choice for the command
+    do
+      local function p (a) return {x=a, px=0, y=-a, py=0, t=0, pt=0} end
+      local _, m = track { sequence=sequence 'so' { l=20, refer='entry', dir=edir, q { at=1 } }, beam=b, dir=sdir,
+                           X0={p(3e-4), p(1e-3)}, save=false }
+      local R = map(q, 0, 3e-4, ref)
+      local eD, eS = cerr(m[m[1].id == 1 and 1 or 2], R, 0), cerr(map(q, 0, 3e-4), R, 0)
+      assertTrue(eD < eS*1e-2, string.format('%s: 0.3 mm with 1 mm, errors %.2e %.2e', cfg, eD, eS))
+    end
+    n = n+1
+  end end end
+  assertTrue(n > 0, 'quadrupole Gauss-Lobatto: no case')
+end
+
+-- model and method of the straight quadrupole without dipole terms: DKD (drifts and kicks), TKT (Yoshida around
+-- its exact maps, as 1.2.0), KMK (kicks at the nodes of Gauss-Lobatto of the order of the method around its exact
+-- maps; 2: single kick in the middle; 4, 6, 8: 3, 4, 5 nodes). Model not set (false, default of track, inherited
+-- by cofind and twiss): the cheapest scheme that holds 1e-9 of the length on the orbit, the matrix and the
+-- order 2, and 1e-5 on the first order in V of the higher ones: the single kick and the nodes by the rule of
+-- testQuadLobatto (not below the nodes of the method of the command) up to the angle of the orbit where the
+-- errors of the nodes (first and second order in V) reach 1e-9; above, by cost (3, 4 nodes, Yoshida 4, 5, 6
+-- nodes, Yoshida 6, 8, not below the method of the command) the first that holds on the element, else the most
+-- accurate with the slices of the user and one warning recommending nslice. The model and the method of the
+-- element have priority over those of the command; the
+-- method of the element fixes the scheme (its nodes under KMK, else the single kick or Yoshida), the method
+-- of the command is the least order, raised by the rule.
+-- Over the beams (strengths over the charge), edir, sdir, quadrupole l=6.37, k1=0.0086 (MQXA), map of order 1
+-- at x = -y = a, C++ and Lua maps:
+-- (1) a = 0.3 mm (single kick kept by the rule): not set = KMK = TKT = method 2 of the element, bit for bit;
+--     under KMK and not set, the method 4, 6, 8 of the command = same method of the element under KMK (its
+--     nodes), bit for bit, and not Yoshida;
+-- (2) a = 1 mm (treated, 5 nodes): not set = KMK = not set and KMK at the method 4, 6, 8 of the command = KMK at
+--     the method 8 of the element, bit for bit; KMK at the method 4 of the element: fixed (not the default);
+--     model of the element over the command: TKT under KMK = Yoshida, KMK under TKT = nodes, bit for bit;
+-- (3) a = 4 mm, C++ maps, errors of the matrix against Yoshida 8 with 8 slices. To first order in the kick V
+--     (non-paraxial drift) the kicks are a quadrature of V along the map: the ratio of the errors nodes over
+--     Yoshida is the ratio of the errors of the two quadratures on the first monomial they miss, (s-1/2)^p over
+--     (0,1), computed in the test from the weights (Yoshida: steps of [Yoshida90], kicks in their middle): 0.84
+--     at the order 4 (3 kicks each, 2 maps against 4), 2.05 at the order 6 (4 kicks and 3 maps against 7 and 8),
+--     within 10 %; order 8 (5 kicks and 4 maps against 15 and 16): 5 nodes below 1/20 of Yoshida 8;
+-- (4) second order in V: order 2 in the slice h = l/nslice whatever the nodes, error Hamiltonian per unit length
+--     e2/8 h^2 k1 f, f = (px^2-py^2)(px^2+py^2)^2, e2 = 1/6 - sum_{i<j} w_i w_j (c_j-c_i) (weights w at the nodes c
+--     over (0,1); 1.26e-2, 7.3e-3 for 4, 5 nodes, computed in the test; 0 for Yoshida 4, 6, 8), i.e. on the map of
+--     the element alone |dR12| = l e2/8 h^2 |k1 d2f/dpx2|, |dR34| with d2f/dpy2. Quadrupole l=0.2, k1=0.3 entered
+--     on its axis at px=0.04, py=-0.03 (th = 0.11: first order negligible), C++ maps: KMK at the method 6, 8 of the
+--     element with 1 and 2 slices, against Yoshida 8 with 4 slices, within 5 % of the law (3.5e-10 on R12 with 4
+--     nodes at 1 slice), where Yoshida 6 at 1 slice is below 1e-12. Model not set, C++ and Lua maps: at this
+--     angle (0.05) the second order of the nodes is above 1e-9 on the order 2 (3.75 d2 p^3, d2 = 2 e2 th^2),
+--     the first order of Yoshida 4 too (1.5 r1 p, r1 = 2.5e-6): Yoshida 6, bit for bit, no warning, also at the
+--     method 6 of the command; at 1/100 of the angle the first order of the 3 nodes is above (r1 = 2.4e-6):
+--     the 4 nodes (KMK at the method 6 of the element), bit for bit, no warning. Quadrupole l=2 (th = 1.1, above
+--     the phase of Yoshida 6 and 8 at 1 slice) at the angle 0.064 of the orbit: one warning at nslice=1, 2, 3,
+--     4 with the 6 nodes at 1 slice, none at 5 (Yoshida 8), errors of the matrix against Yoshida 8 with 32
+--     slices decreasing with nslice;
+-- (5) quadrupole with a sextupole term (method raised by its rule): Yoshida under KMK too (second order in its
+--     kicks): KMK = not set = TKT, bit for bit;
+-- (6) other elements, a = 1 mm: KMK = not set = TKT, bit for bit (sbend, sextupole, quadrupole with k0);
+-- (7) invalid model of the command and of the element;
+-- (8) model not set, maps of order 5 on the axis: the second order in V is not a criterion above the order 2
+--     (2 e2 th^2 of the kinematic x:px^5 of the element, not seen on the maps of the rings). Quadrupole l=3.1,
+--     k1=0.0087 (LHC MQ, th=0.289): the 4 nodes (KMK at the method 6 of the element); MQXA: the 5 nodes (KMK),
+--     bit for bit, no warning, x:px^5 at 2 e2 th^2 of Yoshida 8 with 16 slices (law in the test, within 25 %),
+--     where the model TKT at the method 8 with nslice=2 is within 1e-5;
+-- (9) the slices of the user refine the scheme of the element: MQXA, map of order 3 at x=4 mm, px=0.2 mrad,
+--     the error of x:px^3 against Yoshida 8 with 32 slices decreases with nslice = 1, 2, 4, 8 (nodes chosen on
+--     the phase of the slice: 8.7e-8, 2.8e-7, 7.8e-6, 4.9e-7 relative)
+function TestTrackCrossAttr:testQuadModel ()
+  local C, n = require'ffi'.C, 0
+  local function dmax (a, r) local d, A, R = 0, a:get1(), r:get1()
+    for i=1,6 do for j=1,6 do d = nmax(d, abs(A:get(i,j)-R:get(i,j))) end end ; return d end
+  local function e1 (c, w, p) -- error of the quadrature of nodes c, weights w on (s-1/2)^p over (0,1), p even
+    local s = 0 ; for j=1,#c do s = s + w[j]*(c[j]-0.5)^p end ; return 1/((p+1)*2^p) - s end
+  local function ey (w, p) -- same for the Yoshida scheme of steps w (symmetric), kicks in their middle
+    local c, at = {}, 0 ; for j=1,#w do c[j], at = at + w[j]/2, at + w[j] end ; return e1(c, w, p) end
+  local function e2 (c, w) -- second order in the kicks
+    local s = 0 ; for i=1,#c do for j=i+1,#c do s = s + w[i]*w[j]*(c[j]-c[i]) end end ; return 1/6 - s end
+  local x1 = 1/(2-2^(1/3))
+  local w1, w2, w3 = -1.17767998417887, 0.235573213359357, 0.784513610477560 -- [Yoshida90] order 6, solution A
+  local w0 = 1-2*(w1+w2+w3)
+  local s5, s37 = sqrt(1/5), sqrt(3/7)
+  local lob = { [3]={{0, 1/2, 1}, {1/6, 4/6, 1/6}}, [4]={{0, (1-s5)/2, (1+s5)/2, 1}, {1/12, 5/12, 5/12, 1/12}},
+                [5]={{0, (1-s37)/2, 1/2, (1+s37)/2, 1}, {1/20, 49/180, 16/45, 49/180, 1/20}} }
+  local r4 = abs(e1(lob[3][1], lob[3][2], 4) / ey({x1, 1-2*x1, x1}, 4))
+  local r6 = abs(e1(lob[4][1], lob[4][2], 6) / ey({w3, w2, w1, w0, w1, w2, w3}, 6))
+  assertTrue(abs(r4-0.839) < 1e-3 and abs(r6-2.047) < 1e-3, string.format('ratios of the quadratures %.4f %.4f', r4, r6))
+  for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local kq = 0.0086*edir/b.charge
+    local function map (e, a, opt)
+      local cmd = { sequence=sequence 'so' { l=10, refer='entry', dir=edir, e { at=1 } }, beam=b, dir=sdir,
+                    X0=damap{nv=6, mo=1}:set0{x=a, px=0, y=-a, py=0, t=0, pt=0}, save=false }
+      for k,v in pairs(opt or {}) do cmd[k] = v end
+      local _, m = track(cmd) ; return m[1]
+    end
+    local function Q (t) t.l, t.k1 = 6.37, kq ; return E.quadrupole 'q' (t) end
+    local q, kmk, tkt = Q{}, {model='KMK'}, {model='TKT'}
+    for _,cm in ipairs{true, false} do
+      local cfg = string.format('charge=%d edir=%d sdir=%d cmap=%s', b.charge, edir, sdir, tostring(cm))
+      local function eq (e1, o1, e2, o2, a) return dmax(map(e1, a, with({cmap=cm}, o1)), map(e2, a, with({cmap=cm}, o2))) == 0 end
+      -- (1) single kick kept
+      assertTrue(eq(q, nil, q, kmk, 3e-4), cfg..': 0.3 mm, not set = KMK')
+      assertTrue(eq(q, nil, q, tkt, 3e-4), cfg..': 0.3 mm, not set = TKT')
+      assertTrue(eq(q, nil, Q{method=2}, {model='KMK', method=8}, 3e-4), cfg..': 0.3 mm, not set = method 2 of the element')
+      for _,mt in ipairs{4,6,8} do
+        assertTrue(eq(q, {model='KMK', method=mt}, Q{method=mt}, kmk, 3e-4), cfg..': 0.3 mm, KMK, command = element, method '..mt)
+        assertTrue(not eq(q, {model='KMK', method=mt}, q, {model='TKT', method=mt}, 3e-4), cfg..': 0.3 mm, KMK not Yoshida, method '..mt)
+        assertTrue(eq(q, {method=mt}, Q{method=mt}, kmk, 3e-4), cfg..': 0.3 mm, not set = nodes of the method '..mt)
+      end
+      -- (2) treated
+      assertTrue(eq(q, nil, q, kmk, 1e-3), cfg..': 1 mm, not set = KMK')
+      assertTrue(not eq(q, nil, q, tkt, 1e-3), cfg..': 1 mm, treated')
+      for _,mt in ipairs{4,6,8} do
+        assertTrue(eq(q, nil, q, {model='KMK', method=mt}, 1e-3), cfg..': 1 mm, KMK, order raised, method '..mt)
+        assertTrue(eq(q, nil, q, {method=mt}, 1e-3), cfg..': 1 mm, not set, order raised, method '..mt)
+      end
+      assertTrue(eq(q, nil, Q{method=8}, kmk, 1e-3), cfg..': 1 mm, 5 nodes = KMK, method 8 of the element')
+      assertTrue(not eq(q, nil, Q{method=4}, kmk, 1e-3), cfg..': 1 mm, KMK, method 4 of the element fixed')
+      assertTrue(eq(Q{model='TKT'}, {model='KMK', method=4}, q, {model='TKT', method=4}, 1e-3), cfg..': TKT of the element')
+      assertTrue(eq(Q{model='KMK'}, {model='TKT', method=4}, q, nil, 1e-3), cfg..': KMK of the element')
+      assertTrue(eq(Q{model='KMK', method=4}, tkt, Q{method=4}, kmk, 1e-3), cfg..': KMK, method of the element')
+      -- (5) sextupole term
+      local qx = Q{k2=0.1*edir/b.charge}
+      assertTrue(eq(qx, nil, qx, kmk, 1e-3) and eq(qx, nil, qx, tkt, 1e-3), cfg..': sextupole term')
+      -- (6) other elements
+      for _,e in ipairs{ E.sbend 'sb' { l=2, angle=0.01*edir/b.charge, k1=kq }, E.sextupole 'sx' { l=0.3, k2=10*edir/b.charge },
+                         Q{k0=1e-4*edir/b.charge} } do
+        assertTrue(eq(e, nil, e, kmk, 1e-3) and eq(e, nil, e, tkt, 1e-3), cfg..': not concerned, '..e.kind)
+      end
+    end
+    local cfg = string.format('charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+    -- (3) first order in the kick against the theory of the quadrature
+    local R, e = map(q, 4e-3, {model='TKT', method=8, nslice=8}), {}
+    for _,mt in ipairs{4,6,8} do
+      e[mt], e[-mt] = dmax(map(Q{method=mt}, 4e-3, kmk), R), dmax(map(q, 4e-3, {model='TKT', method=mt}), R)
+    end
+    assertTrue(abs(e[4]/e[-4]/r4-1) < 0.1, string.format('%s: order 4, errors %.3e %.3e, theory %.3f', cfg, e[4], e[-4], r4))
+    assertTrue(abs(e[6]/e[-6]/r6-1) < 0.1, string.format('%s: order 6, errors %.3e %.3e, theory %.3f', cfg, e[6], e[-6], r6))
+    assertTrue(e[8] < e[-8]/20, string.format('%s: order 8, errors %.3e %.3e', cfg, e[8], e[-8]))
+    -- (4) second order in the kick
+    do
+      local l, k1, px, py = 0.2, 0.3, 0.04, -0.03
+      local u, v = px^2, py^2
+      local dx, dy = 2*(u+v)*(3*u-v) + 4*u*(6*u+2*v), 2*(u+v)*(3*v-u) + 4*v*(6*v+2*u) -- |d2f/dpx2|, |d2f/dpy2|
+      local function alone (opt, mt, f, ll)
+        local l = ll or l
+        local _, m = track(with({ sequence=sequence 'so' { l=l, refer='entry', dir=edir,
+                                    E.quadrupole 'q' { at=0, l=l, k1=k1*edir/b.charge, method=mt } }, beam=b, dir=sdir,
+                                  X0=damap{nv=6, mo=1}:set0{x=0, px=(f or 1)*px, y=0, py=(f or 1)*py, t=0, pt=0}, save=false }, opt))
+        return m[1]:get1()
+      end
+      local function mdif (A, B) local d = 0
+        for i=1,6 do for j=1,6 do d = nmax(d, abs(A:get(i,j)-B:get(i,j))) end end ; return d end
+      local R = alone({model='TKT', method=8, nslice=4})
+      local Y = alone({model='TKT', method=6})
+      assertTrue(abs(Y:get(1,2)-R:get(1,2)) < 1e-12 and abs(Y:get(3,4)-R:get(3,4)) < 1e-12, cfg..': second order, Yoshida 6')
+      for _,mt in ipairs{6,8} do for _,ns in ipairs{1,2} do
+        local K = alone({model='KMK', nslice=ns}, mt)
+        local c = l*e2(lob[mt/2+1][1], lob[mt/2+1][2])/8*(l/ns)^2*k1
+        local d12, d34 = abs(K:get(1,2)-R:get(1,2)), abs(K:get(3,4)-R:get(3,4))
+        assertTrue(abs(d12/(c*dx)-1) < 0.05 and abs(d34/(c*dy)-1) < 0.05,
+                   string.format('%s: second order, method %d, nslice %d: %.3e %.3e, law %.3e %.3e', cfg, mt, ns, d12, d34, c*dx, c*dy))
+      end end
+      for _,cm in ipairs{true, false} do
+        local w = C.mad_warn_count
+        assertTrue(mdif(alone({cmap=cm}), alone({model='TKT', method=6, cmap=cm})) == 0, cfg..': second order, not set = Yoshida 6')
+        assertTrue(mdif(alone({method=6, cmap=cm}), alone({model='TKT', method=6, cmap=cm})) == 0, cfg..': second order, method 6 = Yoshida 6')
+        assertTrue(mdif(alone({cmap=cm}, nil, 1e-2), alone({model='KMK', cmap=cm}, 6, 1e-2)) == 0, cfg..': first order, not set = 4 nodes')
+        assertTrue(C.mad_warn_count == w, cfg..': second order, no warning')
+        local R, e0 = alone({model='TKT', method=8, nslice=32, cmap=cm}, nil, 1, 2)
+        for ns=1,5 do
+          w = C.mad_warn_count
+          local D = alone({nslice=ns, cmap=cm}, nil, 1, 2)
+          assertTrue(C.mad_warn_count - w == (ns < 5 and 1 or 0), string.format('%s: l=2, nslice=%d, warnings %d', cfg, ns, C.mad_warn_count - w))
+          if ns == 1 then assertTrue(mdif(D, alone({model='KMK', method=8, cmap=cm}, nil, 1, 2)) == 0, cfg..': l=2, 6 nodes') end
+          if ns == 5 then assertTrue(mdif(D, alone({model='TKT', method=8, nslice=5, cmap=cm}, nil, 1, 2)) == 0, cfg..': l=2, Yoshida 8') end
+          local e = mdif(D, R)
+          assertTrue(not e0 or e < e0, string.format('%s: l=2, nslice=%d, errors %.2e %.2e', cfg, ns, e, e0 or 0))
+          e0 = e
+        end
+      end
+    end
+    -- (8) maps on the axis, (9) slices of the user
+    do
+      local function trk (e, mo, opt, X)
+        local _, m = track(with({ sequence=sequence 'so' { l=10, refer='entry', dir=edir, e { at=1 } }, beam=b, dir=sdir,
+                                  X0=damap{nv=6, mo=mo}:set0(X or {0,0,0,0,0,0}), save=false }, opt))
+        return m[1]
+      end
+      local function same (a, r)
+        for _,k in ipairs(names) do if (a[k]-r[k]):norm() ~= 0 then return false end end ; return true end
+      local function QA (t) t.l, t.k1 = 3.1, 0.0087*edir/b.charge ; return E.quadrupole 'qa' (t) end
+      local w = C.mad_warn_count
+      assertTrue(same(trk(QA{}, 5), trk(QA{method=6}, 5, kmk)), cfg..': order 5, th=0.289 = 4 nodes')
+      local D, R = trk(q, 5), trk(q, 5, {model='TKT', method=8, nslice=16})
+      assertTrue(same(D, trk(q, 5, kmk)), cfg..': order 5, th=0.591 = 5 nodes')
+      assertTrue(C.mad_warn_count == w, cfg..': order 5, no warning')
+      local m5 = {0,5,0,0,0,0}
+      local r5 = R.x:get(m5)
+      local eD, eY = abs(D.x:get(m5)/r5-1), abs(trk(q, 5, {model='TKT', method=8, nslice=2}).x:get(m5)/r5-1)
+      local law = 2*e2(lob[5][1], lob[5][2])*0.0086*6.37^2
+      assertTrue(abs(eD/law-1) < 0.25 and eY < 1e-5, string.format('%s: x:px^5, errors %.2e %.2e, law %.2e', cfg, eD, eY, law))
+      local X, m3, e0 = {4e-3, 2e-4, 0, 0, 0, 0}, {0,3,0,0,0,0}
+      local r3 = trk(q, 3, {model='TKT', method=8, nslice=32}, X).x:get(m3)
+      for _,ns in ipairs{1,2,4,8} do
+        local e = abs(trk(q, 3, {nslice=ns}, X).x:get(m3)/r3-1)
+        assertTrue(not e0 or e < e0, string.format('%s: x:px^3, nslice=%d, errors %.2e %.2e', cfg, ns, e, e0 or 0))
+        e0 = e
+      end
+    end
+    n = n+1
+  end end end
+  assertTrue(n == 16, 'model of the quadrupole: '..n..' cases')
+  -- (7) invalid model
+  local function trk (e, model)
+    return pcall(track, { sequence=sequence 'so' { l=10, refer='entry', e { at=1 } }, beam=V.beams()[1], X0={x=1e-3},
+                          save=false, model=model })
+  end
+  for _,md in ipairs{'KKK', true, 2} do
+    local ok, err = trk(E.quadrupole 'q' { l=1, k1=0.1 }, md)
+    assertTrue(not ok and tostring(err):find('invalid integration model', 1, true) ~= nil, 'invalid model of the command')
+  end
+  local ok, err = trk(E.quadrupole 'q' { l=1, k1=0.1, model='KKK' })
+  assertTrue(not ok and tostring(err):find("invalid integration model 'KKK' of quadrupole 'q'", 1, true) ~= nil,
+             'invalid model of the element')
+  for _,md in ipairs{false, 'DKD', 'TKT', 'KMK'} do
+    assertTrue(trk(E.quadrupole 'q' { l=1, k1=0.1 }, md), 'valid model '..tostring(md))
+  end
+end
+
+-- kick of the TKT quadrupole (drift residual left by the quadratic map): the numbers use closed forms stable at
+-- small momenta, the series one expansion of 1/sqrt(1-q) with the constant terms of the closed forms. Over the
+-- beams (charges +1, -1, +2, -3), edir, sdir, damaps C++ and Lua, single kick and nodes of Gauss-Lobatto, normal
+-- and skew gradient: the damap of order 6 around an orbit off axis, evaluated at a displacement, gives the
+-- particle tracked from the displaced point (2e-15 short at the order 5, order 7 about 1e-17, rounding 2e-16)
+function TestTrackCrossAttr:testQuadKickSeries ()
+  local X, dX, n = {1e-3, 2e-3, -2e-3, -1e-3, 1e-3, 1e-3}, {2e-3, -2e-3, 1e-3, 2e-3, 2e-3, -1e-3}, 0
+  for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local kq = 0.35*edir/b.charge
+    for _,q in ipairs{ E.quadrupole 'qn' { l=1.5, k1=kq }, E.quadrupole 'qs' { l=1.5, k1=kq, k1s=0.6*kq } } do
+    for _,cm in ipairs{true, false} do for _,md in ipairs{false, 'TKT'} do
+      local function run (X0)
+        local _, m = track { sequence=sequence 'so' { l=1.5, refer='entry', dir=edir, q { at=0 } }, beam=b, dir=sdir,
+                             X0=X0, save=false, cmap=cm, model=md }
+        return m[1]
+      end
+      local D, P = run(damap{nv=6, mo=6}:set0(X)):eval(dX), {}
+      for i,k in ipairs(names) do P[k] = X[i]+dX[i] end
+      P = run(P)
+      for i,k in ipairs(names) do
+        local e = abs(D[i]-P[k])
+        assertTrue(e <= 1e-15, string.format('charge=%d edir=%d sdir=%d %s cmap=%s model=%s: %s, %.2e',
+                                             b.charge, edir, sdir, q.name, tostring(cm), tostring(md), k, e))
+      end
+      n = n+1
+    end end end
+  end end end
+  assertTrue(n == 128, 'kick of the quadrupole, series against particles: '..n..' cases')
+end
+
+-- kckorbit as a table {x=, y=}: the compensated kick F(z) - F(zref) of the wire and the beambeam from the
+-- fixed reference zref, the same for particles and damaps, dpx and dpy applied as with true. Over the beams
+-- (charges +1, -1, +2, -3), edir, sdir, damaps Lua and C++ (mo 2): (1) a particle at zref is not kicked, bit
+-- for bit; with dpx, dpy: the element without field (current 0, npart 0), bit for bit; (2) the damap set at
+-- zref: order 0 = the particle (rounding of the kick), orders 1, 2 = the damap of kckorbit true, bit for
+-- bit; (3) independent: the kick of a particle at z = the kick of kckorbit true at z minus at zref; (4)
+-- central differences of two particles at zref +- h in x and y (h = 1e-6, 5e-7): error ratio 4 (h^2 law),
+-- below 1e-6 of the order 1. Controls: kckorbit true kicks the particle at zref, false does not kick the
+-- particle at z; an invalid reference is an error.
+function TestTrackCrossAttr:testKckorbitRef ()
+  local zr, dz, n = {x=2e-3, y=-1e-3}, {3e-4, -2e-4}, 0
+  local kinds = { {'wire'    , {l=0, current=100, l_phy=1, l_int=1, xma=0.01, yma=-0.005}, {current=0}},
+                  {'beambeam', {sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, enabled=true}, {npart=0}} }
+  local dp = {dpx=1e-6, dpy=-2e-6}
+  for _,kd in ipairs(kinds) do
+    for _,b in ipairs(V.beams()) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local cfg = string.format('%s kckorbit={x=%g, y=%g} charge=%d edir=%d sdir=%d', kd[1], zr.x, zr.y, b.charge,
+                                edir, sdir)
+      local function sq (x) return sequence 'kq' { l=0, refer='entry', dir=edir,
+                                                   E[kd[1]] 'k' (with(with(kd[2], x), {at=0})) } end
+      local sr, st, sf = sq{kckorbit=zr}, sq{kckorbit=true}, sq{kckorbit=false}
+      local function X (dx, dy) return {x=zr.x+(dx or 0), px=-2e-5, y=zr.y+(dy or 0), py=3e-5, t=1e-4, pt=1e-4} end
+      local function trk (s, x0, cm) local _, m = track { sequence=s, beam=b, X0=x0, dir=sdir, cmap=cm, save=false }
+                                     return m[1] end
+      -- (1) particle at zref, with and without dpx, dpy
+      local P, X0 = trk(sr, X()), X()
+      assertTrue(P.px == X0.px and P.py == X0.py, cfg..': particle at zref kicked')
+      local Pd, P0 = trk(sq(with({kckorbit=zr}, dp)), X()), trk(sq(with(with({kckorbit=true}, dp), kd[3])), X())
+      assertTrue(Pd.px == P0.px and Pd.py == P0.py, cfg..': dpx, dpy at zref')
+      assertTrue(Pd.px ~= X0.px and Pd.py ~= X0.py, cfg..': dpx, dpy applied')
+      -- (2) damap at zref (order 0: the field of the beambeam damap rounds as kckorbit true, one ulp of the kick)
+      local Ptr = trk(st, X())
+      for _,cm in ipairs{true, false} do
+        local c = cfg..(cm and ' C++' or ' Lua')
+        local D  = trk(sr, damap{nv=6, mo=2}:set0(X()), cm)
+        local Dt = trk(st, damap{nv=6, mo=2}:set0(X()), cm)
+        for _,k in ipairs(names) do
+          local d = D[k]:get0() - P[k]
+          assertTrue(abs(d) <= 4*eps*(abs(Ptr[k]-X0[k])+abs(P[k])), string.format('%s: order 0 of %s %.2e', c, k, d))
+          local u, v = D[k]:copy(), Dt[k]:copy() ; u:set0(0) ; v:set0(0)
+          assertTrue((u-v):norm() == 0, c..': orders 1, 2 of '..k)
+        end
+        n = n+1
+      end
+      -- (3) independent: kick at z = kick of kckorbit true at z minus at zref
+      local Z0 = X(dz[1], dz[2])
+      local Pz, Ptz = trk(sr, Z0), trk(st, Z0)
+      for _,k in ipairs{'px','py'} do
+        local kz, kr = Ptz[k]-Z0[k], Ptr[k]-X0[k]
+        local d = (Pz[k]-Z0[k]) - (kz-kr)
+        assertTrue(abs(d) <= 8*eps*(abs(kz)+abs(kr)+abs(Z0[k])), string.format('%s: kick %s %.2e', cfg, k, d))
+      end
+      assertTrue(Ptr.px ~= X0.px, cfg..': control kckorbit true kicks at zref')
+      assertTrue(trk(sf, Z0).px == Z0.px, cfg..': control kckorbit false')
+      -- (4) central differences at zref, h^2 law
+      local M = trk(sr, damap{nv=6, mo=1}:set0(X())):get1()
+      for _,c in ipairs{ {'px', 1, 2, 1}, {'px', 2, 2, 3}, {'py', 1, 4, 1}, {'py', 2, 4, 3} } do
+        local g, e = M:get(c[3], c[4]), {}
+        for i,h in ipairs{1e-6, 5e-7} do
+          local a, m = {0, 0}, {0, 0} ; a[c[2]], m[c[2]] = h, -h
+          e[i] = (trk(sr, X(a[1], a[2]))[c[1]] - trk(sr, X(m[1], m[2]))[c[1]])/(2*h) - g
+        end
+        local cc = string.format('%s: d%s/d%s', cfg, c[1], names[c[4]])
+        assertTrue(abs(e[1]) <= 1e-6*abs(g), string.format('%s error %.2e of %.2e', cc, e[1], g))
+        assertTrue(abs(e[1]/e[2]-4) <= 0.5, string.format('%s h^2 law %.3f', cc, e[1]/e[2]))
+      end
+    end end end
+  end
+  assertTrue(n > 0, 'kckorbit table: no case')
+  local ok, err = pcall(track, { sequence=sequence 'kq' { l=0, E.wire 'k' (with(kinds[1][2], {at=0,
+                                 kckorbit={x='a'}})) }, beam=V.beams()[1], X0={x=1e-3}, save=false })
+  assertTrue(not ok and tostring(err):find('invalid kckorbit reference', 1, true) ~= nil, 'invalid kckorbit reference')
+end
+
+-- slink (refman: the tracking goes on in its sequence, over its range and nturn, in its direction): an
+-- slink alone in a sequence (of the direction of its target, tracked in its direction) = the track of its
+-- sequence with the same range, nturn and direction, bit for
+-- bit, over the beams, the direction of the target and of its tracking, the particle and the damaps (Lua,
+-- C++); range as a string and as a table, nturn with and without range. Controls: the track of the full
+-- target over one turn differs (range and nturn read)
+function TestTrackCrossAttr:testSlinkAttr ()
+  local bs, n = beamset 'base', 0
+  local rngs = { {nturn=2}, {range='q/$end'}, {range={'q','$end'}}, {nturn=3, range='s/$end'} }
+  for _,edir in ipairs{1,-1} do for ib,b in ipairs(bs.beams) do
+    local f = edir/b.charge -- strengths over charge, times direction (the same orbit)
+    local tg = sequence 'tg' { l=3, refer='entry', dir=edir, E.sbend 'b' { at=0.2, l=1, angle=0.1*edir, k0=0.1*f,
+                               k1=0.05*f }, E.quadrupole 'q' { at=1.5, l=0.5, k1=0.3*f }, E.sextupole 's' { at=2.3,
+                               l=0.3, k2=2*f } }
+    for _,sdir in ipairs{1,-1} do for _,v in ipairs(rngs) do
+      local cfg = string.format('slink charge=%d edir=%d dir=%d nturn=%s range=%s', b.charge, edir, sdir,
+                                tostring(v.nturn), type(v.range) == 'table' and table.concat(v.range, ',') or
+                                tostring(v.range))
+      for _,fl in ipairs(flows) do
+        local function X0 () return fl[3] > 0 and damap{nv=6, mo=fl[3]}:set0(Xs) or
+                                    {x=Xs.x, px=Xs.px, y=Xs.y, py=Xs.py, t=Xs.t, pt=Xs.pt} end
+        local function trk (s, a)
+          local _, m = track(with({ sequence=s, beam=b, cmap=fl[2], save=false, X0=X0() }, a))
+          assertTrue(m.npar == 1, cfg..': particle or map lost')
+          return m[1]
+        end
+        local lk = sequence 'en' { l=0, dir=edir, E.slink 'lk' { sequence=tg, nturn=v.nturn, range=v.range,
+                                                                 dir=sdir } }
+        local Z = trk(lk, {dir=sdir})
+        assertTrue(rdist(Z, trk(tg, {nturn=v.nturn, range=v.range, dir=sdir})) == 0, cfg..' '..fl[1]..
+                   ': not the track of its sequence')
+        assertTrue(rdist(Z, trk(tg, {dir=sdir})) > (fl[3] > 0 and gscale(Z) or eps), cfg..' '..fl[1]..
+                   ': range and nturn not seen (control)')
+        n = n+1
+      end
+    end end end
+  end
+  assertTrue(n > 0, 'slink: no case')
+end
+
+-- beambeam: bbeam gives npart, charge and velocity of the opposite bunch, its attributes npart and charge
+-- ignored: a bbeam of the mass and energy of the tracked beam = the attributes npart and charge of the
+-- bbeam, bit for bit, over the matrix, the particle and the damaps (Lua, C++); control: npart of the
+-- attributes times 1 + 1e-10. Velocity: a bbeam of the electron (5 GeV), round Gaussian kick from the
+-- constants, px = 2 N q qb F e/(4 pi eps0 pc) x (1-exp(-r^2/2 sig^2))/r^2, F = (1+beta beta_b)/(beta+beta_b)
+-- (bbdir=-1) or (1-beta beta_b)/beta (bbdir=1) at beta_b of the bbeam, rounding of the constants (1e-9, as
+-- TestTrackReview.testBeamBeamDirection); control: F at the beta of the tracked beam fails. sigtol: widths
+-- sig(1 +- 1e-8), relative difference 2e-8: round beam of the mean width below sigtol = 1e-6, bit for bit;
+-- elliptic above (sigtol = 1e-8 = the default 1e-12, bit for bit; control: the round beam differs)
+function TestTrackCrossAttr:testBeamBeamAttr ()
+  local qelect, epsilon0 in MAD.constant
+  local bs, n = beamset 'base', 0
+  local bb = { sigx=1e-3, sigy=5e-4, xma=2e-4, yma=-3e-4, kckorbit=true, enabled=true }
+  local function chk (cfg, b, edir, sdir, a1, a2, same)
+    for _,fl in ipairs(flows) do
+      local Z = run(seq1(E.beambeam 'e' (with(a1)), edir), b, sdir, fl[2], fl[3])
+      local d = rdist(Z, run(seq1(E.beambeam 'e' (with(a2)), edir), b, sdir, fl[2], fl[3]))
+      if same then assertTrue(d == 0, string.format('%s %s: %.2e', cfg, fl[1], d))
+      else assertTrue(d > (fl[3] > 0 and gscale(Z) or eps), cfg..' '..fl[1]..': not seen (control)') end
+      n = n+1
+    end
+  end
+  local d = 1e-8
+  local sx, sy = 1e-3*(1+d), 1e-3*(1-d)
+  local sm = 0.5*(sx+sy)
+  for ib,b in ipairs(bs.beams) do
+  local bt = beam { particle='utest_bbt'..ib, mass=b.mass, charge=-2, energy=b.energy, npart=3e10 }
+  for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local cfg = string.format('beambeam charge=%d edir=%d sdir=%d', b.charge, edir, sdir)
+    chk(cfg..' bbeam', b, edir, sdir, with(bb, {bbeam=bt, npart=7e11, charge=5}), with(bb, {npart=3e10, charge=-2}),
+        true)
+    chk(cfg..' bbeam', b, edir, sdir, with(bb, {bbeam=bt}), with(bb, {npart=3e10*(1+1e-10), charge=-2}), false)
+    local rb = with(bb, {npart=1e11})
+    chk(cfg..' sigtol=1e-6', b, edir, sdir, with(rb, {sigx=sx, sigy=sy, sigtol=1e-6}), with(rb, {sigx=sm, sigy=sm}),
+        true)
+    chk(cfg..' sigtol=1e-8', b, edir, sdir, with(rb, {sigx=sx, sigy=sy, sigtol=1e-8}), with(rb, {sigx=sx, sigy=sy}),
+        true)
+    chk(cfg..' sigtol', b, edir, sdir, with(rb, {sigx=sx, sigy=sy}), with(rb, {sigx=sm, sigy=sm}), false)
+  end end end
+  local be = beam { particle='utest_bbe', mass=emass, charge=-1, energy=5, npart=1e11 }
+  local N, sig, x, y = 1e11, 1e-4, 3e-5, -2e-5
+  local r2 = x^2+y^2
+  local shp = (1-math.exp(-r2/(2*sig^2)))/r2
+  local F = \bdir,bt,bb -> bdir < 0 and (1+bt*bb)/(bt+bb) or (1-bt*bb)/bt
+  for _,b in ipairs(bs.beams) do for _,bdir in ipairs{-1,1} do for _,sdir in ipairs{1,-1} do
+    for _,cm in ipairs{true,false} do
+      local cfg = string.format('beambeam bbeam electron charge=%d bbdir=%d sdir=%d %s', b.charge, bdir, sdir,
+                                cm and 'C++' or 'Lua')
+      local e = E.beambeam 'e' { sigx=sig, sigy=sig, bbdir=bdir, bbeam=be, kckorbit=true, enabled=true }
+      local _, m = track { sequence=sequence 'sb' { l=0, e }, beam=b, dir=sdir, cmap=cm, X0={x=x, y=y}, save=false }
+      local k0 = sdir*2*N*b.charge*be.charge*qelect/(4*math.pi*epsilon0*b.pc*1e9)*shp
+      local k, kc = k0*F(bdir, b.beta, be.beta), k0*F(bdir, b.beta, b.beta)
+      assertTrue(abs(m[1].px/(k*x)-1) <= 1e-9 and abs(m[1].py/(k*y)-1) <= 1e-9, string.format(
+                 '%s: kick %.2e %.2e', cfg, m[1].px/(k*x)-1, m[1].py/(k*y)-1))
+      assertTrue(abs(m[1].px/(kc*x)-1) > 1e-6, cfg..': beta of the bbeam not seen (control)')
+      n = n+1
+    end
+  end end end
+  assertTrue(n > 0, 'beambeam: no case')
+end
+
+-- zero length of the elements whose curvature or field direction is singular, thin solenoid in TKT (DKD
+-- only), thin solenoid of a multipole without lrad: named errors
+function TestTrackCross:testThinSingular ()
+  local b = V.beams()[1]
+  for _,k in ipairs{'sbend','rbend','wiggler','solenoid'} do
+    local seq = sequence 'sx' { l=3, refer='entry', E[k] 'z' { l=0, angle=0.1, hkick=1e-3, ksi=0.1, lrad=0.5,
+                                                                at=1 } }
+    local ok, err = pcall(track, { sequence=seq, beam=b, save=false })
+    assertTrue(not ok and tostring(err):find("invalid "..k.." 'z' length", 1, true) ~= nil,
+               k..' of zero length: '..tostring(err))
+  end  -- thin solenoid of a multipole: ksi over lrad (field per unit length undefined without lrad)
+  local seq = sequence 'sx' { l=3, refer='entry', E.multipole 'z' { ksi=0.1, at=1 } }
+  local ok, err = pcall(track, { sequence=seq, beam=b, save=false })
+  assertTrue(not ok and tostring(err):find("thin solenoid 'z' defines strength with zero lrad", 1, true) ~= nil,
+             'multipole with ksi and no lrad: '..tostring(err))
+  -- 6D beam-beam kick: not implemented (refman), named error
+  seq = sequence 'sx' { l=3, refer='entry', E.beambeam 'z' { enabled=true, bb6D=true, sigx=1e-3, sigy=1e-3,
+                                                            at=1 } }
+  ok, err = pcall(track, { sequence=seq, beam=b, save=false })
+  assertTrue(not ok and tostring(err):find("beambeam 'z': bb6D (6D synchro-beam kick) not yet implemented", 1,
+             true) ~= nil, 'beambeam bb6D: '..tostring(err))
+end
+
+TestTrackCross._val = { cases=cases, ctxs=ctxs, beamset=beamset, cross=cross, report=report, plainseq=plain, run=run }
+
+-- end ------------------------------------------------------------------------o

@@ -64,6 +64,12 @@ local marker, drift, kicker, multipole, sbend, rbend,
 local fringe                                                    in element.flags
 
 local abs, ceil, max, sqrt in math
+-- largest of the values with a NaN kept: math.max(nan, x) is x in LuaJIT, a NaN would pass a check d <= tol
+local function nmax (d, n, ...)
+  if d == d and not (n <= d) then d = n end
+  if select('#', ...) > 0 then return nmax(d, ...) end
+  return d
+end
 
 local toolbox = require 'toolbox'
 local dat = toolbox.data('track.dat')
@@ -858,6 +864,13 @@ function TestTrackCmap:testMixedBeamFields ()
             local d = a[v]-b[v]
             assertAlmostEquals(is_number(d) and d or d:norm(), 0, 1e-14)
           end
+          if rn == 'proton' and pn == 'test_double' then -- control: the beam of the command instead of its own
+            local c, d = run(bm), 0
+            for _,v in ipairs{'x', 'px', 'y', 'py', 't', 'pt'} do
+              local e = c[v]-b[v] ; d = nmax(d, is_number(e) and abs(e) or e:norm())
+            end
+            assertTrue(d > 1e-14, kind..': control, beam of the command not seen')
+          end
         end
       end
     end
@@ -898,6 +911,15 @@ function TestTrackCmap:testNeutralBendFaces ()
       end
     end
   end
+  -- control: a proton sees the dipole powered (k0 on and off differ)
+  local bm = beam {particle='proton', pc=3}
+  local function runp (k0)
+    local seq = sequence {l=0.6, sbend {l=0.6, angle=0.1, k0=k0, straight_field=true, e1=0.02, e2=-0.01, fringe=0}}
+    return select(2, track {sequence=seq, beam=bm, save=false, X0={x=0.001, px=0.002, y=0.003, py=-0.001, t=0.004,
+                                                                    pt=0.01}})[1]
+  end
+  local a, b = runp(0), runp(0.1/0.6)
+  assertTrue(abs(a.px-b.px) > 1e-12, 'control: charged particle, field not seen')
 end
 
 -- A neutral ray remains straight in the survey's global frame, including its time.
@@ -939,6 +961,15 @@ function TestTrackCmap:testNeutralThinBend ()
       end
     end
   end
+  -- control: a proton in the field knl[1] = 0.01 of the thin bend is not on the straight ray
+  local pb  = beam {particle='proton', pc=3}
+  local seq = sequence {l=1, refer='entry', multipole {at=0, angle=0.01, lrad=1, knl={0.01, 0.003}}, drift {at=0, l=1}}
+  local _,geo = survey {sequence=seq, save=false}
+  local _,m = track {sequence=seq, beam=pb, totalpath=true, save=false, X0={x=origin[1], px=origin[2], y=origin[3],
+                     py=origin[4], t=origin[5], pt=origin[6]}}
+  local pz = sqrt(1+2/pb.beta*origin[6]+origin[6]^2-origin[2]^2-origin[4]^2)
+  local q = geo.V+geo.W*vector{m[1].x, m[1].y, 0}
+  assertTrue(abs(q[1]-origin[1]-origin[2]/pz*q[3]) > 1e-13, 'control: charged particle in a field not seen')
 end
 
 function TestTrackCmap:testThinBendAngleKnob ()
@@ -1156,6 +1187,75 @@ function TestTrackBack:testAperture ()
   end
 end
 
+-- maper of a polygon (refman: smaller aperture checked first, a shortcut): every kind is taken; a maper
+-- larger than the polygon on purpose keeps the points between them (the shortcut is used), the polygon
+-- decides outside the maper (circle: lost after b67dea8f removed apmodel.circle)
+function TestTrackBack:testAperMaper ()
+  local bm = beam { particle='proton', energy=3 }
+  local vx, vy = {-1e-3,1e-3,1e-3,-1e-3}, {-1e-3,-1e-3,1e-3,1e-3}
+  local mapers = {
+    { kind='square'     , 2e-3 },                         { kind='rectangle'  , 2e-3, 2e-3 },
+    { kind='circle'     , 2e-3 },                         { kind='ellipse'    , 2e-3, 2e-3 },
+    { kind='rectcircle' , 2e-3, 2e-3, 2e-3 },             { kind='rectellipse', 2e-3, 2e-3, 2e-3, 2e-3 },
+    { kind='racetrack'  , 2e-3, 2e-3, 0.5e-3, 0.5e-3 },   { kind='octagon'    , 2e-3, 2e-3, 0.5e-3, 0.5e-3 },
+  }
+  local pts = { {1.5e-3,0,true}, {0,-1.5e-3,true}, {0.5e-3,0.5e-3,true}, {3e-3,0,false}, {0,2.5e-3,false} }
+  for _,mp in ipairs(mapers) do for _,edir in ipairs{1,-1} do
+    local ap  = { kind='polygon', vx=vx, vy=vy, maper=mp }
+    local seq = sequence { l=2, refer='entry', dir=edir, drift 'd' { l=1, at=0.5, aperture=ap } }
+    for p,X in ipairs(pts) do
+      for _,dir in ipairs{1,-1} do
+        local _, mf = track { sequence=seq, beam=bm, X0={X[1],0,X[2],0,0,0}, dir=dir, save=false, info=0 }
+        assertEquals(mf[1].status ~= 'lost', X[3], 'maper '..mp.kind..' point '..p..' dir '..dir..' edir '..edir)
+      end
+    end
+  end end
+end
+
+-- damap out of the domain of a function (USER: lost as a particle, with a message naming the element
+-- and the cause, MAD does not stop): px = 1.1, pz^2 < 0 in the first drift; the TPSA functions give NaN
+-- as for a particle: lost at the aperture check, kept with NaN without it (as the particle), one warning;
+-- the other damap is unchanged; the TPSA domain errors are back after track, also after an error
+function TestTrackBack:testDamapDomainLost ()
+  local _C, damap, tpsa in MAD
+  local assertFalse in MAD.utest
+  local bm = beam { particle='proton', energy=3 }
+  local Xb, Xg = {0,1.1,0,0,0,0}, {1e-3,-2e-4,5e-4,1e-4,0,1e-4}
+  local function dm (X) return damap{nv=6, mo=2}:set0(X) end
+  local function byid (mf, id) for i=1,mf.tpar do if mf[i].id == id then return mf[i] end end end
+  for _,edir in ipairs{1,-1} do
+    local seq = sequence { l=3, refer='entry', dir=edir, drift 'd1' { at=0, l=1 },
+                           quadrupole 'q' { at=1, l=1, k1=0.1 }, drift 'd2' { at=2, l=1 } }
+    for _,sdir in ipairs{1,-1} do for _,cm in ipairs{false,true} do for _,aper in ipairs{true,false} do
+      local msg = string.format('edir %d sdir %d %s aper %s', edir, sdir, cm and 'C++' or 'Lua', tostring(aper))
+      local _, r = track { sequence=seq, beam=bm, X0={ dm(Xg) }, dir=sdir, cmap=cm, save=false, info=0 }
+      local w = _C.mad_warn_count
+      local _, m = track { sequence=seq, beam=bm, X0={ dm(Xb), dm(Xg) }, dir=sdir, cmap=cm, aper=aper,
+                           save=false, info=0 }
+      assertEquals(_C.mad_warn_count-w, 1, msg..': warnings')
+      assertEquals(_C.mad_tpsa_dnan, 0, msg..': domain errors back')
+      local _, p = track { sequence=seq, beam=bm, X0={ Xb, Xg }, dir=sdir, cmap=cm, aper=aper, save=false, info=0 }
+      assertEquals(m.tpar-m.npar, aper and 1 or 0, msg..': damaps lost')
+      assertEquals(p.tpar-p.npar, aper and 1 or 0, msg..': particles lost')
+      local b, g, pb = byid(m, 1), byid(m, 2), byid(p, 1)
+      assertEquals(b.status == 'lost', aper, msg..': status of the damap')
+      assertEquals(pb.status == 'lost', aper, msg..': status of the particle')
+      if not aper then
+        local v = b.x:get0()+b.px:get0()+b.y:get0()+b.py:get0()+b.t:get0()+b.pt:get0()
+        assertTrue(v ~= v, msg..': damap with NaN')
+        v = pb.x+pb.px+pb.y+pb.py+pb.t+pb.pt
+        assertTrue(v ~= v, msg..': particle with NaN')
+      end
+      for k=1,6 do assertEquals((g[k]-r[1][k]):norm(), 0, msg..': other damap') end
+    end end end
+  end
+  local X = damap{nv=6, mo=1, np=1, po=1, pn={'p'}}
+  local seq = sequence { l=3, refer='entry', sbend 'b' { at=0.5, l=0+X.p, angle=0.1 } }
+  assertFalse(pcall(track, { sequence=seq, beam=bm, X0=X, save=false }))
+  assertEquals(_C.mad_tpsa_dnan, 0, 'domain errors back after an error in track')
+  assertFalse(pcall(\ -> tpsa():set0(-1):sqrt()))
+end
+
 function TestTrackBack:testThinWireZeroContribution ()
   local wire in element
   local damap in MAD
@@ -1174,6 +1274,14 @@ function TestTrackBack:testThinWireZeroContribution ()
     assertEquals(a.px:get0(), p.px)
     assertEquals(a.py:get0(), p.py)
     assertEquals(a.px:get'100000', 0)
+  end
+  -- control: a current of 1e-3 A (l_phy = l_int = 1) is seen in the kick and in its gradient
+  do
+    local seq = sequence { l=1, refer='entry', wire 'w' { at=0, l=0, current=1e-3, l_phy=1, l_int=1,
+                                                         xma=0.01, kckorbit=true, dpx=1e-6, dpy=-2e-6 } }
+    local _, p = track { sequence=seq, beam=bm, X0={0,0,0,0,0,0}, save=false }
+    local _, a = track { sequence=seq, beam=bm, X0=damap{nv=6,mo=1}, save=false }
+    assertTrue(p[1].px ~= -1e-6 and a[1].px:get'100000' ~= 0, 'control: current 1e-3 A not seen')
   end
   local ref
   for _,curr in ipairs {{0,80},{80}} do
@@ -1242,6 +1350,22 @@ function TestTrackBack:testBeamBeamOffMomentum ()
   assertTrue(m[1]:get1():symperr() < 1e-14)
   local _, b = track { sequence=seq, beam=bm, X0=m[1], dir=-1, save=false }
   for i=1,6 do assertTrue((b[1][i]-X0[i]):norm() < 1e-12) end -- order 2 coefficients ~ 1e2
+  -- controls (the former defect): the factor F(beta) = (1+beta beta_b)/(beta+beta_b) (opposite beams, beta_b =
+  -- beta0) at the beta of the particle, beta(pt) = sqrt(1+2pt/beta0+pt^2)/(1/beta0+pt), on the kick of the same
+  -- element alone: the kick at pt = 0.1 changes (rejected by the identity), the map is no longer symplectic (7.7e-5)
+  local sqrt in MAD.gmath
+  local b0 = bm.beta
+  local function F (b) return (1+b*b0)/(b+b0) end
+  local function bpt (pt) return sqrt(1+2*pt/b0+pt^2)/(1/b0+pt) end
+  assertTrue(f[1].px*F(bpt(0.1))/F(b0) ~= f[2].px, 'control: kick at the beta of the particle, pt = 0.1')
+  local s0 = sequence { l=0, refer='entry',
+    beambeam { at=0, sigx=1e-3, sigy=5e-4, xma=1e-3, yma=-5e-4, npart=1e11, kckorbit=true, enabled=true } }
+  local _, k = track { sequence=s0, beam=bm, X0=X0, save=false }
+  assertTrue(k[1]:get1():symperr() < 1e-14)
+  local kap, W = F(bpt(X0.pt))/F(b0), k[1]:copy()
+  W.px = X0.px + (k[1].px-X0.px)*kap
+  W.py = X0.py + (k[1].py-X0.py)*kap
+  assertTrue(W:get1():symperr() > 1e-6, 'control: velocity factor at the beta of the particle, symplecticity')
 end
 
 -- quadrupole with an angle, fastmap and model DKD: the straight DKD drift ignored the curvature
@@ -1269,9 +1393,9 @@ function TestTrackBack:testChangeNrj ()
                         beam {particle='proton',gamma=bm.gamma}} do
     local r = {}
     for _,cmap in ipairs{true, false} do
-      local _, f = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=2}, cmap=cmap, save=false }
-      assertEquals(f.beam.energy, 3.5)
-      local _, b = track { sequence=seq, beam=f.beam, X0=f[1], cmap=cmap, dir=-1, save=false }
+      local _, f = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=2}, cmap=cmap, save=false, mthtol=false }
+      assertEquals(f.beam.energy, 3.5) -- mthtol=false: round trip of 1 kick (1e-13: method 8, 1.1e-14)
+      local _, b = track { sequence=seq, beam=f.beam, X0=f[1], cmap=cmap, dir=-1, save=false, mthtol=false }
       assertEquals(b.beam.energy, 3)
       local I = damap{nv=6, mo=2}
       for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue((b[1][k]-I[k]):norm() < 1e-14, k) end
@@ -1280,6 +1404,92 @@ function TestTrackBack:testChangeNrj ()
     for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue((r[1][k]-r[2][k]):norm() < 1e-15, k) end
     assertEquals(bm.energy, 3)
   end
+end
+
+-- changenrj changes the reference only: the energy E0 + pt p0c and the momenta px p0c, py p0c of the
+-- particle are invariant (damaps: as polynomials), and with totalpath its time of flight over the line
+-- is l/beta of the particle (t - sdir l/beta, px = py = 0); gamma 1.07 (beta0 small), 2.13 and 1000
+-- (beta0 -> 1), charges +1, -1, +2, -3, edir, sdir, particles and damaps (order 2), Lua and C++, within
+-- 8 eps of the scales. Control: the invariants with the new reference momentum wrong by 1e-10 fail
+function TestTrackBack:testChangeNrjInvariants ()
+  local changenrj in element
+  local damap in MAD
+  local is_damap in MAD.typeid
+  local sqrt = math.sqrt
+  local pars = { {particle='proton'}, {particle='antiproton'},
+                 {particle='utest_cnp2', mass=3.7, charge= 2}, {particle='utest_cnm3', mass=10, charge=-3} }
+  local X0 = {x=1e-3, px=2e-4, y=-1e-3, py=3e-4, t=1e-4, pt=2e-3}
+  local function invar (p, b, ctl) -- energy and momenta of the particle (numbers or tpsa)
+    local pc = b.pc*(ctl or 1)
+    return { p.pt*pc + b.energy, p.px*pc, p.py*pc }
+  end
+  local function dif (a, c)
+    local d = 0
+    for i=1,3 do local v = a[i]-c[i] ; d = nmax(d, is_number(v) and abs(v) or v:norm()) end
+    return d
+  end
+  for _,par in ipairs(pars) do for _,g in ipairs{1.07, 2.13, 1000} do
+    local t = {} ; for k,v in pairs(par) do t[k] = v end
+    t.energy = g*(par.mass or 0.93827208816)
+    local b0 = beam(t)
+    local L, tol = 3, 8*eps*b0.energy*1.1
+    for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+      local seq = sequence 'cnrj' { l=L, refer='entry', dir=edir, changenrj 'c' { at=1, dnrj=0.02*b0.energy } }
+      for _,cm in ipairs{true,false} do for _,mo in ipairs{0,2} do
+        local msg = string.format('%s gamma=%g edir=%d sdir=%d %s %s', par.particle, g, edir, sdir,
+                                  cm and 'C++' or 'Lua', mo > 0 and 'damap' or 'particle')
+        local X = mo > 0 and damap{nv=6, mo=mo}:set0(X0) or {x=X0.x, px=X0.px, y=X0.y, py=X0.py, t=X0.t, pt=X0.pt}
+        local _, f = track { sequence=seq, beam=b0, X0=X, dir=sdir, cmap=cm, save=false }
+        local b1 = f.beam
+        assertTrue(abs(b1.energy-b0.energy) > 0.01*b0.energy, msg..': reference energy unchanged')
+        local i0 = invar(mo > 0 and damap{nv=6, mo=mo}:set0(X0) or X0, b0)
+        assertTrue(dif(invar(f[1], b1), i0) <= tol, msg..': energy, momenta')
+        assertTrue(dif(invar(f[1], b1, 1+1e-10), i0) > tol, msg..': wrong reference not seen')
+        if mo == 0 then -- time of flight with totalpath, px = py = 0
+          local P = {x=0, px=0, y=0, py=0, t=0, pt=X0.pt}
+          local _, h = track { sequence=seq, beam=b0, X0=P, dir=sdir, cmap=cm, totalpath=true, save=false }
+          local E = b0.energy + X0.pt*b0.pc
+          local bp = sqrt(1 - (b0.mass/E)^2)
+          assertTrue(abs(h[1].t + sdir*L/bp) <= 8*eps*L/bp, msg..': time of flight')
+        end
+      end end
+    end end
+  end end
+end
+
+-- changedir flips the direction of the elements after it: changedir, element, changedir in a sequence of
+-- direction e = the element in a sequence of direction -e, with totalpath (the path of the element counted
+-- in its direction) and without, gamma 2.13 and 1000 (beta0 -> 1), charges +1, -3, edir, sdir, damaps
+-- (order 2), Lua and C++; bound 64 eps of the largest norm of the map. Control: k1 of the element between
+-- the changedir times 1 + 1e-10 is seen
+function TestTrackBack:testChangedirTotalpath ()
+  local changedir in element
+  local damap in MAD
+  local X = {x=1e-3, px=1e-4, y=-5e-4, py=2e-4, t=1e-5, pt=1e-4}
+  local bms = { beam {particle='proton', gamma=2.13}, beam {particle='proton', gamma=1000},
+                beam {particle='utest_cdm3', mass=10, charge=-3, energy=21.3} }
+  local function bend (f) return sbend 'b' { at=1, l=1, angle=0.02, k1=0.1*(f or 1), e1=0.01 } end
+  for ib,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs{1,-1} do
+    local function cdir (f)
+      return sequence 'cd1' { l=3, refer='entry', dir=edir, changedir 'c1' { at=0.9 }, bend(f),
+                              changedir 'c2' { at=2.1 } }
+    end
+    local s2 = sequence 'cd2' { l=3, refer='entry', dir=-edir, bend() }
+    for _,tp in ipairs{false,true} do for _,cm in ipairs{true,false} do
+      local msg = string.format('beam %d edir=%d sdir=%d totalpath=%s %s', ib, edir, sdir, tostring(tp),
+                                cm and 'C++' or 'Lua')
+      local function run (s)
+        local _, m = track { sequence=s, beam=bm, X0=damap{nv=6, mo=2}:set0(X), dir=sdir, totalpath=tp, cmap=cm,
+                             save=false }
+        return m[1]
+      end
+      local a, b, c = run(cdir()), run(s2), run(cdir(1+1e-10))
+      local d, dc, s = 0, 0, 0
+      for i=1,6 do d, dc, s = nmax(d, (a[i]-b[i]):norm()), nmax(dc, (c[i]-b[i]):norm()), nmax(s, b[i]:norm()) end
+      assertTrue(d <= 64*eps*s, string.format('%s: changedir sandwich %.1e (bound %.1e)', msg, d, 64*eps*s))
+      assertTrue(dc > 64*eps*s, msg..': k1 x (1+1e-10) not seen')
+    end end
+  end end end
 end
 
 -- sbend, rbend with multipoles: they are integrated by thin kicks; the numeric method of the command
@@ -1301,7 +1511,7 @@ function TestTrackBack:testBendGradientMethod ()
     local e = {l=l, angle=angle, k1=k1, fringe=0, kill_ent_fringe=true, kill_exi_fringe=true, at=0}
     for k,v in pairs(elm or {}) do e[k] = v end
     local c = {sequence=sequence {l=l, refer='entry', sbend(e)}, beam=bm, X0=damap{nv=6, mo=1},
-               cmap=cmap, save=false}
+               cmap=cmap, save=false, mthtol=false} -- rule at the bounds grdmax
     for k,v in pairs(cmd or {}) do c[k] = v end
     local _, f = track(c)
     local R, ax, ay, r, k = f[1]:get1(), blk((angle/l)^2+k1), blk(-k1), 0, 0
@@ -1325,7 +1535,7 @@ function TestTrackBack:testBendGradientMethod ()
     assertTrue(Ra ~= Rc)
     local function xk2 (elm, cmd)                             -- k2 only (no k1): phi = 0.070, method 4
       local e = {l=l, angle=angle, k2=1, at=0} ; for k,v in pairs(elm or {}) do e[k] = v end
-      local c = {sequence=sequence {l=l, refer='entry', sbend(e)}, beam=bm, cmap=cmap, save=false,
+      local c = {sequence=sequence {l=l, refer='entry', sbend(e)}, beam=bm, cmap=cmap, save=false, mthtol=false,
                  X0={x=1e-2, px=1e-4, y=5e-3, py=-1e-4, t=0, pt=1e-3}}
       for k,v in pairs(cmd or {}) do c[k] = v end
       local _, f = track(c) ; return f[1].x
@@ -1335,11 +1545,11 @@ function TestTrackBack:testBendGradientMethod ()
     assertTrue(xk2() ~= xk2({method=6}))
     assertTrue(abs(xk2() - xk2({method=2})) > 1e-7)
     assertTrue(abs(xk2() - xk2(nil, {method=8, nslice=8})) < 2e-7)
-    local n = ffi.C.mad_warn_count                            -- element and named methods kept
-    assertTrue(err(0.057019, cmap, {method=2}) > 1e-2)
+    local n = ffi.C.mad_warn_count                            -- element and named methods kept: method 2
+    assertTrue(err(0.057019, cmap, {method=2}) > 1e-2)        -- warned by the rule ((q)), teapot2 has no bound
     assertTrue(err(0.057019, cmap, {method='teapot2'}) > 0)
     assertTrue(err(0.057019, cmap, nil, {method='teapot2'}) > 0)
-    assertEquals(ffi.C.mad_warn_count - n, 0)
+    assertEquals(ffi.C.mad_warn_count - n, 1)
     assertTrue(err(0.057019, cmap, nil, {nslice=3}) < 1e-4)   -- phi = 0.175: method 6, 3 slices
     local kw = (0.4/l)^2                                      -- slices as the integrators see them:
     local w = {0.8, 0.1, 0.1}                                 -- weights, longest slice phi = 0.32: method 6
@@ -1503,7 +1713,7 @@ function TestTrackBack:testGradientWedge ()
   end
   local function dif (a, b)
     local d = 0
-    for _,v in ipairs{'x','px','y','py','t'} do d = max(d, (a[v]-b[v]):norm()) end
+    for _,v in ipairs{'x','px','y','py','t'} do d = nmax(d, (a[v]-b[v]):norm()) end
     return d
   end
   for _,c in ipairs{ {0.3, 30, fringe.bend}, {0.3, 30, fringe.comb}, {-0.2, 45, fringe.comb},
@@ -1517,6 +1727,11 @@ function TestTrackBack:testGradientWedge ()
       local P = map(k, 0, 0, frng, cmap, damap{nv=6, mo=2})  -- exit: body then kick
       P.px = P.px + kt*(P.x^2 - P.y^2) ; P.py = P.py - 2*kt*P.x*P.y
       assertTrue(dif(map(k, 0, e, frng, cmap, damap{nv=6, mo=2}), P) < 10*h)
+      -- control: the small angle form k e of MAD8 and PTC is seen (tan e - e: 7e-2 relative at 30 deg)
+      local C = damap{nv=6, mo=2}
+      C.px = C.px + k*e*(C.x^2 - C.y^2) ; C.py = C.py - 2*k*e*C.x*C.y
+      assertTrue(dif(map(k, e, 0, frng, cmap, damap{nv=6, mo=2}), map(k, 0, 0, frng, cmap, C)) > 100*h,
+                 'control: small angle form k e')
     end
   end
 end
@@ -1666,6 +1881,63 @@ function TestTrackBack:testLinmap ()
   end
 end
 
+-- linmap over the matrix: charges +1, -1, +2, -3 (strengths k/|q| of the cell), sequence direction +1,
+-- -1, particles and damaps, Lua and C++. Forward: the tracked section of the cell between the markers
+-- (independent: quadrupoles and drifts, the betas from twiss of the same beam). Direction of the
+-- sequence -1: the map as given (a user map has no field to flip; the multipoles of genmap follow the
+-- multipole rule, testGenmapThinLens). Backward: the inverse. Particle = order 0 of the damap. Bound:
+-- the rounding of the twiss functions and of the 4 maps of the section, 64 eps of the largest
+-- coefficient. Control: beta11 at the exit times 1 + 1e-10 is seen
+function TestTrackBack:testLinmapMatrix ()
+  local linmap, marker in element
+  local twiss, damap in MAD
+  local bms = { beam {particle='proton', energy=3}, beam {particle='antiproton', energy=3},
+                beam {particle='utest_lmp2', mass=3.7, charge= 2, energy=20},
+                beam {particle='utest_lmm3', mass=10 , charge=-3, energy=50} }
+  local Xp  = {x=1e-3, px=2e-4, y=-1e-3, py=3e-4, t=1e-4, pt=2e-3}
+  local co  = {'x','px','y','py','t','pt'}
+  local function cpy (p) return {x=p.x, px=p.px, y=p.y, py=p.py, t=p.t, pt=p.pt} end
+  local function dist (A, B) -- largest difference of the 4x4 transverse blocks, largest coefficient
+    local d, s = 0, 0
+    for i=1,4 do for j=1,4 do d, s = nmax(d, abs(A:get(i,j)-B:get(i,j))), nmax(s, abs(B:get(i,j))) end end
+    return d, s
+  end
+  for ib,bm in ipairs(bms) do
+    local q = abs(bm.charge)
+    local cell = sequence 'cellm' { l=10, refer='entry', quadrupole 'qf' { l=1, k1=0.25/q, at=0 },
+                   marker 'm0' { at=2 }, quadrupole 'qd' { l=1, k1=-0.22/q, at=5 }, marker 'm1' { at=8 } }
+    local tw = twiss { sequence=cell, beam=bm, info=0 }
+    local function b0 (n, f)
+      local r = tw[n]
+      return { beta11=r.beta11*(f or 1), alfa11=r.alfa11, mu1=r.mu1, beta22=r.beta22, alfa22=r.alfa22, mu2=r.mu2 }
+    end
+    local _, mt = track { sequence=cell, beam=bm, X0=damap{nv=6, mo=1}, range='m0/m1', save=false }
+    local R = mt[1]:get1()
+    for _,edir in ipairs{1,-1} do
+      local function lseq (f)
+        return sequence 'lmm' { l=0, refer='entry', dir=edir, linmap 'lm' { l=0, bet0=b0'm0', bet1=b0('m1', f), at=0 } }
+      end
+      local seq = lseq()
+      for _,cmap in ipairs{true, false} do
+        local msg = string.format('beam %d, edir %d, cmap %s', ib, edir, tostring(cmap))
+        local _, ml = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=1}:set0(Xp), cmap=cmap, save=false }
+        local d, s = dist(ml[1]:get1(), R)
+        assertTrue(d <= 64*eps*s, string.format('%s: linmap vs section %.1e (bound %.1e)', msg, d, 64*eps*s))
+        local _, mp = track { sequence=seq, beam=bm, X0=cpy(Xp), cmap=cmap, save=false }
+        for i,k in ipairs(co) do assertEquals(mp[1][k], ml[1][i]:get0(), msg..', particle '..k) end
+        local _, mb = track { sequence=seq, beam=bm, X0=ml[1], cmap=cmap, dir=-1, save=false }
+        local B = mb[1]:get1()
+        for i=1,4 do for j=1,4 do
+          assertTrue(abs(B:get(i,j) - (i == j and 1 or 0)) <= 64*eps*s*s, msg..': backward of forward')
+        end end
+        for i,k in ipairs(co) do assertTrue(abs(mb[1][i]:get0()-Xp[k]) <= 64*eps*s, msg..', backward '..k) end
+        local _, mc = track { sequence=lseq(1+1e-10), beam=bm, X0=damap{nv=6, mo=1}, cmap=cmap, save=false }
+        assertTrue(dist(mc[1]:get1(), R) > 64*eps*s, msg..': beta11 x (1+1e-10) not seen')
+      end
+    end
+  end
+end
+
 -- wiggler: wrong pole profile index (nil, always failed), only the first pole kicked (nmul and
 -- C/C++ flow reset by each pole track); the poles of the default profile cancel
 function TestTrackBack:testWigglerPoles () -- was shadowed by the second testWiggler
@@ -1681,6 +1953,12 @@ function TestTrackBack:testWigglerPoles () -- was shadowed by the second testWig
   local _, m1 = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=2}, cmap=true , save=false }
   local _, m2 = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=2}, cmap=false, save=false }
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue((m1[1][k]-m2[1][k]):norm() < 1e-15, k) end
+  -- control: 9 poles with the end poles at 0.3 (alternating sum of the weights 0.1, a symmetric profile
+  -- of an even number of poles always cancels) is seen
+  local sqc = sequence { l=3, refer='entry',
+                         wiggler 'w' { l=1, hkick=1e-3, vkick=-2e-3, at=1, npole=9, wpole={0.3,0.75} } }
+  local _, c = track { sequence=sqc, beam=bm, X0={0,0,0,0,0,0}, save=false }
+  assertTrue(math.abs(c[1].px) > 1e-17 and math.abs(c[1].py) > 1e-17, 'control: 9 poles, wpole {0.3, 0.75} not seen')
 end
 
 -- fastmap quadrupole with an angle: the curvature kick used pz(px,py) and moved x,y explicitly
@@ -1708,31 +1986,142 @@ function TestTrackBack:testQuadAngleFastmap ()
   for _,k in ipairs{'x','px','y','py','t','pt'} do assertTrue(math.abs(f[k]-e[k]) < 1e-5, k) end
 end
 
--- Finite-gap fringe: match the physical second-order kick and its rigidity
--- dependence; on-momentum linear optics remains consistent with MAD-X/PTC.
+-- Independent scalar reference of a sbend with finite-gap fringes (k0 = angle/l, charge +1, forward),
+-- written from the physics, not from the maps of dynmap. Plane (X,Z) of the bend, frame of angle a:
+-- x = (cos a, sin a), s = (-sin a, cos a); the bend turns the frame by +angle around (-rho, 0); face 1 is
+-- the entrance frame turned by e1, face 2 the exit frame turned back by e2 (e1 = e2 = angle/2: parallel).
+-- Exact geometry: straight lines from the entrance plane to face 1 and from face 2 to the exit plane,
+-- helix in the uniform field h between the faces (the horizontal momentum turns at the rate h/pp,
+-- pp^2 = (1+delta)^2 - py^2; crossing of face 2 by Newton). Each face, field step b (+h entering, -h
+-- leaving), K = fint*hgap or fintx*hgap: mixed generating function F(Q,p) = Q.p - G(Y;p) of Forest's
+-- fringe with the finite gap and the SAD term, G = b tan(psi) Y^2/2 + b^2 Y^4/(72 K (1+delta)),
+-- psi = atan(u) - 2bK v/pz, u = xp/(1+yp^2), v = (1+xp^2(2+yp^2))/(1+u^2), xp, yp = px/pz, py/pz;
+-- q = Q - dG/dp, P = p - dG/dQ, Y implicit (Newton), derivatives by complex step; then (wc4) the soft-edge
+-- flow of order k0^2, generator c4 y^3 py, c4 = +-b^2/(6(1+delta)^2), exact: y/sqrt(1-2 c4 y^2),
+-- py (1-2 c4 y^2)^(3/2), t + dc4/dpt y^3 py (y^3 py invariant).
+local function bend_fringe_ref (X0, o, beta, wc4)
+  local complex in MAD
+  local csqrt, catan, ctan = MAD.gmath.sqrt, MAD.gmath.atan, MAD.gmath.tan
+  local sin, cos, sqrt, abs = math.sin, math.cos, math.sqrt, math.abs
+  local l, ang, hg = o.l, o.angle, o.hgap
+  local h = ang/l
+  local x, px, y, py, t, pt = X0[1], X0[2], X0[3], X0[4], X0[5], X0[6]
+  local dpp, ct, cs = 1 + 2*pt/beta + pt*pt, 1/beta + pt, 1e-100
+
+  local function fringe (b, K)
+    local function G (Y, px_, py_, pt_)
+      local dpp_ = 1 + 2*pt_/beta + pt_*pt_
+      local pz   = csqrt(dpp_ - px_*px_ - py_*py_)
+      local xp, yp = px_/pz, py_/pz
+      local u = xp/(1 + yp*yp)
+      local v = (1 + xp*xp*(2 + yp*yp))/(1 + u*u)
+      return ctan(catan(u) - 2*b*K*v/pz)*b*Y*Y/2 + b*b/(72*K)/csqrt(dpp_)*(Y*Y)*(Y*Y) -- no ^ (complex step)
+    end
+    local function dG (i, Y) -- derivative of G with respect to (Y, px, py, pt)[i], old momenta
+      local a = {Y, px, py, pt} ; a[i] = complex(a[i], cs)
+      return G(a[1], a[2], a[3], a[4]).im/cs
+    end
+    local ky, Y = 2*dG(3, 1), y -- dG/dpy = ky Y^2/2: solve Y - ky Y^2/2 = y
+    for _=1,20 do
+      local d = (Y - ky*Y*Y/2 - y)/(1 - ky*Y) ; Y = Y - d
+      if abs(d) <= 1e-18 then break end
+    end
+    x, py, t, y = x + dG(2, Y), py - dG(1, Y), t + dG(4, Y), Y
+    if wc4 then
+      local function c4 (p) return (b > 0 and 1 or -1)*b*b/(6*(1 + 2*p/beta + p*p)) end
+      local w = 1 - 2*c4(pt)*y*y
+      t = t + c4(complex(pt, cs)).im/cs*(y*y*y)*py
+      y, py = y/sqrt(w), py*w*sqrt(w)
+      -- orbit shift of the soft edge (tanh profile): exact flow of csh px/pz, csh = -(pi^2/6) (2 K)^2 b
+      local pz = sqrt(dpp - px*px - py*py)
+      local cz = -(math.pi^2/6)*(2*K)^2*b/(pz*pz*pz)
+      x, y, t = x + cz*(dpp - py*py), y + cz*px*py, t - cz*px*ct
+    end
+  end
+
+  local function rot  (a, v) return {cos(a)*v[1] - sin(a)*v[2], sin(a)*v[1] + cos(a)*v[2]} end
+  local function dot  (a, b) return a[1]*b[1] + a[2]*b[2] end
+  local function axpy (s, a, b) return {s*a[1] + b[1], s*a[2] + b[2]} end -- s a + b
+  local function frame (a) return rot(a, {1,0}), rot(a, {0,1}) end
+  local O1, O2 = {0,0}, {l/ang*(cos(ang) - 1), l/ang*sin(ang)}
+  local x0, s0 = frame(0)
+  local x1, s1 = frame(o.e1)
+  local x2, s2 = frame(ang - o.e2)
+  local xe, se = frame(ang)
+  local function line (Oa, xa, sa, Ob, xb, sb) -- straight line from plane (Oa, xa, sa) to plane (Ob, xb, sb)
+    local r = axpy(x, xa, Oa)
+    local P = axpy(sqrt(dpp - px*px - py*py), sa, axpy(px, xa, {0,0}))
+    local lam = -dot(sb, axpy(-1, Ob, r))/dot(sb, P)
+    r = axpy(lam, P, r)
+    x, px, y, t = dot(xb, axpy(-1, Ob, r)), dot(xb, P), y + lam*py, t - lam*ct
+  end
+
+  line(O1, x0, s0, O1, x1, s1)
+  fringe(h, o.fint*hg)
+  do -- helix from face 1 to face 2
+    local pp = sqrt(dpp - py*py)
+    local r  = axpy(x, x1, O1)
+    local u0 = axpy(sqrt(dpp - px*px - py*py)/pp, s1, axpy(px/pp, x1, {0,0}))
+    local R, Ju0 = pp/h, {-u0[2], u0[1]}
+    local function pos (a) return axpy(R*(1 - cos(a)), Ju0, axpy(R*sin(a), u0, r)) end
+    local a = ang
+    for _=1,20 do
+      local d = dot(s2, axpy(-1, O2, pos(a)))/(R*dot(s2, rot(a, u0))) ; a = a - d
+      if abs(d) <= 1e-18 then break end
+    end
+    x, px, y, t = dot(x2, axpy(-1, O2, pos(a))), pp*dot(x2, rot(a, u0)), y + py*a/h, t - ct*a/h
+  end
+  fringe(-h, o.fintx*hg)
+  line(O2, x2, s2, O2, xe, se)
+  return {x, px, y, py, t + l/beta, pt} -- design length l at the speed beta
+end
+
+-- Finite-gap fringe (fint, fintx, hgap), faces e1, e2, off momentum: orbits of the C++ and Lua maps
+-- against bend_fringe_ref (above) at 1e-12. Its form without the k0^2 flow is calibrated on the values
+-- of 397c6baa (independent generating-function reference, script not kept, without the k0^2 flow and the
+-- orbit shift of the soft edge) and must fail against the maps (control: y off by 1e-8). On-momentum linear optics consistent with MAD-X/PTC.
 function TestTrackBack:testBendFringe ()
   local damap in MAD
   local bm  = beam { particle='positron', energy=3 }
-  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=2, angle=2*pi/8, e1=0.1, e2=-0.15,
-                         hgap=0.03, fint=0.7, fintx=0.4, at=0 } }
+  local o   = { l=2, angle=2*pi/8, e1=0.1, e2=-0.15, hgap=0.03, fint=0.7, fintx=0.4 }
+  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=o.l, angle=o.angle, e1=o.e1, e2=o.e2,
+                         hgap=o.hgap, fint=o.fint, fintx=o.fintx, at=0 } }
   local X0  = { {3e-3,-2e-3,-4e-3,3e-3,1e-4,2e-3}, {-5e-3,1e-3,6e-3,-2e-3,0,-3e-3} }
-  -- Independent scalar generating-function reference (complex-step derivatives).
-  local ref = { { 0.00022484466845977107, -0.00076826308391045317, 0.0022469842107639419, 0.0032694439812599599, -0.0010307233290347407, 0.002 },
-                { -0.0043233392446499781, 8.7725761240775579e-05, 0.0015965146092973891, -0.0020978253316685232, 0.0035246725854089366, -0.0030000000000000001 } }
-  local _, f = track { sequence=seq, beam=bm, X0=X0, save=false }
+  local v397 = { { 0.00022484466845977107, -0.00076826308391045317, 0.0022469842107639419, 0.0032694439812599599, -0.0010307233290347407, 0.002 },
+                 { -0.0043233392446499781, 8.7725761240775579e-05, 0.0015965146092973891, -0.0020978253316685232, 0.0035246725854089366, -0.0030000000000000001 } }
+  local nm, ref, ref0 = {'x','px','y','py','t','pt'}, {}, {}
   for i=1,2 do
-    local p = f[i]
-    for j,k in ipairs{'x','px','y','py','t','pt'} do
-      assertAlmostEquals(p[k], ref[p.id][j], 1e-12, k)
+    ref[i], ref0[i] = bend_fringe_ref(X0[i], o, bm.beta, true), bend_fringe_ref(X0[i], o, bm.beta, false)
+    for j,k in ipairs(nm) do assertAlmostEquals(ref0[i][j], v397[i][j], 1e-12, 'calibration '..k) end
+  end
+  for _,cmap in ipairs{true, false} do
+    local _, f = track { sequence=seq, beam=bm, X0=X0, cmap=cmap, save=false }
+    for i=1,2 do
+      local p = f[i]
+      for j,k in ipairs(nm) do
+        assertAlmostEquals(p[k], ref[p.id][j], 1e-12, k..' cmap='..tostring(cmap))
+      end
+      assertTrue(math.abs(p.y - ref0[p.id][3]) > 1e-9, 'control: k0^2 flow not seen')
     end
   end
-  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=2, angle=2*pi/8, e1=0.1, e2=0.1,
-                         hgap=0.02, fint=0.5, at=0 } }
+  -- linear optics: the reference without the orbit shift is MAD-X/PTC; the shift shortens the path in
+  -- the body, hence the vertical edge focusing (M33 +7.6e-6): maps against the reference with the shift
+  local o2  = { l=2, angle=2*pi/8, e1=0.1, e2=0.1, hgap=0.02, fint=0.5, fintx=0.5 }
+  local seq = sequence { l=2, refer='entry', sbend 'mb' { l=o2.l, angle=o2.angle, e1=o2.e1, e2=o2.e2,
+                         hgap=o2.hgap, fint=o2.fint, at=0 } }
+  local function dy (j, wc4) -- d(y, py)/dy at the origin, central differences of the reference
+    local d = 1e-5
+    local p = bend_fringe_ref({0,0, d,0,0,0}, o2, bm.beta, wc4)
+    local q = bend_fringe_ref({0,0,-d,0,0,0}, o2, bm.beta, wc4)
+    return (p[j]-q[j])/(2*d)
+  end
+  assertAlmostEquals(dy(3, false),  0.9275167071 , 1e-9, 'M33 MAD-X/PTC')
+  assertAlmostEquals(dy(4, false), -0.06985637906, 1e-9, 'M43 MAD-X/PTC')
   for _,cmap in ipairs{true, false} do
     local _, m = track { sequence=seq, beam=bm, X0=damap{nv=6, mo=1}, cmap=cmap, save=false }
     local M = m[1]:get1()
-    assertAlmostEquals(M:get(3,3),  0.9275167071 , 1e-10)
-    assertAlmostEquals(M:get(4,3), -0.06985637906, 1e-11)
+    assertAlmostEquals(M:get(3,3), dy(3, true), 1e-9, 'M33')
+    assertAlmostEquals(M:get(4,3), dy(4, true), 1e-9, 'M43')
   end
 end
 
@@ -1945,7 +2334,8 @@ function TestTrackBack:testChargeConjugation ()
   end end end
 end
 
--- the equivalent quadrupole of an ackicker (ac_bet) uses the charge of the particle's own beam
+-- the equivalent quadrupole of an ackicker (ac_bet) is in the frame of the beam (decision 2026-12-07): the
+-- same kick for a particle of the command beam, of its own beam and of the other charge; control: kicked
 function TestTrackBack:testACQuadOwnBeam ()
   local hackicker in element
   local seq = sequence 'seq' {refer='entry', l=2,
@@ -1955,7 +2345,8 @@ function TestTrackBack:testACQuadOwnBeam ()
   for _,cm in ipairs{false,true} do
     local _, m1 = track {sequence=seq, beam=pb, cmap=cm, X0={{x=1e-3},{x=1e-3, beam=ab}}}
     local _, m2 = track {sequence=seq, beam=ab, cmap=cm, X0={{x=1e-3}}}
-    assertTrue(m1[1].px ~= m2[1].px)
+    assertTrue(m1[1].px ~= 0)
+    assertAlmostEquals(m1[1].px, m2[1].px, eps*abs(m2[1].px))
     assertAlmostEquals(m1[2].px, m2[1].px, eps*abs(m2[1].px))
   end
 end
@@ -2075,6 +2466,8 @@ function TestTrackBack:testWigglerPoleFaces ()
     assertAlmostEquals(m43(run({}, cm)), foc, 2e-8)                -- hard edges
     for d,v in pairs(ref) do                                       -- edges of width d
       assertAlmostEquals(m43(run({hgap=d/2, fint=0.5}, cm)), v, 1e-11, 'd='..d)
+      local c = m43(run({hkick=2e-3*(1+1e-4), hgap=d/2, fint=0.5}, cm)) -- control: x (1 + 2e-4)
+      assertTrue(abs(c-v) > 1e-11, 'control: hkick x (1+1e-4) not seen, d='..d)
     end
     local v = run({hkick=0, vkick=2e-3}, cm)                       -- horizontal field
     assertAlmostEquals(m21(v), m43(run({}, cm)), 1e-15)
@@ -2121,11 +2514,11 @@ end
 
 -- minimum method (numeric method of the command; method of the element kept): the method used is
 -- identified by the equality of the result with the one of that method set on the element
-local function methodUsed (kind, a, o)
+local function methodUsed (kind, a, o) -- rule at the bounds grdmax (mthtol=false; default 1e-8: testMethodOptions)
   local ky = {'x','px','y','py','t','pt'}
   local function run (a)
     local e = { at=0, l=1 } for k,v in pairs(a) do e[k] = v end
-    local t = { sequence=sequence { l=1, refer='entry', element[kind](e) }, save=false,
+    local t = { sequence=sequence { l=1, refer='entry', element[kind](e) }, save=false, mthtol=false,
                 beam=beam { particle='proton', energy=450 },
                 X0={{x=1e-3, px=1e-4, y=-1e-3, py=5e-5, t=0, pt=1e-3}} }
     for k,v in pairs(o or {}) do t[k] = v end
@@ -2165,7 +2558,26 @@ function TestTrackBack:testMinimumMethodStraight ()
     assertEquals(methodUsed('octupole' , {k3=100}, o), '4')
     assertEquals(methodUsed('octupole' , {k3=1e5}, o), '6')                       -- phi = 0.22
     assertEquals(methodUsed('sextupole', {k2=1}, {cmap=cm, method=6}), '6')       -- higher kept
-    assertEquals(methodUsed('quadrupole', {k1=0.1, model='DKD'}, o), '2')         -- see quadrupole
+  end
+end
+
+-- model DKD asked, on the element or the command: the method as it is for all the elements, no rule raises
+-- it (model of benchmarks, USER 2026-12-08: "Oui, telle quelle" puisque sinon cela risque de biaiser les
+-- benchmarks); not set: the rules (was: DKD raised by the rules of the kicks with a gradient, a6b8f09e and
+-- 4e30d7ba); the wiggler (DKD of its kind) follows the command
+function TestTrackBack:testMinimumMethodDKD ()
+  for _,cm in ipairs{false,true} do
+    local o, d = {cmap=cm}, {cmap=cm, model='DKD'}
+    for _,c in ipairs{ {'sbend', {angle=5e-3}, '2,4,6,8'}, {'rbend', {angle=5e-3}, '2,4,6,8'},
+                       {'quadrupole', {k1=0.1}, ''}, {'quadrupole', {k1=0.1, knl={0,0,0.01}}, '6'},
+                       {'sextupole', {k2=300}, '8'}, {'kicker', {hkick=2e-3}, '6'},
+                       {'solenoid', {ks=0.3, knl={0,0.3}}, '8'} } do
+      local a = {model='DKD'} ; for k,v in pairs(c[2]) do a[k] = v end
+      assertEquals(methodUsed(c[1], c[2], o), c[3], c[1]..', not set')
+      assertEquals(methodUsed(c[1], a, o), '2', c[1]..', DKD of the element')
+      assertEquals(methodUsed(c[1], c[2], d), '2', c[1]..', DKD of the command')
+      assertEquals(methodUsed(c[1], a, {cmap=cm, method=8}), '8', c[1]..', DKD, method 8')
+    end
   end
 end
 
@@ -2175,13 +2587,14 @@ end
 -- pure elements keep the method of the command (was: 6 at least)
 function TestTrackBack:testMinimumMethodCombined ()
   for _,cm in ipairs{false,true} do
-    local o = {cmap=cm}
-    assertEquals(methodUsed('quadrupole' , {k1=0.1}, o), '2')                          -- pure
-    assertEquals(methodUsed('quadrupole' , {k1=0.1, k1s=0.05}, o), '2')                -- pure, skew
-    assertEquals(methodUsed('quadrupole' , {k1=0.1, model='DKD'}, o), '2')             -- model asked
+    local o, s = {cmap=cm}, {cmap=cm, model='TKT'} -- s: Yoshida, single kick of the method 2
+    assertEquals(methodUsed('quadrupole' , {k1=0.1}, s), '2')                          -- pure
+    assertEquals(methodUsed('quadrupole' , {k1=0.1, k1s=0.05}, s), '2')                -- pure, skew
+    assertEquals(methodUsed('quadrupole' , {k1=0.1}, o), '')                           -- 1 mm: nodes of Gauss-Lobatto
+    assertEquals(methodUsed('quadrupole' , {k1=0.1, model='DKD'}, o), '2')             -- DKD asked: as it is
     assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}}, o), '6')
     assertEquals(methodUsed('quadrupole' , {k1=0.1, k1s=0.05, knl={0,0,0,1}}, o), '6')
-    assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}, model='DKD'}, o), '6')
+    assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}, model='DKD'}, o), '2')
     assertEquals(methodUsed('quadrupole' , {k1=0.1, k2=300}, o), '8')                  -- phi = 0.55
     assertEquals(methodUsed('quadrupole' , {k2=1}, o), '4')                            -- a sextupole
     assertEquals(methodUsed('quadrupole' , {k1=0.1, knl={0,0,0.01}}, {cmap=cm, method=8}), '8')
@@ -2245,7 +2658,7 @@ function TestTrackBack:testRFGaussLegendre ()
   local ky = {'x','px','y','py','t','pt'}
   local function dif (a, b)
     local d = 0
-    for _,k in ipairs(ky) do local e = a[k]-b[k] ; d = max(d, is_number(e) and abs(e) or e:norm()) end
+    for _,k in ipairs(ky) do local e = a[k]-b[k] ; d = nmax(d, is_number(e) and abs(e) or e:norm()) end
     return d
   end
   for _,c in ipairs{ {450, 4e-15}, {1.938272, 1e-8} } do
@@ -2289,7 +2702,7 @@ function TestTrackBack:testBendBodyWeakField ()
     return f[1]
   end
   local D = \ -> damap{nv=6, mo=2}:set0(X0)
-  local function dif (a, b) local d = 0 for _,k in ipairs(ky) do d = math.max(d, (a[k]-b[k]):norm()) end return d end
+  local function dif (a, b) local d = 0 for _,k in ipairs(ky) do d = nmax(d, (a[k]-b[k]):norm()) end return d end
   for _,c in ipairs{ {'sbend', {angle=1e-9}}, {'sbend', {angle=1e-6, k0=2e-6}}, {'sbend', {angle=1e-2, k0=1e-8}},
                      {'sbend', {angle=1e-2, k0=0}}, {'rbend', {angle=1e-8, true_rbend=true}},
                      {'rbend', {angle=1e-4, k0=0, true_rbend=true}} } do
@@ -2450,6 +2863,31 @@ function TestTrackMADX:testAperFrame ()
   for i=1,#pts do assertEquals(a[i], b[i], 'point '..i) assertEquals(c[i], b[i], 'point '..i) end
   -- SixTrack roffpos (offsets first, then rotation by -tilt), MAD-X track ignores aper_tilt
   assertEquals({a[1],a[2],a[3],a[4],a[5],a[6]}, {false,true,false,false,true,false})
+  -- grid of 21 x 21 points against the transformation written here: u, v = x - xoff, y - yoff, then the
+  -- point rotated by -tilt, lost if |u'| > 3e-3 or |v'| > 0.5e-3 (points within 1e-9 of an edge skipped);
+  -- control: the rotation by +tilt disagrees on some points
+  local function hand (x, y, t)
+    local u, v = x-1e-3, y-0.2e-3
+    local xr, yr = math.cos(t)*u + math.sin(t)*v, -math.sin(t)*u + math.cos(t)*v
+    return math.abs(xr) > 3e-3 or math.abs(yr) > 0.5e-3,
+           math.min(math.abs(math.abs(xr)-3e-3), math.abs(math.abs(yr)-0.5e-3))
+  end
+  local grid = {}
+  for i=0,20 do for j=0,20 do grid[#grid+1] = {-3e-3+i*4e-4, -2e-3+j*2e-4} end end
+  pts = grid
+  local g = lost(MADX.collimator { at=1, apertype='rectangle', aperture={3e-3, 0.5e-3},
+                                   aper_tilt=0.5, aper_offset={1e-3, 0.2e-3} })
+  local n, nc, nl = 0, 0, 0
+  for i,p in ipairs(grid) do
+    local l, d = hand(p[1], p[2], 0.5)
+    if d > 1e-9 then
+      n = n+1 ; assertEquals(g[i], l, 'grid point '..i)
+      if l then nl = nl+1 end
+      if (hand(p[1], p[2], -0.5)) ~= g[i] then nc = nc+1 end
+    end
+  end
+  assertTrue(n > 400 and nl > 50 and n-nl > 50, 'grid '..n..' '..nl)
+  assertTrue(nc > 0, 'control: rotation by +tilt not seen')
 end
 
 -- particles lost with the default aperture check (status per id)
@@ -2634,6 +3072,127 @@ function TestTrackMADX:testAperN1ConcavePolygon ()
       assertEquals(#a, 1)
       assertAlmostEquals(a.n1min, 1, 1e-12)
     end
+  end
+end
+
+-- Non-convex pipe (polygon): the halo swept along the design dispersion (centers c-D to c+D) fits in the
+-- pipe, against an independent reference: the largest t such that the convex hull of the two extreme halos
+-- (monotone chain) has its boundary inside the pipe (dense sampling) and no pipe vertex inside, bisection.
+-- Spike between two halo apex rays, spike in the band swept by the dispersion only, spike across the path
+-- of the centers (n1=0); vertex lists rotated and reversed, both dispersion signs; a convex polygon gives
+-- the rectangle (was: n1 up to 3.2x too large, or 0.70 instead of 0, rays of the halo apexes only and
+-- the two dispersion ends)
+function TestTrackMADX:testAperN1SweptPolygon ()
+  local aper_n1, mtable in MAD
+  local cos, sin in math
+  local marker in element
+  local bm = beam { particle='proton', energy=7, ex=1, ey=1 }
+  local hx, hy = {}, {} -- halo {1,1,1,1}: 36 apexes on the unit circle (MAD-X)
+  for k=0,35 do hx[k+1], hy[k+1] = cos(k*pi/18), sin(k*pi/18) end
+  local function inpoly (x, y, vx, vy) -- crossing number
+    local c, j = false, #vx
+    for i=1,#vx do
+      if (vy[i] > y) ~= (vy[j] > y) and x < (vx[j]-vx[i])*(y-vy[i])/(vy[j]-vy[i]) + vx[i] then c = not c end
+      j = i
+    end
+    return c
+  end
+  local function hull (p) -- monotone chain, counterclockwise
+    table.sort(p, \a,b -> a[1] < b[1] or a[1] == b[1] and a[2] < b[2])
+    local cr = \o,a,b -> do return (a[1]-o[1])*(b[2]-o[2]) - (a[2]-o[2])*(b[1]-o[1]) end
+    local h = {}
+    for _,q in ipairs(p) do
+      while #h >= 2 and cr(h[#h-1], h[#h], q) <= 0 do h[#h] = nil end
+      h[#h+1] = q
+    end
+    local m = #h+1
+    for i=#p-1,1,-1 do
+      local q = p[i]
+      while #h >= m and cr(h[#h-1], h[#h], q) <= 0 do h[#h] = nil end
+      h[#h+1] = q
+    end
+    h[#h] = nil
+    return h, cr
+  end
+  local function fits (t, cs, vx, vy)
+    local p = {}
+    for _,c in ipairs(cs) do for k=1,36 do p[#p+1] = {c[1]+t*hx[k], c[2]+t*hy[k]} end end
+    local h, cr = hull(p)
+    for i=1,#h do
+      local a, b = h[i], h[i % #h + 1]
+      for k=0,399 do
+        local f = k/400
+        if not inpoly(a[1]+f*(b[1]-a[1]), a[2]+f*(b[2]-a[2]), vx, vy) then return false end
+      end
+    end
+    for i=1,#vx do
+      local inside = true
+      for j=1,#h do
+        if cr(h[j], h[j % #h + 1], {vx[i], vy[i]}) <= 0 then inside = false ; break end
+      end
+      if inside then return false end
+    end
+    return true
+  end
+  local function reference (x, y, ddx, ddy, vx, vy)
+    local cs = {{x+ddx, y+ddy}, {x-ddx, y-ddy}}
+    local lo, hi = 0, 10
+    for _=1,60 do local t = (lo+hi)/2 ; if fits(t, cs, vx, vy) then lo = t else hi = t end end
+    return lo
+  end
+  local function margin (vx, vy, x, y, ddx, ddy)
+    local seq = sequence { l=1, refer='entry',
+      marker 'a' { at=0, apertype='polygon', aperture={vx=vx, vy=vy} } }
+    local t = mtable { {'name'}, 'kind', 's', 'slc', 'eidx', 'x', 'y', 'pt',
+                       'beta11', 'beta22', 'dx', 'dy' }
+    t = t + { 'a', 'marker', 0, -2, seq:index_of('a'), x, y, 0, 1, 1, ddx, ddy }
+    return aper_n1 { sequence=seq, beam=bm, mtable=t, halo={1,1,1,1},
+                     bbeat=1, cor=0, dp=1, dparx=0, dpary=0 }.n1min
+  end
+  -- box with a thin spike from the top wall: base (bx+-w, 3), tip (tx, ty)
+  local function spiked (bx, w, tx, ty)
+    return {{-4,-3}, {4,-3}, {4,3}, {bx+w,3}, {tx,ty}, {bx-w,3}, {-4,3}}
+  end
+  local ta = 95*pi/180
+  local cases = { -- name, vertices, center, dispersion, n1 of the old rule (halo apex rays at the two ends)
+    { 'spike between apex rays', spiked(1.5*cos(ta)*2, 0.01, 1.5*cos(ta), 1.5*sin(ta)), 0, 0, 0, 0, 3 },
+    { 'spike in the swept band', spiked(0.5, 0.01, 0.2, 1.3), 0, 0, 1, 0.3, 1.4931 },
+    { 'spike in the band, offset', spiked(-1.2, 0.02, -0.7, 0.9), 0.3, -0.2, 0.8, -0.4, 2.3536 },
+    { 'spike across the path', spiked(0.3, 0.01, 0.3, -0.2), 0, 0, 1, 0, 0.6994 },
+  }
+  for _,c in ipairs(cases) do
+    local v, x, y, ddx, ddy = c[2], c[3], c[4], c[5], c[6]
+    local vx0, vy0 = {}, {}
+    for i=1,#v do vx0[i], vy0[i] = v[i][1], v[i][2] end
+    for _,sg in ipairs{1,-1} do
+      local ref = reference(x, y, sg*ddx, sg*ddy, vx0, vy0)
+      for _,dir in ipairs{1,-1} do
+        for start=1,#v do
+          local vx, vy = {}, {}
+          for i=1,#v do
+            local q = v[(start-1+dir*(i-1)) % #v+1]
+            vx[i], vy[i] = q[1], q[2]
+          end
+          local n1 = margin(vx, vy, x, y, sg*ddx, sg*ddy)
+          local msg = string.format('%s dir=%d start=%d sign=%d: n1 %.15g, reference %.15g',
+                                    c[1], dir, start, sg, n1, ref)
+          if ref < 1e-9 then assertEquals(n1, 0, msg) -- path across the pipe
+          else assertTrue(abs(n1-ref) <= 1e-9*ref, msg) end
+          assertTrue(ref < 0.9*c[7], msg..' (case not discriminating)')
+        end
+      end
+    end
+  end
+  -- convex polygon: the rectangle up to rounding, with and without dispersion
+  for _,d in ipairs{{0,0}, {0.5,-0.3}} do
+    local seq = sequence { l=1, refer='entry', marker 'a' { at=0, apertype='rectangle', aperture={4,3} } }
+    local t = mtable { {'name'}, 'kind', 's', 'slc', 'eidx', 'x', 'y', 'pt',
+                       'beta11', 'beta22', 'dx', 'dy' }
+    t = t + { 'a', 'marker', 0, -2, seq:index_of('a'), 0.4, -0.3, 0, 1, 1, d[1], d[2] }
+    local nr = aper_n1 { sequence=seq, beam=bm, mtable=t, halo={1,1,1,1},
+                         bbeat=1, cor=0, dp=1, dparx=0, dpary=0 }.n1min
+    local np = margin({-4,4,4,-4}, {-3,-3,3,3}, 0.4, -0.3, d[1], d[2])
+    assertTrue(abs(np-nr) <= 1e-14*nr, string.format('convex polygon %.17g, rectangle %.17g', np, nr))
   end
 end
 
@@ -2938,7 +3497,9 @@ function TestTrackRad:testDampingSolenoid ()
     end
     local r1, r2, r4 = run(1), run(2), run(4)
     for _,k in ipairs(c[2]) do
-      assertAlmostEquals((r1[k]-r2[k])/(r2[k]-r4[k]), 16, 2, k)
+      local r = (r1[k]-r2[k])/(r2[k]-r4[k])
+      assertAlmostEquals(r, 16, 2, k)
+      assertTrue(abs(r-4) > 2, 'control: order 2 (trapezoidal rule, ratio 4), '..k) -- the former defect
     end
   end
   option.noradcor = nrc
@@ -2960,7 +3521,7 @@ function TestTrackRad:testDampingCorrectionSignificance ()
   end
   for _,c in ipairs{ {2e-3, true}, {0.1, false} } do
     local a, b, d = run(c[1], false), run(c[1], true), 0
-    for _,k in ipairs{'x','px','y','py','t','pt'} do d = max(d, (a[k]-b[k]):norm()) end
+    for _,k in ipairs{'x','px','y','py','t','pt'} do d = nmax(d, (a[k]-b[k]):norm()) end
     assertEquals(d == 0, c[2], 'angle '..c[1])
   end
 end
@@ -3033,6 +3594,10 @@ function TestTrackRad:testNonUniformSliceLoss ()
     assertAlmostEquals(l/ref, 1, 1e-4, table.concat(ns, ','))
     assertEquals(loss(ns, 'damping+'), l, table.concat(ns, ','))
   end
+  -- control: the bend of angle x (1 + 1e-4) (loss x (1 + 2e-4)) is rejected
+  local seq = sequence 's' { l=3, refer='entry', sbend 'b' { at=0.5, l=2, angle=0.1*(1+1e-4), nslice={0.2,0.8} } }
+  local _, m = track { sequence=seq, beam=bm, X0={0,0,0,0,0,0}, radiate='damping', save=false }
+  assertTrue(abs(m[1].pt/ref - 1) > 1e-4, 'control: angle x (1+1e-4) not seen')
 end
 
 -- thin elements radiate over lrad: loss = 2/3 emrad gamma^3 (kick/lrad)^2 lrad (was half: no weight at entry)
@@ -3046,6 +3611,10 @@ function TestTrackRad:testThinLoss ()
     local seq = sequence 'thin' { l=1, refer='entry', c[1] }
     local _, mf = track { sequence=seq, beam=bm, X0={c[2],0,0,0,0,0}, radiate=true, save=false }
     assertAlmostEquals(-mf[1].pt/(fac*k^2/2), 1, 1e-5, c[1].kind)
+    -- control: lrad x (1 + 1e-4) (loss / (1 + 1e-4)) is rejected
+    c[1].lrad = 2*(1+1e-4)
+    local _, mc = track { sequence=seq, beam=bm, X0={c[2],0,0,0,0,0}, radiate=true, save=false }
+    assertTrue(abs(-mc[1].pt/(fac*k^2/2) - 1) > 1e-5, c[1].kind..': control, lrad x (1+1e-4) not seen')
   end
 end
 
@@ -3083,6 +3652,10 @@ function TestTrackRad:testSolenoid ()
     local _, mf = track { sequence=seq, beam=bm, X0=c[1], radiate=true, nslice=10, save=false }
     assertAlmostEquals(-mf[1].pt/(fac*c[2]^2), 1, 1e-5)
   end
+  -- control: ks x (1 + 1e-4) (loss x (1 + 2e-4) on the helix) is rejected
+  local sqc = sequence 'solc' { l=1, refer='entry', solenoid 's' { at=0, l=1, ks=ks*(1+1e-4) } }
+  local _, mc = track { sequence=sqc, beam=bm, X0={0,1e-3,0,0,0,0}, radiate=true, nslice=10, save=false }
+  assertTrue(abs(-mc[1].pt/(fac*(ks*1e-3)^2) - 1) > 1e-5, 'control: ks x (1+1e-4) not seen')
 end
 
 -- damping kick of the damaps in C++ (mad_synrad.cpp, with the C++ maps) for edir=+-1, sdir=+-1,
@@ -3122,7 +3695,7 @@ function TestTrackRad:testDampingCmap ()
   }
   local function dif (a, b)
     local d = 0
-    for i=1,6 do d = max(d, (a[i]-b[i]):norm()) end
+    for i=1,6 do d = nmax(d, (a[i]-b[i]):norm()) end
     return d
   end
   local function run (bm, mk, w, f, edir, sdir, cm, X, rad)
@@ -3209,6 +3782,15 @@ function TestTrackRad:testCurvatureLoss ()
         assertAlmostEquals(r, 1, 2e-4, string.format("elm %d %s edir=%d sdir=%d %s row %d",
                            k, bm.particle, edir, sdir, dm and 'damap' or 'particle', i))
       end
+      if k == 3 and edir == -1 then -- control: the loss of the field x (1 + 1e-3) on this trajectory
+        local sqc = sequence 'seqc' { l=l, refer='entry', dir=edir,
+                      solenoid 'e' { at=0, l=l, ks=0.5*(1+1e-3), knl={2e-3, 0.3}, ksl={-1e-3, 0.1}, fringe=0 } }
+        local tc = track { sequence=sqc, beam=bm, X0=dm and damap { nv=6, mo=1 } :set0(X0) or X0, dir=sdir,
+                           radiate=true, nslice=n, save='atbody', observe=0 }
+        local i = n/2
+        local r = (tc.pt[i+1]-tc.pt[i])*sdir/(-fac*ds*(pw(i)+pw(i+1))/2)
+        assertTrue(abs(r-1) > 2e-4, 'control: ks x (1+1e-3) not seen '..bm.particle)
+      end
     end end end
   end end
 end
@@ -3242,6 +3824,10 @@ function TestTrackRad:testDampingPlus ()
     end
     assertEquals(r[2].n, r[1].n)
     assertTrue(r[1].ktap ~= 0 and r[2].ktap == r[1].ktap, 'ktap '..r[2].ktap..' '..r[1].ktap)
+    -- control: damping with 4 slices (the slices of damping+ redone wrongly) differs from damping+ at 3
+    local _, c = track { sequence=mk(), beam=bm, X0={X[1], X[2]}, dir=dir, radiate='damping', taper=true,
+                         nslice=4, save=false }
+    assertTrue(c[2].pt ~= r[2].m[2].pt and c[2].x ~= r[2].m[2].x, 'control: 4 slices not seen dir='..dir)
   end
 end
 
@@ -3273,6 +3859,9 @@ function TestTrackRad:testDampingInverse ()
     assertAlmostEquals(b[v], X[i], 1e-15, v)
     assertTrue((B[v]-I[v]):norm() < 1e-13, v..' damap')
   end
+  -- control: backward without damping, the energy loss not undone, is rejected
+  local _, c = track { sequence=seq, beam=bm, X0={Y}, dir=-1, nslice=3, save=false }
+  assertTrue(abs(c[1].pt - X[6]) > 1e-15, 'control: backward without damping not seen')
   option.noradcor = nrc
 end
 
@@ -3337,6 +3926,8 @@ function TestTrackRad:testPhoton ()
   end
   assertTrue(n > 2, 'photons '..n)
   assertAlmostEquals(e/(-mf[1].pt*bm.pc), 1, 1e-12)
+  -- control: the energy -pt E (the bug of E instead of pc: 1 - beta = 5e-11) is rejected
+  assertTrue(abs(e/(-mf[1].pt*bm.energy) - 1) > 1e-12, 'control: E instead of pc not seen')
 end
 
 -- quantum radiation (random photons) is not defined for damaps: explicit error (was randp on a tpsa)
@@ -3471,6 +4062,8 @@ function TestTrackRad:testQuantum ()
     local sd   = math.sqrt(s2/mq.npar - mean^2)
     assertTrue(math.abs(mean/ma[1].pt-1) < 0.01, 'mean '..mean/ma[1].pt)
     assertTrue(math.abs(sd/sd0-1) < 0.08, 'std '..sd/sd0)
+    -- control (the former defect): a critical energy of 4/3 hbar c, mean loss 8/9 of the average one
+    assertTrue(math.abs(mean/(ma[1].pt*8/9)-1) > 0.01, 'control: critical energy 4/3 hbar c')
   end
 end
 
@@ -3494,6 +4087,10 @@ function TestTrackRad:testLienardBeta ()
       local seq = sequence 'lien' { l=l, refer='entry', sbend 'b' { at=0, l=l, angle=ang, k0=h*dp1 } }
       local _, m = track { sequence=seq, beam=bm, X0={0,0,0,0,0,pt}, radiate='damping', nslice=8, save=false }
       assertAlmostEquals((m[1].pt-pt)/ex, 1, 1e-5, 'damping b0='..b0..' pt='..pt)
+      -- control: the field k0 x (1 + 1e-4) (loss x (1 + 2e-4) on the arc) is rejected
+      local sqc = sequence 'lienc' { l=l, refer='entry', sbend 'b' { at=0, l=l, angle=ang, k0=h*dp1*(1+1e-4) } }
+      local _, mc = track { sequence=sqc, beam=bm, X0={0,0,0,0,0,pt}, radiate='damping', nslice=8, save=false }
+      assertTrue(abs((mc[1].pt-pt)/ex - 1) > 1e-5, 'control k0 x (1+1e-4) b0='..b0..' pt='..pt)
     end
   end
   local els = {} for i=0,9 do els[i+1] = sbend('b'..i) { at=i*l, l=l, angle=ang } end
@@ -3511,6 +4108,10 @@ function TestTrackRad:testLienardBeta ()
     local mean = s/mq.npar
     assertAlmostEquals(mean/ex, 1, 0.12, 'quantum mean b0='..b0)
     assertAlmostEquals((s2/mq.npar-mean^2)/vx, 1, 0.15, 'quantum variance b0='..b0)
+    -- controls (power of the statistics): the variance of the critical energy without beta (vx/b0) and
+    -- of the spectrum of 1.1.14 (x 1.55) are rejected
+    assertTrue(abs((s2/mq.npar-mean^2)/(vx/b0) - 1) > 0.15, 'control: critical energy without beta')
+    assertTrue(abs((s2/mq.npar-mean^2)/(1.55*vx) - 1) > 0.15, 'control: spectrum x 1.55')
   end
 end
 
@@ -3524,6 +4125,10 @@ function TestTrackRad:testEdgeRect ()
   end
   local odd = (loss(x) - loss(-x))/(2*loss(0))
   assertTrue(abs(odd) < (th/l*x)^2, 'odd part '..odd) -- was 1.1e-5
+  -- control: the sector magnet (e1 = e2 = 0, field path not kept) has an odd part of order th/l x
+  seq = sequence 'sect' { l=l, sbend 'b' { at=l/2, l=l, angle=th, fringe=0 } }
+  local oddc = (loss(x) - loss(-x))/(2*loss(0))
+  assertTrue(abs(oddc) > (th/l*x)^2, 'control: sector magnet, odd part '..oddc)
 end
 
 -- straight body (straight_field) radiates as the same magnet with a curved body: field knl/chord
@@ -3545,6 +4150,12 @@ function TestTrackRad:testStraightBody ()
     end
     assertTrue(abs(U[2]/U[1]-1) < (th/ns)^2, 'loss '..U[2]/U[1]-1) -- was th^2/24
     assertTrue(abs(odd[2]-odd[1]) < (th/l*x)^2, 'odd part '..odd[2]-odd[1]) -- was up to 1.6e-3
+    -- control: the curved body of field x (1 + 1e-3) (loss x (1 + 2e-3)) is rejected
+    local sqc = sequence 'trapc' { l=l, dir=sd,
+                  rbend 'b' { at=l/2, l=l, angle=th, k0=th/l*(1+1e-3), e1=e, e2=e+0.05, fringe=0 } }
+    local _, m0 = track { sequence=sqc, beam=bm, X0={0,0,0,0,0,0}, nslice=ns, save=false }
+    local _, m1 = track { sequence=sqc, beam=bm, X0={0,0,0,0,0,0}, nslice=ns, radiate=true, save=false }
+    assertTrue(abs(U[2]/(m0[1].pt - m1[1].pt)-1) > (th/ns)^2, 'control: field x (1+1e-3) not seen')
   end end
 end
 
@@ -3688,7 +4299,9 @@ end
 -- method and nslice (was 1, 2, 4 times with multipoles for the methods 2, 4, 6), between the
 -- two half kicks of its multipoles; l is the length of the layout only. References: the
 -- elements multipole(knl/2), genmap, multipole(knl/2), and the kicks by hand;
--- edir, sdir, charges +1, -1, +2, -3, particles and damaps, Lua and C++ flows
+-- edir, sdir, charges +1, -1, +2, -3, particles and damaps, Lua and C++ flows. Control (charge -3,
+-- edir -1, C++, particles and damaps): k1 of the genmap and a linear coefficient of its map times
+-- 1 + 1e-10 differ from the kicks by hand
 function TestTrackEdir:testGenmapThinLens ()
   local damap, vector in MAD
   local genmap in element
@@ -3706,7 +4319,7 @@ function TestTrackEdir:testGenmapThinLens ()
   local function dif (a, b)
     local d = 0
     for _,k in ipairs(co6) do
-      d = max(d, is_damap(a) and (a[k]-b[k]):norm() or abs(a[k]-b[k]))
+      d = nmax(d, is_damap(a) and (a[k]-b[k]):norm() or abs(a[k]-b[k]))
     end
     return d
   end
@@ -3719,9 +4332,9 @@ function TestTrackEdir:testGenmapThinLens ()
                 beam {particle='utest_gmp2', mass=3.7, charge= 2, energy=20},
                 beam {particle='utest_gmm3', mass=10 , charge=-3, energy=50} }
   for ib,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do
-    local function seq1 (map)
+    local function seq1 (map, f)
       return sequence 'sg' { l=1.5, beam=bm, dir=edir,
-        genmap 'gm' { at=0.75, l=1.5, damap=map, knl={0,k1,k2}, ksl={0,s1,s2} } }
+        genmap 'gm' { at=0.75, l=1.5, damap=map, knl={0,k1*(f or 1),k2}, ksl={0,s1,s2} } }
     end
     local sg, sl = seq1(M), seq1(L)
     local s3 = sequence 's3' { l=1.5, beam=bm, dir=edir, refer='centre',
@@ -3752,11 +4365,39 @@ function TestTrackEdir:testGenmapThinLens ()
       end
       kick(hnd, w)
       assertTrue(dif(hnd, ref) <= tol, msg)
+      if ib == 4 and edir == -1 and cmap then -- control: k1 of the genmap, coefficient of its map x 1+1e-10
+        local Mp = M:copy() ; Mp.x:set({0,1,0,0,0,0}, 1.5*(1+1e-10))
+        assertTrue(dif(run(seq1(M, 1+1e-10), X0, 1), hnd) > tol, 'control k1 '..msg)
+        assertTrue(dif(run(seq1(Mp), X0, 1), hnd) > tol, 'control map '..msg)
+      end
       -- backward: the inverse (damaps: to the order of the map, particles: linear map)
       local seq = is_damap(X0) and sg or sl
       assertTrue(dif(run(seq, run(seq, X0, 1), -1, 4, 2), X0) <= tol, msg)
     end end
   end end
+end
+
+-- point (x, y) inside the closed polygon px, py (last vertex = first): winding number, the sum of the angles of
+-- the edges seen from the point (2 pi inside, 0 outside); distance of the point to the boundary
+local function pol_wind (x, y, px, py)
+  local w = 0
+  for i=1,#px-1 do
+    local d = math.atan2(py[i+1]-y, px[i+1]-x) - math.atan2(py[i]-y, px[i]-x)
+    if d > pi then d = d-2*pi elseif d < -pi then d = d+2*pi end
+    w = w + d
+  end
+  return abs(w) > pi
+end
+
+local function pol_edist (x, y, px, py)
+  local m = math.huge
+  for i=1,#px-1 do
+    local ax, ay, bx, by = px[i], py[i], px[i+1], py[i+1]
+    local t = ((x-ax)*(bx-ax) + (y-ay)*(by-ay))/((bx-ax)^2 + (by-ay)^2)
+    t = math.max(0, math.min(1, t))
+    m = math.min(m, sqrt((x-ax-t*(bx-ax))^2 + (y-ay-t*(by-ay))^2))
+  end
+  return m
 end
 
 function TestTrackBack:testPolygonBoundaries ()
@@ -3780,6 +4421,34 @@ function TestTrackBack:testPolygonBoundaries ()
   vx,vy=vector{0,2,0,-2,0},vector{2,0,-2,0,2}
   for _,p in ipairs{{1,1},{1,-1},{-1,-1},{-1,1},{0,2}} do
     assertTrue(_C.mad_pol_inside(p[1],p[2],#vx,vx._dat,vy._dat))
+  end
+  -- non-convex polygon (L, reflex vertex at (1, 1)), both orientations: grid of 41 x 41 points against the
+  -- winding number written here (sum of the angles seen from the point: 2 pi inside, 0 outside), points within
+  -- 1e-9 of an edge skipped, in mad_pol_inside and in track (aperture of a marker, lost status per id);
+  -- control: the convex hull (square) disagrees in the notch
+  local lx, ly = {0,2,2,1,1,0,0}, {0,0,1,1,2,2,0}
+  local wind, edist = pol_wind, pol_edist
+  for _,rv in ipairs{false,true} do
+    local px, py = {}, {}
+    for i=1,#lx do local j = rv and #lx+1-i or i ; px[i], py[i] = lx[j], ly[j] end
+    local vx, vy = vector(px), vector(py)
+    local X0, ref, n, nin, nc = {}, {}, 0, 0, 0
+    for i=0,40 do for j=0,40 do
+      local x, y = -0.5+i*0.075, -0.5+j*0.075
+      if edist(x, y, px, py) > 1e-9 then
+        local w = wind(x, y, px, py)
+        n = n+1 ; X0[n], ref[n] = {x,0,y,0,0,0}, w
+        assertEquals(_C.mad_pol_inside(x, y, #vx, vx._dat, vy._dat), w, string.format('L (%g, %g)', x, y))
+        if w then nin = nin+1 end
+        if wind(x, y, {0,2,2,0,0}, {0,0,2,2,0}) ~= w then nc = nc+1 end
+      end
+    end end
+    local seq = sequence {l=0, marker 'p' {aperture={kind='polygon', vx=vx, vy=vy}}}
+    local _, m = track {sequence=seq, beam=beam{}, X0=X0, save=false, aperture={kind='square', 10}}
+    local lost = {} for i=1,m.tpar do lost[m[i].id] = m[i].status == 'lost' end
+    for i=1,n do assertEquals(not lost[i], ref[i], 'track L point '..i) end
+    assertTrue(n > 1500 and nin > 300 and n-nin > 300, 'grid '..n..' '..nin)
+    assertTrue(nc > 50, 'control: convex hull not seen '..nc)
   end
 end
 
@@ -3929,10 +4598,11 @@ end
 
 -- Particles of the same pt keep the matrix of the previous one (quad_thick_same, quad_thicks_same): each
 -- particle gets exactly the coordinates it has when tracked alone (general map), for runs of equal pt, a pt
--- that changes inside the beam, two charges, straight, skew, tilted quadrupoles and a close dipole centre
+-- that changes inside the beam, two charges, straight, skew, tilted quadrupoles and a close dipole centre;
+-- method on the element: the default scheme is chosen on the largest angle of the beam (one per command)
 function TestTrackReview:testQuadrupoleSamePt ()
  local function run (a, b, X, mth)
-  local e = element.quadrupole{at=0, l=0.7, fringe=0}
+  local e = element.quadrupole{at=0, l=0.7, fringe=0, method=mth}
   for k,v in pairs(a) do e[k] = v end
   local _,m = track{sequence=sequence{l=0.7,refer='entry',e},beam=b,X0=X,save=false,method=mth}
   return m
@@ -4113,7 +4783,7 @@ function TestTrackReview:testQuadrupoleDipoleExactMap ()
  local function run (a, mth, X)
   local e = element.quadrupole{at=0, l=1, fringe=0, method=mth}
   for k,v in pairs(a) do e[k] = v end
-  local _,m = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=X,save=false}
+  local _,m = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=X,save=false,mthtol=false} -- rule at 3e-5
   return m[1]
  end
  for _,c in ipairs{ -- strengths, tolerance for method 2 and by default, reference
@@ -4142,7 +4812,7 @@ function TestTrackReview:testQuadrupoleDipoleExactMap ()
   for k,v in pairs(a) do e[k] = v end
   local function trk (m, n)
    e.method = m
-   local _,f = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=damap{nv=6,mo=1},nslice=n,save=false}
+   local _,f = track{sequence=sequence{l=1,refer='entry',e},beam=bm,X0=damap{nv=6,mo=1},nslice=n,save=false,mthtol=false}
    return f[1]:get1()
   end
   local D, mx = trk(mth, ns)-trk(8, 16), 0
@@ -4257,6 +4927,9 @@ function TestTrackCanonical:testTotalpathColumn ()
       local pz = math.sqrt(1+2*0.01/bm.beta+0.01^2)
       assertAlmostEquals(t[n], 10*(1/bm.beta+0.01)/pz, 1e-13)
       assertTrue(1/t[1] == math.huge and t[2] > 0 and t[3] > t[2]) -- +0 at start
+      -- controls: the time at the reference velocity (L/beta0), the canonical sign -c tau
+      assertTrue(math.abs(t[n] - 10/bm.beta) > 1e-6, 'control: flight time at the reference velocity')
+      assertTrue(math.abs(-t[n] - 10*(1/bm.beta+0.01)/pz) > 1e-13, 'control: sign -c tau')
     end
   end
 end
@@ -4997,6 +5670,10 @@ function TestTrackReview:testRoundBeamBeamMap ()
       end
     end
   end
+  -- control: sigy = sig (1 + 1e-6), the beam not round, is seen (cx /= cy)
+  local sqc=sequence {beambeam {sigx=sig,sigy=sig*(1+1e-6),npart=1e11,enabled=true,kckorbit=true}}
+  local _,mc=track {sequence=sqc,beam=bm,X0=MAD.damap{nv=6,mo=1}:eye()}
+  assertTrue(math.abs(mc[1].px:get('100000')-mc[1].py:get('001000')) > 1e-15, 'control: sigy x (1+1e-6) not seen')
 end
 
 function TestTrackReview:testLinearKnobCrossTerms ()
@@ -5039,6 +5716,48 @@ function TestTrackReview:testRoundBeamWidthOrders ()
     local swapped=BB.ExEy_GxGy_gauss(X.y,X.x,1+X.b,1+X.a)
     assertTrue((ey-swapped):norm()/K<1e-13)
   end end
+end
+
+-- RF cavity fringe of zero voltage (or zero length): no map and no debug call, Lua as C++ (was: the Lua
+-- fringe ran with vl = 0, or vl = 1/0 at zero length, guard 'or' instead of 'and'); control: volt = 1
+function TestTrackReview:testCavFringeGuard ()
+  local rfcavity in MAD.element
+  local fringe in MAD.element.flags
+  local bm = beam { particle='proton', energy=2 }
+  for _,v in ipairs{0, 1} do
+    local seq = sequence 's' { l=1, refer='entry',
+                  rfcavity 'c' { at=0.2, l=0.5, volt=v, freq=200, lag=0.1, fringe=fringe.rfcav } }
+    local n = 0
+    local _, m = track { sequence=seq, beam=bm, save=false, X0={x=1e-3,px=0,y=2e-3,py=0,t=1e-3,pt=1e-4},
+                         atdebug=\e,m,s -> do if s == 'cav_fringe:0' then n = n+1 end end, debug=1 }
+    assertEquals(n, 2*v, string.format('volt=%d: cav_fringe calls', v))
+  end
+end
+
+-- round beam, numbers: E = K (x,y) (1-exp(-v))/(2 sig^2 v), v = r^2/(2 sig^2), against the series of
+-- (1-exp(-v))/v (no cancellation) from v = 1e-13 to 10, sig = 1 and 1e-6: within 8 eps (about 8 roundings
+-- on each side, measured 2 at most); was 5.0e-9 relative below r^2/sig^2 = 2e-8 (order 0 alone) and 9.8e-10
+-- above (cancellation of 1-exp(-v)), 5.7e-13 at v = 1e-5
+function TestTrackReview:testRoundBeamSmallRadius ()
+  local BB = require 'madl_bbeam'
+  local K = 1/(2*MAD.constant.pi*MAD.constant.epsilon0)
+  local function f (v) -- (1-exp(-v))/v
+    if v > 2 then return (1-math.exp(-v))/v end
+    local s, t, k = 0, 1, 0
+    repeat s = s + t ; k = k+1 ; t = -t*v/(k+1) until s + t == s
+    return s
+  end
+  for _,sig in ipairs{1, 1e-6} do
+    for _,v in ipairs{1e-13, 1e-10, 5e-9, 9.99e-9, 1.001e-8, 1e-7, 1e-5, 1e-3, 0.1, 0.4, 0.6, 2, 10} do
+      local r = sig*sqrt(2*v)
+      local x, y = 0.6*r, 0.8*r
+      local ex, ey = BB.ExEy_GxGy_gauss(x, y, sig, sig)
+      local t = K/(2*sig^2)*f(0.5*x*x/sig^2 + 0.5*y*y/sig^2)
+      local msg = string.format('sig=%g v=%g', sig, v)
+      assertTrue(abs(ex/(t*x)-1) <= 8*eps, string.format('%s: Ex %.1f eps', msg, abs(ex/(t*x)-1)/eps))
+      assertTrue(abs(ey/(t*y)-1) <= 8*eps, string.format('%s: Ey %.1f eps', msg, abs(ey/(t*y)-1)/eps))
+    end
+  end
 end
 
 function TestTrackReview:testRoundBeamGsLimit ()
@@ -5236,10 +5955,10 @@ function TestTrackReview:testCurvedFieldParity ()
     local b = run(e(1e-300), mo, cmap) ; assertTrue(not snp)
     local d = 0
     for _,v in ipairs{'x','px','y','py','t'} do
-      if mo == 0 then d = max(d, abs(a[v]-b[v])) else
+      if mo == 0 then d = nmax(d, abs(a[v]-b[v])) else
         for k=1,a[v]:mlen() do
           local ca, cb = a[v]:get(k), b[v]:get(k)
-          d = max(d, abs(ca-cb)/max(abs(ca),1))
+          d = nmax(d, abs(ca-cb)/max(abs(ca),1))
         end
       end
     end
@@ -5282,7 +6001,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     local X0 = c.X0 or X
     if not c.X0 and (c.mo or 0) > 0 then X0 = damap{nv=6, mo=c.mo, np=c.np, po=c.np and 1} ; X0:set0(X) end
     local _, m = track { sequence=sequence{l=c.l or 1, refer='entry', dir=c.edir, e}, beam=c.bm or bp, X0=X0,
-                         dir=o.dir or c.sdir, method=c.cmth, cmap=c.cmap, save=false }
+                         dir=o.dir or c.sdir, method=c.cmth, cmap=c.cmap, save=false, mthtol=false }
     return m[1]
   end
   local function get (a, v, i) if type(a[v]) == 'number' then return a[v] end return a[v]:get(i) end
@@ -5296,7 +6015,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     for o=0,mo do
       local d, n = 0, 0
       for k=1,5 do for i=(nc[o-1] or 0)+1,nc[o] do
-        d, n = max(d, abs(get(a,co[k],i)-get(r,co[k],i))), max(n, abs(get(r,co[k],i)))
+        d, n = nmax(d, abs(get(a,co[k],i)-get(r,co[k],i))), nmax(n, abs(get(r,co[k],i)))
       end end
       t[o] = d/n
     end
@@ -5345,7 +6064,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
   do -- choice kept by element, followed when its inputs change
     local e   = quadrupole { at=0, l=1, angle=0.01, k1=0.48, fringe=0, straight_field=false }
     local seq = sequence { l=1, refer='entry', e }
-    local function trk () local _, m = track { sequence=seq, beam=bp, X0=X, save=false } return m[1] end
+    local function trk () local _, m = track { sequence=seq, beam=bp, X0=X, save=false, mthtol=false } return m[1] end
     local f = run({}, {fast=true, method=4})
     assertTrue(same(trk(), f) and same(trk(), f)             , 'choice kept')
     e.k1 = 0.02
@@ -5398,7 +6117,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     c.X0 = u
     local b, x0, d = run(c, {dir=-sdir}), X, 0
     if mo > 0 then x0 = damap{nv=6, mo=mo} ; x0:set0(X) end
-    for _,v in ipairs(co) do for i=1,len(u) do d = max(d, abs(get(b,v,i)-get(x0,v,i))) end end
+    for _,v in ipairs(co) do for i=1,len(u) do d = nmax(d, abs(get(b,v,i)-get(x0,v,i))) end end
     assertTrue(d < 1e-13, 'tracked back'..msg..' '..d) -- measured: 9e-16
     if ib == 2 then -- dipole field of the proton
       c.X0, c.k0 = nil, nil
@@ -5447,7 +6166,7 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
     local t = {}
     for o=0,mo do
       local d = 0
-      for k=1,6 do for i=(nc[o-1] or 0)+1,nc[o] do d = max(d, abs(get(a,co[k],i)-get(r,co[k],i))) end end
+      for k=1,6 do for i=(nc[o-1] or 0)+1,nc[o] do d = nmax(d, abs(get(a,co[k],i)-get(r,co[k],i))) end end
       t[o] = d
     end
     return t
@@ -5471,7 +6190,7 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
     c.X0 = u
     local b, x0, d = run(c, {dir=-sdir}), X, 0
     if mo > 0 then x0 = damap{nv=6, mo=mo} ; x0:set0(X) end
-    for _,v in ipairs(co) do for i=1,len(u) do d = max(d, abs(get(b,v,i)-get(x0,v,i))) end end
+    for _,v in ipairs(co) do for i=1,len(u) do d = nmax(d, abs(get(b,v,i)-get(x0,v,i))) end end
     assertTrue(d < 1e-13, 'tracked back'..msg..' '..d)
   end end end end end end
   assertTrue(worst[1] < 0.05 and worst[2] < 0.05, 'error over the one of the method 2') -- measured: 0.013 (orbit: 0.68)
@@ -5486,6 +6205,124 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
       for o=0,mo do assertTrue(eu[o] <= (rad and 1.01 or 0.1)*e2[o], 'accuracy at the order '..o..msg..' '..eu[o]..' '..e2[o]) end
     end
   end end end
+end
+
+-- option adaptive (track, cofind, twiss): where a rule recommends n equal slices (gradient of the kicks,
+-- pure quadrupole, combined function, mthquad, first order of the model KMK), true takes them for the
+-- command (no warning, the element unchanged),
+-- 'save' sets them on the element of the sequence; both equal to the element with nslice=n, bit for bit
+-- (damap of order 1); false: the warning and its n; model DKD asked: no effect (benchmarks)
+function TestTrackReview:testAdaptive ()
+  local element, sequence, track, beam, damap in MAD
+  local C = require'ffi'.C
+  local bm = beam { particle='proton', energy=450 }
+  local function run (kind, a, opt)
+    local b = {} ; for k,v in pairs(a) do b[k] = v end
+    local s = sequence { l=a.l+1, refer='entry', element[kind] 'ea' (b) { at=0.5 } }
+    local t = { sequence=s, beam=bm, save=false,
+                X0=damap{nv=6, mo=1}:set0{x=1e-3, px=2e-4, y=-1e-3, py=1e-4, t=0, pt=1e-3} }
+    for k,v in pairs(opt or {}) do t[k] = v end
+    local w = C.mad_warn_count
+    local _, m = track(t)
+    return m, C.mad_warn_count - w, s.ea.nslice, m[1]:get1()
+  end
+  for _,c in ipairs{ {'sextupole', {l=1, k2=2000}}, {'quadrupole', {l=2, k1=1.2}},
+                     {'sbend', {l=1.5, angle=0.01, k1=0.9}},
+                     {'quadrupole', {l=6.37, k1=0.0086}, {mthtol=1e-13, mthquad=true}, 'mthquad'},
+                     {'quadrupole', {l=2, k1=1.2}, {model='KMK'}, 'model KMK'} } do
+    local k, a, o = c[1], c[2], c[3] or {}
+    local function opt (x) -- options of the case and x
+      local t = {} ; for i,v in pairs(o) do t[i] = v end ; for i,v in pairs(x or {}) do t[i] = v end ; return t
+    end
+    k = c[4] and k..' ('..c[4]..')' or k
+    local m0, w0 = run(c[1], a, opt())
+    local n = m0.wgrd
+    assertTrue(w0 == 1 and type(n) == 'number' and n > 1, k..': warning and its nslice')
+    local b = {} ; for i,v in pairs(a) do b[i] = v end ; b.nslice = n
+    local _, wn, _, Rn = run(c[1], b, opt())
+    local _, w1, s1, R1 = run(c[1], a, opt{adaptive=true})
+    local _, w2, s2, R2 = run(c[1], a, opt{adaptive='save'})
+    assertTrue(wn == 0, k..': no warning with nslice '..n..' on the element')
+    assertTrue(w1 == 0 and R1 == Rn and not s1, k..': adaptive=true = nslice '..n..' on the element')
+    assertTrue(w2 == 0 and R2 == Rn and s2 == n, k..': adaptive=save sets nslice '..n)
+    local d = {} ; for i,v in pairs(a) do d[i] = v end ; d.model = 'DKD'
+    local _, _, _, D0 = run(c[1], d, opt())
+    local _, _, sd, D1 = run(c[1], d, opt{adaptive='save'})
+    assertTrue(D1 == D0 and not sd, k..': no effect under DKD asked')
+  end
+
+  -- twiss, phase step of a slice above half a turn: straight quadrupole l=2, k1=4.84, beta11 matched, mu1 =
+  -- 0.700282 exact with one slice (turns of its focusing plane), no warning, nothing run again; curved quadrupole
+  -- (fast map, angle 0.02: not a pure straight quadrupole, detection kept): one turn short with one slice
+  -- (warning), nslice=2 recommended
+  local twiss in MAD
+  local function twr (a, opt, straight)
+    local b = straight and {l=2, k1=4.84} or {l=2, angle=0.02, k1=4.84, fastmap=true, straight_field=false}
+    for k,v in pairs(a) do b[k] = v end
+    local s = sequence { l=2, element.quadrupole 'qa' (b) { at=1 } }
+    local t = { sequence=s, beam=beam{energy=10}, X0=MAD.beta0{beta11=1/math.sqrt(4.84), beta22=1} }
+    for k,v in pairs(opt or {}) do t[k] = v end
+    local w = C.mad_warn_count
+    local tw, mf = twiss(t)
+    local r = {} ; for _,c in ipairs{'beta11','alfa11','mu1','beta22','alfa22','mu2'} do r[c] = tw[c][#tw] end
+    return r, C.mad_warn_count - w, s.qa.nslice, mf
+  end
+  local function eq (r1, r2) for c,v in pairs(r1) do if r2[c] ~= v then return false end end ; return true end
+  local Q0, q0 = twr({}, nil, true)
+  local Q1, q1, r1 = twr({}, {adaptive='save'}, true)
+  assertTrue(q0 == 0 and abs(Q0.mu1-0.700282) < 1e-6, 'twiss: straight quadrupole, one slice exact')
+  assertTrue(q1 == 0 and eq(Q1, Q0) and not r1, 'twiss: straight quadrupole, nothing run again')
+  local T0, w0 = twr{}
+  local Tn, wn = twr{nslice=2}
+  local T1, w1, s1 = twr({}, {adaptive=true})
+  local T2, w2, s2 = twr({}, {adaptive='save'})
+  assertTrue(w0 == 1 and abs(T0.mu1-Tn.mu1+1) < 1e-12, 'twiss: warning, mu1 one turn short')
+  assertTrue(wn == 0 and abs(Tn.mu1-0.700288) < 1e-6, 'twiss: no warning with nslice 2 on the element')
+  assertTrue(w1 == 0 and eq(T1, Tn) and not s1, 'twiss: adaptive=true = nslice 2 on the element')
+  assertTrue(w2 == 0 and eq(T2, Tn) and s2 == 2, 'twiss: adaptive=save sets nslice 2')
+  -- continued flow (mflow=, after reset_si: second pass): adaptive=true, the flow keeps the slices of the
+  -- command (= nslice 2 on the element, rows of both passes, no warning); a lost step in a continuation is
+  -- not run again: warning, never silent (slices of the flow removed to show it)
+  local function cont (a, opt, clr)
+    local _, _, sc, mf = twr(a, opt)
+    if clr then mf.adpslc = nil end
+    mf:reset_si()
+    local wc = C.mad_warn_count
+    local tw = twiss { mflow=mf }
+    return tw.mu1[#tw], tw.mu2[#tw], C.mad_warn_count-wc, sc, #tw
+  end
+  local a1, b1, wa, sa, na = cont({}, {adaptive=true})
+  local a2, b2, wb, _ , nb = cont({nslice=2})
+  assertTrue(wa == 0 and not sa and a1 == a2 and b1 == b2 and na == nb, 'twiss: adaptive=true, continued flow')
+  local _, _, wcl = cont({}, {adaptive=true}, true)
+  assertTrue(wcl == 1, 'twiss: adaptive=true, lost step in a continued flow warns')
+  local wc
+  -- without adaptive: warned once per command, a continuation is a command
+  local _, wf, _, mf0 = twr{}
+  mf0:reset_si()
+  wc = C.mad_warn_count
+  twiss { mflow=mf0 }
+  assertTrue(wf == 1 and C.mad_warn_count-wc == 1, 'twiss: continued flow warns again (once per command)')
+  -- thin map (genmap, rotation of 0.7 turn in x): more slices do not change the step, the twiss is run once
+  -- again, then warns; slices of the element restored, also under 'save'
+  local c7, s7 = math.cos(1.4*math.pi), math.sin(1.4*math.pi)
+  local function upd (e, m)
+    if not MAD.typeid.is_damap(m[1]) then return end
+    local D = m[1]:copy() ; for i=1,6 do D[i]:setvar(0, i) end
+    D.x :set({1,0,0,0,0,0},  c7) ; D.x :set({0,1,0,0,0,0}, s7)
+    D.px:set({1,0,0,0,0,0}, -s7) ; D.px:set({0,1,0,0,0,0}, c7)
+    e:setvar{damap=D}
+  end
+  for _,adp in ipairs{false, true, 'save'} do
+    local sg = sequence { l=2, element.genmap 'ga' { at=1, l=2, damap=damap{nv=6, mo=1}, update=upd } }
+    wc = C.mad_warn_count
+    local tw = twiss { sequence=sg, beam=beam{energy=10}, X0=MAD.beta0{beta11=1, beta22=1}, adaptive=adp }
+    assertTrue(C.mad_warn_count-wc == 1 and abs(tw.mu1[#tw]+0.3) < 1e-12 and sg.ga:raw_get'nslice' == nil,
+               'twiss: thin map, adaptive='..tostring(adp)..': one warning, slices unchanged')
+  end
+  local D0, wd0 = twr{model='DKD'}
+  local D1, wd1, sd = twr({model='DKD'}, {adaptive='save'})
+  assertTrue(eq(D1, D0) and wd1 == wd0 and not sd, 'twiss: no effect under DKD asked')
 end
 
 -- warnings "gradient integrated too coarsely" and "dipole kick integrated too coarsely": the code never changes
@@ -5505,7 +6342,7 @@ function TestTrackReview:testCoarseNsliceAdvice ()
   local function run (cls, e, c) -- recommended nslice (nil: no warning), matrix, number of warnings
     local a = {at=0, fringe=0} ; for k,v in pairs(e) do a[k] = v end
     local t = {sequence=sequence{l=a.l, refer='entry', dir=c and c.edir, element[cls](a)}, beam=c and c.beam or bm,
-               X0=damap{nv=6, mo=1}, save=false, dir=c and c.sdir, nslice=c and c.nslice}
+               X0=damap{nv=6, mo=1}, save=false, dir=c and c.sdir, nslice=c and c.nslice, mthtol=false} -- 3e-5
     local n = ffi.C.mad_warn_count
     local _, m = track(t)
     return m.wgrd, m[1]:get1(), ffi.C.mad_warn_count-n
@@ -5531,7 +6368,7 @@ function TestTrackReview:testCoarseNsliceAdvice ()
   for _,step in ipairs{{0.25,2,1}, {-9,7,1}, {-9,7,0}} do
     line.b.k1 = step[1]
     local before = ffi.C.mad_warn_count
-    local _, flow = track {sequence=line, beam=bm, save=false}
+    local _, flow = track {sequence=line, beam=bm, save=false, mthtol=false}
     assertEquals(flow.wgrd, step[2])
     assertEquals(ffi.C.mad_warn_count-before, step[3])
   end
@@ -5568,6 +6405,131 @@ function TestTrackReview:testCoarseNsliceAdvice ()
   assertEquals(run('quadrupole', e), 2)
   assertEquals(run('quadrupole', e, {nslice=2}), 2)
   assertTrue(run('quadrupole', with(e, 'nslice', 2)) == nil)
+end
+
+-- the warning above for a method set on the element or under DKD asked ((q), before 1.2: none, e.g. sbend k1 =
+-- -9, l = 1.5, method 8 at one slice, R21 wrong by 1.4e9 relative): the method is kept (method 8 on the element
+-- gives the map of the rule, which takes 8 there, bit for bit), one warning, number recommended ceil(phase/bound
+-- of the method) (phase 4.5, bounds 0.02, 0.18, 0.5, 0.7 of the methods 2, 4, 6, 8), no warning at that
+-- number; DKD asked: the same with the method of the command (at one slice, methods 4 to 8 also leave the domain
+-- of the map: a second warning). Control: an element below the bound does not warn (k1 = 1e-4, method 2)
+function TestTrackReview:testCoarseNsliceExplicit ()
+  local track, sequence, beam, damap, element in MAD
+  local ffi = require 'ffi'
+  local ceil in math
+  local bm = beam { particle='proton', energy=450 }
+  local function run (e, c) -- recommended nslice (nil: no warning), matrix, number of warnings
+    local a = {at=0, fringe=0, l=1.5, angle=0.01} ; for k,v in pairs(e) do a[k] = v end
+    local t = {sequence=sequence{l=a.l, refer='entry', element.sbend(a)}, beam=bm, X0=damap{nv=6, mo=1},
+               save=false, mthtol=false} -- bounds of the rule at 3e-5
+    for k,v in pairs(c or {}) do t[k] = v end
+    local n = ffi.C.mad_warn_count
+    local _, m = track(t)
+    return m.wgrd, m[1]:get1(), ffi.C.mad_warn_count-n
+  end
+  local bnd = { [2]=0.02, [4]=0.18, [6]=0.5, [8]=0.7 }
+  local _, ma = run{k1=-9}
+  for _,mth in ipairs{2, 4, 6, 8} do
+    local msg = 'method '..mth
+    local n, mm, w = run{k1=-9, method=mth}
+    assertEquals(n, ceil(4.5/bnd[mth]), msg) ; assertEquals(w, 1, msg)       -- 225, 25, 9, 7
+    if mth == 8 then assertEquals((mm-ma):maxabs(), 0, msg..': map of the rule') end
+    local n1, _, w1 = run{k1=-9, method=mth, nslice=n}
+    assertTrue(n1 == nil and w1 == 0, msg..': at the number recommended')
+    n, _, w = run({k1=-9}, {model='DKD', method=mth})
+    assertEquals(n, ceil(4.5/bnd[mth]), msg..' DKD') ; assertEquals(w, mth == 2 and 1 or 2, msg..' DKD')
+    n1, _, w1 = run({k1=-9}, {model='DKD', method=mth, nslice=n})
+    assertTrue(n1 == nil and w1 == 0, msg..' DKD: at the number recommended')
+  end
+  local n, _, w = run{k1=1e-4, method=2}
+  assertTrue(n == nil and w == 0, 'control: below the bound')
+end
+
+-- warning "thick step of the curved body above pi" (USER 2026-12-05: a warning recommends nslice, never
+-- changed, no unfolding): the path length of the exact body (sbend_thick, Lua and C++ maps) is atan2 of the
+-- angle travelled in a thick step, folded by 2 pi beyond pi: R34 = l - k 2 pi/h instead of l (pt = 0, k steps).
+-- Test of the element: |angle| times the largest slice weight and the largest thick step of the integrator.
+-- Checked: sbend l = 4 m, 3.2 rad, 1 slice: warning, nslice 2 recommended, R34 folded; 2 slices: none, R34 = l;
+-- for the charges +1, -1, +2, -3 (strengths over the charge), edir and sdir +-1, Lua and C++ maps; -3.2 rad;
+-- 7 rad: 3 slices; rbend (e1 = e2 = -0.1 rad, |e| < pi/2); with multipoles, steps of method 2 (0.5), 6
+-- (0.51) and 8 (0.929) below pi at 3.2 rad: no warning, R34 = l; method 4 (0.676) at 4.8 rad: warning, R34
+-- folded; slice weights {0.6, 0.4} at 4 rad: none; once per command (two bends: one warning), the same
+-- element and advice not repeated by the next command; DKD not concerned (loss with a message, 6596b3d9)
+function TestTrackReview:testTktStepPiAdvice ()
+  local track, sequence, beam, damap, element in MAD
+  local assertNil in MAD.utest
+  local ffi = require 'ffi'
+  local abs, pi in math
+  local function run (cls, e, c) -- recommended nslice (nil: no warning), R34, number of warnings
+    local a = {at=0, l=4, fringe=0} ; for k,v in pairs(e) do a[k] = v end
+    local q = c.beam and c.beam.charge or 1
+    if not a.k0 then a.k0 = a.angle/(a.l*q) end -- strengths over the charge
+    local seq = sequence{l=a.l, refer='entry', dir=c.edir, element[cls] 'b' (a)}
+    local n = ffi.C.mad_warn_count
+    local _, m = track {sequence=seq, beam=c.beam, X0=damap{nv=6, mo=1}, save=false, dir=c.sdir,
+                        nslice=c.nslice, cmap=c.cmap}
+    return m.wtkt, m[1]:get1():get(3,4), ffi.C.mad_warn_count-n
+  end
+  local function folded (r34, a, dir) -- k thick steps folded: R34 = l - k 2 pi/h, h = |angle|/l (sign of sdir aside)
+    for k=1,4 do if abs(r34 - (dir or 1)*(4 - k*8*pi/abs(a))) < 1e-9 then return true end end
+    return false
+  end
+  local function exact  (r34, dir) return abs(r34 - (dir or 1)*4) < 1e-9 end
+
+  local beams = { beam { particle='proton', energy=450 }, beam { particle='antiproton', energy=450 },
+                  beam { particle='utest_qnp2', mass=3.7, charge= 2, energy= 900 },
+                  beam { particle='utest_qnm3', mass=10 , charge=-3, energy=1350 } }
+  for ib,b in ipairs(beams) do for _,edir in ipairs{1, -1} do for _,sdir in ipairs{1, -1} do
+  for _,cmap in ipairs{true, false} do
+    local c = {beam=b, edir=edir, sdir=sdir, cmap=cmap}
+    local msg = string.format(' beam %d edir %d sdir %d cmap %s', ib, edir, sdir, tostring(cmap))
+    local n, r, w = run('sbend', {angle=3.2}, c)
+    assertEquals(n, 2, msg) ; assertEquals(w, 1, msg) ; assertTrue(folded(r, 3.2,sdir), msg..' '..r)
+    c.nslice = 2
+    n, r, w = run('sbend', {angle=3.2}, c)
+    assertNil(n, msg) ; assertEquals(w, 0, msg) ; assertTrue(exact(r,sdir), msg..' '..r)
+  end end end end
+
+  local bm = beams[1]
+  for _,t in ipairs{ -- class, attributes, nslice of the command, recommended nslice (nil: none)
+      {'sbend', {angle=-3.2}, 1, 2}, {'sbend', {angle=3.14}, 1, nil},
+      {'sbend', {angle=7}, 2, 3}, {'sbend', {angle=7}, 3, nil},
+      {'rbend', {angle=3.2, e1=-0.1, e2=-0.1}, 1, 2},
+      {'sbend', {angle=3.2, k2=0.01, method=2}, 1, nil}, {'sbend', {angle=3.2, k2=0.01, method=6}, 1, nil},
+      {'sbend', {angle=3.2, k2=0.01, method=8}, 1, nil}, {'sbend', {angle=4.8, k2=0.01, method=4}, 1, 2},
+      {'sbend', {angle=4, nslice={0.6, 0.4}}, 1, nil} } do
+    local cls, e, nsl, nref = t[1], t[2], t[3], t[4]
+    local msg = string.format(' %s angle %g nslice %d method %s', cls, e.angle, nsl, tostring(e.method))
+    local n, r, w = run(cls, e, {beam=bm, nslice=nsl}) -- method 2 on the element: also the warning of the
+    assertEquals(n, nref, msg)                         -- gradient rule (k2 at rref above its bound, (q))
+    assertEquals(w, (nref and 1 or 0) + (e.method == 2 and 1 or 0), msg)
+    assertTrue(nref and folded(r, e.angle) or not nref and exact(r), msg..' '..r)
+  end
+
+  -- The signed vertical transport is a drift on the reference orbit, including
+  -- near the atan2 cut. A full turn must be split into strictly sub-pi steps.
+  for _,cm in ipairs{true,false} do for _,dir in ipairs{1,-1} do
+    for _,sign in ipairs{1,-1} do
+      for _,t in ipairs{{pi-1e-8,1,nil}, {pi,1,2}, {2*pi,2,3}, {2*pi,3,nil}} do
+        local n,r = run('sbend', {angle=sign*t[1]}, {beam=bm, cmap=cm, sdir=dir, nslice=t[2]})
+        assertEquals(n,t[3])
+        assertTrue(abs(r-4*dir) < 1e-10)
+      end
+    end
+  end end
+
+  -- once per command (first element), the same element and advice not repeated by the next command
+  local seq = sequence {l=8, refer='entry', element.sbend 'b1' {at=0, l=4, angle=3.2, fringe=0},
+                                            element.sbend 'b2' {at=4, l=4, angle=7  , fringe=0}}
+  for _,nw in ipairs{1, 0} do
+    local n = ffi.C.mad_warn_count
+    local _, m = track {sequence=seq, beam=bm, save=false}
+    assertEquals(m.wtkt, 2) ; assertEquals(ffi.C.mad_warn_count-n, nw)
+  end
+  local _, m = track {sequence=sequence{l=4, refer='entry', -- DKD: not this warning (loss with a message)
+                                        element.sbend {at=0, l=4, angle=3.2, fringe=0, model='DKD'}},
+                      beam=bm, X0=damap{nv=6, mo=1}, save=false}
+  assertNil(m.wtkt)
 end
 
 -- quadrupole with an angle: k0 = angle/l by default, as the bends (was 0: no dipole field, the particle
@@ -5619,6 +6581,10 @@ function TestTrackReview:testBeamBeamDirection ()
     local k = 2*N*r0*c[3]/(g*b)*shp
     assertAlmostEquals(m[1].px/(k*x)-1, 0, 1e-9, 'px bbdir='..c[1]..' charge='..c[2])
     assertAlmostEquals(m[1].py/(k*y)-1, 0, 1e-9, 'py bbdir='..c[1]..' charge='..c[2])
+    -- control: npart x (1 + 1e-8) is rejected
+    local bc = beambeam { sigx=sig, sigy=sig, npart=N*(1+1e-8), bbdir=c[1], charge=c[2], kckorbit=true, enabled=true }
+    local _, mc = track { sequence=sequence {l=0, bc}, beam=bm, X0={x=x, y=y}, save=false }
+    assertTrue(math.abs(mc[1].px/(k*x)-1) > 1e-9, 'control: npart x (1+1e-8) bbdir='..c[1]..' charge='..c[2])
   end
 end
 
@@ -5757,6 +6723,14 @@ function TestTrackBack:testRadiationAtZeroField ()
     local want=-(2/3*bm.emrad*bm.gamma^3*bm.beta^2)*2/.1
     assertAlmostEquals(m[1].pt:get('0000002'),want,1e-16)
   end end
+  do -- control: k1 x (1 + 1e-6) (x^2 term of the loss x (1 + 2e-6)) is rejected
+    local seq=sequence{l=.1,refer='entry',element.quadrupole{at=0,l=.1,k1=2*(1+1e-6)}}
+    local _,m=track{sequence=seq,beam=bm,X0=damap{xy=3},nslice=4,radiate='damping',save=false}
+    local sum=.5+.5*cosrt(bm.charge*2*.1^2)^2
+    for i=1,3 do sum=sum+cosrt(bm.charge*2*(.1*i/4)^2)^2 end
+    local want=-(2/3*bm.emrad*bm.gamma^3*bm.beta^2)*4*.1/4*sum
+    assertTrue(abs(m[1].pt:get('200000')-want) > 1e-18, 'control: k1 x (1+1e-6) not seen')
+  end
   option.noradcor = nrc
 end
 
@@ -5818,6 +6792,49 @@ function TestTrackRad:testQuantumTaperWarn ()
   end
   local n, pt, k, r = run('quantum+', true)
   assertEquals(n, 1) ; assertEquals(r, 'damping+')
+end
+
+-- an element object shared by two positions takes the ktap of each position in turn, the last one
+-- wins: one warning per command (first such element; 2 turns), not repeated by a later command for
+-- the same element; seq:unique() gives each position its own element and ktap, no warning
+function TestTrackRad:testTaperSharedWarn ()
+  local C = require'ffi'.C
+  local bm = beam { particle='positron', pc=182.5 }
+  local b  = element.sbend 'bsh' { l=5, angle=0.01, fringe=0 }
+  local function seq ()
+    return sequence { l=20, refer='entry', b { at=0, shared=true }, b { at=10, shared=true } }
+  end
+  local function run (s)
+    local n = C.mad_warn_count
+    track { sequence=s, beam=bm, X0={pt=0}, radiate='damping', taper=1, observe=0, nturn=2 }
+    return C.mad_warn_count-n
+  end
+  local function bends (s)
+    local l = {} ; for _,e in s:iter() do if e.kind == 'sbend' then l[#l+1] = e end end
+    return l
+  end
+  local s = seq()
+  local e = bends(s)
+  assertTrue(#e == 2 and e[1] == e[2], 'one object at two positions')
+  assertEquals(run(s), 1)
+  assertEquals(run(s), 0)
+  local u = seq() ; u:unique()
+  e = bends(u)
+  assertTrue(#e == 2 and e[1] ~= e[2], 'unique: two objects')
+  assertEquals(run(u), 0)
+  assertTrue(e[1].ktap < 0 and e[2].ktap < e[1].ktap, 'unique: ktap per position')
+  -- taper command: same warning, once per command
+  local function tap (s)
+    local n = C.mad_warn_count
+    MAD.taper { sequence=s, beam=bm, taper=1, info=0 }
+    return C.mad_warn_count-n
+  end
+  s = seq()
+  assertEquals(tap(s), 1)
+  assertEquals(tap(s), 1)
+  u = seq() ; u:unique() ; e = bends(u)
+  assertEquals(tap(u), 0)
+  assertTrue(e[1].ktap < 0 and e[2].ktap < e[1].ktap, 'taper command, unique: ktap per position')
 end
 
 -- tapering on the fly: ktap is the mean of 1+delta at the entry and at the exit of the element,
@@ -5896,6 +6913,39 @@ function TestTrackRad:testTaperSubelement ()
   assertTrue(e/d > 0.70 and e/d < 0.80, 'subelement '..e/d) -- delta at 3/4 of the body
 end
 
+-- tapering, physics criterion (independent of the rule): the field scaled by 1+ktap bends as the design
+-- if ktap is the mean of delta along the body, the exit angle error vs no radiation is -dir theta
+-- (ktap - mean delta) at first order in the loss u, whatever the charge (k0 = q angle/l), the direction,
+-- the slices and the mode. Negative control: ktap at the exit, at the entry and the rule of 1.1.14 (exit
+-- + u/(4 nslice), replaced in 1.2.0) give dir (1/2, -1/2, 1/2-1/(4 nslice)) theta u. Exit position:
+-- theta u L/12 from the linear loss (continuous limit, slices 30; 3 slices give 0.074)
+function TestTrackRad:testTaperOrbitCriterion ()
+  local pt2dp in MAD.gphys
+  local th, l = 0.01, 10
+  for _,par in ipairs{'positron','electron'} do for _,dir in ipairs{1,-1} do
+  for _,ns in ipairs{1,3,30} do for _,rad in ipairs{'damping','damping+'} do
+    local bm = beam { particle=par, pc=182.5 } -- loss u = 8.5e-4
+    local seq = sequence { l=l, refer='entry',
+                           element.sbend 'b' { at=0, l=l, angle=th, k0=bm.charge*th/l, fringe=0 } }
+    local run = \r,tap -> track { sequence=seq, beam=bm, X0={pt=0}, dir=dir, radiate=r, taper=tap,
+                                   nslice=ns, observe=0 }
+    local px = \tk -> tk.px[#tk]
+    local t0 = run(false, false)
+    run(rad, 1) -- ktap by the taper on the fly
+    local tm = run(rad, false)
+    local d1 = pt2dp(tm.pt[#tm], bm.beta)
+    local u, msg = -d1, par..' dir='..dir..' nslice='..ns..' '..rad
+    assertAlmostEquals((px(tm)-px(t0))/(th*u), 0, 1e-3, msg) -- O(u): 2.1e-4
+    for _,c in ipairs{ {d1, 0.5}, {0, -0.5}, {d1+u/(4*ns), 0.5-1/(4*ns)} } do
+      seq.b.ktap = c[1]
+      assertAlmostEquals((px(run(rad, false))-px(t0))/(th*u), dir*c[2], 2e-3, msg..' ktap='..c[1])
+    end
+    if ns == 30 then
+      assertAlmostEquals((tm.x[#tm]-t0.x[#t0])/(th*u*l), 1/12, 1e-3, msg) -- 0.08338
+    end
+  end end end end
+end
+
 -- taper=true of cofind: the subelements converge as their element (were not in the criterion); track
 -- is not pinned to X0, both shift by pt0 (1.5e-5: path length of the orbit kicked by the subelement)
 function TestTrackRad:testTaperSubelementClosedOrbit ()
@@ -5967,6 +7017,26 @@ function TestTrackBack:testOctagonZeroCuts ()
       assertEquals(m.npar,p[3] and 1 or 0)
     end end end end
   end
+  -- octagon {a, b, c, d} = the polygon of the vertices (+-(a-c), +-b), (+-a, +-(b-d)): grid of 41 x 41 points
+  -- against its winding number (pol_wind), points within 1e-9 of an edge skipped; control: the rectangle (no
+  -- cut) disagrees at the corners
+  local a, b, c, d = .02, .01, .004, .003
+  local px = { a-c, -(a-c), -a, -a, -(a-c), a-c, a, a, a-c }
+  local py = { b, b, b-d, -(b-d), -b, -b, -(b-d), b-d, b }
+  local X0, ref, n, nc = {}, {}, 0, 0
+  for i=0,40 do for j=0,40 do
+    local x, y = -.025+i*.00125, -.0125+j*.000625
+    if pol_edist(x, y, px, py) > 1e-9 then
+      n = n+1 ; X0[n], ref[n] = {x,0,y,0,0,0}, pol_wind(x, y, px, py)
+      if pol_wind(x, y, {a,-a,-a,a,a}, {b,b,-b,-b,b}) ~= ref[n] then nc = nc+1 end
+    end
+  end end
+  local seq=sequence{element.marker{aperture={kind='octagon',a,b,c,d}}}
+  local _,m=track{sequence=seq,beam=bm,X0=X0,save=false,aperture={kind='square',1}}
+  local lost = {} for i=1,m.tpar do lost[m[i].id] = m[i].status == 'lost' end
+  for i=1,n do assertEquals(not lost[i], ref[i], 'octagon point '..i) end
+  assertTrue(n > 1500, 'grid '..n)
+  assertTrue(nc > 20, 'control: the rectangle without cuts disagrees at '..nc..' points')
 end
 
 -- damap with mo=0: parameters only (no variables part), the orbit and its derivatives

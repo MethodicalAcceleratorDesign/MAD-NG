@@ -1,0 +1,103 @@
+-- Virtual phase trombone at the exit of a four-cell FODO transfer line.
+-- Run: mad ex-phasor.mad
+-- Synthetic planar proton arc. Each half-cell has a sector bend, a quadrupole
+-- and a sextupole. Phases are in turns. All interface checks are first order.
+local beam, beta0, element, match, sequence, track, twiss in MAD
+local b = beam {particle='proton', energy=450}
+local keys = {'beta11','alfa11','mu1','beta22','alfa22','mu2','dx','dpx'}
+local magnets = {}
+for i=1,8 do
+  magnets[i] = element.quadrupole('q'..i) {
+    at=2*i-1, l=0.35, k1=i%2==1 and 0.65 or -0.60,
+  }
+end
+
+local upstream, target
+local phasor = element.linmap 'phasor' {
+  l=0, bet0=\-> upstream, bet1=\-> target,
+}
+local function layout(name, exit_s, with_phasor)
+  local items = {l=exit_s+2, refer='entry'}
+  for i,q in ipairs(magnets) do
+    local start=2*(i-1)
+    items[#items+1]=element.sbend('b'..i) {at=start+0.15,l=0.65,angle=0.012}
+    items[#items+1]=q
+    items[#items+1]=element.sextupole('sx'..i) {
+      at=start+1.45,l=0.15,k2=i%2==1 and 2.4 or -3.0,
+    }
+  end
+  items[#items+1]=element.marker 'arc_end' {at=exit_s}
+  if with_phasor then items[#items+1]=phasor {at=exit_s} end
+  items[#items+1]=element.marker 'interface' {at=exit_s}
+  items[#items+1]=element.marker 'observer' {at=exit_s+2}
+  return sequence(name)(items)
+end
+local original = layout('original',16,false)
+local bare, virtual = layout('bare',15.95,false), layout('virtual',15.95,true)
+local function optics(seq)
+  return twiss {sequence=seq, beam=b, info=0,
+               X0=beta0 {beta11=7, alfa11=-0.4, beta22=5, alfa22=0.3}}
+end
+local function block(row)
+  local t={}
+  for _,key in ipairs(keys) do t[key]=row[key] end
+  return t
+end
+local function difference(a,b)
+  local e=0
+  for _,key in ipairs(keys) do
+    e=math.max(e,math.abs(a[key]-b[key])/math.max(1,b[key]))
+  end
+  return e
+end
+
+-- Establish a feasible design interface and the optics of its downstream drift.
+local design=optics(original)
+target=block(design.interface)
+local observer=block(design.observer)
+assert(math.abs(target.dx)>0.01)
+local function report(label,t)
+  local err=math.max(difference(t.interface,target),difference(t.observer,observer))
+  print(string.format('%-20s mu1 %.12f  mu2 %.12f  Dx %.8f  max error %.3g',
+                      label,t.interface.mu1,t.interface.mu2,t.interface.dx,err))
+  return err
+end
+report('reference',design)
+
+-- An on-axis sextupole has no linear kick. Check its effect on a dispersed
+-- particle separately, with the original geometry and the same initial state.
+local function off_momentum_x()
+  local _,flow=track {sequence=original,beam=b,X0={pt=1e-3},save=false}
+  return flow[1].x
+end
+local x_on=off_momentum_x()
+local strengths={}
+for i=1,8 do
+  local sx=original['sx'..i]
+  strengths[i]=sx.k2
+  sx.k2=0
+end
+local x_off=off_momentum_x()
+for i=1,8 do original['sx'..i].k2=strengths[i] end
+print(string.format('sextupoles on - off at pt=1e-3: exit x difference %.6g m',x_on-x_off))
+assert(math.abs(x_on-x_off)>1e-12)
+
+-- Here the missing linear transport is a drift. Its transverse matrix also
+-- transports the incoming dispersion; linmap has no independent dispersion kick.
+-- The revised layout shortens the exit drift by 5 cm. All gradients are still nominal.
+local changed=optics(bare)
+upstream=block(changed.arc_end)
+assert(report('changed arc',changed)>1e-6)
+assert(report('virtual correction',optics(virtual))<1e-13)
+
+-- Realize the same eight interface values with eight independent gradients.
+-- Evaluate the objective on the bare line: the virtual insert would mask it.
+local vars, eqs={},{}
+for i,key in ipairs(keys) do
+  local q=magnets[i]
+  vars[i]={name=q.name,get=\-> q.k1,set=\v -> do q.k1=v end}
+  eqs[i]={name=key,expr=function(t) return (t.interface[key]-target[key])/math.max(1,target[key]) end}
+end
+match {command := optics(bare), variables=vars, equalities=eqs,
+       objective={fmin=1e-15}, maxcall=200, info=0}
+assert(report('physical correction',optics(bare))<1e-13)

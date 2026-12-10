@@ -1,0 +1,443 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: derivatives of the maps with respect to knobs
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figures of the validation of the knobs, from the
+    cases and the measures of the unit test (utests/trackmaps.mad, testKnobs):
+    the numbers of the manual are those checked by the test.
+
+  Physics:
+  - The map of an element is a function z_f = M(z; a) of the coordinates z and
+    of its attributes a (length, angle, strengths, voltage, offsets...). A knob
+    is an attribute a = a0 + p, with p a parameter of the damap: the arithmetic
+    of the truncated power series carries p through every operation of the map,
+    the result is the Taylor expansion of M in (z, p). Its first order in p is
+    dz_f/da at a0, obtained without any step and exact to the rounding. This is
+    what matching (Jacobian), response matrices and parametric optics rely on.
+  - The same map tracked with the numbers a0 + h gives an independent estimate
+    of the derivative, with no series for the knob: D(h) = (z(a0+h) - z(a0-h))/2h.
+    Taylor: D(h) = dz/da + c2 h^2 + c4 h^4 + .. (even in h), so the error of D
+    falls as h^2 until the rounding e of z, divided by the step, takes over: e/h.
+    One Richardson step, R(h) = (4 D(h/2) - D(h))/3, removes the h^2 term: error
+    in h^4, rounding 3 e/h.
+  - A knob of zero value is where the maps have shortcuts (a term of zero value
+    is not computed) and singular forms (k/l, atan(b u)/b, modulus and angle of
+    a null field): the derivative exists when the map continues analytically
+    through zero (a length of zero is the limit of the thick element, its
+    multipolar fringes included: they take the strengths per unit length k0..k5
+    in place of knl/l), and the test checks it there.
+
+  Criterion (derived, nothing tuned):
+  - the h^2 law is checked before use: |D(h/2) - D(h/4)| <= |D(h) - D(h/2)|/2;
+  - |dz/dp - R(h/2)| <= |R(h) - R(h/2)| + 6 e/h: the first term is the measured
+    truncation of R(h), 16 times the one of R(h/2) on the h^4 law; e = n eps zs
+    with n = 32 maps at most in the sequence and zs the largest of |z| and of
+    the path length l/beta, whose differences make t;
+  - lengths at zero have one side: forward differences from the order 0 of the
+    map with the knob, two Richardson steps, rounding 60 e/h;
+  - Lua and C++ maps give the same derivative within n eps |dz/dp|.
+  - control: a slope wrong by 20% (value + 1.2 p in the DA) moves the DA by
+    0.2 |dz/dp|, above twice the bound when |dz/dp| exceeds 10 bounds: those
+    checks must fail.
+
+  Output:
+  - knobs_coverage.csv     one line per element case: knobs, checks over the
+                           matrix (sdir, edir, charges +1, -1, +2, -3), checks
+                           with a derivative above the bound, largest ratios to
+                           the bounds
+  - knobs_zero_length.csv  lengths as knobs of zero value: derivative, distance
+                           to the forward differences, bound
+  - knobs_law_<case>_<knob>.csv .pdf (.png)  error of D(h) and R(h) against the
+                           step, log-log, with the slopes 2 and 4 and the
+                           rounding bound
+  - knobs_matrix.csv       checks per cell of the matrix
+  - knobs_second.csv       knobs of order 2: second derivatives, cross terms
+                           knob x knob and knob x coordinate, control
+  - knobs_initial.csv      knobs of the initial coordinates and of the reference
+                           energy (changenrj in front), control
+  - knobs_twiss.csv        knobs in twiss (trkopt, the Jacobian of match) vs
+                           finite differences, per cell of the matrix
+  - knobs_limits.csv       limits at zero of cnll (nllens), sigx, sigy
+                           (beambeam): errors, observed orders, control
+  - knobs_negative.csv     negative control, one line per element case: slope
+                           of the knob times 1.2 in the DA, checks that must
+                           fail (derivative above 10 bounds) and failed
+  - <name>.ctx.rst         context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_knobs.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local damap     in MAD
+local eps       in MAD.constant
+local abs, max  in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+local nmap = R.knob_nmap
+
+-- measures of the unit test over the matrix --------------------------------------------o
+
+-- RF elements are checked twice (Yoshida kicks, then Gauss-Legendre kicks): counted once
+local stat, zero, zord, mat, zmat = {}, {}, {}, V.matrix(), V.matrix()
+R.report.knob = function (c, key, v, b, edir, sdir, r)
+  local s = stat[c[1]]
+  if not s then s = { keys={}, n=0, ne=0, rb=0, rl=0, [10]=0, [100]=0 } ; stat[c[1]] = s end
+  local tol = r.tr + r.rnd + r.itg
+  s.rb = max(s.rb, r.dd/tol)
+  mat:add(b, edir, sdir, r.dd/tol)
+  if r.glk then return end
+  s.n = s.n+1 ; s.keys[key..'='..v] = true
+  if r.dmx > tol then s.ne = s.ne+1 ; if r.sc > 1 then s[r.sc] = s[r.sc]+1 end end
+  if r.dmx > 0 then s.rl = max(s.rl, r.dlc/(nmap*eps*r.dmx)) end
+  if r.fwd then -- length of zero value: cell of the largest ratio to the bound
+    zmat:add(b, edir, sdir, r.dd/tol)
+    local k = c[1]..' '..key
+    local z = zero[k]
+    if not z then z = { c[1], c[2], key, 0, 0, 0, 0, r=-1 } ; zero[k] = z ; zord[#zord+1] = z end
+    z[4] = z[4]+1
+    if r.dd/tol > z.r then z.r, z[5], z[6], z[7] = r.dd/tol, r.dmx, r.dd, tol end
+  end
+end
+
+V.run(T, 'testKnobs') -- an assertion that fails stops the script: no table from a failed test
+R.report.knob = nil
+
+local rows, tn, tc, te, t10, t100 = {}, 0, 0, 0, 0, 0
+for i,c in ipairs(R.knobs) do
+  local s, nk = stat[c[1]], 0
+  for _ in pairs(s.keys) do nk = nk+1 end
+  rows[i] = { c[1], c[2], nk, s.n, s.ne, s[10], s[100], s.rb, s.rl }
+  tn, tc, te, t10, t100 = tn+nk, tc+s.n, te+s.ne, t10+s[10], t100+s[100]
+end
+V.csv('knobs_coverage', {'case', 'element', 'knobs', 'checks', 'checks with a derivative above the bound',
+                         'of which at the orbit x10', 'of which at the orbit x100',
+                         'largest |DA - FD| / bound', 'largest |Lua - C++| / (n eps |d|)'}, rows)
+V.csv('knobs_zero_length', {'case', 'element', 'knob', 'checks', '|dz/dp|', '|DA - FD|', 'bound'}, zord)
+mat:write('knobs_matrix')
+
+-- contexts -----------------------------------------------------------------------------o
+
+local setup = [[
+Each element alone in a sequence of 3 m, 2 slices, method 4 set on the thick elements (same integrator for the
+values of the attribute and of the differences), orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4, t = 1e-5,
+pt = 2e-4, its transverse part times 10, then 100, while the derivative stays below the bound (the derivative with
+respect to a field of degree n goes as x^n/n!), each orbit checked. Knob: attribute = value + p, p parameter of a damap of order 1; DA is the first order in p of the
+tracked map (largest over the 6 coordinates), FD the same derivative by finite differences of the same map
+tracked with numbers. ]]
+
+V.ctx('knobs_coverage', setup..string.format([[
+FD: Richardson value R(h/2) of the centred differences, h = 1e-3 of the value (1e-4 at zero), forward differences
+for a length at zero. Bound: measured truncation |R(h) - R(h/2)| plus the rounding 6 n eps zs / h (n = 32 maps, zs
+the largest of |z| and of the path length l/beta). Each numeric attribute is a knob at its value and at zero.
+Checks over the matrix: %s, Lua and C++ maps; RF elements with the Yoshida kicks and with the Gauss-Legendre
+kicks. Totals: %d knobs in %d element cases, %d checks, %d with a derivative above the bound (%d at the orbit
+x10, %d at the orbit x100; the others are derivatives that vanish or stay below the uncertainty of the differences
+at the three orbits).]], mat:cells(), tn, #rows, tc, te, t10, t100))
+
+V.ctx('knobs_zero_length', setup..string.format([[
+Lengths (l, lrad, l_phy, l_int) as knobs of zero value: the map is continued through the length zero, the
+derivative is compared with the forward differences F(h) = (z(h) - z(0))/h, z(0) being the order 0 of the map with
+the knob, two Richardson steps, h = 1e-3 m. Bound: measured truncation plus the rounding 60 n eps zs / h. Cases
+*_frng and quad_qsad: with fringe fields, the multipolar fringes take the strengths per unit length (k0..k5) in place
+of knl/l (0/0 at the length zero); without multipoles (sol_frng, elsep_frng) the fringes have no field term. For
+each knob, the cell of the matrix where |DA - FD| / bound is the largest: %s.]], zmat:cells()))
+
+V.ctx('knobs_matrix', setup..string.format([[
+Number of checks (RF elements: with the Yoshida kicks and with the Gauss-Legendre kicks) and largest
+|DA - FD| / bound per cell of the matrix: %s.]], mat:cells()))
+
+-- law of the finite differences against the step: proton, sdir = edir = +1, C++ maps ---o
+
+local laws = { {'quad', 'k1'}, {'sbend_0', 'angle'}, {'rfcav_0', 'volt'}, {'sol', 'ks'} }
+local b = R.beams()[1]
+
+for _,l in ipairs(laws) do
+  local c ; for _,k in ipairs(R.knobs) do if k[1] == l[1] then c = k end end
+  local a, i = R.knob_key(l[2])
+  local v = R.knob_val(c[3], a, i)
+  local X = R.knob_map()
+  local m, d, zs = R.knob_run(c, a, i, v+X.p, X, b, 1, 1, true), {}, 3/b.beta
+  for k=1,6 do d[k] = m[k]:get{0,0,0,0,0,0,1} end
+  local function D (h)
+    local p = R.knob_run(c, a, i, v+h, damap{nv=6, mo=1}:set0(R.orbit), b, 1, 1, true)
+    local q = R.knob_run(c, a, i, v-h, damap{nv=6, mo=1}:set0(R.orbit), b, 1, 1, true)
+    local r = {}
+    for k=1,6 do r[k] = (p[k]:get0()-q[k]:get0())/(2*h) ; zs = max(zs, abs(p[k]:get0())) end
+    return r
+  end
+  local s0, n = max(abs(v), 1), 19
+  local hv, ed, er, bd, s2, s4, rows = {}, {}, {}, {}, {}, {}, {}
+  for j=1,n do
+    local h = s0*10^(-(j+1)/2)
+    local d1, d2 = D(h), D(h/2)
+    local e1, e2 = 0, 0
+    for k=1,6 do e1, e2 = max(e1, abs(d1[k]-d[k])), max(e2, abs((4*d2[k]-d1[k])/3-d[k])) end
+    hv[j], ed[j], er[j] = h, e1, e2
+  end
+  for j=1,n do -- slopes through the errors at the largest step, rounding of R(h): 3 e/h
+    bd[j], s2[j], s4[j] = 3*nmap*eps*zs/hv[j], ed[1]*(hv[j]/hv[1])^2, er[1]*(hv[j]/hv[1])^4
+    rows[j] = { hv[j], ed[j], er[j], bd[j] }
+  end
+  local name = string.format('knobs_law_%s_%s', c[1], l[2])
+  V.csv(name, {'h', '|D(h) - DA|', '|R(h) - DA|', 'rounding bound 3 e/h'}, rows)
+  V.figure(name, { x=V.vec(hv), xrange={hv[n]/2, hv[1]*2}, yrange={1e-16, 1}, legendpos='left bottom',
+    curves={ { y=V.vec(ed, 1e-18), label='D(h), centred' }, { y=V.vec(er, 1e-18), label='R(h), Richardson' },
+             { y=V.vec(s2, 1e-18), label='slope 2', style='lines' }, { y=V.vec(s4, 1e-18), label='slope 4', style='lines' },
+             { y=V.vec(bd), label='rounding bound 3 e/h', style='lines' } },
+    title=string.format('%s, knob %s = %g + p: finite differences vs DA', c[1], l[2], v),
+    xlabel='step h', ylabel='largest error of dz/dp over the 6 coordinates' })
+  V.ctx(name, setup..string.format([[
+Case %s (%s), knob %s = %g + p, proton, 2 GeV, sdir = edir = +1, C++ maps%s. Distance to DA of the centred
+difference D(h) = (z(a + h) - z(a - h))/2h and of its Richardson value R(h) = (4 D(h/2) - D(h))/3 against the
+step: slope 2 and slope 4 from the largest step, down to the rounding of the tracked coordinates divided by the
+step, bound 3 e/h with e = n eps zs (n = 32 maps, zs = %.2g).]], c[1], c[2], l[2], v,
+    c.rf and ', Gauss-Legendre kicks' or '', zs))
+end
+
+-- negative control: slope of the knob times 1.2 in the DA only, charges +1 and -3, both directions ---o
+
+-- r = bound / derivative: below 0.1 the check must fail, inf for a derivative zero in the DA
+local neg, nn, nmat = {}, { n=0, e=0, f=0, w=0, z=0, [10]=0, [100]=0, gn=0, ge=0, gf=0 }, V.matrix()
+R.report.knobctl = function (c, key, v, b, edir, sdir, fail, r, glk, sc)
+  local s = neg[c[1]] ; if not s then s = { n=0, e=0, f=0, w=0, z=0, r=0 } ; neg[c[1]] = s end
+  s.n, nn.n = s.n+1, nn.n+1
+  nmat:add(b, edir, sdir, r)
+  if glk then -- RF, Gauss-Legendre kicks (bound plus the difference of the two integrators)
+    nn.gn = nn.gn+1
+    if r < 0.1 then nn.ge = nn.ge+1 ; if fail then nn.gf = nn.gf+1 end end
+  end
+  if r < 0.1 then
+    s.e, nn.e = s.e+1, nn.e+1
+    if fail then s.f, nn.f = s.f+1, nn.f+1 end
+    if sc > 1 then nn[sc] = nn[sc]+1 end
+    s.r = max(s.r, r)
+  elseif r < 1 then s.w, nn.w = s.w+1, nn.w+1
+  elseif r == math.huge then s.z, nn.z = s.z+1, nn.z+1 end
+end
+V.run(T, 'testKnobsControl') -- an assertion that fails stops the script
+R.report.knobctl = nil
+local nrows = {}
+for i,c in ipairs(R.knobs) do
+  local s = neg[c[1]]
+  nrows[i] = { c[1], c[2], s.n, s.e, s.f, s.w, s.n-s.e-s.w-s.z, s.z, s.r }
+end
+local nb = nn.n-nn.e-nn.w-nn.z -- derivatives below the bound, not zero
+V.csv('knobs_negative', {'case', 'element', 'checks', 'checks with derivative > 10 bound', 'failed checks',
+                         'derivative within 1 to 10 bound', 'derivative below the bound (not zero)',
+                         'derivative zero', 'largest bound / derivative (failed checks)'}, nrows)
+V.ctx('knobs_negative', setup..string.format([[
+Negative control: the knob of each check of the table knobs_coverage (values and zero) enters the DA map as value +
+1.2 p (slope wrong by 20%%), the finite differences are unchanged; %s, Lua and C++ maps, RF elements with the
+Yoshida kicks and with the Gauss-Legendre kicks (bound plus the difference of the two integrators). Where the
+derivative exceeds 10 times the bound (truncation plus rounding of the differences), the check must fail: %d of
+%d checks (%d at the orbit x10, %d at the orbit x100), %d failed. Derivatives within 1 to 10 times the bound at the
+largest orbit: %d checks (no control). Derivatives that vanish, no control: %d checks zero in the DA (attributes
+without effect in the case: e1, e2, h1, h2 of field-free bends, lag and phases of zero fields, harmon when freq is
+set, ktap without radiation, f1 of SAD at zero, which enters as f1 |f1|), %d checks below the bound, rounding of a
+zero (field-free elements: length at a fixed length of the sequence, tilt; wiggler kicks at zero, whose first order
+cancels over the alternating poles).]], nmat:cells(), nn.e, nn.n, nn[10], nn[100], nn.f, nn.w, nn.z, nb))
+
+-- Additional assertions for this chapter, without tabulated results.
+V.run(T, 'testKnobsSingular', 'testKnobsFringeZero')
+
+-- knobs of order 2 -------------------------------------------------------------------------o
+
+local k2s, k2mat, k2c, k2n, k2ne, k2f, k2nc = {}, V.matrix(), {}, 0, 0, 0, 0
+R.report.knobs2 = function (c, a, bk, b, edir, sdir, r)
+  local k = c[1]..'|'..a..'|'..bk
+  local s = k2s[k] or { c=c, n=0, ne=0, dd=0 } ; k2s[k] = s
+  s.n, s.ne, s.dd, k2n, k2ne = s.n+r.n, s.ne+r.ne, max(s.dd, r.dd), k2n+r.n, k2ne+r.ne
+  k2mat:add(b, edir, sdir, r.dd, true) ; k2mat:add(b, edir, sdir, r.dd, false)
+end
+R.report.knobs2ctl = function (c, a, bk, b, edir, sdir, w)
+  local k = c[1]..'|'..a..'|'..bk
+  local s = k2c[k] or { f=0, n=0 } ; k2c[k] = s
+  s.f, s.n, k2f, k2nc = s.f+w.fail, s.n+w.ne, k2f+w.fail, k2nc+w.ne
+end
+V.run(T, 'testKnobsSecond')
+R.report.knobs2, R.report.knobs2ctl = nil, nil
+
+local k2rows = {}
+for _,e in ipairs(R.knobs2) do
+  local k = e[1]..'|'..e[2]..'|'..e[3]
+  local s, w = k2s[k], k2c[k]
+  k2rows[#k2rows+1] = { e[1], s.c[2], e[2] == e[3] and e[2] or e[2]..', '..e[3], s.n, s.ne, s.dd, w.f, w.n }
+end
+V.csv('knobs_second', {'case', 'element', 'knobs', 'checks', 'above 10 bounds', 'largest |DA - FD| / bound',
+                       'control: failed', 'control: checks above 10 bounds'}, k2rows)
+
+V.ctx('knobs_second', setup..string.format([[
+Knobs of order 2: two attributes a, b of the element of the case as knobs a0 + p, b0 + q of a damap of order 2
+in the coordinates and the knobs (cross terms of the knobs: ko = 2): d2z/da2, d2z/db2, d2z/da db, d2z/da dx_j,
+d2z/db dx_j for the 6 coordinates z, against the finite differences of the maps tracked with numbers (damap of
+order 1 in the coordinates: values and derivatives), step 1e-2 of the value (1e-3 at zero), each with Richardson
+and its measured truncation |R(h) - R(h/2)|, the law (ratio 4) checked before use, plus the rounding of the
+differences of z known within e = n eps zs: 91 e/h^2 for the second differences, 23 e/(h k) for the mixed ones,
+6 e'/h for the differences of the derivatives. RF elements with the Yoshida kicks (option.nocavglk: with a knob,
+the number of Gauss-Legendre kicks follows the sum of the |coefficients| of the strength). Lua equal to C++
+within 10 n eps of the largest derivative. Over %s: %d checks, %d with a derivative above 10 bounds. Control: the
+slopes of the knobs times 1.2 in the DA (charges +1 and -3): %d of %d checks above 10 bounds fail.]],
+  k2mat:cells(), k2n, k2ne, k2f, k2nc))
+
+-- knobs of the initial conditions and of the reference energy -------------------------------o
+
+local kis, kimat, kin, kine, kif, kinc = {}, V.matrix(), 0, 0, 0, 0
+R.report.knobsinit = function (c, b, edir, sdir, r)
+  local s = kis[c[1]] or { c=c, n=0, ne=0, dd=0 } ; kis[c[1]] = s
+  s.n, s.ne, s.dd, kin, kine = s.n+r.n, s.ne+r.ne, max(s.dd, r.dd), kin+r.n, kine+r.ne
+  kimat:add(b, edir, sdir, r.dd, true) ; kimat:add(b, edir, sdir, r.dd, false)
+end
+R.report.knobsinitctl = function (c, b, edir, sdir, w)
+  local s = kis[c[1]] ; s.f, s.fn = (s.f or 0)+w.fail, (s.fn or 0)+w.ne ; kif, kinc = kif+w.fail, kinc+w.ne
+end
+V.run(T, 'testKnobsInitial')
+R.report.knobsinit, R.report.knobsinitctl = nil, nil
+
+local kirows = {}
+for _,c in ipairs(R.maps) do local s = kis[c[1]]
+  if s then kirows[#kirows+1] = { c[1], V.kind(c), s.n, s.ne, s.dd, s.f, s.fn } end
+end
+V.csv('knobs_initial', {'map', 'element', 'checks', 'above 10 bounds', 'largest |DA - FD| / bound',
+                        'control: failed', 'control: checks above 10 bounds'}, kirows)
+
+V.ctx('knobs_initial', setup..string.format([[
+Knobs of the initial conditions and of the reference energy: the 6 coordinates of X0 as knobs Xs_k + p_k (damap
+of order 1 with 7 parameters, the order 0 of each coordinate shifted by its parameter; C++ and Lua maps) and the
+reference energy as the knob dnrj = e of a changenrj at 0.25 m, in front of the element at 0.5 m (Lua maps; a
+beam of energy tpsa is refused by track, as a beta0 of tpsa by twiss). Reference: centred differences of the
+particles tracked with Xs_k +- h (h = 1e-5) and dnrj = +-h (h = 1e-4 E), Richardson and its measured truncation,
+law checked (ratio 4), rounding 6 e/h. The base map of each kind of element (name without '_', method 4; RF
+elements with the Gauss-Legendre kicks, their number chosen from the values of beta and pc, then with the Yoshida
+kicks (option.nocavglk), both counted; wire with kckorbit = true). Over %s: %d checks, %d with a derivative above 10 bounds. Control: slopes of the knobs
+times 1.2 in the DA (charges +1 and -3): %d of %d checks above 10 bounds fail.]], kimat:cells(), kin, kine, kif,
+  kinc))
+
+-- knobs in twiss (trkopt): the Jacobian of match ----------------------------------------------o
+
+local ktrows, ktmat, ktn, ktne, ktf, ktnc = {}, V.matrix(), 0, 0, 0, 0
+R.report.knobstwiss = function (b, edir, sdir, r)
+  ktrows[#ktrows+1] = { b.charge, edir, sdir, r.n, r.ne, r.dd }
+  ktn, ktne = ktn+r.n, ktne+r.ne
+  ktmat:add(b, edir, sdir, r.dd, true) ; ktmat:add(b, edir, sdir, r.dd, false)
+end
+R.report.knobstwissctl = function (b, edir, sdir, w) ktf, ktnc = ktf+w.fail, ktnc+w.ne end
+V.run(T, 'testKnobsTwiss')
+R.report.knobstwiss, R.report.knobstwissctl = nil, nil
+V.csv('knobs_twiss', {'charge', 'edir', 'sdir', 'checks', 'above 10 bounds', 'largest |DA - FD| / bound'}, ktrows)
+
+V.ctx('knobs_twiss', string.format([[
+Knobs in twiss (trkopt), the Jacobian given to match: ring of 4 FODO cells (40 m, bends 2 pi/16, quadrupoles qf,
+qd, sextupoles sf, sd), the strengths k1 of qf, qd and k2 of sf, sd (opposite) as knobs v + p_k of a damap of order
+2 (3 parameters), periodic twiss with trkopt: beta11, alfa11, beta22, mu1, mu2, dx, dmu1, dmu2 and their
+derivatives with respect to the 3 knobs at every row (25 rows). Reference: Richardson centred differences of the
+same functions of twiss with numbers, strengths v +- h, h = 1e-2 |v| (mu: differences modulo 1), law checked
+(ratio 4), truncation measured, rounding 6 e/h with e the spread of four evaluations of the value (C++ and Lua
+maps, with and without knobs) plus 32 eps |f|, plus the rounding of the DA (C++ vs Lua). Strengths over the charge
+(same optics for all charges). C++ and Lua maps, %s: %d checks, %d with a derivative above 10 bounds. Control:
+slopes of the knobs times 1.2 in the DA (charges +1 and -3): %d of %d checks above 10 bounds fail.]],
+  ktmat:cells(), ktn, ktne, ktf, ktnc))
+
+-- limits at zero of cnll (nllens) and of sigx, sigy (beambeam) ------------------------------o
+
+local lst, lmat, ln = {}, V.matrix(), 0
+R.report.limits = function (lc, b, edir, sdir, cm, e, sz, r, q, qc)
+  local s = lst[lc[1]] ; if not s then s = { qmin=9, qmax=0, qc=0, e={} } ; lst[lc[1]] = s end
+  s.qmin, s.qmax, s.qc = math.min(s.qmin, q), max(s.qmax, q), max(s.qc, qc)
+  for i,v in ipairs(e) do s.e[i] = max(s.e[i] or 0, v) end
+  s.sz, ln = sz, ln+1 ; lmat:add(b, edir, sdir, 0, cm)
+end
+V.run(T, 'testLimitsZero')
+R.report.limits = nil
+
+local lrows = {}
+for _,k in ipairs{'nllens', 'beambeam'} do
+  local s = lst[k]
+  local r = { k, k == 'nllens' and 'cnll' or 'sigy (sigx = 2 sigy)' }
+  for i=1,4 do r[#r+1] = s.e[i] end
+  r[#r+1], r[#r+2], r[#r+3] = s.qmin, s.qmax, s.qc
+  lrows[#lrows+1] = r
+end
+V.csv('knobs_limits', {'element', 'size', 'error 1e-5', 'error 1e-6', 'error 1e-7', 'error 1e-8',
+                       'observed order (smallest)', 'observed order (largest)', 'control: largest order'}, lrows)
+
+V.ctx('knobs_limits', string.format([[
+Limits at zero of the size of the fields of nllens (knll = 1e-4, cnll) and beambeam (npart = 1e11, sigx = 2 sigy,
+xma = 1e-3, yma = -5e-4), particle of the orbit of the tables, each element alone in a sequence of 3 m, over %s:
+%d checks. Off axis both fields tend to the field of a line, (x, y)/r^2. Lens: kick (knll/c) F'(z/c) with F'(w) =
+1/w + O(log w/w^3), error (c/r)^2 log(r/c); errors: largest |difference| of the coordinates between the sizes 1e-3
+10^-k and 10^-(k+1) (cnll = 0: the line, testNllensZero). Beam: a gaussian of second moments sigx^2, sigy^2 has the
+field of the line times 1 + (sigx^2 - sigy^2)/z^2 (quadrupole moment), the exponential tail below the rounding;
+errors: against sig = 0. Observed order: log10 of the ratio of the two finest errors above 100 times the rounding,
+must round to 2. Also checked: the round beam (sig = 1e-4) is the line at the rounding (Gauss); the lens of cnll =
+1e-9 at the entry gives q knll (x, y)/r^2 within (c/r)^2 (1 + |log 2w| + pi/2) (sdir = edir = +1). Control: knll or
+npart of the finer size or of the limit times 1 + 1e-7 leaves an error independent of the size: observed order
+below 0.5. Knobs at zero (derivative of the limit, zero for both): testNllensZero, testBeambeamZero.]],
+  lmat:cells(), ln))
+
+V.coverage('knobs', {
+  { 'The first derivative of the map with respect to every numeric attribute as a knob, at its value and at zero, '
+  ..'equals the finite differences of the maps tracked with numbers (lengths at zero: one side, the knob continues '
+  ..'the thick element).', test='testKnobs', ref='Richardson finite differences of the tracked maps',
+    ctl='testKnobsControl', what=string.format('slope of the knob times 1.2 in the DA: %d of %d checks with a '
+  ..'derivative above 10 bounds fail (orbit 1e-3, its transverse part times 10 or 100 for %d of them)%s', nn.f,
+    nn.e, nn[10]+nn[100], nn.w > 0 and string.format('; %d checks within 1 to 10 bounds have no control', nn.w)
+    or ''), cells=mat, ctlcells=nmat },
+  { string.format('Derivatives that vanish are reproduced, the finite differences zero within their uncertainty: '
+  ..'%d checks of the control zero in the DA (attributes without effect in the case), %d below the bound '
+  ..'(field-free length and tilt, wiggler kicks at zero); no derivative to perturb.', nn.z, nb),
+    test='testKnobs', kind='verification', cells=mat },
+  { 'RF elements with the Gauss-Legendre kicks (their number follows the strengths, a0 and a0 +- h may take N and '
+  ..'N+1 kicks): the derivative equals the finite differences within the bound plus the difference of the '
+  ..'derivatives with the Yoshida and the Gauss-Legendre kicks.', test='testKnobs',
+    ref='Richardson finite differences of the tracked maps', ctl='testKnobsControl', what=string.format('slope of '
+  ..'the knob times 1.2 in the DA: %d of %d checks with a derivative above 10 bounds fail, of %d Gauss-Legendre '
+  ..'checks', nn.gf, nn.ge, nn.gn), cells=mat, ctlcells=nmat },
+  { 'Lua and C++ maps give the same derivative within n eps.', test='testKnobs', kind='verification', cells=mat },
+  { 'Knobs of zero value without continuation are named errors; away from zero the same knobs track, with a '
+  ..'finite non-zero derivative.', test='testKnobsSingular', ctl='testKnobsSingular',
+    cases='Cases: proton, sdir = edir = +1, Lua and C++ maps' },
+  { 'Knobs fint, fintx, hgap of zero value give the hard edge of the numbers zero, no derivative, one warning per '
+  ..'sequence; at their values they differ from the hard edge.', test='testKnobsFringeZero', kind='verification',
+    ctl='testKnobsFringeZero', cases='Cases: all the beams of the matrix, sdir and edir = +1, -1, Lua and C++ maps' },
+  { 'The second derivatives of the map with respect to two attributes as knobs (d2z/da2, d2z/da db) and the '
+  ..'cross terms knob x coordinate (d2z/da dx) equal the finite differences of the maps tracked with numbers, '
+  ..'one pair of attributes per family of elements.', test='testKnobsSecond', ref='Richardson finite differences '
+  ..'of the tracked maps (values and their derivatives in the coordinates)', ctl='testKnobsSecond',
+    what=string.format('slopes of the knobs times 1.2 in the DA: %d of %d checks above 10 bounds fail', k2f, k2nc),
+    cells=k2mat },
+  { 'The derivatives of the map with respect to the initial coordinates as knobs and to the reference energy as '
+  ..'the knob of a changenrj in front of the element equal the finite differences of the tracked particles.',
+    test='testKnobsInitial', ref='Richardson finite differences of the tracked particles', ctl='testKnobsInitial',
+    what=string.format('slopes of the knobs times 1.2 in the DA: %d of %d checks above 10 bounds fail', kif, kinc),
+    cells=kimat },
+  { 'The derivatives of the optical functions with respect to the knobs given by twiss (trkopt), the Jacobian '
+  ..'of match, equal the finite differences of the optical functions of twiss with numbers.', test='testKnobsTwiss',
+    ref='Richardson finite differences of the optical functions of twiss (periodic ring)', ctl='testKnobsTwiss',
+    what=string.format('slopes of the knobs times 1.2 in the DA: %d of %d checks above 10 bounds fail', ktf, ktnc),
+    cells=ktmat },
+  { 'The fields of nllens (cnll) and beambeam (sigx, sigy) tend to the field of a line off axis when their size '
+  ..'tends to zero, at the order 2 of the theory (lens: c^2 log c; flat beam: quadrupole moment), the round beam '
+  ..'is the line, the lens of small cnll gives q knll (x, y)/r^2.', test='testLimitsZero',
+    ref='the field of a line charge q (x, y)/r^2 and the expansions of the fields in the size', ctl='testLimitsZero',
+    what='knll or npart of the limit times 1 + 1e-7: observed order below 0.5', cells=lmat },
+})
+
+V.close()
+print(string.format('knobs: %d cases, %d knobs, %d checks, %d with a measured derivative -> %s', #rows, tn, tc, te, V.dir))

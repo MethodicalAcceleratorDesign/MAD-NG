@@ -3496,6 +3496,15 @@ function TestSequence:testSubelemReplaceBounds ()
   assertTrue(not rawequal(seq.p[1],seq.p[2]))
 end
 
+-- sub-element without sat: error naming it and its parent (was: nil index in fval)
+function TestSequence:testSubelemNoSat ()
+  assertErrorMsgContains("invalid subelement 'mk' in 'q' (sat expected", function ()
+    sequence {l=3, quadrupole 'q' {at=1, l=1, marker 'mk' {}}}
+  end)
+  local seq = sequence {l=3, quadrupole 'q' {at=1, l=1, marker 'mk' {sat=.5}}}
+  assertEquals(seq.q[1].sat, .5)
+end
+
 function TestSequence:testSubelemFilter()
   local seq = getSubSeq()
   local ei, n, si = seq:filter{subelem=true, pattern='^[qs]a$'}
@@ -4238,6 +4247,33 @@ function TestSequenceErrorsAlign:testSubelemExport ()
   for i,s in ipairs{5,5,6,7} do assertEquals(t[i].s,s) end
 end
 
+-- seq:misalign([kind,] mis, range): a misalignment neither nil, nor iterable, nor callable is an error that
+-- names its argument (#2 without the kind, #3 with it), before the range; nothing is stored (was: no-op
+-- without error when the range selects nothing, argument #3 named without the kind); control: valid calls
+function TestSequenceErrorsAlign:testMisalignInvalid ()
+  local function mk () return sequence 'seq' { refer='entry', drift 'd' {l=1}, quadrupole 'q' {l=1, k1=0.1} } end
+  local function nstored (s)
+    local n = 0
+    for _ in pairs(s.__dat.elgn) do n = n+1 end
+    for _ in pairs(s.__dat.algn) do n = n+1 end
+    return n
+  end
+  for _,c in ipairs{ {'#2', \s -> s:misalign(1, {dx=1e-3})}, {'#2', \s -> s:misalign(1, 'q')},
+                     {'#2', \s -> s:misalign(1, s.q)}, {'#2', \s -> s:misalign(true, 'q')},
+                     {'#3', \s -> s:misalign('error', 1, 'q')}, {'#3', \s -> s:misalign('place', 'x', 'q')},
+                     {'#3', \s -> s:misalign('error', 1, 'zz')} } do
+    local s = mk()
+    assertErrorMsgContains('invalid argument '..c[1]..' (iterable or callable expected)', c[2], s)
+    assertEquals(nstored(s), 0)
+  end
+  local s = mk()
+  s:misalign({dx=1e-3}, 'q') ; s:misalign('place', \-> {dy=2e-3}, s.q)
+  assertEquals(s:ealign(s:index_of('q')).dx, 1e-3)
+  assertEquals(s:align (s:index_of('q')).dy, 2e-3)
+  s:misalign(nil, 'q') ; s:misalign('place', nil, s.q)
+  assertEquals(nstored(s), 0)
+end
+
 function TestSequenceErrorsAlign:testUniqueInheritedNames ()
   for _,fmt in ipairs{'%s[%d]',function (name,i) return name..'['..i..']' end} do
     local q=quadrupole 'MQ' {l=1}
@@ -4327,6 +4363,47 @@ tblk_end = 5;
   assertEquals(MADX.tblk_end, 5  )
   assertEquals(MADX.tblk_q.k1, 200)
   assertEquals(MADX.tblk_mm.knl[2], 200)
+end
+
+-- MADX loader: a statement after the closing brace of an ignored block, without ";" between them, is
+-- translated (USER 2026-12-05; was ignored with the block): the text after the last closing brace outside
+-- the strings of the piece that closes the block. Checked: if, if/else, if/elseif/else, while, a brace in
+-- a string inside the block and after it, nested blocks (a statement after an inner brace stays ignored),
+-- "}; c = 4;" unchanged
+function TestMadxLoad:testStatementAfterBrace ()
+  local assertTrue, assertEquals in MAD.utest
+  local src = os.tmpname()
+  local f = assert(io.open(src, 'w'))
+  f:write[[
+tbr_a = 200;
+if (tbr_a > 2) { tbr_b = 3; } tbr_c = 4;
+if (tbr_a > 2) { tbr_e = 1; }; tbr_f = 4;
+if (tbr_a < 2) { tbr_g = 1; } else { tbr_g = 2; } tbr_h = 5;
+if (tbr_a < 2) { tbr_g2 = 1; } elseif (tbr_a < 3) { tbr_g2 = 2; } else { tbr_g2 = 3; } tbr_h2 = 5;
+while (tbr_a < 2) { tbr_i = 1; } tbr_j = 6;
+if (tbr_a > 2) { printf, text="a } b"; } tbr_l = 7;
+if (tbr_a > 2) { tbr_m = 1; } tbr_mk: marker, apertype="}";
+while (tbr_a < 2) { if (tbr_a > 1) { tbr_p = 1; } tbr_q = 2; } tbr_r = 9;
+if (tbr_a > 2) { tbr_b = 3; } tbr_mp: multipole, knl={0,0.25}, ksl={0.1};
+tbr_end = 10;
+]]
+  f:close()
+  local ok, err = pcall(MADX.load, MADX, src) -- translated in memory
+  os.remove(src)
+  assertTrue(ok, err)
+  local wrn = MADX.option.warn
+  MADX.option.warn = false -- undefined variables are zero
+  for _,k in ipairs{'b','e','g','g2','i','m','p','q'} do -- in the blocks: ignored
+    assertEquals(MADX['tbr_'..k], 0, k)
+  end
+  MADX.option.warn = wrn
+  for k,v in pairs{c=4, f=4, h=5, h2=5, j=6, l=7, r=9, ['end']=10} do -- after the blocks: translated
+    assertEquals(MADX['tbr_'..k], v, k)
+  end
+  assertEquals(MADX.tbr_mk.kind, 'marker')
+  assertEquals(MADX.tbr_mk.apertype, '}')
+  assertEquals(MADX.tbr_mp.knl[2], 0.25)
+  assertEquals(MADX.tbr_mp.ksl[1], 0.1)
 end
 
 -- end ------------------------------------------------------------------------o

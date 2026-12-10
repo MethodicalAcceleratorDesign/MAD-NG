@@ -29,6 +29,7 @@ local twopi, sqrtpi, epsilon0           in MAD.constant
 local abs, exp, sqrt, cplx, sinhc, fval, fchk in MAD.gmath
 local min, max                          in math
 local is_number                         in MAD.typeid
+local errorf                            in MAD.utility
 
 local  twopi_eps0 = twopi*epsilon0
 local _twopi_eps0 = 1/twopi_eps0
@@ -42,12 +43,9 @@ local function ExEy_gauss_round (x, y, sig)
   local r2s2 = r2*sig^-2
   local t    = _twopi_eps0
 
-  if r2s2 < 2e-8 then
-    t = t * 0.5 * sig^-2
-    if not is_number(r2s2) then
-      local u = 0.25*r2s2
-      t = t * exp(-u)*sinhc(u) -- (1-exp(-2u))/(2u), regular at zero
-    end
+  if r2s2 < 1 then -- 1-exp(-r2s2/2) cancels below: regular form, numbers and TPSA (sinh overflows far)
+    local u = 0.25*r2s2
+    t = t * 0.5 * sig^-2 * exp(-u)*sinhc(u) -- (1-exp(-2u))/(2u), regular at zero
   else
     t = t * (1 - exp(-0.5*r2s2))/r2
   end
@@ -173,9 +171,93 @@ local function ExEy_gauss_ellip (x, y, sigx, sigy)
   return Ex, Ey
 end
 
+-- Zero widths (values): the field of the line 1/zb, zb = x - iy, smoothed by the gaussian, exp((sigx^2
+-- d2/dx2 + sigy^2 d2/dy2)/2) = exp(delta/2 d2/dzb2) on the functions of zb (d2/dy2 = -d2/dx2), delta =
+-- sigx^2 - sigy^2: Ex + iEy = sum_n (delta/2)^n (2n)!/n! / zb^(2n+1), the Taylor series at zero widths
+-- (the tail exp(-r^2/2 sig^2) is flat there), finite with knobs (delta^n of order >= 2n); first
+-- derivatives in the widths 0. On the axis the field is 0 (common value of all widths), no map there.
+local function ExEy_line (x, y, sigx, sigy)
+  if fval(x) == 0 and fval(y) == 0 then
+    if not (is_number(x) and is_number(y)) then
+      errorf("invalid beambeam: map on the axis of a beam of zero widths (gradient 1/sig^2)")
+    end
+    return 0, 0
+  end
+
+  local r2 = x^2 + y^2
+  local t  = _twopi_eps0/r2
+  local a, b = t*x, t*y -- 1/zb
+  if is_number(sigx) and is_number(sigy) then return a, b end
+
+  local u, v = x/r2, y/r2
+  local qr, qi = u*u-v*v, 2*u*v -- 1/zb^2
+  local d, c, Ex, Ey = (sigx^2-sigy^2)/2, 1, a, b
+  for n=1,math.huge do
+    c = c*d*(2*(2*n-1)) -- (delta/2)^n (2n)!/n!
+    if not fchk(c, 0) then break end
+    a, b = a*qr-b*qi, a*qi+b*qr
+    Ex, Ey = Ex+c*a, Ey+c*b
+  end
+  return Ex, Ey
+end
+M.ExEy_line = ExEy_line
+
+-- Ribbon (one width zero, values; the other not): limit of the elliptic beam, factBE w(zeta) off the plane
+-- of the ribbon (the term w(eta) exp(-...) vanishes), Ex = factBE Im w(zeta) and Ey = 0 on it (the term is
+-- exp(-zeta^2) there). A knob s on the zero width: the Taylor series in s at zero, the ribbon smoothed
+-- across its plane, exp(s^2/2 d2/dv2) with d2/dv2 = -d2/dz2 on factBE w(z/S), analytic off the plane:
+-- factBE sum_n (-s^2/2S^2)^n/n! w^(2n), w^(n+1) = -2 zeta w^(n) - 2n w^(n-1), w' = -2 zeta w + 2i/sqrt(pi)
+-- (the tail exp(-v^2/2s^2) is flat at s = 0), finite with knobs (s^2n of order >= 2n). On the plane with a
+-- knob or a damap across it: no map (field discontinuous across the ribbon, terms in |s|).
+local function ExEy_ribbon (x, y, sigx, sigy)
+  local abx, aby, swap = abs(x), abs(y), fval(sigx) == 0
+  if swap then abx, aby, sigx, sigy = aby, abx, sigy, sigx end -- ribbon along x: sigy of value zero
+
+  local plane = fval(aby) == 0
+  if plane and not (is_number(aby) and is_number(sigy)) then
+    errorf("invalid beambeam: map on the plane of a ribbon (zero width), field discontinuous across it")
+  end
+
+  local      S = sqrt(2*sigx^2)
+  local zetaBE = cplx(abx, aby)/S
+  local      w = zetaBE:wf()
+  local factBE = 1/(2*epsilon0*sqrtpi*S)
+  local Ex, Ey
+  if plane then
+    local _, wi = w:reim()
+    Ex, Ey = factBE*wi, 0
+  else
+    local F = w
+    if not is_number(sigy) then
+      local d, c = -sigy^2/(2*S^2), 1
+      local wm, wn, n = w, -2*zetaBE*w + cplx(0, 2/sqrtpi), 1 -- w^(n-1), w^(n)
+      for k=1,math.huge do
+        c = c*d/k
+        if not fchk(c, 0) then break end
+        for _=1,k == 1 and 1 or 2 do wm, wn, n = wn, -2*zetaBE*wn - 2*n*wm, n+1 end
+        F = F + c*wn
+      end
+    end
+    Ey, Ex = (factBE*F):reim()
+  end
+
+  if swap then Ex, Ey = Ey, Ex end
+  if x < 0 then Ex = -Ex end
+  if y < 0 then Ey = -Ey end
+  return Ex, Ey
+end
+
 function M.ExEy_GxGy_gauss (x, y, sigx, sigy, sigdif, do_Gs)
   local mindif = sigdif or 1e-12
+  local sx, sy = fval(sigx), fval(sigy)
   local Ex, Ey, Gx, Gy
+
+  if not do_Gs and sx == 0 and sy == 0 then
+    return ExEy_line(x, y, sigx, sigy)
+  end
+
+  -- ribbon: one width of value zero
+  if not do_Gs and (sx == 0) ~= (sy == 0) then return ExEy_ribbon(x, y, sigx, sigy) end
 
   -- At zero displacement the nonlinear spatial terms start at total degree 3.
   if not do_Gs and not (is_number(x) and is_number(y)) and
@@ -189,7 +271,6 @@ function M.ExEy_GxGy_gauss (x, y, sigx, sigy, sigdif, do_Gs)
 
   if not do_Gs and sigx == sigy then return ExEy_gauss_round(x,y,sigx) end
 
-  local sx, sy = fval(sigx), fval(sigy)
   if sx == sy or abs(sx - sy) < mindif*max(sx, sy) then
     local sig = 0.5*(sigx + sigy)
 

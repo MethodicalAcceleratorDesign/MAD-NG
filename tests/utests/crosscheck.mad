@@ -1,0 +1,1289 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Cross-checks of the computations beyond the maps
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Each quantity computed by twiss, cofind, the normal forms, the radiation and
+    match is compared with the same quantity obtained by an independent path,
+    without any other code as reference:
+      tunes (twiss)            centred finite differences (FD) of the one-turn
+                               tracking of particles (Jacobian, trace)
+      dq1, dq2, dx, dpx        FD in pt of the closed orbits found by cofind with
+                               particles (FD Jacobian) and of their FD tunes;
+      alfap, etap              (p/C) dC/dp, C the path length of the tracked
+                               closed orbits (one turn), etap = alfap - 1/gamma^2
+      wx, wxp, wy, wyp, dmu    FD in pt of beta, alpha of the FD Jacobians at the
+                               closed orbits (Montague); dmu at the end = FD dq
+      knobs (twiss, normal)    d/dk of R, f1001, f1010 at zero coupling and of the
+                               RDT of degree 3 against FD in the strength
+      normalizing map          symplectic (brackets), 5D (t line of dispersion)
+      closed orbit (cofind)    one-turn residual; response to the kickers against
+                               sqrt(bi bj) cos(2pi|mui-muj|-piQ)/(2 sin piQ) with
+                               beta, mu of twiss
+      coupled optics (twiss)   eigenvalues and eigenvectors of the FD Jacobian (4x4),
+                               |Im(v^H S v)| = 2: beta_ik = |v_i|^2
+      f1001, f1010 (twiss)     first order sum over two thin skew quadrupoles
+                               with the uncoupled optics (moduli, k -> 0)
+      twiss 6D (no radiation)  same with the FD Jacobian (6x6) at the 6D orbit
+      RDT (normal form)        first order sum over thin sextupoles (degree 3:
+                               exact), moduli of h and f; degrees 4 and 5: thin
+                               octupoles, decapoles (exact at their degree)
+      detuning (normal form)   rotation numbers of tracked particles (weighted
+                               Birkhoff averages of the angle steps) against their
+                               action (Fourier coefficients of the invariant curve)
+      radiation                damping of the modes of the radiating one-turn map
+                               against the radiation integrals (Robinson sum, jy=1,
+                               jx, je), energy loss U0 tracked against I2,
+                               equilibrium ex against I5, et against I3 and the FD
+                               beta_pt of the mode 3; slice convergence of the
+                               damping (orders 2, 4); equilibrium emittance of the
+                               stochastic tracking (photons) against twiss and I5;
+                               combined-function bends (jx with 2 k1 h), rolled
+                               bends (je; jx of twiss counts I4y: reported)
+      match                    matched tunes against FD tunes of tracking
+  - Criteria: an FD or an extrapolation f(h) has an error estimated by Richardson,
+    r = (4 f(h/2) - f(h))/3 for a centred FD, and |r - ref| <= |r - f(h/2)| + rnd,
+    where rnd bounds the rounding: the exact maps of the bends round at eps of
+    their unit quantities, n eps over the n elements of one turn, divided by the
+    step (eigen problems: first order perturbation for this entry error). A first
+    order theory (radiation integrals) is checked to its order: relative
+    deviation <= U0/E0.
+  - Matrix: edir=+-1 and charges +-1, +2, -3 on equivalent rings (edir=-1: angles
+    and strengths negated; charge q: strengths over q), sdir=+-1 where the
+    quantity is defined for both directions (see each test).
+  - Negative controls (testNegativeControls): each test rerun on one case with an
+    error injected in the tested path only (gradient of one quadrupole 1e-3 in
+    twiss, the maps of the normal forms (1e-2 for the detuning), match or cofind;
+    strength of the bends 1e-3 in the radiation integrals; twiss forward for the
+    backward emittances): every check of the quantities must fail.
+  - The measures are kept in TestCrossCheck._res[test] (rows: check, case, value,
+    reference, deviation, bound), written by tests/validation/val_crosscheck.mad.
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+-- locals ---------------------------------------------------------------------o
+
+local assertTrue, assertEquals, assertAlmostEquals                in MAD.utest
+
+local beam, sequence, track, twiss, cofind, match, damap, option  in MAD
+local matrix, cmatrix                                             in MAD
+local quadrupole, sbend, multipole, hkicker, vkicker, rfcavity,
+      solenoid                                                    in MAD.element
+local normal                                                      in MAD.gphys
+local eps, pi, eradius, emass, hbar, clight                       in MAD.constant
+local abs, sqrt, exp, log, cos, sin, acos, max, min               in math
+
+-- negative controls (testNegativeControls): neg = { err=f(seq,a) -> undo, coerr=idem for cofind, args=f(a),
+-- case=i, n={}, fail={} }; check then counts the checks and the failures of each quantity instead of
+-- asserting, and nothing is recorded
+local neg
+
+-- measures, for tests/validation/val_crosscheck.mad
+local res = {}
+local function record (test, row)
+  if neg then return end
+  res[test] = res[test] or {}
+  local t = res[test] ; t[#t+1] = row
+end
+
+-- check |mad - ind| <= bound, recorded: mad = value of the tested path (MAD-NG: twiss, normal forms, match,
+-- or a ratio of them to a theory), ind = value of the independent path (FD, tracking, formula; 1 or 0 for
+-- a ratio or a residual); the row keeps this order (columns MAD-NG, independent of the tables)
+local function check (test, name, case, mad, ind, bound)
+  local d = abs(mad-ind)
+  if neg then
+    neg.n[name] = (neg.n[name] or 0)+1
+    if not (d <= bound) then neg.fail[name] = (neg.fail[name] or 0)+1 end
+    return
+  end
+  record(test, {name, case, mad, ind, d, bound})
+  assertTrue(d <= bound, string.format('%s %s: |%.12g - %.12g| = %.2e > %.2e', name, case, mad, ind, d, bound))
+end
+
+-- tested path (twiss, maps of the normal forms): in a negative control, error injected by neg.err in
+-- the sequence for this call only (undone after, arguments given), or in the arguments by neg.args
+local function inject (cmd, a)
+  if not neg then return cmd(a) end
+  if neg.args then a = neg.args(a) end
+  local undo = neg.err and neg.err(a.sequence, a)
+  local r1, r2 = cmd(a)
+  if undo then undo() end
+  return r1, r2
+end
+local twp = \a -> inject(twiss, a)
+local trp = \a -> inject(track, a)
+
+-- field error of a negative control: attribute k of the elements of seq selected by sel(e) times 1+d
+local function ferr (sel, k, d)
+  return function (seq)
+    local raw = {}
+    for _,e in seq:iter() do
+      if sel(e) then raw[#raw+1] = {e, e:raw_get(k)} ; e[k] = e[k]*(1+d) end
+    end
+    return function () for _,r in ipairs(raw) do r[1]:raw_set(k, r[2]) end end
+  end
+end
+
+-- beams of charge +1 and -1 (beta0 = 0.5), charge kept (option.nocharge)
+-- particles of charge +2, -3 (ions of mass 3.7 and 10 GeV, electrons of charge +2, -3)
+for _,p in ipairs{ {'ion+2', 3.727379, 2}, {'ion-3', 10, -3}, {'e+2', emass, 2}, {'e-3', emass, -3} } do
+  pcall(beam.new_particle, beam, {particle=p[1], mass=p[2], charge=p[3], spin=1/2}) -- once
+end
+-- beams of the particles ps, total energy E, or beta0 = 0.5 if E is nil
+local function beams (ps, E)
+  local nc = option.nocharge ; option.nocharge = false
+  local b = {}
+  for i,p in ipairs(ps) do
+    local m = beam { particle=p, energy=1e6 }.mass
+    b[i] = beam { particle=p, energy=E or m/sqrt(0.75) }
+  end
+  option.nocharge = nc
+  return b
+end
+local pbeams = beams{'proton', 'antiproton'}                  -- charges +1, -1
+local qbeams = beams{'proton', 'antiproton', 'ion+2', 'ion-3'} -- charges +1, -1, +2, -3
+
+-- ring of 10 FODO cells with sector bends, equivalent for edir and the charge q
+-- o.kick: kickers hk at 1, vk at 5.75 in each cell; o.oct: thin octupole k3l at 0.75;
+-- o.rf: rfcavity {volt, harmon, lag} at 100; o.skew: thin skew quadrupole ksl[2] at 4.5;
+-- o.skew2: thin skew quadrupole at 34.5; o.ks: solenoid l = 0.5 at 9; o.sext: thin sextupoles knl[3] at
+-- 4.25 in the cells 0, 3, 6; o.hm = {n, {k1, k2, k3}}: thin multipoles knl[n] at 3.75 in the cells 1, 4, 7
+local function ring (edir, q, o)
+  local els, ang, k = {}, edir*2*pi/20, edir/q
+  local sx = o.sext and { [0]=o.sext[1], [3]=o.sext[2], [6]=o.sext[3] } or {}
+  for i=0,9 do
+    els[#els+1] = quadrupole('qf'..i) { l=0.5, k1= 0.35*k, at=10*i }
+    if i == 0 and o.oct then els[#els+1] = multipole 'oc' { knl={0,0,0,o.oct*k}, at=0.75 } end
+    if o.kick then els[#els+1] = hkicker('hk'..i) { at=10*i+1 } end
+    els[#els+1] = sbend('b1'..i) { l=2, angle=ang, k0=ang/2/q, k1=o.bk1 and o.bk1*k, tilt=o.btilt, at=10*i+1.5 }
+    if sx[i] then els[#els+1] = multipole('sx'..i) { knl={0,0,sx[i]*k}, at=10*i+4.25 } end
+    if o.hm and i%3 == 1 then -- thin multipole of order o.hm[1] (knl[o.hm[1]] = o.hm[2][1..3]) in the cells 1, 4, 7
+      local kn = {} ; for n=1,o.hm[1]-1 do kn[n] = 0 end ; kn[o.hm[1]] = o.hm[2][(i+2)/3]*k
+      els[#els+1] = multipole('hm'..i) { knl=kn, at=10*i+3.75 }
+    end
+    if i == 0 and o.skew then els[#els+1] = multipole 'sq' { ksl={0,o.skew*k}, at=4.5 } end
+    if i == 3 and o.skew2 then els[#els+1] = multipole 'sq2' { ksl={0,o.skew2*k}, at=34.5 } end
+    els[#els+1] = quadrupole('qd'..i) { l=0.5, k1=-0.35*k, at=10*i+5 }
+    if o.kick then els[#els+1] = vkicker('vk'..i) { at=10*i+5.75 } end
+    els[#els+1] = sbend('b2'..i) { l=2, angle=ang, k0=ang/2/q, k1=o.bk1 and -o.bk1*k, tilt=o.btilt, at=10*i+6.5 }
+    if i == 0 and o.ks then els[#els+1] = solenoid 'so' { l=0.5, ks=o.ks*k, at=9 } end
+  end
+  if o.rf then
+    els[#els+1] = rfcavity 'rf' { volt=o.rf[1]*k, harmon=o.rf[2], lag=o.rf[3], at=100 }
+  end
+  return sequence 'ring' { l=100, refer='entry', dir=edir, table.unpack(els) }
+end
+
+-- the cases of the matrix: { label, edir, beam, sdir }
+local function cases (bms, sdirs)
+  local c = {}
+  for _,bm in ipairs(bms) do for _,edir in ipairs{1,-1} do for _,sdir in ipairs(sdirs or {1,-1}) do
+    c[#c+1] = { string.format('%s edir=%d sdir=%d', bm.particle, edir, sdir), edir, bm, sdir }
+  end end end
+  if neg then return { c[neg.case or 1] } end -- negative control: one case
+  return c
+end
+
+local co6 = {'x','px','y','py','t','pt'}
+
+-- one turn of a particle from X (list of 6), returns the list of 6
+local function turn (seq, bm, sdir, X, o)
+  local _, mf = track { sequence=seq, beam=bm, dir=sdir, X0=X, save=false, info=0,
+                        radiate=o and o.radiate, nslice=o and o.nslice, method=o and o.method }
+  local r = {} for i,k in ipairs(co6) do r[i] = mf[1][k] end
+  return r
+end
+
+-- centred FD Jacobian (4x4) of one turn around X: J[j][i] = d out_i / d in_j
+local function jac4 (seq, bm, sdir, X, h)
+  local J = {}
+  for j=1,4 do
+    local Xp, Xm = {table.unpack(X)}, {table.unpack(X)}
+    Xp[j], Xm[j] = Xp[j]+h, Xm[j]-h
+    local a, b = turn(seq, bm, sdir, Xp), turn(seq, bm, sdir, Xm)
+    J[j] = {} for i=1,4 do J[j][i] = (a[i]-b[i])/(2*h) end
+  end
+  return J
+end
+
+-- fractional tunes of the uncoupled transverse planes of J: cos mu = trace/2, sin mu of the sign
+-- of M12 (beta > 0)
+local function jtunes (J)
+  local q = {}
+  for p=1,2 do
+    local i, k = 2*p-1, 2*p
+    local mu = acos((J[i][i] + J[k][k])/2)
+    if J[k][i] < 0 then mu = 2*pi-mu end
+    q[p] = mu/(2*pi)
+  end
+  return q
+end
+
+-- beta, alpha of the uncoupled plane p of J (sin mu of the sign of M12: beta > 0)
+local function jba (J, p)
+  local i, k = 2*p-1, 2*p
+  local m11, m12, m22 = J[i][i], J[k][i], J[k][k]
+  local c = (m11 + m22)/2
+  local s = sqrt(1 - c*c) ; if m12 < 0 then s = -s end
+  return { m12/s, (m11 - m22)/(2*s) }
+end
+-- rounding bound of an FD of step h of one turn of nel elements (see Purpose)
+local function rnd (nel, h) return nel*eps/h end
+
+-- centred FD Jacobian (n x n matrix) of one turn around X (o: options of turn)
+local function jacn (seq, bm, sdir, X, h, n, o)
+  local J = matrix(n)
+  for j=1,n do
+    local Xp, Xm = {table.unpack(X)}, {table.unpack(X)}
+    Xp[j], Xm[j] = Xp[j]+h, Xm[j]-h
+    local a, b = turn(seq, bm, sdir, Xp, o), turn(seq, bm, sdir, Xm, o)
+    for i=1,n do J:set(i, j, (a[i]-b[i])/(2*h)) end
+  end
+  return J
+end
+
+-- modes of a one-turn matrix J (n x n): eigenvalues l, tunes q = |arg l|/2pi, eigenvectors v
+-- normalized by |Im(v^H S v)| = 2 (S: symplectic form), as v = A_(2k-1) -+ i A_(2k) for the
+-- columns of a symplectic normalizing matrix A: then |v_i|^2 = A_i,2k-1^2 + A_i,2k^2 is the beta
+-- of the coordinate i in this mode (twiss: beta<plane><mode>), whatever the phase of v
+local function modes (J, n)
+  local V = cmatrix(n)
+  local w = cmatrix(n):fill(J):eigen(V)
+  local m = {}
+  for k=1,n do
+    local v, s = {}, 0
+    for i=1,n do v[i] = V:get(i,k) end
+    for p=1,n/2 do local a, b = v[2*p-1], v[2*p] ; s = s + (a:conj()*b - b:conj()*a).im end
+    local c, nv = sqrt(2/abs(s)), 0
+    for i=1,n do v[i] = v[i]*c ; nv = nv + v[i]:cabs()^2 end
+    m[k] = { l=w[k], q=abs(w[k]:carg())/(2*pi), v=v, nv=nv }
+  end
+  return m
+end
+
+-- mode of m whose tune is the fractional tune q (folded in [0, 1/2]), nil if none within dq
+local function findmode (m, q, dq)
+  local f = abs(q)%1 ; f = min(f, 1-f)
+  for k=1,#m do if abs(m[k].q - f) < dq and m[k].l.im >= 0 then return m[k], k end end
+end
+
+-- rounding bounds of the tune and of the components of the eigenvector of the mode k of m from an
+-- FD Jacobian whose entries have the error e: first order perturbation, |dl| <= n e |v|^2/2 (left
+-- eigenvector of norm |v|/2 for a symplectic matrix), dv_k = sum_j c_j v_j with |c_j| <= n e |v_k|
+-- |v_j|/|l_k - l_j| (2x the norm of the left eigenvector), hence |dv_k,i| <= sum_j |c_j| |v_j,i|
+local function rndmode (m, k, e, n)
+  local dv = {}
+  for i=1,n do
+    dv[i] = 0
+    for j=1,#m do
+      if j ~= k then dv[i] = dv[i] + n*e*sqrt(m[k].nv*m[j].nv)*m[j].v[i]:cabs()/(m[k].l-m[j].l):cabs() end
+    end
+  end
+  return n*e*m[k].nv/2/(2*pi), dv
+end
+
+-- closed orbit with particles (FD Jacobian of cofind); negative control: error neg.coerr in cofind only
+local function corbit (seq, bm, sdir, X, o)
+  local a = { sequence=seq, beam=bm, dir=sdir, X0=X or {0,0,0,0,0,0}, mapdef=false, cotol=1e-14,
+              radiate=o and o.radiate, nslice=o and o.nslice, method=o and o.method, info=0 }
+  local undo = neg and neg.coerr and neg.coerr(seq, a)
+  local _, mf = cofind(a)
+  if undo then undo() end
+  assertEquals(mf[1].status, 'stable')
+  local r = {} for i,k in ipairs(co6) do r[i] = mf[1][k] end
+  return r
+end
+
+-- tests ----------------------------------------------------------------------o
+
+TestCrossCheck = { _res = res }
+
+-- tunes of twiss against the trace of the FD Jacobian of one turn of particles; Richardson in
+-- the step h = 1e-4, 5e-5 (centred FD, error in h^2 from the cubic terms of the bends)
+function TestCrossCheck:testTunes ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {})
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local X   = {0,0,0,0,0,0}
+    local f1, f2 = jtunes(jac4(seq, bm, sdir, X, 1e-4)), jtunes(jac4(seq, bm, sdir, X, 5e-5))
+    for p,qn in ipairs{'q1','q2'} do
+      local r = (4*f2[p]-f1[p])/3
+      local mu = 2*pi*tw[qn]
+      check('testTunes', qn, cs, tw[qn]%1, r, abs(r-f2[p]) + rnd(#seq, 5e-5)/(2*pi*abs(sin(mu))))
+    end
+  end
+end
+
+-- linear coupling RDT f1001, f1010 of twiss (coupling=true, first row) against the first order sum over
+-- the thin skew quadrupoles sq (cell 0) and sq2 (cell 3) with the optics of the uncoupled ring (twiss,
+-- validated above): f1001 = sum_j k_j sqrt(bx by)_j e^(i(phx - phy)_j) / (4 (1 - e^(2 pi i (Qx - Qy)))),
+-- f1010 with phx + phy and Qx + Qy; moduli (independent of the convention of the phases, and of the
+-- direction: the sources are downstream of the first row both ways, backward the conjugate sum up to a
+-- phase). Exact at first order in k: |f|/k = |F1| + O(k^2) (measured: no term in k, 1.5e-11 at k = 1e-6,
+-- 1.5e-7 at 1e-4), Richardson in k = 1e-5, 2e-5 (k2 = -0.6 k1), bound |r - |f(k)|/k| + rounding of the
+-- optics (n eps over k)
+function TestCrossCheck:testCouplingRDT ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local t0 = twiss { sequence=ring(edir, bm.charge, {skew=0, skew2=0}), beam=bm, info=0 }
+    local ei = \a -> cos(a) + 1i*sin(a)
+    local function src (name) -- sqrt(bx by), phx, phy at the position of the skew quadrupole
+      local s0 = name == 'sq' and 4.5 or 34.5
+      for i=1,#t0 do if abs(t0.s[i] - s0) < 1e-9 then
+        return sqrt(t0.beta11[i]*t0.beta22[i]), 2*pi*t0.mu1[i], 2*pi*t0.mu2[i]
+      end end
+    end
+    local b1, x1, y1 = src 'sq'
+    local b2, x2, y2 = src 'sq2'
+    local qx, qy = 2*pi*t0.q1, 2*pi*t0.q2
+    local ref = { -- |F1| per unit k of sq (k2 = -0.6 k1)
+      ['|f1001|'] = (b1*ei(x1-y1) - 0.6*b2*ei(x2-y2)):cabs()/(4*(1-ei(qx-qy)):cabs()),
+      ['|f1010|'] = (b1*ei(x1+y1) - 0.6*b2*ei(x2+y2)):cabs()/(4*(1-ei(qx+qy)):cabs()),
+    }
+    local F = {}
+    for j,k in ipairs{1e-5, 2e-5} do
+      local tw = twp { sequence=ring(edir, bm.charge, {skew=k, skew2=-0.6*k}), beam=bm, dir=sdir, coupling=true,
+                       info=0 }
+      F[j] = { ['|f1001|']=tw.f1001[1]:cabs()/k, ['|f1010|']=tw.f1010[1]:cabs()/k }
+    end
+    for _,nam in ipairs{'|f1001|', '|f1010|'} do
+      local r = (4*F[1][nam] - F[2][nam])/3
+      check('testCouplingRDT', nam, cs, r, ref[nam], abs(r - F[1][nam]) + #t0*eps/1e-5)
+    end
+  end
+end
+
+-- derivatives of the coupling at zero coupling: knob of the skew quadrupole sq, ksl[2] = 0 + p (R = 0 and
+-- f1001 = f1010 = 0 at p = 0: the eigenvectors of the uncoupled planes, R = -A21 A11^-1 regular there),
+-- d/dp of r11, r12, r21, r22, f1001, f1010 at the first row of twiss (trkopt) against the centred FD of
+-- twiss at ksl[2] = +-h; the coupling is odd in the strength: error in h^2, Richardson in h = 1e-4, 5e-5,
+-- bound |r - g(h/2)| + rounding of the optics (n eps over h)
+function TestCrossCheck:testCouplingKnob ()
+  local cols = {'r11', 'r12', 'r21', 'r22', 'f1001', 'f1010'}
+  local topt = {} ; for i,c in ipairs(cols) do topt[i] = c..'_1' end
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local X0 = damap { nv=6, mo=1, np=1, po=1, pn={'p'} }
+    local tk = twp { sequence=ring(edir, bm.charge, {skew=X0.p}), beam=bm, dir=sdir, X0=X0, coupling=true,
+                     trkopt=topt, info=0 }
+    local function fd (h)
+      local tp = twiss { sequence=ring(edir, bm.charge, {skew= h}), beam=bm, dir=sdir, coupling=true, info=0 }
+      local tm = twiss { sequence=ring(edir, bm.charge, {skew=-h}), beam=bm, dir=sdir, coupling=true, info=0 }
+      local g = {} ; for i,c in ipairs(cols) do g[i] = (tp[c][1]-tm[c][1])/(2*h) end
+      return g
+    end
+    local g1, g2 = fd(1e-4), fd(5e-5)
+    for i,nam in ipairs(cols) do
+      local r = (4*g2[i]-g1[i])/3
+      local d = tk[topt[i]][1]
+      local function dist (a, b) if nam:sub(1,1) == 'f' then return (a-b):cabs() end ; return abs(a-b) end
+      check('testCouplingKnob', 'd'..nam..'/dk', cs, 0, dist(d, r), dist(r, g2[i]) + #tk*eps/5e-5)
+    end
+  end
+end
+
+-- chromaticities and dispersion of twiss (w.r.t. pt) against centred FD in pt of the closed orbit
+-- (cofind, particles) and of its FD tunes. FD tunes: Richardson in the step h = 2e-4, 1e-4 of the
+-- Jacobian (error in h^2, measured 14 h^2 on dq1). Then Richardson in d = 2e-3, 1e-3, 5e-4 (two
+-- estimates r1, r2): |r2 - ref| <= |r1 - r2| + error estimate in h + rounding (tunes: rounding
+-- of the FD Jacobian over 2d; orbit: cotol over 2d). Momentum compaction (no radiation): alfap =
+-- (p/C) dC/dp = beta0 (dC/dpt)/C at pt = 0, C = beta (L/beta0 - dt) the path length of one turn of
+-- the closed orbit (dt of the beam: sdir times the change of t), etap = alfap - (1 - beta0^2) (the
+-- slip factor); rounding of C: n eps L/beta0 over 2d. Chromatic functions of Montague (twiss trkopt,
+-- derivatives of the damaps): bx = (dbeta/dpt)/beta, ax = dalpha/dpt - alpha bx, wx = sqrt(ax^2 + bx^2),
+-- wxp = atan2(ax, bx)/2pi at the first row against the FD in pt of beta, alpha of the FD Jacobians at the
+-- closed orbits (same steps, Richardson in h and d; bound: |w1 - w2| + estimate in h + rounding); dmu1,
+-- dmu2 at the last row against the FD chromaticities
+function TestCrossCheck:testChromDisp ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {})
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local eh = {0, 0} -- error estimate in h of the FD tunes
+    local function cpath (X) -- path length of one turn of the closed orbit X
+      local Y = turn(seq, bm, sdir, X)
+      return MAD.gphys.pt2beta(X[6], bm.beta)*(100/bm.beta - sdir*(Y[5]-X[5]))
+    end
+    local ehw = {0, 0, 0, 0} -- error estimates in h of the FD beta, alpha (planes 1, 2)
+    local function fd (d)
+      local cp, cm = corbit(seq, bm, sdir, {0,0,0,0,0,d}), corbit(seq, bm, sdir, {0,0,0,0,0,-d})
+      local Jp, Jm = {}, {}
+      for i,h in ipairs{2e-4, 1e-4} do Jp[i], Jm[i] = jac4(seq, bm, sdir, cp, h), jac4(seq, bm, sdir, cm, h) end
+      local dq, dw = {}, {}
+      for p=1,2 do
+        local g = {}
+        for i=1,2 do g[i] = (jtunes(Jp[i])[p] - jtunes(Jm[i])[p])/(2*d) end
+        dq[p] = (4*g[2]-g[1])/3 ; eh[p] = max(eh[p], abs(dq[p]-g[2]))
+        for q=1,2 do -- d beta/dpt, d alpha/dpt
+          for i=1,2 do g[i] = (jba(Jp[i], p)[q] - jba(Jm[i], p)[q])/(2*d) end
+          local k = 2*(p-1)+q
+          dw[k] = (4*g[2]-g[1])/3 ; ehw[k] = max(ehw[k], abs(dw[k]-g[2]))
+        end
+      end
+      return { dq[1], dq[2], (cp[1]-cm[1])/(2*d), (cp[2]-cm[2])/(2*d), (cpath(cp)-cpath(cm))/(2*d),
+               dw[1], dw[2], dw[3], dw[4] }
+    end
+    local f = { fd(2e-3), fd(1e-3), fd(5e-4) }
+    local ref = { tw.dq1, tw.dq2, tw.dx[1], tw.dpx[1] }
+    for k,nam in ipairs{'dq1','dq2','dx','dpx'} do
+      local r1, r2 = (4*f[2][k]-f[1][k])/3, (4*f[3][k]-f[2][k])/3
+      local mu = 2*pi*(k == 1 and tw.q1 or tw.q2)
+      local rd = k <= 2 and eh[k] + 2*rnd(#seq, 1e-4)/(2*pi*abs(sin(mu)))/1e-3 or 2*1e-14/1e-3
+      check('testChromDisp', nam, cs, ref[k], r2, abs(r1-r2) + rd)
+    end
+    local C0, b0 = cpath(corbit(seq, bm, sdir)), bm.beta
+    local r1, r2 = b0*(4*f[2][5]-f[1][5])/3/C0, b0*(4*f[3][5]-f[2][5])/3/C0
+    local rd = 2*rnd(#seq, 5e-4)*100/C0
+    check('testChromDisp', 'alfap', cs, tw.alfap, r2, abs(r1-r2) + rd)
+    check('testChromDisp', 'etap', cs, tw.etap, r2-(1-b0^2), abs(r1-r2) + rd)
+    -- Montague chromatic functions and phase derivatives of twiss (derivatives of the damaps, trkopt)
+    local tc = twp { sequence=seq, beam=bm, dir=sdir, trkopt={'wx_','wxp_','wy_','wyp_','dmu1_','dmu2_'}, info=0 }
+    local X0 = corbit(seq, bm, sdir)
+    local J0 = { jac4(seq, bm, sdir, X0, 2e-4), jac4(seq, bm, sdir, X0, 1e-4) }
+    local _, mn = trp { sequence=seq, beam=bm, dir=sdir, mapdef=3, info=0 } -- 5D normal form (pt terms)
+    local nf = normal(mn[1]) ; nf:analyse()
+    for p,pl in ipairs{'x', 'y'} do
+      local b = {}
+      for q=1,2 do local v1, v2 = jba(J0[1], p)[q], jba(J0[2], p)[q] ; b[q] = (4*v2-v1)/3 end
+      local bet, alf = b[1], b[2]
+      local function w (j) -- wx, wxp of the extrapolation j (1: d = 2e-3, 1e-3; 2: d = 1e-3, 5e-4)
+        local db = (4*f[j+1][4+2*p]-f[j][4+2*p])/3
+        local da = (4*f[j+1][5+2*p]-f[j][5+2*p])/3
+        local bx = db/bet
+        local ax = da - alf*bx
+        return sqrt(bx^2+ax^2), math.atan2(ax, bx)/(2*pi)
+      end
+      local w1, p1 = w(1)
+      local w2, p2 = w(2)
+      local mu = 2*pi*(p == 1 and tw.q1 or tw.q2)
+      local e  = (ehw[2*p-1]/bet*(1+abs(alf)) + ehw[2*p]) + 2*rnd(#seq, 1e-4)*(1+bet)^2/abs(sin(mu))/1e-3
+      local function wrap (x) return (x+0.5)%1 - 0.5 end
+      check('testChromDisp', 'w'..pl, cs, tc['w'..pl..'_'][1], w2, abs(w1-w2) + e)
+      check('testChromDisp', 'w'..pl..'p', cs, 0, abs(wrap(tc['w'..pl..'p_'][1]-p2)), abs(wrap(p1-p2)) + e/w2/(2*pi))
+      local r1, r2 = (4*f[2][p]-f[1][p])/3, (4*f[3][p]-f[2][p])/3
+      local ed = abs(r1-r2) + eh[p] + 2*rnd(#seq, 1e-4)/(2*pi*abs(sin(mu)))/1e-3
+      check('testChromDisp', 'dmu'..p..'(end)', cs, tc['dmu'..p..'_'][#tc], r2, ed)
+      -- pt terms of the normal form: h110001 = -pi dq1, h001101 = -pi dq2 (haml); |f200001| = wx/8, arg f200001 =
+      -- 2pi (wxp + 1/4), same in y with f002001 (gnfu)
+      local mh, mg = p == 1 and '110001' or '001101', p == 1 and '200001' or '002001'
+      local h, g = nf:haml(mh), nf:gnfu(mg)
+      check('testChromDisp', 'h'..mh, cs, h.re, -pi*r2, pi*ed + abs(h.im))
+      check('testChromDisp', '|f'..mg..'|', cs, 8*g:cabs(), w2, abs(w1-w2) + e)
+      check('testChromDisp', 'arg f'..mg, cs, 0, abs(wrap(math.atan2(g.im, g.re)/(2*pi) - 0.25 - p2)),
+            abs(wrap(p1-p2)) + e/w2/(2*pi))
+    end
+    -- dmu1, dmu2 at interior rows (derivatives carried by the damaps) against the centred FD in pt of mu1, mu2 of
+    -- twiss at the closed orbits of pt = +-d (cofind, 4D: pt kept), Richardson d = 2e-3, 1e-3, 5e-4 as above, at the
+    -- rows 1/4, 1/2, 3/4 of the table; the reference twiss is not perturbed by the negative control (twiss, not twp)
+    local tw3 = {}
+    for j,d in ipairs{2e-3, 1e-3, 5e-4} do
+      tw3[j] = { twiss { sequence=seq, beam=bm, dir=sdir, X0={0,0,0,0,0,d}, info=0 },
+                 twiss { sequence=seq, beam=bm, dir=sdir, X0={0,0,0,0,0,-d}, info=0 } }
+    end
+    for _,fr in ipairs{ {1,4}, {1,2}, {3,4} } do
+      local i = math.floor(#tc*fr[1]/fr[2])
+      for p=1,2 do
+        local mu = 'mu'..p
+        local g = {}
+        for j,d in ipairs{2e-3, 1e-3, 5e-4} do g[j] = (tw3[j][1][mu][i] - tw3[j][2][mu][i])/(2*d) end
+        local r1, r2 = (4*g[2]-g[1])/3, (4*g[3]-g[2])/3
+        check('testChromDisp', 'dmu'..p..'('..fr[1]..'/'..fr[2]..')', cs, tc['dmu'..p..'_'][i], r2,
+              abs(r1-r2) + 2*rnd(#seq, 5e-4))
+      end
+    end
+  end
+end
+
+-- closed orbit of cofind (particles): one-turn residual (bound 10 cotol + rounding); response of
+-- the orbit at the start to each kicker against sqrt(b0 bj) cos(2pi(muj-mu0) - piQ)/(2 sin piQ)
+-- of the beta and mu of twiss (4D, linear, exact at first order in the kick; phases and tunes
+-- signed, negative for sdir=-1); centred FD in the kick, Richardson theta = 1e-5, 5e-6; the
+-- actual change of px (py) at the kicker is measured by tracking it
+function TestCrossCheck:testOrbitResponse ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {kick=true})
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
+    for p,pl in ipairs{ {'hk', 'beta11', 'mu1', 'q1', 1}, {'vk', 'beta22', 'mu2', 'q2', 3} } do
+      local kn, bn, mn, qn, ix = table.unpack(pl)
+      local b0, m0, Q = tw[bn][1], tw[mn][1], tw[qn]
+      for j=0,9,3 do
+        local e = seq[kn..j]
+        local function orb (th)
+          e.kick = th
+          local co = corbit(seq, bm, sdir)
+          local t1 = turn(seq, bm, sdir, co) -- residual of one turn
+          local rs = 0 for i=1,6 do if i ~= 5 then rs = max(rs, abs(t1[i]-co[i])) end end
+          check('testOrbitResponse', 'residual', cs..' '..e.name..' '..th, rs, 0, 10*1e-14 + #seq*eps)
+          local _, mf = track { sequence=seq, beam=bm, dir=sdir, range=e.name..'/'..e.name, X0={0,0,0,0,0,0},
+                                save=false, info=0 } -- actual kick
+          e.kick = 0
+          return co[ix], mf[1][co6[ix+1]]
+        end
+        local kp1
+        local function fd (th)
+          local xp, kp = orb(th) ; local xm, km = orb(-th)
+          kp1 = kp
+          return (xp-xm)/(kp-km)
+        end
+        local f1, f2 = fd(1e-5), fd(5e-6)
+        local r  = (4*f2-f1)/3
+        local bj, mj = tw[e.name][bn], tw[e.name][mn]
+        local R  = sqrt(b0*bj)*cos(2*pi*(mj-m0) - pi*Q)/(2*sin(pi*Q))
+        check('testOrbitResponse', 'R'..(p == 1 and 'x' or 'y'), cs..' '..e.name, r, R,
+              abs(r-f2) + 2*(1e-14 + #seq*eps)/abs(kp1))
+      end
+    end
+  end
+end
+
+-- coupled optics (thin skew quadrupole ksl[2] = 0.03, solenoid ks = 0.2): eigen tunes q1, q2 and
+-- betas beta_ik (coordinate i = x, y in mode k) of twiss (coupling=true) against the eigenvalues
+-- and the eigenvectors of the FD Jacobian (4x4) of one turn of particles (see modes); Richardson in
+-- h = 1e-4, 5e-5, rounding bound of the eigen problem for the FD entry error nel eps/h (rndmode)
+function TestCrossCheck:testCoupling ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {skew=0.03, ks=0.2})
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, coupling=true, info=0 }
+    local X   = {0,0,0,0,0,0}
+    local m1, m2 = modes(jacn(seq, bm, sdir, X, 1e-4, 4), 4), modes(jacn(seq, bm, sdir, X, 5e-5, 4), 4)
+    for k,qn in ipairs{'q1','q2'} do
+      local a, b = findmode(m1, tw[qn], 1e-3), findmode(m2, tw[qn], 1e-3)
+      assertTrue(a ~= nil and b ~= nil, cs..' mode '..k)
+      local _, kb = findmode(m2, tw[qn], 1e-3)
+      local eq, dv = rndmode(m2, kb, rnd(#seq, 5e-5), 4)
+      local f = abs(tw[qn])%1 ; f = min(f, 1-f)
+      local r = (4*b.q-a.q)/3
+      check('testCoupling', qn, cs, f, r, abs(r-b.q) + eq)
+      for i,pl in ipairs{1, 3} do -- coordinates x, y
+        local ba, bb = a.v[pl]:cabs()^2, b.v[pl]:cabs()^2
+        local r = (4*bb-ba)/3
+        local bn = 'beta'..i..k
+        check('testCoupling', bn, cs, tw[bn][1], r, abs(r-bb) + 2*sqrt(bb)*dv[pl] + dv[pl]^2)
+      end
+    end
+  end
+end
+
+-- twiss 6D without radiation (RF cavity 0.1 MV, harmonic 100, lag 0: protons below transition,
+-- stable at the zero crossing): tunes q1, q2, q3 and betas beta11, beta22, beta33 (t in mode 3),
+-- beta13 (x in mode 3: dispersion) against the eigen problem of the FD Jacobian (6x6) of one turn
+-- of particles from the 6D closed orbit of cofind; Richardson in h = 1e-4, 5e-5, rounding as above
+function TestCrossCheck:test6D ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {rf={0.1, 100, 0}})
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, coupling=true, info=0 }
+    assertTrue(tw.q3 ~= 0, cs..' 6D')
+    local X   = corbit(seq, bm, sdir)
+    local m1, m2 = modes(jacn(seq, bm, sdir, X, 1e-4, 6), 6), modes(jacn(seq, bm, sdir, X, 5e-5, 6), 6)
+    local ix = {x=1, y=3, t=5}
+    for k,qn in ipairs{'q1','q2','q3'} do
+      local a = findmode(m1, tw[qn], 1e-3)
+      local b, kb = findmode(m2, tw[qn], 1e-3)
+      assertTrue(a ~= nil and b ~= nil, cs..' mode '..k)
+      local eq, dv = rndmode(m2, kb, rnd(#seq, 5e-5), 6)
+      local f = abs(tw[qn])%1 ; f = min(f, 1-f)
+      local r = (4*b.q-a.q)/3
+      check('test6D', qn, cs, f, r, abs(r-b.q) + eq)
+      for _,d in ipairs{ {'beta11', 1, 'x'}, {'beta22', 2, 'y'}, {'beta33', 3, 't'}, {'beta13', 3, 'x'} } do
+        if d[2] == k then
+          local pl = ix[d[3]]
+          local ba, bb = a.v[pl]:cabs()^2, b.v[pl]:cabs()^2
+          local r = (4*bb-ba)/3
+          check('test6D', d[1], cs, tw[d[1]][1], r, abs(r-bb) + 2*sqrt(bb)*dv[pl] + dv[pl]^2)
+        end
+      end
+    end
+  end
+end
+
+-- RDTs of degree 3 of the normal form (map of order 3) against the first order sum over thin
+-- sextupoles k2l = 0.8, -1.2, 0.5 (cells 0, 3, 6). The terms of degree 3 of the one-turn
+-- Hamiltonian add exactly (commutators are of degree >= 4): h(ring) - h(ring without sextupoles)
+-- (bends and quadrupoles have terms of degree 3, kinematic and geometric) = sum of the thin
+-- sextupoles. From H = k2l (x^3 - 3 x y^2)/6 and x = sqrt(J beta) cos(phi) (PTC action):
+-- h3000 = c, h2100 = 3c, c = k2l bx^(3/2)/48; h1020 = d, h1011 = 2d, h1002 = d, d = -k2l bx^(1/2)
+-- by/16, each with the phase exp(i 2pi ((j-k) mux + (l-m) muy)) of beta and mu of twiss at the
+-- sextupole. Moduli compared (independent of the sign convention of the phases and of the
+-- common phase factor of the origin); f = h/(1 - lambda^m) through the generating function
+-- (gnfu) and h (haml). Rounding bound: nel M eps (|h| + |h0| + sum |h_n|), M = 84 monomials of a
+-- map of order 3 in 6 variables (operations per coefficient and element).
+function TestCrossCheck:testRDT ()
+  local ks = {0.8, -1.2, 0.5}
+  local terms = { {'3000', 1, 3}, {'2100', 3, 3}, {'1020', 1, -1}, {'1011', 2, -1}, {'1002', 1, -1} }
+  local function zabs (z) return type(z) == 'number' and abs(z) or z:cabs() end
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq, se0 = ring(edir, bm.charge, {sext=ks}), ring(edir, bm.charge, {})
+    local tw = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local nf, n0 = {}, {}
+    for i,sq in ipairs{seq, se0} do
+      local _, mf = trp { sequence=sq, beam=bm, dir=sdir, mapdef=3, info=0 }
+      local n = normal(mf[1]) ; n:analyse()
+      if i == 1 then nf = n else n0 = n end
+    end
+    local Q1, Q2 = tw.q1, tw.q2
+    for _,t in ipairs(terms) do
+      local ms, cf, typ = table.unpack(t)
+      local j, k, l, m = ms:byte(1)-48, ms:byte(2)-48, ms:byte(3)-48, ms:byte(4)-48
+      local hr, hi, hs = 0, 0, 0 -- sum of the sextupoles, sum of the moduli
+      for ic,ci in ipairs{0, 3, 6} do
+        local e = tw['sx'..ci]
+        local k2l = ks[ic]*edir/bm.charge*bm.charge -- strength seen by the particle (k2l q)
+        local a = typ == 3 and cf*k2l*e.beta11^1.5/48 or cf*k2l*sqrt(e.beta11)*e.beta22/16
+        local ph = 2*pi*((j-k)*e.mu1 + (l-m)*e.mu2)
+        hr, hi, hs = hr + a*cos(ph), hi + a*sin(ph), hs + abs(a)
+      end
+      local ha = sqrt(hr^2+hi^2)
+      local h1, h0 = nf:haml(ms), n0:haml(ms)
+      local hd = zabs(h1-h0)
+      local bd = #seq*84*eps*(zabs(h1) + zabs(h0) + hs)
+      check('testRDT', '|h'..ms..'|', cs, hd, ha, bd)
+      local lr = 2*pi*((j-k)*Q1 + (l-m)*Q2)
+      local den = sqrt((1-cos(lr))^2 + sin(lr)^2) -- |1 - lambda^m|
+      check('testRDT', '|f'..ms..'|', cs, zabs(nf:gnfu(ms)-n0:gnfu(ms)), ha/den, bd/den)
+    end
+  end
+end
+
+-- normalizing map of the normal form without RF (5D: the t line built from the dispersion), order 3 of
+-- the ring with sextupoles: symplectic, Poisson brackets [A_i, A_j] = J_ij per order 0 to 2 within eps |G|^2
+-- (G: sum of the |derivatives| of A, scale of TestTrackMaps), A the real part of nf.a (complex TPSA,
+-- imaginary parts at the rounding); control: the t line plus 1e-6 times the px line, [t, x] = -1e-6, seen
+local function abrackets (A)
+  local G = 0
+  for i=1,6 do
+    local B = A[i]:copy() ; for k=1,B:maxlen() do if A[i]:get(k) < 0 then B:set(k, -1, 0) end end
+    for k=1,6 do G = G + B:deriv(k) end
+  end
+  local S, r = G*G, 0
+  for i=1,6 do for j=i+1,6 do
+    local d = A[i]:poisbra(A[j], 6) - ((i%2 == 1 and j == i+1) and 1 or 0)
+    for o=0,A[1]:mord()-1 do
+      local n, b = d:getord(o):norm(), eps*S:getord(o):norm()
+      r = max(r, n == 0 and 0 or n/b)
+    end
+  end end
+  return r
+end
+function TestCrossCheck:testNormalA ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local _, mf = trp { sequence=ring(edir, bm.charge, {sext={0.8, -1.2, 0.5}}), beam=bm, dir=sdir, mapdef=3,
+                        info=0 }
+    local nf = normal(mf[1])
+    local A = {} ; for i=1,6 do A[i] = nf.a[i]:real() end -- complex TPSA, imaginary parts at the rounding
+    check('testNormalA', 'brackets of A / rounding', cs, abrackets(A), 0, 1)
+    local B = {} ; for i=1,6 do B[i] = A[i] end ; B[5] = A[5] + 1e-6*A[2]
+    assertTrue(abrackets(B) > 1, cs..': control, t line + 1e-6 px line not seen')
+    record('testNormalA', {'control: brackets of A, t line + 1e-6 px line', cs, abrackets(B), 1, 0, 0})
+  end
+end
+
+-- knob terms of the RDT: knl[3] of the sextupole sx0 = (0.8 + p) k, the normal form of the map with the
+-- knob (np = 1, po = 1): d/dp of f and h (terms '3000', '2100', '1020', '1011', '1002' with the knob index
+-- 1, order 1) against the centred FD of the normal forms at p = +-1e-3 (exact: the terms of degree 3 are
+-- linear in the strengths), bound rounding n 84 eps (|f(h)| + |f(-h)|)/2h; their moduli against the term
+-- of the sextupole sx0 alone of the first order sum (exact at degree 3)
+function TestCrossCheck:testRDTKnob ()
+  local terms = { {'3000', 1, 3}, {'2100', 3, 3}, {'1020', 1, -1}, {'1011', 2, -1}, {'1002', 1, -1} }
+  local function zabs (z) return type(z) == 'number' and abs(z) or z:cabs() end
+  local h = 1e-3
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local X0 = damap { nv=6, mo=3, np=1, po=1, pn={'p'} }
+    local function nform (p, X)
+      local _, mf = trp { sequence=ring(edir, bm.charge, {sext={0.8+p, -1.2, 0.5}}), beam=bm, dir=sdir, X0=X,
+                          mapdef=not X and 3 or nil, info=0 }
+      local n = normal(mf[1]) ; n:analyse() ; return n
+    end
+    local nk, np, nm = nform(X0.p, X0), nform(h), nform(-h)
+    local tw = twiss { sequence=ring(edir, bm.charge, {sext={0.8, -1.2, 0.5}}), beam=bm, dir=sdir, info=0 }
+    local e  = tw.sx0
+    local lq = { 2*pi*tw.q1, 2*pi*tw.q2 }
+    for _,t in ipairs(terms) do
+      local ms, cf, typ = table.unpack(t)
+      local j, k, l, m = ms:byte(1)-48, ms:byte(2)-48, ms:byte(3)-48, ms:byte(4)-48
+      local a = typ == 3 and cf*e.beta11^1.5/48 or cf*sqrt(e.beta11)*e.beta22/16 -- per unit k2l of sx0
+      local lr = (j-k)*lq[1] + (l-m)*lq[2]
+      local den = sqrt((1-cos(lr))^2 + sin(lr)^2)
+      for _,f in ipairs{ {'h', 'haml', 1}, {'f', 'gnfu', den} } do
+        local dk  = nk[f[2]](nk, ms, 1, 1)
+        local fp, fm = np[f[2]](np, ms), nm[f[2]](nm, ms)
+        local bd  = #tw*84*eps*(zabs(fp) + zabs(fm))/(2*h)
+        check('testRDTKnob', 'd'..f[1]..ms..'/dk', cs, 0, zabs(dk - (fp-fm)/(2*h)), bd)
+        check('testRDTKnob', '|d'..f[1]..ms..'/dk|', cs, zabs(dk), a/f[3], bd + #tw*84*eps*a/f[3])
+      end
+    end
+  end
+end
+
+-- RDTs of degree 4 and 5 of the normal form (maps of order 4 and 5) against the first order sum over thin
+-- octupoles k3l = 20, -30, 15 or thin decapoles k4l = 200, -300, 150 (cells 1, 4, 7, at 3.75): the terms of
+-- degree N of the one-turn Hamiltonian of the ring with the multipoles of order N minus the ring without them
+-- are exactly the sum of the multipoles (their commutators with the terms of degree >= 3 of the ring are of
+-- degree >= N+1, the thin multipoles leave the linear optics unchanged), as testRDT for N = 3. From H = k Re
+-- (x + i y)^N/N! and x = sqrt(Jx bx) cos(phx) (PTC action): h_jklm = k/N! binom(N,p) (-1)^(p/2) bx^(a/2)
+-- by^(p/2) binom(a,j) binom(p,l)/2^N, a = j+k, p = l+m even, phase exp(i 2pi ((j-k) mux + (l-m) muy)) of
+-- twiss at the multipole, for every term that is not a detuning (j ~= k or l ~= m), one of each conjugate
+-- pair. Moduli compared and f = h/(1 - lambda^m) as testRDT. Rounding bound nel M eps (|h| + |h0| + sum
+-- |h_n|), M = 210, 462 monomials of the maps of order 4, 5 in 6 variables.
+local rdth = { {4, {20, -30, 15}, 210}, {5, {200, -300, 150}, 462} }
+function TestCrossCheck:testRDTHigh ()
+  local function zabs (z) return type(z) == 'number' and abs(z) or z:cabs() end
+  local function binom (n, k) local r = 1 ; for i=1,k do r = r*(n-k+i)/i end ; return r end
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local se0 = ring(edir, bm.charge, {})
+    for _,hd in ipairs(rdth) do
+      local N, ks, M = table.unpack(hd)
+      local seq = ring(edir, bm.charge, {hm={N, ks}})
+      local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+      local nf  = {}
+      for i,sq in ipairs{seq, se0} do
+        local _, mf = trp { sequence=sq, beam=bm, dir=sdir, mapdef=N, info=0 }
+        nf[i] = normal(mf[1]) ; nf[i]:analyse()
+      end
+      local fN = 1 ; for i=2,N do fN = fN*i end
+      for a=N,0,-1 do local p = N-a ; if p%2 == 0 then
+        for j=a,0,-1 do local k = a-j ; for l=p,0,-1 do local m = p-l
+          if j > k or j == k and l > m then
+            local ms = string.format('%d%d%d%d', j, k, l, m)
+            local hr, hi, hs = 0, 0, 0
+            for ic,ci in ipairs{1, 4, 7} do
+              local e = tw['hm'..ci]
+              local h = ks[ic]*edir/fN*binom(N,p)*(-1)^(p/2)*e.beta11^(a/2)*e.beta22^(p/2)*binom(a,j)*binom(p,l)/2^N
+              local ph = 2*pi*((j-k)*e.mu1 + (l-m)*e.mu2)
+              hr, hi, hs = hr + h*cos(ph), hi + h*sin(ph), hs + abs(h)
+            end
+            local ha = sqrt(hr^2+hi^2)
+            local h1, h0 = nf[1]:haml(ms), nf[2]:haml(ms)
+            local bd = #seq*M*eps*(zabs(h1) + zabs(h0) + hs)
+            check('testRDTHigh', '|h'..ms..'|', cs, zabs(h1-h0), ha, bd)
+            local lr = 2*pi*((j-k)*tw.q1 + (l-m)*tw.q2)
+            local den = sqrt((1-cos(lr))^2 + sin(lr)^2) -- |1 - lambda^m|
+            check('testRDTHigh', '|f'..ms..'|', cs, zabs(nf[1]:gnfu(ms)-nf[2]:gnfu(ms)), ha/den, bd/den)
+          end
+        end end
+      end end
+    end
+  end
+end
+
+-- detuning with amplitude of the normal form (anhx, anhy: PTC action J, x = sqrt(J beta) cos)
+-- against tracked particles, in the normalized coordinates z = X + iP of twiss at the start:
+-- rotation number q by the weighted Birkhoff average of the angle steps (weight
+-- exp(-1/(t(1-t))), super-polynomial convergence in the number of turns for the smooth motion
+-- on a torus); action J = |sum_m m |c_m|^2| from the Fourier coefficients c_m of z against the
+-- angle 2 pi q n of turn n (same averages; the area of the polygon of the points would carry an
+-- error of order (2pi/N)^2). dq/dJ = (q(J) - q0)/J extrapolated to J=0 from J = 2e-7, 1e-7
+-- (linear in J, slope anhx20/2), the other plane at J = 1e-14; q0 = tunes of the FD Jacobian of
+-- tracked particles in the ring without the octupole (testTunes; the rotation number tracked at a tiny amplitude carries a
+-- rounding bias of 1e-11, measured, i.e. 1e-4 on dq/dJ at J = 1e-7). Criterion |r - ref| <=
+-- |r - f(J/2)| + |r - r(N/2)| + 2 delta/(J/2), r(N/2) the same estimate from the first N/2 turns
+-- of the same tracking (truncation of the averages, error estimate of the N/2 turns, larger than
+-- the one of N), delta the error estimate of q0 (Richardson and rounding, as testTunes).
+-- sdir=-1: the one-turn map is the inverse, the rotation and the coefficients change sign; angle
+-- steps taken in (-pi, pi] (signed fractional tunes, |q| < 1/2 in this ring). The first order
+-- formula of the thin octupole, k3l beta^2/(32 pi), differs by 1.6e-3 relative (no kinematic
+-- terms): reported in the measures, not a criterion. Second order: slopes of (q(J) - q0)/J
+-- against J from J = 4e-6, 2e-6 and 2e-6, 1e-6 (larger: the error of q0 enters as 1/J^2), = anhx20/2 + anhx30/6 (Ja + Jb), extrapolated
+-- linearly to Ja + Jb = 0, against anhx20/2 (normal form of order 6); error estimate the
+-- difference with the second slope, rounding 2 delta/J over the steps.
+function TestCrossCheck:testDetuning ()
+  local k3l, N, M = 50, 1000, 5
+  local W = {} -- weights of the averages over the turns 0..Nn, for Nn = N and N/2
+  for _,Nn in ipairs{N, N/2} do
+    local w, sw = {}, 0
+    for n=0,Nn do local t = (n+1)/(Nn+2) ; w[n] = exp(-1/(t*(1-t))) ; sw = sw + w[n] end
+    W[Nn] = { w=w, sw=sw }
+  end
+  -- rotation number and action from the normalized coordinates z of the turns 0..Nn
+  local function avg (z, Nn)
+    local w, sw, s = W[Nn].w, W[Nn].sw, 0
+    local a0 = math.atan2(z[1][2], z[1][1])
+    for n=1,Nn do
+      local a1 = math.atan2(z[n+1][2], z[n+1][1])
+      s, a0 = s + w[n]*((a0-a1+pi)%(2*pi)-pi), a1
+    end
+    local q, A = s/(sw-w[0])/(2*pi), 0
+    for m=-M,M do -- c_m = average of z e^{-i m phi_n}, phi_n = 2 pi q n (rotation by recurrence)
+      local cr, ci, cp, sp, c1, s1 = 0, 0, 1, 0, cos(m*2*pi*q), sin(m*2*pi*q)
+      for n=0,Nn do
+        local zr, zi = z[n+1][1], z[n+1][2]
+        cr, ci = cr + w[n]*(zr*cp + zi*sp), ci + w[n]*(zi*cp - zr*sp)
+        cp, sp = cp*c1 - sp*s1, sp*c1 + cp*s1
+      end
+      A = A + m*(cr^2 + ci^2)/sw^2
+    end
+    return q, abs(A)
+  end
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {oct=k3l})
+    local tw  = twiss { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local bt, al = {tw.beta11[1], tw.beta22[1]}, {tw.alfa11[1], tw.alfa22[1]}
+    local _, mf = trp { sequence=seq, beam=bm, dir=sdir, mapdef=6, info=0 } -- order 6: anhx20
+    local nf = normal(mf[1]) ; nf:analyse('anh')
+    -- rotation numbers and actions of the two planes, r[i] = { q={qx,qy}, J={Jx,Jy} } over N (i=1)
+    -- and N/2 (i=2) turns of the same tracking
+    local function rot (Jx, Jy)
+      local x0, y0 = sqrt(Jx*bt[1]), sqrt(Jy*bt[2])
+      local X = {x0, -al[1]*x0/bt[1], y0, -al[2]*y0/bt[2], 0, 0}
+      local Z = { {}, {} } -- normalized coordinates of the turns 0..N
+      local function nrm (p)
+        for k=1,2 do
+          local x, px, b, a = p[2*k-1], p[2*k], bt[k], al[k]
+          local z = Z[k] ; z[#z+1] = { x/sqrt(b), (a*x+b*px)/sqrt(b) }
+        end
+      end
+      nrm(X)
+      track { sequence=seq, beam=bm, dir=sdir, X0=X, nturn=N, save=false, info=0,
+        atexit = function (e, m) if e.name == '$end' then local p = m[1] ; nrm{p.x, p.px, p.y, p.py} end end }
+      local r = {}
+      for i,Nn in ipairs{N, N/2} do
+        r[i] = { q={}, J={} }
+        for k=1,2 do r[i].q[k], r[i].J[k] = avg(Z[k], Nn) end
+      end
+      return r
+    end
+    -- q0: signed tunes of the FD Jacobian of tracked particles (testTunes) in the same ring without
+    -- the thin octupole (no linear part; with it, the FD at the step h carries its detuning), error
+    -- estimate dl
+    local Jt, q0, dl, s0 = 1e-14, {}, 0, ring(edir, bm.charge, {})
+    local f1, f2 = jtunes(jac4(s0, bm, sdir, {0,0,0,0,0,0}, 1e-4)), jtunes(jac4(s0, bm, sdir, {0,0,0,0,0,0}, 5e-5))
+    for p,qn in ipairs{'q1','q2'} do
+      local r = (4*f2[p]-f1[p])/3
+      q0[p] = r > 0.5 and r-1 or r
+      dl = max(dl, abs(r-f2[p]) + rnd(#s0, 5e-5)/(2*pi*abs(sin(2*pi*tw[qn]))))
+    end
+    local bo = {tw.oc.beta11, tw.oc.beta22}
+    -- f = (q(J) - q0)/J and J for the amplitudes Jl, over N (i=1) and N/2 (i=2) turns
+    local function slopes (Jl, pj, pq)
+      local f, Js = { {}, {} }, { {}, {} }
+      for k,J in ipairs(Jl) do
+        local r = rot(pj == 1 and J or Jt, pj == 2 and J or Jt)
+        for i=1,2 do f[i][k], Js[i][k] = (r[i].q[pq]-q0[pq])/r[i].J[pj], r[i].J[pj] end
+      end
+      return f, Js
+    end
+    for _,d in ipairs{ {'anhx10', 1, 1, nf:anhx{1,0},  sdir*k3l*bo[1]^2/(32*pi)},
+                       {'anhx01', 2, 1, nf:anhx{0,1}, -sdir*k3l*bo[1]*bo[2]/(16*pi)},
+                       {'anhy01', 2, 2, nf:anhy{0,1},  sdir*k3l*bo[2]^2/(32*pi)} } do
+      local nam, pj, pq, ref, ana = table.unpack(d)
+      local f, Js = slopes({2e-7, 1e-7}, pj, pq)
+      local r = {}
+      for i=1,2 do r[i] = (Js[i][1]*f[i][2]-Js[i][2]*f[i][1])/(Js[i][1]-Js[i][2]) end
+      check('testDetuning', nam, cs, ref, r[1], abs(r[1]-f[1][2]) + abs(r[1]-r[2]) + 2*dl/Js[1][2])
+      record('testDetuning', {nam..' (first order formula)', cs, ana, ref, abs(ana-ref), 0})
+      if nam == 'anhx10' then -- second order: slopes s1 (J = 4e-6, 2e-6), s2 (2e-6, 1e-6) of f against J,
+        -- = anhx20/2 + anhx30/6 (Ja + Jb): extrapolated linearly in Ja + Jb to 0, rs = 2 s2 - s1
+        local g, J = slopes({4e-6, 2e-6, 1e-6}, 1, 1)
+        local rs, s2 = {}
+        for i=1,2 do
+          local s1, sb = (g[i][1]-g[i][2])/(J[i][1]-J[i][2]), (g[i][2]-g[i][3])/(J[i][2]-J[i][3])
+          rs[i] = 2*sb - s1
+          if i == 1 then s2 = sb end
+        end
+        local J1 = J[1]
+        local e1 = (2*dl/J1[1] + 2*dl/J1[2])/(J1[1]-J1[2]) -- rounding of s1, s2
+        local e2 = (2*dl/J1[2] + 2*dl/J1[3])/(J1[2]-J1[3])
+        check('testDetuning', 'anhx20/2', cs, nf:anhx{2,0}/2, rs[1], abs(rs[1]-s2) + abs(rs[1]-rs[2]) + 2*e2 + e1)
+      end
+    end
+  end
+end
+
+-- radiation, ring of 1 GeV with RF (testTwissEmit), positron, electron and charges +2, -3 of
+-- the electron mass: damping of the modes of the radiating one-turn map (moduli of its
+-- eigenvalues, damaps tracked from the closed orbit) against the radiation integrals of twiss
+-- (radint): alpha_y = U0/(2 E0) (jy = 1), Robinson sum alpha_x + alpha_y + alpha_z = 2 U0/E0,
+-- U0 = q^2 Cgamma E0^4 I2/(2 pi) (classical radius q^2 r_e for the charge q, same curvature in
+-- the equivalent rings) against the energy lost by the closed orbit from the start to the
+-- cavity; first order theory: relative deviation <= U0/E0. Energy E0 = 1/sqrt|q| GeV: the same
+-- U0 = 13.9 keV for all the charges, hence the same synchronous phase with the gain 0.1 MeV of
+-- the equivalent rings (sin phis = 0.14; at 1 GeV, charge -3 would lose 125 keV > 100 keV). jx, je, ex = Cq gamma^2 I5/(jx I2)
+-- and et = sigma_pt^2/beta_pt,3, sigma_pt = beta0 sigma_delta, sigma_delta^2 = Cq gamma^2 I3/(je
+-- I2) (Cq independent of q), beta_pt,3 = |v_pt|^2 of the mode 3 of the FD Jacobian of one turn
+-- without radiation at its closed orbit (Richardson in h, estimate added): the integrals ignore
+-- the coupling of the cavity in the dispersion (slope of the RF in t), the deviations decrease
+-- with the harmonic h = 200, 100, 50 (slope proportional to h) and their extrapolation to h = 0
+-- (second order Richardson) is within its own estimate (difference with the first order
+-- extrapolation). sdir=-1: the one-turn map is the inverse, the decrements change sign (sdir
+-- alpha), the cavity takes back U0 (no equilibrium emittance: twiss gives ex = et = 0 for the
+-- antidamped modes, checked). U0 tracked: change of pt through the cavity alone from the closed
+-- orbit (zero length: the gain depends on t only, the same at the start and at the end of the
+-- closed turn), times sdir.
+function TestCrossCheck:testRadiation ()
+  local ebeams = {} -- E0 = 1/sqrt|q| GeV: the same U0 for all the charges (U0 ~ q^2 E0^4)
+  for i,p in ipairs{'positron', 'electron', 'e+2', 'e-3'} do
+    ebeams[i] = beams({p}, 1/sqrt(abs(beams{p}[1].charge)))[1]
+  end
+  local Cg = 4*pi/3*eradius/emass^3           -- [m/GeV^3]
+  local Cq = 55/(32*sqrt(3))*hbar*clight/emass -- [m]
+  local o  = { radiate=true, nslice=10, method=4 }
+  for _,c in ipairs(cases(ebeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local dev, u, eb = { {}, {}, {}, {} } -- jx, je, ex, et for h = 200, 100, 50; U0/E0; estimate of beta_pt,3
+    for ih,h in ipairs{200, 100, 50} do
+      local seq = ring(edir, bm.charge, {rf={0.1, h, 0.4}})
+      local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radint=true, info=0 }
+      local tw  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radiate=true, info=0 }
+      local E0  = bm.energy
+      local U0  = bm.charge^2*Cg*E0^4*ti.synch_2/(2*pi)
+      u = U0/E0
+      -- one-turn map at the closed orbit, damping per mode, modes sorted by |tune|
+      local X  = corbit(seq, bm, sdir, nil, o)
+      local X0 = damap{nv=6, mo=1} ; X0:set0(X)
+      local _, mm = track { sequence=seq, beam=bm, dir=sdir, X0=X0, save=false, info=0, radiate=true, nslice=10,
+                            method=4 }
+      local w, al = mm[1]:get1():eigen(), {}
+      for p,q in ipairs{tw.q1%1, tw.q2%1, abs(tw.q3)%1} do -- mode of tune q: eigenvalue of argument +-2pi q
+        for i=1,6 do
+          if abs(abs(w[i]:carg())/(2*pi) - min(q, 1-q)) < 1e-6 then al[p] = -sdir*log(w[i]:cabs()) end
+        end
+        assertTrue(al[p] ~= nil, 'mode '..p)
+      end
+      local ax, ay, az = al[1], al[2], al[3]
+      if h == 200 then
+        check('testRadiation', 'alpha_y/(U0/2E0)', cs, ay/(u/2), 1, u)
+        check('testRadiation', 'Robinson sum/(2U0/E0)', cs, (ax+ay+az)/(2*u), 1, u)
+        local _, mf = track { sequence=seq, beam=bm, dir=sdir, X0=X, range='rf/rf', save=false, info=0 }
+        check('testRadiation', 'U0 track/U0 I2', cs, sdir*(mf[1].pt-X[6])*bm.pc/U0, 1, u)
+      end
+      dev[1][ih] = ax/ay - ti.jx
+      dev[2][ih] = az/ay - ti.je
+      dev[3][ih] = tw.ex/(Cq*bm.gamma^2*ti.synch_5/(ti.jx*ti.synch_2)) - 1
+      -- beta_pt,3 of the FD Jacobian (6x6) of one turn with radiation (damping) at its closed orbit:
+      -- RF slope at the synchronous phase (cos phis, sin phis = U0/V)
+      if sdir == 1 then
+        local m1, m2 = modes(jacn(seq, bm, sdir, X, 1e-4, 6, o), 6), modes(jacn(seq, bm, sdir, X, 5e-5, 6, o), 6)
+        local a = findmode(m1, tw.q3, 1e-3)
+        local b, kb = findmode(m2, tw.q3, 1e-3)
+        assertTrue(a ~= nil and b ~= nil, cs..' mode 3')
+        local _, dv = rndmode(m2, kb, rnd(o.nslice*#seq, 5e-5), 6)
+        local ba, bb = a.v[6]:cabs()^2, b.v[6]:cabs()^2
+        local bp = (4*bb-ba)/3
+        local sp2 = Cq*bm.gamma^2*ti.synch_3/(ti.je*ti.synch_2)/bm.beta^2 -- sigma_pt^2 = (sigma_E/E/beta0)^2
+        dev[4][ih] = tw.et/(sp2/bp) - 1
+        eb = max(eb or 0, (abs(bp-bb) + 2*sqrt(bb)*dv[6] + dv[6]^2)/bp)
+      end
+      if sdir == -1 then -- antidamped: no equilibrium
+        check('testRadiation', 'ex backward', cs, tw.ex, 0, 0) ; check('testRadiation', 'et backward', cs, tw.et, 0, 0)
+      end
+    end
+    for _,nam in ipairs(sdir == 1 and {'jx', 'je', 'ex/ex(I5)-1', 'et/et(I3)-1'} or {'jx', 'je'}) do
+      local k = ({jx=1, je=2, ['ex/ex(I5)-1']=3, ['et/et(I3)-1']=4})[nam]
+      local d = dev[k]
+      local dec = abs(d[3]) < abs(d[2]) and abs(d[2]) < abs(d[1]) -- 1 if not decreasing
+      check('testRadiation', nam..' decreasing with h', cs, dec and 0 or 1, 0, 0)
+      local r1 = 2*d[3]-d[2]                -- first order extrapolation to h = 0
+      local r2 = (8*d[3]-6*d[2]+d[1])/3     -- second order
+      check('testRadiation', nam..' at h=0', cs, r2, 0, abs(r2-r1) + u + (k == 4 and eb or 0))
+    end
+  end
+end
+
+-- radiation integrals of combined-function and rolled bends: the ring of testRadiation with k1 = +-0.05
+-- in its bends (I4 = int D h (h^2 + 2 k1): jx = 1 - I4/I2 = 0.27), or its bends rolled by 0.1 (tilt:
+-- vertical dispersion, I4 of the dispersion projected on the bend plane). Damping of the modes of the
+-- radiating one-turn map (moduli of its eigenvalues) against twiss (radint): the Robinson sum 2 U0/E0, jx
+-- = alpha_x/(U0/2E0) = 1 - I4x/I2, jy = alpha_y/(U0/2E0) = 1 - I4y/I2, je = alpha_z/(U0/2E0) = 2 + I4/I2
+-- (U0 of I2), extrapolated to h = 0 as in testRadiation (coupling of the cavity in the dispersion). I4x,
+-- I4y: parts of I4 of the projections of the dispersion on the bend plane (rolled bends: jy - 1 = 4.46e-5
+-- here; before 1.2 twiss gave jx = 1 - I4/I2 and no jy). Positron and electron, edir, sdir
+function TestCrossCheck:testRadiationBends ()
+  local ebeams = beams({'positron', 'electron'}, 1)
+  local Cg = 4*pi/3*eradius/emass^3
+  local o  = { radiate=true, nslice=10, method=4 }
+  for _,cfg in ipairs{ {'k1 in bends', {bk1=0.05}, true}, {'rolled bends', {btilt=0.1}, false} } do
+    for _,c in ipairs(cases(ebeams)) do
+      local cs, edir, bm, sdir = table.unpack(c)
+      cs = cfg[1]..', '..cs
+      local dev, u = { {}, {}, {} }
+      for ih,h in ipairs{200, 100, 50} do
+        local ro = { rf={0.1, h, 0.4} } ; for k,v in pairs(cfg[2]) do ro[k] = v end
+        local seq = ring(edir, bm.charge, ro)
+        local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radint=true, info=0 }
+        local tw  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radiate=true, info=0 }
+        local E0  = bm.energy
+        local U0  = bm.charge^2*Cg*E0^4*ti.synch_2/(2*pi)
+        u = U0/E0
+        local X  = corbit(seq, bm, sdir, nil, o)
+        local X0 = damap{nv=6, mo=1} ; X0:set0(X)
+        local _, mm = track { sequence=seq, beam=bm, dir=sdir, X0=X0, save=false, info=0, radiate=true,
+                              nslice=10, method=4 }
+        local w, al = mm[1]:get1():eigen(), {}
+        for p,q in ipairs{tw.q1%1, tw.q2%1, abs(tw.q3)%1} do
+          for i=1,6 do
+            if abs(abs(w[i]:carg())/(2*pi) - min(q, 1-q)) < 1e-6 then al[p] = -sdir*log(w[i]:cabs()) end
+          end
+          assertTrue(al[p] ~= nil, cs..' mode '..p)
+        end
+        local ax, ay, az = al[1], al[2], al[3]
+        if h == 200 then
+          check('testRadiationBends', 'Robinson sum/(2U0/E0)', cs, (ax+ay+az)/(2*u), 1, u)
+          local _, mf = track { sequence=seq, beam=bm, dir=sdir, X0=X, range='rf/rf', save=false, info=0 }
+          check('testRadiationBends', 'U0 track/U0 I2', cs, sdir*(mf[1].pt-X[6])*bm.pc/U0, 1, u)
+        end
+        dev[1][ih], dev[2][ih], dev[3][ih] = ax/(u/2) - ti.jx, az/(u/2) - ti.je, ay/(u/2) - ti.jy
+      end
+      for k,nam in ipairs{'jx', 'je', 'jy'} do -- jy: no coupling of the cavity (deviation 1e-7, flat in h)
+        local d = dev[k]
+        local dec = abs(d[3]) < abs(d[2]) and abs(d[2]) < abs(d[1])
+        if k < 3 then check('testRadiationBends', nam..' decreasing with h', cs, dec and 0 or 1, 0, 0) end
+        local r1, r2 = 2*d[3]-d[2], (8*d[3]-6*d[2]+d[1])/3
+        check('testRadiationBends', nam..' at h=0', cs, r2, 0, abs(r2-r1) + u)
+      end
+    end
+  end
+end
+
+-- radiation, convergence in the slices: ring of testRadiation (h = 200), damping per mode of the radiating
+-- one-turn map (as testRadiation) for nslice = 1, 2, 4, 8, 16 (method 4). Theory of the code (synrad, R27):
+-- at first order in the radiation, the damping kicks at the slice ends are the trapezoidal rule of the
+-- damping along the bodies, order 2 in the slices (option.noradcor), and the end correction of
+-- Euler-Maclaurin raises it to order 4. Checks: without the correction, the successive differences of
+-- alpha_x and alpha_z decrease at the observed order rounded to 2 (n = 1 to 16); with it, alpha_x at the
+-- observed order rounded to 4 (n = 1, 2, 4; below, the terms of second order in the radiation, not
+-- modelled, of relative size 1e-2 U0/E0); the limit of order 2 (Richardson n = 8, 16) equals alpha_x with the
+-- correction at n = 16 within U0/E0 alpha_x. alpha_y = U0/(2 E0) with U0 the energy lost by the closed orbit
+-- at each n, and the change of U0 from 1 to 16 slices below U0/E0 U0 (first order theory: second order in
+-- the radiation not modelled; measured: order 1 in the slices, 1.7e-7 U0 from 1 to 2 slices). Control: the
+-- order 2 claimed with the correction is rejected (observed order rounded to 4)
+function TestCrossCheck:testRadiationSlices ()
+  local ebeams = {} -- as testRadiation
+  for i,p in ipairs{'positron', 'electron', 'e+2', 'e-3'} do
+    ebeams[i] = beams({p}, 1/sqrt(abs(beams{p}[1].charge)))[1]
+  end
+  local Cg, ns = 4*pi/3*eradius/emass^3, {1, 2, 4, 8, 16}
+  local function order (d1, d2) return log(abs(d1/d2))/log(2) end
+  local nrc = option.noradcor
+  for _,c in ipairs(cases(ebeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {rf={0.1, 200, 0.4}})
+    local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=10, method=4, radint=true, info=0 }
+    local u   = bm.charge^2*Cg*bm.energy^3*ti.synch_2/(2*pi) -- U0/E0 of the integrals
+    local A, U = { [true]={}, [false]={} }, {}
+    for _,rc in ipairs{true, false} do
+      option.noradcor = not rc
+      for k,n in ipairs(ns) do
+        local o  = { radiate=true, nslice=n, method=4 }
+        local tw = twp { sequence=seq, beam=bm, dir=sdir, nslice=n, method=4, radiate=true, info=0 }
+        local X  = corbit(seq, bm, sdir, nil, o)
+        local X0 = damap{nv=6, mo=1} ; X0:set0(X)
+        local _, mm = trp { sequence=seq, beam=bm, dir=sdir, X0=X0, save=false, info=0, radiate=true, nslice=n,
+                            method=4 }
+        local w, al = mm[1]:get1():eigen(), {}
+        for p,q in ipairs{tw.q1%1, tw.q2%1, abs(tw.q3)%1} do -- as testRadiation
+          for i=1,6 do
+            if abs(abs(w[i]:carg())/(2*pi) - min(q, 1-q)) < 1e-6 then al[p] = -sdir*log(w[i]:cabs()) end
+          end
+          assertTrue(al[p] ~= nil, cs..' mode '..p)
+        end
+        A[rc][k] = al
+        if rc then
+          local _, mf = track { sequence=seq, beam=bm, dir=sdir, X0=X, range='rf/rf', save=false, info=0 }
+          U[k] = sdir*(mf[1].pt-X[6])*bm.pc/bm.energy -- U0/E0 tracked
+          check('testRadiationSlices', 'alpha_y/(U0/2E0), U0 tracked', cs..' n='..n, al[2]/(U[k]/2), 1, u)
+        end
+      end
+    end
+    option.noradcor = nrc
+    check('testRadiationSlices', 'U0(n=1)/U0(n=16) - 1', cs, U[1]/U[5]-1, 0, u)
+    for _,p in ipairs{1, 3} do -- trapezoidal rule: order 2
+      local a = A[false]
+      for k=1,3 do
+        local q = order(a[k][p]-a[k+1][p], a[k+1][p]-a[k+2][p])
+        check('testRadiationSlices', 'order, alpha_'..({'x','y','z'})[p]..' without R27', cs..' n='..ns[k], q, 2, 0.5)
+      end
+    end
+    local a, b = A[true], A[false]
+    for k=1,1 do -- end correction: order 4 above the second order in the radiation
+      local q = order(a[k][1]-a[k+1][1], a[k+1][1]-a[k+2][1])
+      check('testRadiationSlices', 'order, alpha_x with R27', cs..' n='..ns[k], q, 4, 0.5)
+      if not neg then -- control: the order 2 of the trapezoidal rule is rejected
+        assertTrue(abs(q-2) >= 0.5, cs..': order 2 not rejected with the correction ('..q..')')
+      end
+    end
+    local lim = (4*b[5][1]-b[4][1])/3 -- Richardson of order 2 without the correction
+    check('testRadiationSlices', 'alpha_x(R27, n=16)/limit(no R27) - 1', cs, a[5][1]/lim-1, 0, u)
+  end
+end
+
+-- equilibrium emittance of the stochastic tracking: ring of testRadiation at E0 = 8/sqrt|q| GeV (U0/E0 =
+-- 7.1e-3 for all the charges, damping time of the mode x 670 turns), RF 150 MV h = 10, positron, electron,
+-- charges +2, -3 of the electron mass, edir = +1, -1, sdir = +1 (backward: no equilibrium). N particles start
+-- on the closed orbit with radiation and are tracked T = 2/alpha_x turns with radiate='quantum' (the photons:
+-- stochastic path), nslice=1, method=2. Emittance of the mode x: <J> over the particles at T, J = (gamma xb^2
+-- + 2 alpha xb pxb + beta pxb^2)/2, xb = x - x0 - dx (pt - pt0), pxb idem (beta11, alfa11, dx, dpx of twiss
+-- with radiation at the start), over 1 - exp(-2 alpha_x T) (linear damping, constant excitation from zero;
+-- alpha_x = jx U0/(2 E0) of the integrals). Against ex of twiss with radiation (equilibrium of the map with
+-- the excitation of the photons: analytic path), bound 3 sigma, sigma = <J>/sqrt(N) (J exponential: standard
+-- deviation = mean), and for the charges +-1 against Cq gamma^2 I5/(jx I2) of the integrals, bound 3 sigma +
+-- U0/E0 (first order theory; the integrals ignore the coupling of the cavity: twiss ex/ex(I5) = 1.06 at Qs =
+-- 0.08, inside the statistical band only; larger for |q| > 1: V/E0 and the synchrotron tune grow as sqrt|q|). Charge -3 (E0 = 4.6 GeV, Qs = 0.11): the mode x is antidamped by the
+-- cavity in the dispersion, no equilibrium (twiss: unstable, ex = 0), not a case. Control: radiate = 'damping'
+-- (no photons) gives <J> = 0, rejected. eq.N, eq.all: set by the data script (more particles, the cases
+-- positron edir = 1, electron edir = -1, charge +2 edir = 1); the unit test runs N = 96 on the first
+local eq = { N=96, all=false }
+function TestCrossCheck:testRadiationEquilibrium ()
+  local ebeams = {}
+  for i,p in ipairs{'positron', 'electron', 'e+2', 'e-3'} do
+    ebeams[i] = beams({p}, 8/sqrt(abs(beams{p}[1].charge)))[1]
+  end
+  local Cg = 4*pi/3*eradius/emass^3
+  local Cq = 55/(32*sqrt(3))*hbar*clight/emass
+  local c_ = cases(ebeams, {1})
+  local cs_ = eq.all and { c_[1], c_[4], c_[5] } or { c_[1] } -- positron edir=1, electron edir=-1, +2 edir=1
+  for _,c in ipairs(cs_) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {rf={150, 10, 0.4}})
+    local o   = { radiate=true, nslice=1, method=2 }
+    local ti  = twp { sequence=seq, beam=bm, dir=sdir, nslice=1, method=2, radint=true, info=0 }
+    local tw  = twp { sequence=seq, beam=bm, dir=sdir, nslice=1, method=2, radiate=true, info=0 }
+    local u   = bm.charge^2*Cg*bm.energy^3*ti.synch_2/(2*pi) -- U0/E0
+    local ax  = ti.jx*u/2
+    local T   = math.ceil(2/ax)
+    local X   = corbit(seq, bm, sdir, nil, o)
+    local b, a, dx, dpx = tw.beta11[1], tw.alfa11[1], tw.dx[1], tw.dpx[1]
+    local g = (1+a*a)/b
+    local function emit (rad)
+      local P = {}
+      for i=1,eq.N do P[i] = {x=X[1], px=X[2], y=X[3], py=X[4], t=X[5], pt=X[6]} end
+      local _, mf = trp { sequence=seq, beam=bm, dir=sdir, X0=P, nturn=T, radiate=rad, nslice=1, method=2,
+                          save=false, info=0 }
+      local J = 0
+      for i=1,eq.N do
+        local p = mf[i]
+        local dp = p.pt-X[6]
+        local xb, pb = p.x-X[1]-dx*dp, p.px-X[2]-dpx*dp
+        J = J + (g*xb*xb + 2*a*xb*pb + b*pb*pb)/2
+      end
+      return J/eq.N/(1-exp(-2*ax*T))
+    end
+    local e = emit('quantum')
+    local sg = 3*e/sqrt(eq.N)
+    check('testRadiationEquilibrium', 'ex tracked/ex twiss', cs, e/tw.ex, 1, sg/tw.ex)
+    if abs(bm.charge) == 1 then
+      local ei = Cq*bm.gamma^2*ti.synch_5/(ti.jx*ti.synch_2)
+      check('testRadiationEquilibrium', 'ex tracked/ex(I5)', cs, e/ei, 1, sg/ei + u)
+    end
+    if not neg then -- control: no photons, no emittance
+      local e0 = emit('damping')
+      assertTrue(abs(e0/tw.ex-1) > sg/tw.ex, cs..': emittance without photons not rejected')
+    end
+  end
+end
+TestCrossCheck._eq = eq
+
+-- match of the tunes by twiss (k1 of the quadrupoles, strengths edir kf/q, edir kd/q of the equivalent
+-- rings) against the FD tunes of tracking; twiss gives the signed tunes sdir q (sdir=-1: the one-turn map
+-- is the inverse), the target is sdir q
+function TestCrossCheck:testMatchTunes ()
+  for _,c in ipairs(cases(qbeams)) do
+    local cs, edir, bm, sdir = table.unpack(c)
+    local seq = ring(edir, bm.charge, {})
+    local kf, kd, k = 0.35, -0.35, edir/bm.charge
+    for i=0,9 do
+      seq['qf'..i].k1 = \-> kf*k
+      seq['qd'..i].k1 = \-> kd*k
+    end
+    local q1, q2 = sdir*2.23, sdir*1.31
+    local st = match {
+      command   := twp { sequence=seq, beam=bm, dir=sdir, info=0 },
+      variables = { { var='kf', get=\-> kf, set=function (v) kf = v end },
+                    { var='kd', get=\-> kd, set=function (v) kd = v end } },
+      equalities = { { expr=\t -> t.q1-q1, name='q1' }, { expr=\t -> t.q2-q2, name='q2' } },
+      objective = { fmin=1e-12 }, maxcall=100, info=0 }
+    local tw = twp { sequence=seq, beam=bm, dir=sdir, info=0 }
+    local X = {0,0,0,0,0,0}
+    local f1, f2 = jtunes(jac4(seq, bm, sdir, X, 1e-4)), jtunes(jac4(seq, bm, sdir, X, 5e-5))
+    for p,q in ipairs{q1, q2} do
+      local r = (4*f2[p]-f1[p])/3
+      check('testMatchTunes', 'q'..p, cs, q%1, r,
+            abs(r-f2[p]) + abs(tw['q'..p]-q) + rnd(#seq, 5e-5)/(2*pi*abs(sin(2*pi*q))))
+      assertTrue(abs(tw['q'..p]-q) < 1e-10, cs..': matched q'..p..' '..tw['q'..p]..' ('..st..')')
+    end
+  end
+end
+
+-- negative controls: each test above run on its first case (or neg.case) with an error injected in
+-- the tested path only (twiss, maps of the normal forms): every check of the listed quantities must
+-- fail, i.e. the criterion detects an error of this size; counts recorded as 'negative control'
+function TestCrossCheck:testNegativeControls ()
+  local qf  = ferr(\e -> e.name == 'qf0', 'k1', 1e-3) -- gradient error of one quadrupole
+  local qf2 = ferr(\e -> e.name == 'qf0', 'k1', 1e-2)
+  local bk  = ferr(\e -> e.kind == 'sbend', 'k0'   , 1e-3)
+  local ba  = ferr(\e -> e.kind == 'sbend', 'angle', 1e-3)
+  local function bdi (s, a) -- strength of all the bends (field and curvature) in the radiation integrals
+    if not a.radint then return end
+    local u1, u2 = bk(s), ba(s)
+    return function () u2() ; u1() end
+  end
+  local function back (a) a.dir = -a.dir ; return a end -- direction of the tested path reversed
+  local controls = {
+    { 'testTunes',         { err=qf , d='qf0 k1 x (1+1e-3)' }, {'q1','q2'} },
+    { 'testChromDisp',     { err=qf , d='qf0 k1 x (1+1e-3)' }, {'dq1','dq2','dx','dpx','alfap','etap','wx','wxp',
+                                                               'wy','wyp','dmu1(end)','dmu2(end)','h110001',
+                                                               'h001101','|f200001|','|f002001|','dmu1(1/4)',
+                                                               'dmu2(1/4)','dmu1(1/2)','dmu2(1/2)','dmu1(3/4)',
+                                                               'dmu2(3/4)'} },
+    { 'testOrbitResponse', { err=qf , d='qf0 k1 x (1+1e-3)' }, {'Rx','Ry'} },
+    { 'testOrbitResponse', { coerr=qf, d='qf0 k1 x (1+1e-3), cofind' }, {'residual'} },
+    { 'testCoupling',      { err=qf , d='qf0 k1 x (1+1e-3)' }, {'q1','q2','beta11','beta21','beta12','beta22'} },
+    { 'test6D',            { err=qf , d='qf0 k1 x (1+1e-3)' }, {'q1','q2','q3','beta11','beta22','beta33','beta13'} },
+    { 'testRDT',           { err=qf , d='qf0 k1 x (1+1e-3), maps' },
+                           {'|h3000|','|h2100|','|h1020|','|h1011|','|h1002|',
+                            '|f3000|','|f2100|','|f1020|','|f1011|','|f1002|'} },
+    { 'testRDTKnob',       { err=qf , d='qf0 k1 x (1+1e-3), knob map' },
+                           {'|dh3000/dk|','|dh2100/dk|','|dh1020/dk|','|dh1011/dk|','|dh1002/dk|',
+                            '|df3000/dk|','|df2100/dk|','|df1020/dk|','|df1011/dk|','|df1002/dk|'} },
+    { 'testRDTHigh',       { err=qf , d='qf0 k1 x (1+1e-3), maps' },
+                           {'|h4000|','|h3100|','|h2020|','|h1120|','|h0031|','|f4000|','|f2002|',
+                            '|h5000|','|h3200|','|h2111|','|h1040|','|f4100|','|f3002|','|f1013|'} },
+    { 'testCouplingRDT',   { err=qf , d='qf0 k1 x (1+1e-3)' }, {'|f1001|','|f1010|'} },
+    { 'testCouplingKnob',  { err=qf , d='qf0 k1 x (1+1e-3), knob' },
+                           {'dr11/dk','dr12/dk','dr21/dk','dr22/dk','df1001/dk','df1010/dk'} },
+    { 'testDetuning',      { err=qf2, d='qf0 k1 x (1+1e-2), map' }, {'anhx10','anhx01','anhy01','anhx20/2'} },
+    { 'testRadiation',     { err=bdi, d='bends k0, angle x (1+1e-3), radint' },
+                           {'alpha_y/(U0/2E0)','Robinson sum/(2U0/E0)','U0 track/U0 I2',
+                            'jx at h=0','je at h=0','ex/ex(I5)-1 at h=0','et/et(I3)-1 at h=0'} },
+    { 'testRadiation',     { args=back, case=2, d='twiss forward (sdir=-1 case)' }, {'ex backward','et backward'} },
+    { 'testRadiationBends',{ err=bdi, d='bends k0, angle x (1+1e-3), radint' },
+                           {'Robinson sum/(2U0/E0)','U0 track/U0 I2','jx at h=0','je at h=0','jy at h=0'} },
+    { 'testMatchTunes',    { err=qf , d='qf0 k1 x (1+1e-3), match' }, {'q1','q2'} },
+  }
+  for _,c in ipairs(controls) do
+    local tst, o, names = table.unpack(c)
+    neg = { err=o.err, coerr=o.coerr, args=o.args, case=o.case, n={}, fail={} }
+    local ok, msg = pcall(self[tst], self)
+    local n, fail = neg.n, neg.fail
+    neg = nil
+    assertTrue(ok, tst..' ('..o.d..'): '..tostring(msg))
+    for _,nam in ipairs(names) do
+      local nn, nf = n[nam] or 0, fail[nam] or 0
+      record('testNegativeControls', {tst..' '..nam, o.d, nf, nn, nn-nf, 0})
+      assertTrue(nn > 0 and nf == nn, string.format('%s %s (%s): %d failures of %d checks', tst, nam, o.d, nf, nn))
+    end
+  end
+end
+
+-- end ------------------------------------------------------------------------o

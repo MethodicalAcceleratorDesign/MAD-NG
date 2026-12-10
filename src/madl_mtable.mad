@@ -30,7 +30,7 @@ local type, getmetatable, setmetatable, assert, error, pcall, rawequal in _G
 
 local min, max, ceil, floor in math
 
-local object, vector, cvector, toboolean, tocomplex, torange, option, env in MAD
+local object, vector, cvector, toboolean, tocomplex, torange, logrange, option, env, warn in MAD
 
 local round                                                       in MAD.gmath
 local bind1st, bind2st                                            in MAD.gfunc
@@ -39,7 +39,7 @@ local strtrim, strsplit, strbracket, strquote, strsplitall,
       num2str, str2cmp, fprintf, errorf, assertf, openfile,
       tblicpy, tblcpy, tblcat, lst2tbl                            in MAD.utility
 local is_nil, is_boolean, is_number, is_integer, is_complex,
-      is_string, is_table, is_rawtable, is_range, isa_matrix,
+      is_string, is_table, is_rawtable, is_range, is_logrange, isa_range, isa_matrix,
       is_element, set_concept, concept,
       is_iterable, is_mappable, is_callable,
       is_cdata, is_vector, is_cvector                             in MAD.typeid
@@ -1442,6 +1442,76 @@ end
 
 local tblext = {'.tfs', '.txt', '.dat'}
 
+-- Keep one physical TFS line per row. Decimal escapes also avoid a trailing
+-- backslash being mistaken for an escaped closing quote by the token splitter.
+local function quote_tfs (s)
+  if not s:find('[%c\\]') then return string.format('%q',s) end
+  -- The writer of historical files (%q) never emitted this single-backslash marker.
+  return '"\\!'..s:gsub('[%c\\"]', function(c) return string.format("\\%03d", c:byte()) end)..'"'
+end
+
+local function unquote_tfs (s, dec)
+  if not dec or s:sub(1,3) ~= '"\\!' then return strquote(s) end
+  return (s:sub(4,-2):gsub('\\(%d%d%d)', function(d)
+    return string.char(tonumber(d))
+  end))
+end
+
+-- Normalize older Lua %q escapes before splitting fields. Ordinary numeric
+-- rows go directly to the splitter. Never evaluate text from a TFS file.
+local function tfs_lines (file)
+  local nextline = file:lines()
+  local legacy, marked, st = false, false, {dec=false}
+  return function ()
+    local s = nextline()
+    if s and not marked and s:match('^%s*@%s+tfsesc%s') then -- file mark of the escapes (not a field)
+      marked, st.dec, s = true, true, nextline()
+    end
+    if s and s:match('^%s*@%s+origin%s+%%%S+%s+"MAD %d') then legacy, st.dec = true, true end
+    if not s or not s:find('\\',1,true) then return s end
+    local out, i = {}, 1
+    while i <= #s do
+      local q = s:find('[\'"]',i)
+      if not q then out[#out+1] = s:sub(i); break end
+      local delim = s:sub(q,q)
+      out[#out+1], i = s:sub(i,q), q+1
+      local tagged = marked and delim == '"' and s:sub(i,i+1) == '\\!'
+      local bang   = not marked and delim == '"' and s:sub(i,i+1) == '\\!' -- no mark: literal, warned
+      local escape = not bang and legacy and delim == '"' and s:find('[\\"]',i)
+      local decode = tagged or escape and s:sub(escape,escape) == '\\'
+      if bang then st.bang = true end
+      if tagged then i = i+2 end
+      if decode then out[#out+1]='\\!' end
+      if bang and legacy then -- literal through the decoder of the file (it strips a leading \! otherwise)
+        local j = s:find('"',i,true) or #s+1
+        out[#out+1], i = '\\!'..s:sub(i,j-1):gsub('\\','\\092')..'"', j+1
+      end
+      while i <= #s and not (bang and legacy) do
+        local j = s:find(delim == '"' and '[\\"]' or "'",i)
+        if not j then out[#out+1] = s:sub(i); i=#s+1; break end
+        out[#out+1] = s:sub(i,j-1)
+        if s:sub(j,j) == delim then out[#out+1]=delim; i=j+1; break end
+        local c = s:sub(j+1,j+1)
+        if not decode then
+          -- External TFS files use literal paths; keep the original spelling.
+          out[#out+1], i = s:sub(j,j+1), j+2
+        elseif c == '' then
+          s = assert(nextline(), 'unterminated quoted TFS string')
+          out[#out+1], i = '\\010', 1
+        elseif c == '"' or c == '\\' then
+          out[#out+1], i = string.format('\\%03d',c:byte()), j+2
+        else
+          local d = s:sub(j+1,j+3):match('^%d%d?%d?')
+          if d and tonumber(d) <= 255 then
+            out[#out+1], i = string.format('\\%03d',tonumber(d)), j+1+#d
+          else out[#out+1], i = '\\092', j+1 end
+        end
+      end
+    end
+    return table.concat(out)
+  end, nil, st
+end
+
 -- convert table of values and strings to table of strings and quoted strings
 local function tbl2str (tbl, i_, j_)
   local i, j = i_ or 1, j_ or #tbl
@@ -1450,7 +1520,7 @@ local function tbl2str (tbl, i_, j_)
   local res = table.new(n,0)
   for k=i,j do -- try some identification or generate a quoted string
     if is_string(tbl[k])
-    then res[k-i+1] = string.format("%q", tbl[k])
+    then res[k-i+1] = quote_tfs(tbl[k])
     else res[k-i+1] = tostring(tbl[k])
     end
   end
@@ -1459,7 +1529,7 @@ local function tbl2str (tbl, i_, j_)
 end
 
 -- convert table of strings to table of values or quoted strings
-local function str2tbl (tbl, i_, j_)
+local function str2tbl (tbl, i_, j_, dec_)
   local i, j = i_ or 1, j_ or #tbl
 
       if            tbl[i]        == '{' then i=i+1
@@ -1474,11 +1544,23 @@ local function str2tbl (tbl, i_, j_)
   for k=i,j do -- try some conversion or generate a quoted string
     local r = tonumber(tbl[k]) or tocomplex(tbl[k]) or
               torange (tbl[k]) or toboolean(tbl[k])
-    if is_nil(r) and tbl[k] ~= 'nil' then r = strquote(tbl[k]) end
+    if is_nil(r) and tbl[k] ~= 'nil' then r = unquote_tfs(tbl[k], dec_) end
     res[k-i+1] = r
   end
 
   return res, n
+end
+
+-- USER (2026-12-05): a column that write cannot write (table, cdata other than complex, range, logrange)
+-- or a header field written as %? (not read back) is warned, once per write, with its name and its type;
+-- those whose name starts with _ (private binary cdata in the slots) are not written silently
+local typlst = { 'damap', 'cdamap', 'tpsa', 'ctpsa', 'vector', 'cvector', 'ivector', 'matrix', 'cmatrix',
+                 'imatrix', 'mtable', 'sequence', 'element', 'beam', 'object' }
+local function typnam (v) -- name of the type of v for the warning
+  for _,n in ipairs(typlst) do
+    local f = MAD.typeid['is_'..n] ; if f and f(v) then return n end
+  end
+  return type(v)
 end
 
 local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
@@ -1506,6 +1588,8 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   local ncol = #cnam
   local clst = table.new(ncol, 0)
   local cols = table.new(ncol, 0)
+  local nwc, nwh, nwv = {}, {}, {} -- columns not written, header fields as %?, columns with values as %?
+                                   -- (warned, not the private ones: _)
 
   -- collect column
   local j = 1
@@ -1514,9 +1598,11 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
     if not data[ci] then
       errorf("invalid column name (or index) '%s'", tostring(cnam[i]))
     end
-    local v = data[ci][1] -- discard cdata except complex and range
-    if not (is_table(v) or is_cdata(v)) or is_complex(v) or is_range(v) then
+    local v = data[ci][1] -- discard cdata except complex, range and logrange
+    if not (is_table(v) or is_cdata(v)) or is_complex(v) or isa_range(v) then
       cols[j], clst[j], j = data[ci], data.cidx[ci], j+1
+    elseif string.sub(tostring(data.cidx[ci]), 1, 1) ~= '_' then
+      nwc[#nwc+1] = string.format("%s (%s)", tostring(data.cidx[ci]), typnam(v))
     end
   end
   ncol = j-1
@@ -1538,8 +1624,24 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   local file = assert(openfile(filnam_, 'w', tblext),
                       "unable to open MTable file in write mode")
 
+  local function needesc (v)
+    if is_string(v) then return v:find('[%c\\]') ~= nil end
+    if is_table(v) then for _,e in ipairs(v) do if needesc(e) then return true end end end
+    return false
+  end
+
   local function dump ()
     option.numfmt = cfmt.numfmt
+
+    -- file mark of the escapes, first line, only if a string needs them (format of 1.2.0 otherwise)
+    local esc = false
+    for _,k in ipairs(hnam) do if needesc(tbl[k]) then esc = true break end end
+    for i=1,ncol do
+      if esc then break end
+      local c = cols[i]
+      for j=1,nrow do if is_string(c[j]) and needesc(c[j]) then esc = true break end end
+    end
+    if esc then file:write('@ tfsesc %s "\\!"\n') end
 
     -- dump header
     local sfmt, v = '@ %-'..hwd..'s %%'
@@ -1555,8 +1657,10 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
         fprintf(file, sfmt..'lz      %s\n', k, MAD.tostring(v)) -- numfmt
       elseif is_range(v) then
         fprintf(file, sfmt..'lr      %s\n', k, tostring(v))
+      elseif is_logrange(v) then -- written as a range, read back by its type
+        fprintf(file, sfmt..'ll      %s\n', k, tostring(v))
       elseif is_string(v) then
-        fprintf(file, sfmt..'%02ds     %q\n', k, #v, v)
+        fprintf(file, sfmt..'%02ds     %s\n', k, #v, quote_tfs(v))
       elseif is_table(v) then
         local n = #v
         local s = '{'.. table.concat(tbl2str(v,1,n), ', ') ..'}'
@@ -1567,6 +1671,9 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
         fprintf(file, sfmt..'n       %s\n', k, tostring(v))
       else
         fprintf(file, sfmt..'?       %s\n', k, tostring(v))
+        if string.sub(tostring(k), 1, 1) ~= '_' then
+          nwh[#nwh+1] = string.format("%s (%s)", tostring(k), typnam(v))
+        end
       end
     end
 
@@ -1587,6 +1694,7 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
                   is_number (v) and '%le' or
                   is_complex(v) and '%lz' or
                   is_range  (v) and '%lr' or
+                  is_logrange(v) and '%ll' or
                   is_boolean(v) and '%b'  or '%?'
         fprintf(file, i < ncol and sfmt or '%s\n', s)
       end
@@ -1599,9 +1707,25 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
             v = cols[i][j]
             option.numfmt = cfmt[clst[i]] or cfmt.numfmt
                 if is_number (v) then v = num2str(v)
-            elseif is_string (v) then v = string.format("%q", v)
+            elseif is_string (v) then v = quote_tfs(v)
             elseif is_complex(v) then v = MAD.tostring(v) -- numfmt (Lua tostring has 14 digits)
-            else                      v = tostring(v) end
+            elseif isa_range(v) then
+              -- The column type describes its first cell. Mark a range of the other kind,
+              -- since both kinds otherwise print the same start..stop[..step].
+              local logarithmic = is_logrange(v)
+              local tag = logarithmic ~= is_logrange(cols[i][1])
+              v = tostring(v)
+              if tag then v = (logarithmic and 'logrange(' or 'range(')..v:gsub('%s+', '')..')' end
+            elseif is_nil(v) or is_boolean(v) then v = tostring(v)
+            else -- type %? (e.g. function): tostring quoted (one token), read back as a string
+              if not nwv[-i] then -- column seen (negative keys: not in the list)
+                nwv[-i] = true
+                if string.sub(tostring(clst[i]), 1, 1) ~= '_' then
+                  nwv[#nwv+1] = string.format("%s (%s)", tostring(clst[i]), typnam(v))
+                end
+              end
+              v = quote_tfs(tostring(v))
+            end
             fprintf(file, i < ncol and sfmt or '%s\n', v)
           end
         end
@@ -1615,11 +1739,31 @@ local function write (tbl, filnam_, colnam_, hdrnam_, rowsel_)
   option.numfmt = fmt
   if is_string(filnam_) then file:close() else file:flush() end
   if not ok then error(err, 0) end
+  if #nwc > 0 or #nwh > 0 or #nwv > 0 then -- once per write
+    local msg = {}
+    if #nwc > 0 then msg[#msg+1] = "columns not written (type not supported): "..table.concat(nwc, ', ') end
+    if #nwh > 0 then msg[#msg+1] = "header fields written as %? (tostring, read back as strings): "
+                                   ..table.concat(nwh, ', ') end
+    if #nwv > 0 then msg[#msg+1] = "columns with values written as %? (tostring, read back as strings): "
+                                   ..table.concat(nwv, ', ') end
+    warn("mtable '%s' write: %s", tostring(tbl.name), table.concat(msg, '; '))
+  end
   return tbl
 end
 
 local function print_ (tbl, colnam_, hdrnam_, rowsel_)
   return write(tbl, nil, colnam_, hdrnam_, rowsel_)
+end
+
+-- logrange written by tostring, start..stop[..step] as a range (step omitted: e, its default), read back by
+-- the type %ll of its column or header field (write then read: same logrange, within numfmt)
+local function tologrange (str)
+  local i, j = string.find(str, "..", 1, true) ; if not i then return nil end
+  local k, l = string.find(str, "..", j+1, true)
+  local start, stop = tonumber(string.sub(str, 1, i-1)), tonumber(string.sub(str, j+1, k and k-1 or -1))
+  local step = k and tonumber(string.sub(str, l+1))
+  if not (start and stop and (step or not k)) then return nil end
+  return logrange(start, stop, step)
 end
 
 local function read (tbl, filnam_)
@@ -1631,8 +1775,11 @@ local function read (tbl, filnam_)
   local ncol = 0
   local row  = {n=0}
   local ln   = 0
+  local clog = {} -- logrange columns (type %ll)
+  local cunk = {} -- columns of type %? (values of unsupported type written by tostring)
+  local nwh, nwc = {}, {} -- header fields, columns of type %? read back as strings (warned, not _)
 
-  local lines, first = file:lines()
+  local lines, first, st = tfs_lines(file)
 
   -- read header
   for line in lines do
@@ -1641,11 +1788,12 @@ local function read (tbl, filnam_)
     if row[1] == '@' then
       assertf(ncol >= 4, "invalid header format (4 columns expected, line %d)", ln)
       local typ = string.sub(row[3],-1)
-      assertf(ncol == 4 or typ == 't',
+      assertf(ncol == 4 or typ == 't' or typ == '?',
                          "invalid header format (4 columns expected, line %d)", ln)
-      -- types: n, b, {d, e, f}, {i, z}, r, s, t, ?
-          if typ == '?' then                              -- unknown
-        hnam[row[2]] = row[4]
+      -- types: n, b, {d, e, f}, {i, z}, r, l (logrange), s, t, ?
+          if typ == '?' then                              -- unknown: rest of the line (tostring)
+        hnam[row[2]] = line:match("^%s*@%s+%S+%s+%S+%s+(.-)%s*$") or row[4]
+        if string.sub(row[2], 1, 1) ~= '_' then nwh[#nwh+1] = row[2] end
       elseif typ == 'n' then                              -- nil
         assertf(row[4]=='nil', "invalid header format (missing nil, line %d)", ln)
         hnam[row[2]] = nil
@@ -1658,15 +1806,18 @@ local function read (tbl, filnam_)
       elseif typ == 'r' then                              -- range
         hnam[row[2]] = assertf(torange(row[4]),
                         "invalid header format (missing range, line %d)", ln)
+      elseif typ == 'l' then                              -- logrange
+        hnam[row[2]] = assertf(tologrange(row[4]),
+                        "invalid header format (missing logrange, line %d)", ln)
       elseif typ == 'b' then                              -- boolean
         hnam[row[2]] = toboolean(row[4])
         assertf(hnam[row[2]] ~= nil, -- cannot assert false
                         "invalid header format (missing boolean, line %d)", ln)
       elseif typ == 's' then                              -- string
-        hnam[row[2]] = assertf(strquote(row[4]),
+        hnam[row[2]] = assertf(unquote_tfs(row[4], st.dec),
                         "invalid header format (missing string, line %d)", ln)
       elseif typ == 't' then                              -- table
-        hnam[row[2]] = assertf(str2tbl(row, 4, ncol),
+        hnam[row[2]] = assertf(str2tbl(row, 4, ncol, st.dec),
                         "invalid header format (missing table, line %d)", ln)
       else                                               -- invalid
         error("invalid header field type: '"..typ.."'")
@@ -1675,7 +1826,8 @@ local function read (tbl, filnam_)
     elseif row[1] == '*' then -- col names
       cnam, row.n = table.new(ncol-1,0), ncol-1
       for i=1,ncol-1 do cnam[i] = row[i+1] end
-    elseif row[1] == '$' then -- col types (discarded, optional)
+    elseif row[1] == '$' then -- col types (optional): logranges, the others from their values
+      for i=2,ncol do clog[i-1], cunk[i-1] = row[i] == '%ll', row[i] == '%?' end
       break
     elseif cnam and ncol > 0 and row[1]:sub(1,1) ~= '#' then
       first, ln = line, ln-1 ; break
@@ -1699,9 +1851,24 @@ local function read (tbl, filnam_)
       errorf("invalid row format (%d missing columns, line %d)", row.n-ncol, ln)
     end
     for i=1,ncol do -- convert to number or to boolean or remove quotes (if any)
-      local r = tonumber(row[i]) or tocomplex(row[i]) or
-                torange (row[i]) or toboolean(row[i])
-      if is_nil(r) and row[i] ~= 'nil' then r = strquote(row[i]) end
+      local v = row[i]
+      local r = tonumber(v)
+      if r == nil then
+        if v:sub(1,9) == 'logrange(' and v:sub(-1) == ')' then
+          r = tologrange(v:sub(10,-2))
+        elseif v:sub(1,6) == 'range(' and v:sub(-1) == ')' then
+          r = torange(v:sub(7,-2))
+        end
+        r = r or clog[i] and tologrange(v) or tocomplex(v) or torange(v) or toboolean(v)
+      end
+      if is_nil(r) and row[i] ~= 'nil' then
+        r = unquote_tfs(row[i], st.dec)
+        if cunk[i] then -- once per column
+          cunk[i] = false
+          local c = tbl:colname(i)
+          if string.sub(c, 1, 1) ~= '_' then nwc[#nwc+1] = c end
+        end
+      end
       row[i] = r
     end
     tbl:addrow(row)
@@ -1709,6 +1876,20 @@ local function read (tbl, filnam_)
   end
 
   if is_string(filnam_) then file:close() end
+
+  if st.bang then -- once per read: never a silent change of such strings (foreign data or transitory files)
+    warn("mtable '%s' read: strings starting with \\! read literally (no line '@ tfsesc %%s \"\\!\"' first: "..
+         "file not marked as escaped by MAD-NG); add this first line to decode a file of a development "..
+         "version of 1.2 that marked its escapes per string", tostring(tbl.name))
+  end
+
+  if #nwh > 0 or #nwc > 0 then -- once per read
+    local msg = {}
+    if #nwh > 0 then msg[#msg+1] = "header fields "..table.concat(nwh, ', ') end
+    if #nwc > 0 then msg[#msg+1] = "columns "     ..table.concat(nwc, ', ') end
+    warn("mtable '%s' read: %s of type %s read back as strings (tostring of values of unsupported type)",
+         tostring(tbl.name), table.concat(msg, ', '), '%?')
+  end
 
   return tbl:make_dict()
 end

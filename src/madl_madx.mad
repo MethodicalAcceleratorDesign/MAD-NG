@@ -488,6 +488,20 @@ local function nbrace (str) -- opened minus closed braces, strings excluded
   return no - nc
 end
 
+local function afterbrace (str, depth) -- end of the ignored block, before any array in the next statement
+  local blank = \q -> string.rep(' ', #q) -- same length: positions kept
+  local s = str:gsub('"[^"]*"', blank):gsub("'[^']*'", blank)
+  for p, brace in s:gmatch('()([{}])') do
+    depth = depth + (brace == '{' and 1 or -1)
+    if depth == 0 then
+      local tail = s:sub(p+1)
+      if not (tail:lower():match('^%s*else%f[%W]') or tail:lower():match('^%s*elseif%f[%W]')) then
+        return str:sub(p+1)
+      end
+    end
+  end
+end
+
 local function convert_statements (env, str)
   local cap
 
@@ -609,7 +623,13 @@ local function load2madx (madx, src, dst, cfg_, mad8_, rbarc_, nopub_)
         if blk0 == 0 then
           warn("%03d: unsupported block, ignored up to its closing brace: %s", out.n, str)
         end
-        str = '-- ' .. str
+        local rst = blk == 0 and afterbrace(str, blk0) -- block closed: the statement after its brace is translated
+        if rst and rst:find('%S') then
+          out[out.n], out.n = '-- ' .. str:sub(1, #str-#rst), out.n+1
+          str = convert_statements(env, rst)
+        else
+          str = '-- ' .. str
+        end
       else
         str = convert_statements(env, str)
       end

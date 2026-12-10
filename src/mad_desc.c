@@ -44,6 +44,9 @@ const  ord_t  mad_tpsa_same  = -2;
        ord_t  mad_tpsa_dbgo  = -1; // effective only with TPSA_DEBUG > 0
        int    mad_tpsa_dbgf  =  0; // effective only with TPSA_DEBUG > 0
        int    mad_tpsa_dbga  =  0; // effective only with TPSA_DEBUG > 0
+       int    mad_tpsa_dnan  =  0; // domain errors of the functions: NaN instead of an error
+       int    mad_tpsa_dcnt  =  0; // number of domain errors given as NaN
+       char   mad_tpsa_dmsg[128];  // message of the first one (dcnt from 0 to 1)
 
 // last descriptor created or searched (used to create GTPSA when d is NULL)
 const desc_t *mad_desc_curr = NULL;

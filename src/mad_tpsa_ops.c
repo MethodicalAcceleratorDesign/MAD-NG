@@ -303,7 +303,7 @@ FUN(divn) (const T *a, NUM v, T *c)
 {
   assert(a && c); DBGFUN(->);
   ensure(IS_COMPAT(a,c), "incompatibles GTPSA (descriptors differ)");
-  ensure(v != 0, "invalid domain divn("FMT")", VAL(v));
+  ensure_dom(v != 0, c, "invalid domain divn("FMT")", VAL(v));
 
   if (v == 1) { FUN(copy)(a,c); DBGFUN(<-); return; }
 

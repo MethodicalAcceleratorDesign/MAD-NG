@@ -45,6 +45,9 @@ extern        num_t  mad_tpsa_eps;  // consider coef < eps as zero for dflt eps
 extern        ord_t  mad_tpsa_dbgo; // effective only with TPSA_DEBUG > 0
 extern        int    mad_tpsa_dbgf; // effective only with TPSA_DEBUG > 0
 extern        int    mad_tpsa_dbga; // effective only with TPSA_DEBUG > 0
+extern        int    mad_tpsa_dnan; // domain errors of the functions: NaN instead of an error
+extern        int    mad_tpsa_dcnt; // number of domain errors given as NaN
+extern        char   mad_tpsa_dmsg[128]; // message of the first one (dcnt from 0 to 1)
 extern const desc_t *mad_desc_curr;
 
 // --- interface --------------------------------------------------------------o

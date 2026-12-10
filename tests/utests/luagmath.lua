@@ -582,6 +582,44 @@ function TestLuaGmath:testFloorCeilSignOfZero()
   assertEquals( n, 0 )
 end
 
+function TestLuaGmath:testPowInterpJit()
+  -- x^y gives the same result interpreted and compiled (lib/luajit lj_vm_pow): the
+  -- JIT folds x^2 to x*x (correctly rounded), the interpreter, math.pow, the calls
+  -- of the JIT for a variable exponent and the constant folding of the parser take
+  -- the same special cases, else pow; the libm pow(x, 2) may differ from x*x by one
+  -- ulp (macOS arm64: 132 of these 4096 x), the result depended on the code
+  -- compiled, i.e. on the run (hot counters indexed by addresses)
+  local n, s, x = 4096, 12345, {}
+  for i=1,n do s = (s*1103515245 + 12345) % 2147483648 ; x[i] = 0.5 + 7.5*s/2147483648 end
+  local function ki (r, y2, y3) -- interpreted
+    for i=1,n do local a = x[i]
+      r[1][i], r[2][i], r[3][i], r[4][i], r[5][i] = a^2, math.pow(a, 2), a^y2, a^3, a^y3
+    end
+  end
+  local function kc (r, y2, y3) -- compiled (second call: the whole loop on trace)
+    for i=1,n do local a = x[i]
+      r[1][i], r[2][i], r[3][i], r[4][i], r[5][i] = a^2, math.pow(a, 2), a^y2, a^3, a^y3
+    end
+  end
+  jit.off(ki)
+  local ri, rc = {{},{},{},{},{}}, {{},{},{},{},{}}
+  ki(ri, 2, 3) ; kc(rc, 2, 3) ; kc(rc, 2, 3)
+  local nsq, nic, npf = 0, 0, 0
+  for i=1,n do
+    local q = x[i]*x[i]
+    for k=1,3 do if ri[k][i] ~= q        then nsq = nsq+1 end end -- x^2 = x*x
+    for k=1,5 do if ri[k][i] ~= rc[k][i] then nic = nic+1 end end -- interpreted = compiled
+    if load(string.format('return %.17g^2', x[i]))() ~= q then npf = npf+1 end -- parser
+  end
+  assertEquals( nsq, 0 )
+  assertEquals( nic, 0 )
+  assertEquals( npf, 0 )
+  assertEquals( 1/(-0.0)^1, -inf ) -- x^1 = x, x^0 = 1 (as the folds)
+  local y1, y0 = 1, 0
+  assertEquals( 1/(-0.0)^y1, -inf )
+  assertEquals( (0/0)^y0, 1 )
+end
+
 function TestLuaGmath:testLog()
   -- also used/tested in testExp
   for _,x in ipairs(values.num) do

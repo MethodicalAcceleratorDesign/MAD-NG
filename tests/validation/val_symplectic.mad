@@ -1,0 +1,313 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: symplecticity of the maps
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the tables and the figure of the validation of the symplecticity of
+    the maps, from the cases and the measures of the unit tests testSymplectic,
+    testSymplecticMethods, testSymplecticHigh, testUserMaps, testACKickerTurn,
+    testChangenrj and testSymplecticControl
+    (utests/trackmaps.mad).
+
+  Physics:
+  - Without radiation, the motion of a particle in the fields of an element
+    derives from a Hamiltonian H(x, px, y, py, t, pt; s). The flow of a
+    Hamiltonian system is a symplectic map: its Jacobian matrix M at any point
+    obeys M^T J M = J, i.e. the final coordinates z_i, as functions of the
+    initial ones, have the Poisson brackets of the coordinates themselves:
+    [x, px] = [y, py] = [t, pt] = 1, the 12 others 0 (15 pairs i < j).
+  - This is what conserves the volume of the phase space (Liouville) and the
+    invariants of Poincare: a map that is not symplectic damps or excites the
+    beam artificially, turn after turn. Stability studies over many turns,
+    normal forms and invariants rest on it.
+  - A damap carries the Taylor expansion of the map around the orbit, so each
+    bracket is itself a series in the initial coordinates. Its order 0 is the
+    condition on the matrix at the orbit; its order o is the o-th derivative of
+    the condition around the orbit, i.e. the condition on the non-linear terms
+    of the map of degree up to o+1. The bracket takes one derivative: a map of
+    order n gives the brackets up to the order n-1.
+  - The integrators of the bodies compose exact flows of parts of H (drifts,
+    kicks, matrices): each is symplectic, so is the product, for every method,
+    model and number of slices, whatever the accuracy of the scheme. The
+    symplecticity is then a matter of rounding only, and a residual above the
+    rounding is a defect of the map (a term missing, a pair of variables that
+    is not canonical).
+
+  Criterion (derived, nothing tuned):
+  - A bracket is the sum over the 3 planes of the products of two derivatives
+    of the map. Each product of coefficients is rounded at eps times its size,
+    and the coefficients are themselves the result of the products of the
+    composed maps. With G the sum of the 36 derivatives of the map taken with
+    the |coefficients| (no cancellation), the residual of the order o is below
+    eps times the order o of G^2: residual / (eps |G^2|_o) < 1.
+  - Control: the same map with px scaled by 1 + 1e-12 has [x, px] = 1 + 1e-12,
+    a residual of 4500 eps, 20 to 30 times the bound of the maps of the control,
+    and must fail: the criterion is not blind. The same for each map of the
+    methods, models and slices, over the matrix.
+
+  Output:
+  - symplectic.csv           one line per map: largest residual over its
+                             rounding scale at the orders 0, 1, 2 over the matrix
+                             (sdir, edir, charges +1, -1, +2, -3, Lua and C++)
+  - symplectic.pdf (.png)    the same against the index of the map in the table
+  - symplectic_methods.csv   bodies integrated by the method: largest residual
+                             for the models DKD and TKT, the methods 2 to 8
+  - symplectic_high.csv      one line per map: largest residual over its
+                             rounding scale at the orders 0 to 5 (maps of
+                             order 6) over the matrix, C++ maps (Lua equal)
+  - symplectic_user.csv      genmap of a symplectic map of the user, linmap, AC
+                             kickers at a fixed turn
+  - symplectic_changenrj.csv changenrj: physical invariants, +d then -d
+  - symplectic_control.csv   residual of the maps and of the maps with px scaled
+  - symplectic_matrix.csv    checks per cell of the matrix
+  - <name>.ctx.rst           context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_symplectic.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max in math
+-- largest of the values with a NaN kept: math.max(nan, x) is x in LuaJIT, a NaN would pass a check d <= tol
+local function nmax (d, n, ...)
+  if d == d and not (n <= d) then d = n end
+  if select('#', ...) > 0 then return nmax(d, ...) end
+  return d
+end
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+
+-- all the maps over the matrix -------------------------------------------------------o
+
+local stat, mat = {}, V.matrix()
+R.report.symplectic = function (c, b, edir, sdir, cm, res)
+  local s = stat[c[1]]
+  if not s then s = { n=0, [0]=0, 0, 0 } ; stat[c[1]] = s end
+  s.n = s.n+1
+  for o=0,2 do s[o] = max(s[o], res[o]) end
+  mat:add(b, edir, sdir, max(res[0], res[1], res[2]), cm)
+end
+
+V.run(T, 'testSymplectic') -- an assertion that fails stops the script
+R.report.symplectic = nil
+
+local rows, nc, r0, r1, r2 = {}, 0, {}, {}, {}
+for i,c in ipairs(R.maps) do
+  local s = stat[c[1]]
+  rows[i] = { c[1], V.kind(c), s.n, s[0], s[1], s[2] }
+  nc, r0[i], r1[i], r2[i] = nc+s.n, s[0], s[1], s[2]
+end
+V.csv('symplectic', {'map', 'element', 'checks', 'order 0', 'order 1', 'order 2'}, rows)
+mat:write('symplectic_matrix')
+
+local idx, one = {}, {}
+for i=1,#rows do idx[i], one[i] = i, 1 end
+V.figure('symplectic', { x=V.vec(idx), log='y', xrange={0, #rows+1}, yrange={1e-4, 10},
+  curves={ { y=V.vec(r0, 1e-4), label='order 0 (matrix)', style='points' },
+           { y=V.vec(r1, 1e-4), label='order 1'         , style='points' },
+           { y=V.vec(r2, 1e-4), label='order 2'         , style='points' },
+           { y=V.vec(one)     , label='bound'           , style='lines'  } },
+  title='Poisson brackets of the maps: largest residual over the rounding scale',
+  xlabel='map (index in the table)', ylabel='residual / (eps |G^2|)' })
+
+-- bodies integrated by the method ------------------------------------------------------o
+
+local mth, nm, mmat, cmin = {}, 0, V.matrix(), math.huge
+R.report.methods = function (c, b, model, method, nslice, res, edir, sdir, ctl)
+  local k = c[1]..' '..model
+  local s = mth[k] ; if not s then s = {} ; mth[k] = s end
+  local r = max(res[0], res[1], res[2])
+  s[method] = max(s[method] or 0, r)
+  nm, cmin = nm+1, math.min(cmin, ctl)
+  mmat:add(b, edir, sdir, r, true)
+end
+
+V.run(T, 'testSymplecticMethods')
+R.report.methods = nil
+
+rows = {}
+for _,c in ipairs(R.maps) do if c.mth then
+  for _,model in ipairs{'DKD', 'TKT'} do
+    local s = mth[c[1]..' '..model]
+    rows[#rows+1] = { c[1], V.kind(c), model, s[2], s[4], s[6], s[8] }
+  end
+end end
+V.csv('symplectic_methods', {'map', 'element', 'model', 'method 2', 'method 4', 'method 6', 'method 8'}, rows)
+
+-- orders 0 to 5 (maps of order 6) ---------------------------------------------------------o
+
+local hst, hmat, hn, hcmin = {}, V.matrix(), 0, math.huge
+R.report.symphigh = function (c, b, edir, sdir, res, ctl)
+  local s = hst[c[1]] ; if not s then s = {} ; hst[c[1]] = s end
+  for o=0,5 do s[o] = max(s[o] or 0, res[o]) end
+  hn, hcmin = hn+1, math.min(hcmin, ctl)
+  hmat:add(b, edir, sdir, max(res[0], res[1], res[2], res[3], res[4], res[5]), true)
+end
+
+V.run(T, 'testSymplecticHigh')
+R.report.symphigh = nil
+
+rows = {}
+for i,c in ipairs(R.maps) do
+  local s = hst[c[1]]
+  rows[i] = { c[1], V.kind(c), s[0], s[1], s[2], s[3], s[4], s[5] }
+end
+V.csv('symplectic_high', {'map', 'element', 'order 0', 'order 1', 'order 2', 'order 3', 'order 4', 'order 5'}, rows)
+
+-- maps of the user (genmap, linmap) and AC kickers at a fixed turn -----------------------o
+
+local ust, umat, un = {}, V.matrix(), 0
+local function uupd (k, d, r) local s = ust[k] or {0, 0} ; ust[k] = s ; s[1], s[2] = max(s[1], d), max(s[2], r) end
+R.report.usermaps = function (k, b, edir, sdir, cm, d, res)
+  uupd(k, d, nmax(res[0], res[1], res[2])) ; un = un+1 ; umat:add(b, edir, sdir, nmax(d, res[0], res[1], res[2]), cm)
+end
+local ackc = math.huge
+R.report.ackicker = function (k, b, edir, sdir, cm, d, w)
+  uupd(k..'ackicker', d, 0) ; un, ackc = un+1, math.min(ackc, w) ; umat:add(b, edir, sdir, d, cm)
+end
+V.run(T, 'testUserMaps', 'testACKickerTurn')
+R.report.usermaps, R.report.ackicker = nil, nil
+
+rows = {}
+for _,k in ipairs{'genmap', 'linmap', 'hackicker', 'vackicker'} do
+  local s = ust[k]
+  rows[#rows+1] = { k, k == 'genmap' and 'map applied vs M (M^-1 backward) by hand' or k == 'linmap'
+                    and 'brackets only' or '8 turns vs 8 kickers', s[1], s[2] }
+end
+V.csv('symplectic_user', {'element', 'reference', 'distance / (eps |G^2|)', 'brackets: largest order 0 to 2'},
+      rows)
+
+-- change of the reference energy (changenrj): physical invariants -------------------------o
+
+local nj, njmat, njn, njc = { [0]={0, 0}, [3]={0, 0} }, V.matrix(), 0, math.huge
+R.report.changenrj = function (b, edir, sdir, cm, mo, w, e, ec)
+  local s = nj[mo] ; s[1], s[2] = max(s[1], w), max(s[2], e) ; njn, njc = njn+1, math.min(njc, ec)
+  njmat:add(b, edir, sdir, max(w, e)/16, cm)
+end
+V.run(T, 'testChangenrj')
+R.report.changenrj = nil
+
+V.csv('symplectic_changenrj', {'tracked', 'x, y, t, Px, Py, P (1 + delta) conserved / eps',
+                               '+dnrj then -dnrj vs identity / eps'},
+      { { 'particle', nj[0][1], nj[0][2] }, { 'damap of order 3', nj[3][1], nj[3][2] } })
+
+-- control ------------------------------------------------------------------------------o
+
+V.run(T, 'testSymplecticControl', 'testFaceCurvatureControl')
+
+rows = {}
+for _,name in ipairs{'drift', 'quad', 'sbend_k1', 'sol_mult', 'rfcav'} do
+  for _,c in ipairs(R.maps) do if c[1] == name then
+    local m = R.map_of(c[2](), R.beams()[1], 1, 1, 3, true)
+    local a = R.brackets(m)[0]
+    m[2] = m[2]*(1+1e-12)
+    rows[#rows+1] = { name, V.kind(c), a, R.brackets(m)[0] }
+  end end
+end
+V.csv('symplectic_control', {'map', 'element', 'order 0', 'order 0, px scaled by 1 + 1e-12'}, rows)
+
+-- contexts -----------------------------------------------------------------------------o
+
+local setup = [[
+Each element alone in a sequence of 3 m, 2 slices, damap of order 3 around the orbit x = 1e-3, px = -2e-4,
+y = 5e-4, py = 1e-4, t = 1e-5, pt = 2e-4. Measure: for each order o = 0, 1, 2, the largest over the 15 Poisson
+brackets [z_i, z_j], i < j, of the sum of the |coefficients| of the order o of the residual (bracket minus its
+value for the identity), divided by its rounding scale eps |G^2|_o, G being the sum of the 36 derivatives of the
+map with the |coefficients|. For a conjugate output pair depending only on its own input plane, G uses
+the derivatives of that pair alone. An identically zero residual at a zero scale contributes zero. ]]
+
+V.ctx('symplectic', setup..string.format([[
+Method and model of the element by default. Largest measure over the matrix: %s (Lua equal to C++ for all
+the coefficients): %d maps, %d checks. The figure shows the three columns against the index of the map in the
+table; a measure of zero is drawn on the lower edge.]], mat:cells(), #R.maps, nc))
+
+V.ctx('symplectic_methods', setup..string.format([[
+Bodies integrated by the method: models DKD and TKT, methods 2, 4, 6, 8, 1 and 3 slices, over %s. Largest
+measure over the orders, the slices and the cells: %d checks. Control: each map with px scaled by 1 + 1e-12 has
+an order 0 measure above 1 (smallest %.0f).]], mmat:cells(), nm, cmin))
+
+V.ctx('symplectic_high', (setup:gsub('damap of order 3', 'damap of order 6'):gsub('o = 0, 1, 2', 'o = 0 to 5'))
+..string.format([[
+Method and model of the element by default. Largest measure per map over %s; Lua maps equal to the C++ maps
+for all the coefficients at the order 6: %d maps, %d checks of the C++ maps. Control: a term e dpx^4 added to px
+of each C++ map, e = 1e-12 |G^2|_3 (bracket [x, px] = 1 + 4 e dpx^3, relative defect 1e-12 at the orders 3 to 5),
+has an order 3 measure above 1 (smallest %.0f) and the orders 0 to 2 below 1.]], hmat:cells(), #R.maps, hn, hcmin))
+
+V.ctx('symplectic_user', string.format([[
+genmap of the map M = K o L of the user, L linear symplectic (rotations of the planes x, y of phases 0.3 and
+0.7 rad, betas 2 and 3 m, t + 0.1 pt, then a thin skew quadrupole 0.05), K a sextupole kick (k2 = 0.8): a
+polynomial of degree 2, exactly symplectic, and its inverse too, both exact in a damap of order 3. The map
+applied by track (genmap alone in a sequence of length 0) is compared with M (backward: M^-1) computed by hand on
+the coordinates, all the coefficients and the particles, over the rounding scale eps |G^2|, whatever the charge
+and the direction of the sequence (a map of the user has no field); brackets of the orders 0 to 2 as in the
+table of the maps. linmap of the optical functions beta11 = 2, alfa11 = 0.3, beta22 = 3, alfa22 = -0.2 at the
+entry and beta11 = 2.5, alfa11 = -0.1, beta22 = 2, alfa22 = 0.4, mu1 = 0.1, mu2 = 0.12 at the exit: brackets.
+AC kickers (hackicker, vackicker: l = 0.5 m, volt = 1e-3, freq = 0.31, lag = 0.1, ramp = {1, 3, 5, 7}, method
+4) tracked over 8 turns against the sequence of 8 kickers of the same length and method, of kicks
+0.3 v(k) volt sin(2 pi (k freq + lag))/pc for the turns k = 1 to 8 (v the ramp: rising, flat, falling, off;
+backward: the turns in the reverse order of the kickers). Over %s: %d checks. Controls: a linear coefficient of
+the map of the genmap times 1 + 1e-10 is seen (distance and brackets, charge -3); the lag of the AC kicker
+moved by 1e-7 turns exceeds the bound in every check (smallest %.0f).]], umat:cells(), un, ackc))
+
+V.ctx('symplectic_changenrj', string.format([[
+changenrj of dnrj = 2e-3 E alone in a sequence of length 0, reference energy E1 = E0 + dnrj sdir edir, same
+orbit as the tables: the map is not symplectic in the variables px = Px/P, pt of the two references (by design),
+the physical quantities are conserved: x, y, t, Px = px P, Py = py P and the momentum P (1 + delta), (1 +
+delta)^2 = 1 + 2 pt/beta + pt^2 (largest difference over eps max(1, |coordinates|), all the coefficients for the
+damaps); changenrj of +dnrj then of -dnrj is the identity. Bound 16 eps (the roundings of the map and of the
+check). Over %s: %d checks. Control: the second dnrj times 1 + 1e-10 exceeds the bound (smallest ratio
+%.0f).]], njmat:cells(), njn, njc))
+
+V.ctx('symplectic_control', setup..[[
+Proton, sdir = edir = +1, Lua and C++ maps, order 0: the map, then the same map with px scaled by 1 + 1e-12, which is not
+symplectic and must have a measure above 1.]])
+
+V.ctx('symplectic_matrix', setup..string.format([[
+Number of checks of the maps and largest measure per cell of the matrix: %s.]], mat:cells()))
+
+V.coverage('symplectic', {
+  { 'The maps of the elements of the table (orders 0, 1, 2; method and model by default) are symplectic within '
+  ..'their rounding scale.', test='testSymplectic', ref='the symplectic condition of the map, Poisson brackets '
+  ..'[z_i, z_j] of its coefficients', ctl='testSymplecticControl', what='px scaled by 1 + 1e-12 detected', cells=mat },
+  { 'The bodies integrated by the methods 2, 4, 6, 8, models DKD and TKT, 1 and 3 slices, are symplectic.',
+    test='testSymplecticMethods', ref='the symplectic condition of the map', ctl='testSymplecticMethods',
+    what=string.format('px of each map scaled by 1 + 1e-12 detected, smallest measure %.0f', cmin), cells=mmat },
+  { 'A symplectic map of the user given to genmap is the map applied (its inverse backward), symplectic, '
+  ..'whatever the charge and the direction of the sequence; linmap is symplectic.', test='testUserMaps',
+    ref='the map of the user computed by hand on the coordinates (polynomial, exactly symplectic)',
+    ctl='testUserMaps', what='a linear coefficient of the given map times 1 + 1e-10 detected', cells=umat },
+  { 'changenrj conserves x, y, t, the transverse momenta Px, Py and the momentum P (1 + delta); +dnrj then '
+  ..'-dnrj is the identity.', test='testChangenrj', ref='the physical coordinates and momenta before and after',
+    ctl='testChangenrj', what=string.format('second dnrj times 1 + 1e-10 detected, smallest ratio %.0f', njc),
+    cells=njmat },
+  { 'An AC kicker at the turn k is the kicker of kick 0.3 v(k) volt sin(2 pi (k freq + lag))/pc (ramp v).',
+    test='testACKickerTurn', ref='the sequence of the kickers of these kicks, one per turn', ctl='testACKickerTurn',
+    what=string.format('lag moved by 1e-7 turns detected, smallest measure %.0f', ackc), cells=umat },
+  { 'The maps of the elements of the table are symplectic within their rounding scale at the orders 0 to 5 '
+  ..'(maps of order 6, method and model by default), Lua equal to C++ for all the coefficients.',
+    test='testSymplecticHigh', ref='the symplectic condition of the map, Poisson brackets [z_i, z_j] of its '
+  ..'coefficients', ctl='testSymplecticHigh', what=string.format('a term 1e-12 |G^2|_3 dpx^4 added to px of '
+  ..'each map detected at the order 3, smallest measure %.0f', hcmin), cells=hmat },
+  { 'The time term of the pole-face curvature (h1, h2) is canonical: twice this term (the p_t derivative of 1.1.14) '
+  ..'breaks the brackets of sbend_face.', test='testFaceCurvatureControl', ref='the symplectic condition of the map',
+    ctl='testFaceCurvatureControl', what='t plus the change of t made by h1, h2 detected',
+    cells=V.cells('testFaceCurvatureControl') },
+})
+
+V.close()
+print(string.format('symplectic: %d maps, %d checks, %d checks of the methods -> %s', #R.maps, nc, nm, V.dir))

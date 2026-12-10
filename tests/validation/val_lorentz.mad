@@ -1,0 +1,451 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: maps vs the Lorentz force, thin bend vs sector bend
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - Write the table and the figures of the validation of the maps of the bodies
+    against the equations of motion in their fields, from the cases and the
+    measures of the unit test testLorentz (utests/trackmaps.mad).
+  - Write the table and the figure of the validation of the thin bend (thin
+    multipole with angle) against the exact map of the sector bend, from the
+    unit tests testThinBend and testThinBendControl.
+
+  Physics:
+  - Symplecticity and order of convergence are properties of a map alone: a
+    map can have both and still be the map of another field (a wrong sign, a
+    factor, a missing term of curvature). What the map must be is the solution
+    of the equation of Newton and Lorentz, dp/dt = q (E + v x B), in the field
+    of the element.
+  - The test writes this equation from first principles, with s as independent
+    variable in the frame of the element (curvature h, hs = 1 + h x), with the
+    kinetic momenta over the reference momentum and pz = sqrt(1 + 2 pt/beta +
+    pt^2 - px^2 - py^2):
+      x'  = hs px/pz               px' = h pz + hs q (y' bs - by)
+      y'  = hs py/pz               py' =        hs q (bx - x' bs)
+      t'  = 1/beta - hs (1/beta + pt)/pz
+      pt' = q (ex x' + ey y')      (work of the electric field)
+    The fields are those of the definition of the strengths: straight
+    multipoles by + i bx = sum (kn + i ks) (x + i y)^n / n!, field k0 + k1 x on
+    the midplane of a sector bend continued off the midplane by the equations
+    of Maxwell in the curved frame, longitudinal field of the solenoid, uniform
+    electric field of the separator. The charge q multiplies the force, the
+    direction of the sequence (edir) flips the magnetic field and the
+    curvature, not the electric force; tracking backward (sdir = -1) integrates
+    the same equations from the exit to the entry.
+  - The equations are integrated by a Runge-Kutta method of order 8 (MAD.rkint)
+    on a damap of order 2: orbit, matrix and second order terms. This
+    integrator shares nothing with the maps: no Hamiltonian, no canonical
+    momenta (the test converts them at the ends where they differ: vector
+    potential of the solenoid, potential of the separator), no splitting, no
+    symplectic scheme.
+
+  - Thin bend: the line of n thin multipoles with angle a/n, knl[1] = k0 l/n,
+    lrad = l/n between drifts of l/2n is the Strang splitting of the sector
+    bend of length l, angle a, field k0, whose map is exact (no integrator):
+    the drift in the curved frame, -(1 + h x) pz, is split into the straight
+    drift and the rotation of the frame by the angle; the force of the field
+    over the curved frame, q k0 (1 + h x), into the kick q knl[1] and the
+    weak focusing q knl[1] angle/lrad x. The thin line must converge to the
+    sector bend at the order 2 for every field and charge: a term of the thin
+    bend that is not the exact limit (its weak focusing without the charge,
+    or with knl[1]^2 for knl[1] different from the angle) leaves an error
+    independent of n.
+
+  Criterion (derived, nothing tuned):
+  - Both solutions are of order 8: halving the step divides the error by 2^8,
+    so the change of a solution when its step is halved is 255 times the error
+    that is left. |map - RK| is bounded by the sum of the two changes (map: 8
+    to 16 slices, RK: 8 to 16 steps) plus the rounding of the RK steps,
+    16 eps |map|. Control: the strengths of the body scaled by 1 + 1e-5 (frame
+    kept) exceed the bound in every case.
+  - Thin bend: a symmetric splitting has a local error in l^3, the line of n
+    slices e(n) = a n^-2 (1 + b n^-2 + ..): the observed order log2(e(n)/e(2n))
+    on the finest slices must round to 2, errors used above 100 r, r the
+    rounding of the exact map (sector bend in 1 and 2 slices). Control: the
+    field of the sector bend scaled by 1 + 1e-3 makes the order fall to 0.
+
+  Output:
+  - lorentz.csv            one line per body: largest |map - RK| over its bound
+                           over the matrix (sdir, edir, charges +1, -1, +2, -3,
+                           Lua and C++), with the terms of the bound
+  - lorentz_<case>.pdf (.png)  |map - RK| against the slices of the map for the
+                           methods 2 to 8: the maps converge to the solution of
+                           the Lorentz equation at the order of the method
+  - lorentz_high.csv       one line per body: largest |map - RK| / bound per
+                           degree 0 to 4 (maps of order 4)
+  - lorentz_rbend.csv      rbend with a straight body: map vs rotations of the frame
+                           and Runge-Kutta along the chord, control
+  - lorentz_rf.csv         RF bodies: map vs Runge-Kutta of the fields of a vector
+                           potential, control
+  - lorentz_fringe_quad.csv  quadrupole fringe (mult, SAD f1, f2) vs a soft edge of
+                           Maxwell by Runge-Kutta: observed orders in the edge length
+  - lorentz_fringe_bend.csv  bend fringe (with and without the SAD term) vs a soft
+                           edge: observed orders of R43 and of the degrees 2 and 3
+  - lorentz_fringe_sol.csv   solenoid fringe (hard edge, Gorlov m1, m2, p0) vs a soft
+                           edge: observed orders of the degrees 1 to 3
+  - lorentz_matrix.csv     checks per cell of the matrix
+  - lorentz_negative.csv   negative control, one line per body: failed checks
+                           over checks, smallest |map - RK| over its bound
+  - lorentz_thinbend.csv   thin bend: errors at 1 and 32 slices, rounding of the
+                           reference, observed orders, per cell of the matrix
+  - lorentz_thinbend_law.pdf (.png)  error of the thin line against the slices for
+                           the four charges, with the slope -2
+  - <name>.ctx.rst           context of each table and figure (caption)
+
+  Usage: cd tests/validation ; mad val_lorentz.mad [outdir]
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local max in math
+
+package.path = './?.mad;'..package.path
+local V = require 'val_common'
+local T, R = V.test, V.val
+local slices = R.slices
+
+-- bodies over the matrix ---------------------------------------------------------------o
+
+local stat, mat, nchk = {}, V.matrix(), 0
+R.report.lorentz = function (c, b, edir, sdir, cm, d, tol, drk, dmap)
+  local s = stat[c[1]] ; if not s then s = { n=0, r=-1 } ; stat[c[1]] = s end
+  s.n, nchk = s.n+1, nchk+1
+  if d/tol > s.r then s.r, s.d, s.tol, s.drk, s.dmap = d/tol, d, tol, drk, dmap end
+  mat:add(b, edir, sdir, d/tol, cm)
+end
+
+V.run(T, 'testLorentz') -- an assertion that fails stops the script
+R.report.lorentz = nil
+
+local rows = {}
+for i,c in ipairs(R.fields) do
+  local s = stat[c[1]]
+  rows[i] = { c[1], V.kind(c), s.n, s.r, s.d, s.tol, s.drk, s.dmap }
+end
+V.csv('lorentz', {'body', 'element', 'checks', 'largest |map - RK| / bound', '|map - RK|', 'bound',
+                  'change of the RK, 8 to 16 steps', 'change of the map, 8 to 16 slices'}, rows)
+mat:write('lorentz_matrix')
+
+-- negative control: strengths of the body times 1+1e-5, every check must fail ----------o
+
+local neg, nneg, nmat = {}, 0, V.matrix()
+R.report.lorentzctl = function (c, b, edir, sdir, cm, d, tol)
+  local s = neg[c[1]] ; if not s then s = { n=0, f=0, r=math.huge } ; neg[c[1]] = s end
+  s.n, nneg = s.n+1, nneg+1
+  nmat:add(b, edir, sdir, d/tol, cm)
+  if d > tol then s.f = s.f+1 end
+  if d/tol < s.r then s.r = d/tol end
+end
+V.run(T, 'testLorentzControl') -- an assertion that fails stops the script
+R.report.lorentzctl = nil
+local nrows = {}
+for i,c in ipairs(R.fields) do
+  local s = neg[c[1]]
+  nrows[i] = { c[1], V.kind(c), s.f, s.n, s.r }
+end
+V.csv('lorentz_negative', {'body', 'element', 'failed checks', 'checks', 'smallest |map - RK| / bound'}, nrows)
+
+-- terms of degree above 2: maps of order 4, degree by degree --------------------------------o
+
+local hst, hmat, hn, hc = {}, V.matrix(), 0, math.huge
+R.report.lorentzhigh = function (c, b, edir, sdir, cm, o, d, tol, nrm)
+  local s = hst[c[1]] or {} ; hst[c[1]] = s
+  s[o] = max(s[o] or 0, d/tol) ; hn = hn+1 ; hmat:add(b, edir, sdir, d/tol, cm)
+end
+R.report.lorentzhighctl = function (c, b, edir, sdir, o, w) hc = math.min(hc, w) end
+V.run(T, 'testLorentzHigh')
+R.report.lorentzhigh, R.report.lorentzhighctl = nil, nil
+
+local hrows = {}
+for i,c in ipairs(R.fields) do
+  local s = hst[c[1]]
+  hrows[i] = { c[1], V.kind(c), s[0], s[1], s[2], s[3], s[4] }
+end
+V.csv('lorentz_high', {'body', 'element', 'degree 0', 'degree 1', 'degree 2', 'degree 3', 'degree 4'}, hrows)
+
+-- rbend with a straight body, RF bodies ------------------------------------------------------o
+
+local function more (test, hook, list)
+  local st, mt, n, cmin = {}, V.matrix(), 0, math.huge
+  R.report[hook] = function (c, b, edir, sdir, cm, d, tol, w, w2)
+    local s = st[c[1]] or { n=0, r=-1 } ; st[c[1]] = s
+    s.n, n = s.n+1, n+1
+    if d/tol > s.r then s.r, s.d, s.tol = d/tol, d, tol end
+    local cw = math.min(w/tol, w2 and w2/tol or math.huge)
+    s.c, cmin = math.min(s.c or math.huge, cw), math.min(cmin, cw)
+    mt:add(b, edir, sdir, d/tol, cm)
+  end
+  V.run(T, test)
+  R.report[hook] = nil
+  local rows = {}
+  for i,c in ipairs(list) do local s = st[c[1]] ; rows[i] = { c[1], V.kind(c), s.n, s.r, s.d, s.tol, s.c } end
+  return rows, mt, n, cmin
+end
+
+local rbrows, rbmat, rbn, rbc = more('testLorentzRbend', 'lorentzrb', R.rbfields)
+V.csv('lorentz_rbend', {'body', 'element', 'checks', 'largest |map - ref| / bound', '|map - ref|', 'bound',
+                        'control: smallest |map - ref| / bound'}, rbrows)
+local rfrows, rfmat, rfn, rfc = more('testLorentzRF', 'lorentzrf', R.rfields)
+V.csv('lorentz_rf', {'body', 'element', 'checks', 'largest |map - RK| / bound', '|map - RK|', 'bound',
+                     'control: smallest |map - RK| / bound'}, rfrows)
+
+-- fringes against a soft edge (quadrupole, bend) -----------------------------------------o
+
+local function orders (test, hook, nq)
+  local st, keys, mt, n = {}, {}, V.matrix(), 0
+  R.report[hook] = function (b, edir, sdir, cm, side, cname, gname, lam, q, p, ctl)
+    local qs = type(q) == 'table' and q or {q}
+    for k,v in ipairs(qs) do
+      local g = type(gname) == 'table' and gname[k] or gname
+      local key = cname..'|'..g..'|'..lam
+      local s = st[key]
+      if not s then s = { cname, g, string.format('1/%d', math.floor(1/lam+0.5)), math.huge, -math.huge, 0,
+                          p, ctl } ; st[key] = s ; keys[#keys+1] = key end
+      s[4], s[5], s[6] = math.min(s[4], v), math.max(s[5], v), s[6]+1
+    end
+    n = n+1 ; mt:add(b, edir, sdir, 0, cm)
+  end
+  V.run(T, test)
+  R.report[hook] = nil
+  local rows = {}
+  for i,k in ipairs(keys) do rows[i] = st[k] end
+  return rows, mt, n
+end
+
+local fqrows, fqmat, fqn = orders('testFringeSoftEdge', 'fringese')
+for _,r in ipairs(fqrows) do
+  r[7] = r[2]:sub(1,6) == 'degree' and (r[8] and 'control: below 0.5' or '1 to 2')
+         or string.format(r[8] and 'control: not %d' or '%d', r[7])
+  r[8] = nil
+end
+V.csv('lorentz_fringe_quad', {'configuration', 'terms', 'halving to lam', 'smallest observed order',
+                              'largest observed order', 'checks', 'theory'}, fqrows)
+local fbrows, fbmat, fbn = orders('testFringeSoftEdgeBend', 'fringeseb')
+V.csv('lorentz_fringe_bend', {'configuration', 'terms', 'halving to lam', 'smallest observed order',
+                              'largest observed order', 'checks'}, fbrows)
+
+local fsrows, fsmat, fsn = orders('testFringeSoftEdgeSol', 'fringeses')
+V.csv('lorentz_fringe_sol', {'configuration', 'terms', 'halving to lam', 'smallest observed order',
+                             'largest observed order', 'checks'}, fsrows)
+
+V.ctx('lorentz_fringe_quad', string.format([[
+Quadrupole fringe against a soft edge: one edge (entrance or exit) of the gradient g(s) = k1 P(tanh(s/lam)), k1 =
+0.25/|q|, field of the scalar potential g x y - g''/12 (x^3 y + x y^3) (Laplace to the degree 3, Bs = g' x y - g'''/12
+(x^3 y + x y^3)), Runge-Kutta of order 8 over [-14 lam, 14 lam], against the hard edge of the code at s = 0 (drift,
+fringe of the edge, body). Observed order log2(d(2 lam)/d(lam)) of the differences d. Linear part (maps of order 1 on
+the axis, pt = 1e-3), P = (1+T)/2 + 0.3 (sech^2 - 3/2 sech^4): at first order in k1 only the moments I1 = -pi^2 lam^2
+k1/24 and I2 = 0.3 lam^3 k1 of g - k1 theta(s) enter; the SAD parameters f1 = pi lam, f2 = 0.3 lam^3 remove them:
+R11, R22, R33, R44 order 2 -> 4, R12, R34 order 3 -> 5, R21, R43 order 3 (second order in k1), within 0.5 at lam =
+1/80, 1/160. Controls: f1 or f2 times 1 + 1e-2 lose the order (last halving). Degrees 3 and 4 (maps of order 4 on the
+axis), P = (1+T)/2, fringe = mult (Lee-Whiting): order between 1 (k1^2 lam) and 2 (k1 lam^2), in [0.5, 2.5];
+control: without the fringe the degrees 3 and 4 do not converge (the terms k1 x^3/12 are missing). %s: %d
+measures.]], fqmat:cells(), fqn))
+V.ctx('lorentz_fringe_bend', string.format([[
+Bend fringe against a soft edge: one straight edge of the straight dipole b(s) = k0 (1 + tanh(s/lam))/2, k0 =
+0.05/|q|, field of the potential b y - b'' y^3/6 (By = b - b'' y^2/2, Bs = b' y - b''' y^3/6), Runge-Kutta of order 8
+over [-14 lam, 14 lam], against the quadrupole of field k0 with fringe = bend, maps of order 3 on the axis (pt =
+1e-3), observed orders at lam = 1/160, 1/320. Terms: R43 (vertical focusing of the edge, k0^2 int P(1-P) ds = k0^2
+lam/2): order 1 without the SAD term, above 1.5 with 2 fint hgap = lam/2 (control: fint times 1 + 1e-2 falls back
+to order 1); degree 2: converges (order in [0.5, 2.5]; control without the fringe: below 0.5); degree 3: the term
+k0^2 y^3/lam (int b'^2) has no hard-edge limit: without the SAD term it diverges (order below -0.5), with it and
+the term k0^2 y^3 py/(6 (1+delta)^2) of the bend fringe (boundary terms of the soft edge, the same for every
+profile) it converges (order in [0.5, 2.5]). %s: %d measures.]],
+fbmat:cells(), fbn))
+V.ctx('lorentz_fringe_sol', string.format([[
+Solenoid fringe against a soft edge: one edge of b(s) = ks (1 + tanh(s/lam))/2, ks = 0.5/|q|, field of Maxwell to
+the degree 3 (Bs = b - r^2 b''/4, Br = -r b'/2 + r^3 b'''/16), Runge-Kutta of order 8 in the kinetic momenta over
+[-14 lam, 14 lam] (canonical momenta in the body, A = Bs/2 (-y, x)), against the solenoid of the code: hard edge
+(identity in canonical coordinates) or the paraxial soft edge of Gorlov (sol_fringe) with the moments of the
+profile per edge, m1 = int (theta - P^2) ds/2 = lam/4, m2 = int (theta - P^2) s ds = pi^2 lam^2/24, p0 = int P'^2 ds
+= 1/(3 lam) (the same integrals give the coefficients of the current loop quoted for the element). Maps of order 3
+on the axis (pt = 1e-3), observed orders at lam = 1/160, 1/320. Theory (Larmor frame: quadrupole edge of gradient
+(ks P/2)^2): degrees 1 and 2 (linear terms and their pt dependence) order 1 for the hard edge, 2 with m1, 3 with m1
+and m2; degree 3: the spherical aberration int b'^2 r^2 ~ 1/lam has no hard-edge limit, diverges without p0 (order
+below -0.5), converges with p0 (order in [0.5, 2.5]). Controls: m1, m2, p0 times 1 + 1e-2 lose their order. %s: %d
+measures.]], fsmat:cells(), fsn))
+
+local setup = [[
+Bodies alone, length 1.5 m, no fringe fields, damap of order 2 around the orbit x = 2e-2, px = -5e-3, y = 1.5e-2,
+py = 4e-3, t = 0, pt = 1e-3. Reference: Runge-Kutta of order 8 (MAD.rkint) of the equations of motion written
+from the Lorentz force in the field of the element (straight multipoles, sector bend with multipoles continued off
+the midplane by the equations of Maxwell in the curved frame, solenoid, electric field), kinetic momenta, the same
+damap as state. Distance: largest over the 6 coordinates of the sum of the |differences| of all the coefficients.
+]]
+
+-- thin bend vs sector bend over the matrix ---------------------------------------------o
+
+local tb, TB, tbm = {}, R.TB, V.matrix()
+R.report.thinbend = function (b, edir, sdir, e, ns, r)
+  local q = {}
+  for i=1,#e-1 do q[i] = math.log(e[i]/e[i+1])/math.log(2) end
+  tb[#tb+1] = { b.charge, edir, sdir, e[1], e[#e], r, q[1], q[#q], e=e, ns=ns }
+  tbm:add(b, edir, sdir, 0)
+end
+V.run(T, 'testThinBend', 'testThinBendControl') -- an assertion that fails stops the script
+R.report.thinbend = nil
+V.csv('lorentz_thinbend', {'charge', 'edir', 'sdir', 'e(1)', string.format('e(%d)', TB.nmax), 'r',
+                           'observed order, 1 to 2 slices', string.format('observed order, %d to %d slices',
+                           TB.nmax/2, TB.nmax)}, tb)
+
+local curves, x = {}, {}
+for i,n in ipairs(tb[1].ns) do x[i] = n end
+for _,t in ipairs(tb) do if t[2] == 1 and t[3] == 1 then
+  curves[#curves+1] = { y=V.vec(t.e, 1e-18), label=string.format('charge %+d', t[1]) }
+end end
+local g, e1 = {}, tb[#tb].e
+for i,n in ipairs(x) do g[i] = e1[#e1]*(x[#x]/n)^2 end
+curves[#curves+1] = { y=V.vec(g), label='slope -2', style='lines' }
+V.figure('lorentz_thinbend_law', { x=V.vec(x), curves=curves, xrange={0.7, 48}, yrange={1e-8, 1e-2},
+         legendpos='left bottom', prolog='set xtics (1, 2, 4, 8, 16, 32)\nset format x "%g"\n',
+         title='thin bends vs sector bend: error against the slices',
+         xlabel='slices of the thin line', ylabel='distance of the maps (order 2)' })
+
+local tbsetup = string.format([[
+Sector bend of length %g m, angle %g, field k0 = %g /m (different from the curvature angle/l), model TKT (exact
+map), no fringe fields, against the line of n thin multipoles with angle angle/n, knl[1] = k0 l/n, lrad = l/n,
+at the centres of n drifts of l/n; damap of order 2 around the orbit x = 1e-3, px = -2e-4, y = 5e-4, py = 1e-4,
+t = 1e-5, pt = 2e-4. Error e(n): distance (largest over the 6 coordinates of the sum of the |differences| of all
+the coefficients) of the line of n slices to the sector bend, n = 1, 2, 4, .., %d; r: distance of the sector bend
+in 1 and 2 slices (rounding of the exact map). Observed order: log2(e(n)/e(2n)), it must round to 2 on the finest
+slices (Strang splitting). ]], TB.l, TB.a, TB.k0, TB.nmax)
+
+V.ctx('lorentz_thinbend', tbsetup..string.format([[
+Per cell of the matrix: %s, C++ maps; Lua maps equal to the C++ maps for all the coefficients and particles equal
+to the order 0 of the maps at 1 and 4 slices. Control: the field of the sector bend scaled by 1 + 1e-3 (charge -3, Lua and C++ maps)
+makes the observed order fall to 0.]], tbm:cells()))
+V.ctx('lorentz_thinbend_law', tbsetup..[[
+Track direction sdir = +1, sequence direction edir = +1, charges +1, -1 (2 GeV), +2 (mass 3.7 GeV, 20 GeV), -3
+(mass 10 GeV, 50 GeV), C++ maps; slope -2 through the last point of the charge -3.]])
+
+-- figures: maps of the methods 2 to 8 against the slices, vs RK; proton, sdir = edir = +1 -o
+
+local b = R.beams()[1]
+for _,name in ipairs{'quad_mult', 'octu', 'sbend_k1', 'sol'} do
+  local c ; for _,k in ipairs(R.fields) do if k[1] == name then c = k end end
+  local rk  = R.rkmap(c, b, 1, 1, 32)
+  local drk = R.dist(rk, R.rkmap(c, b, 1, 1, 16))
+  local curves, x, fl = {}, {}, {}
+  for i,n in ipairs(slices) do x[i], fl[i] = n, max(drk, 1e-18) end
+  for _,p in ipairs{2, 4, 6, 8} do
+    local e = {}
+    for i,n in ipairs(slices) do e[i] = R.dist(R.body(c, b, 1, 1, 'TKT', p, n, true), rk) end
+    curves[#curves+1] = { y=V.vec(e, 1e-18), label='method '..p }
+  end
+  curves[#curves+1] = { y=V.vec(fl), label='change of the RK, 16 to 32 steps', style='lines' }
+  V.figure('lorentz_'..name, { x=V.vec(x), curves=curves, xrange={0.7, 24}, yrange={1e-17, 10},
+           legendpos='left bottom', prolog='set xtics (1, 2, 4, 8, 16)\nset format x "%g"\n',
+           title=name..', model TKT: map vs Runge-Kutta of the Lorentz force',
+           xlabel='slices of the map', ylabel='distance of the maps (order 2)' })
+  V.ctx('lorentz_'..name, setup..string.format([[
+Body %s, proton, 2 GeV, sdir = edir = +1, C++ maps: distance of the maps of the methods 2, 4, 6, 8, model TKT,
+to the Runge-Kutta with 32 steps, against the slices of the map. The Runge-Kutta changes by %.1e from 16 to 32
+steps.]], name, drk))
+end
+
+-- contexts -----------------------------------------------------------------------------o
+
+V.ctx('lorentz', setup..string.format([[
+Map: method 8, model TKT, 16 slices. Runge-Kutta: 16 steps. Bound: change of the RK from 8 to 16 steps plus change
+of the map from 8 to 16 slices (each 255 times the error left, at the order 8) plus the rounding 16 eps |map|. For
+each body, the cell of the matrix where |map - RK| / bound is the largest: %s: %d bodies, %d
+checks.]], mat:cells(), #R.fields, nchk))
+
+V.ctx('lorentz_high', (setup:gsub('damap of order 2', 'damap of order 4'))..string.format([[
+Terms of degree above 2: map of order 4 (method 8, model TKT, 16 slices) against the Runge-Kutta of order 8 of
+the same damap of order 4 (16 steps), degree by degree: largest |map_o - RK_o| / bound_o over the cells, for the
+degrees o = 0 to 4, bound_o = change of the RK from 8 to 16 steps plus change of the map from 8 to 16 slices of
+the degree o, plus the rounding 16 eps |map| (as the table lorentz). %s: %d checks. Control: the terms of degree
+3 and 4 of the map times 1 + 1e-3 exceed the bound of their degree in every cell (smallest ratio %.2f): the
+degrees 3 and 4 are checked on their own, not hidden by the larger low degrees.]], hmat:cells(), hn, hc))
+
+V.ctx('lorentz_rbend', string.format([[
+Rbend with a straight body (true_rbend), angle 0.075, length 1.5 m, k0 = angle/l, with and without k1 = 0.25, no
+fringe fields, damap of order 2 around the orbit of the table lorentz. Map: method 8, model TKT, 16 slices.
+Reference, from geometry and the Lorentz force only: the frame rotated by edir angle/2 about y at each face
+(position and momentum written in the rotated frame, straight line to its plane: no field in the wedge, as the
+hard edge), the Runge-Kutta of order 8 along the chord l sin(a/2)/(a/2) in the field k0 + k1 x (16 steps), the
+time of the reference path l. Bound as the table lorentz. %s: %d checks. Control: k0 and k1 times 1 + 1e-5,
+frame kept, exceed the bound in every check (smallest ratio %.3g).]], rbmat:cells(), rbn, rbc))
+
+V.ctx('lorentz_rf', string.format([[
+RF bodies (rfcavity, rfcavity with knl, ksl, rfcavity with n_bessel, rfmultipole, crabcavity), length 1.5 m, 20
+MHz, lag 0.1, no fringe fields, damap of order 2 around the orbit of the table lorentz. Map: method 8, model TKT,
+16 slices, Gauss-Legendre kicks of the code. Reference: Runge-Kutta of order 8 (16 steps) of the Lorentz force of
+the fields of the vector potential a = -A(x,y) cos(ph) along s, at the order 0 in (w r/c)^2 as the body of the
+code: b = curl(a s), the multipole field times -cos(ph), and es = -da/d(ct), the energy kick of the multipoles
+(Faraday, Panofsky-Wenzel), plus the field of the cavity (V/L) sin(ph); with n_bessel the cavity has the radial
+profile J0(k r) of the TM010 mode (k = w/c), potential (V/w) J0(k r) cos(ph), J0 summed to the order 10 in (k r)^2
+(the code to n_bessel = 6); phase of the time in the body, lag at the centre. Bound as the table lorentz. %s: %d checks. Control: volt, knl, ksl times 1 + 1e-5, and
+lag + 1e-6 turn, exceed the bound in every check (smallest ratio %.3g).]], rfmat:cells(), rfn, rfc))
+
+V.ctx('lorentz_matrix', setup..string.format([[
+Number of checks and largest |map - RK| / bound per cell of the matrix: %s.]], mat:cells()))
+
+V.ctx('lorentz_negative', setup..string.format([[
+Negative control: every strength of the body (k0 to k5 and skews, kicks, solenoid ks, electric field) times 1 + 1e-5,
+the frame (angle) kept; same map, Runge-Kutta and bound as the table lorentz, %s: %d checks, each
+must fail (|map - RK| above the bound). Smallest ratio over the cells of each body.]], nmat:cells(), nneg))
+
+V.coverage('lorentz', {
+  { 'The maps of the bodies (method 8, model TKT, order 2: straight multipoles, sector bends with k0 to k3 '
+  ..'(curved multipoles), kicker, solenoid, electrostatic separator) are the solution of the equations of motion of the Lorentz force '
+  ..'in their field.', test='testLorentz', ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force, kinetic '
+  ..'momenta, no Hamiltonian', ctl='testLorentzControl', what='strengths times 1 + 1e-5 exceed the bound in every '
+  ..'check', cells=mat, ctlcells=nmat },
+  { 'The terms of degree 3 and 4 of the maps of the bodies (method 8, model TKT, maps of order 4) are those of the '
+  ..'solution of the equations of motion of the Lorentz force, degree by degree.', test='testLorentzHigh',
+    ref='Runge-Kutta of order 8 (MAD.rkint) of the Lorentz force on a damap of order 4', ctl='testLorentzHigh',
+    what=string.format('terms of degree 3 and 4 times 1 + 1e-3 exceed the bound of their degree, smallest ratio '
+  ..'%.2f', hc), cells=hmat },
+  { 'The maps of the rbend with a straight body (true_rbend, with and without k1) are the rotations of the frame '
+  ..'at the faces and the solution of the equations of motion of the Lorentz force along the chord.',
+    test='testLorentzRbend', ref='rotation of the frame from geometry (straight line to the rotated plane) and '
+  ..'Runge-Kutta of order 8 of the Lorentz force along the chord', ctl='testLorentzRbend',
+    what='k0 and k1 times 1 + 1e-5 exceed the bound in every check', cells=rbmat },
+  { 'The maps of the RF bodies (rfcavity, with multipoles, with n_bessel, rfmultipole, crabcavity) are the '
+  ..'solution of the equations of motion of the Lorentz force of their fields (vector potential along s, '
+  ..'quasi-static: the transverse kick and the energy kick of the multipoles from one potential; n_bessel: the '
+  ..'radial profile J0(k r) of the TM010 mode).', test='testLorentzRF',
+    ref='Runge-Kutta of order 8 of the Lorentz force of the fields of a vector potential a = -A(x,y) cos(ph)',
+    ctl='testLorentzRF', what='volt, knl, ksl times 1 + 1e-5 and lag + 1e-6 turn exceed the bound in every '
+  ..'check', cells=rfmat },
+  { 'The quadrupole fringe of the code is the limit of a soft edge of Maxwell as its length lam goes to 0: the SAD '
+  ..'parameters f1, f2 remove the first order terms of the linear map (orders 2 -> 4 and 3 -> 5), the Lee-Whiting '
+  ..'fringe (mult) gives the terms of degree 3 and 4.', test='testFringeSoftEdge', ref='Runge-Kutta of order 8 '
+  ..'through the field of a soft edge (scalar potential to the degree 3), orders from the moments of the profile',
+    ctl='testFringeSoftEdge', what='f1, f2 times 1 + 1e-2 and the fringe off lose the orders', cells=fqmat },
+  { 'The bend fringe of the code is the limit of a soft edge of Maxwell: vertical focusing with the SAD term '
+  ..'(fint hgap) at the order 2 or more, degree 2 converges, degree 3 converges with the SAD term and the term '
+  ..'k0^2 y^3 py/(6 (1+delta)^2) (boundary terms of the soft edge), and diverges without the SAD term as the '
+  ..'theory says.',
+    test='testFringeSoftEdgeBend', ref='Runge-Kutta of order 8 through the field of a soft edge, orders from the '
+  ..'integrals of the profile', ctl='testFringeSoftEdgeBend', what='fint times 1 + 1e-2 and the fringe off lose the '
+  ..'orders', cells=fbmat },
+  { 'The solenoid fringe of the code is the limit of a soft edge of Maxwell: hard edge at the order 1 of the linear '
+  ..'terms, the soft edge of Gorlov with the moments m1, m2 of the profile at the orders 2 and 3, the degree 3 '
+  ..'converges with p0 and diverges without it as the theory says.', test='testFringeSoftEdgeSol',
+    ref='Runge-Kutta of order 8 through the field of a soft edge, orders from the moments of the profile',
+    ctl='testFringeSoftEdgeSol', what='m1, m2, p0 times 1 + 1e-2 lose their order', cells=fsmat },
+  { 'The line of thin bends converges to the sector bend at the order 2 for every field and charge. Chain: the '
+  ..'reference is the exact map of the sector bend of the same code, validated by testLorentz.', test='testThinBend',
+    runs={'testThinBend', 'testLorentz'}, ref='exact map of the sector bend (model TKT, no integrator)',
+    ctl='testThinBendControl', what='field of the sector bend times 1 + 1e-3: the observed order falls', cells=tbm },
+  { 'For the line of thin bends, the particles equal the order 0 of the maps and the Lua maps equal the C++ maps.',
+    test='testThinBend', kind='verification', cells=tbm },
+})
+
+V.close()
+print(string.format('lorentz: %d bodies, %d checks, thin bend %d cells -> %s', #R.fields, nchk, #tb, V.dir))

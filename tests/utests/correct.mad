@@ -154,6 +154,41 @@ function TestCorrect:testMeasuredRowsAndTarget ()
   end
 end
 
+-- MICADO: tol is the rms tolerance of the predicted orbit at the monitors (as MAD-X micit), it stops at the
+-- first number of correctors k whose rms is within tol: tol between the rms with k and k-1 correctors gives
+-- k (was ||r||_2/m compared with tol, rms/sqrt(m): stopped with an rms up to sqrt(m) = 4 times above tol)
+function TestCorrect:testMicadoTolRms ()
+  local mtable in MAD
+  local seq = mkring()
+  local mod = twiss {sequence=seq,beam=beam {particle='proton',energy=10}}
+  local orb = mtable {{'name'},'x','y'}
+  local w = { 3, -1, 4, 1, -5, 9, 2, -6, 5, 3, -5, 8, 9, -7, 9, 3 }
+  local n = 0
+  for i=1,#mod do
+    if mod.kind[i] == 'monitor' then n = n+1 ; orb = orb+{mod[i].name, w[n]*1e-4, 0} end
+  end
+  local function rms (t)
+    local s, m = 0, 0
+    for i=1,#t do if t.kind[i] == 'monitor' then s, m = s+t.x[i]^2, m+1 end end
+    assertTrue(m == 16)
+    return math.sqrt(s/m)
+  end
+  local function run (ncor, tol)
+    return rms(correct {sequence=seq,model=mod,orbit=orb,plane='x',method='micado',ncor=ncor,tol=tol,
+                        corset=false})
+  end
+  local r = {}
+  for k=1,6 do r[k] = run(k, 0) end
+  for k=2,6 do
+    assertTrue(r[k] < r[k-1], 'MICADO: rms decreasing with the correctors')
+    local tol = math.sqrt(r[k]*r[k-1])
+    local rk = run(0, tol)
+    assertTrue(rk <= tol, string.format('MICADO tol=%.3e: rms %.3e above tol', tol, rk))
+    assertTrue(rk == r[k], string.format('MICADO tol=%.3e: rms %.3e, expected %.3e (%d correctors)', tol, rk,
+                                         r[k], k))
+  end
+end
+
 function TestCorrect:testMeasuredMonitorCut ()
   local mtable in MAD
   local seq = mkring()

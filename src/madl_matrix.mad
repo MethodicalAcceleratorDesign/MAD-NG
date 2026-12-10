@@ -541,9 +541,18 @@ function MC.random (x, f_, ...) -- random
   return x
 end
 
-MI.random = MR.random
-MI.rand   = MI.rand
-MI.randn  = MI.randn
+local is_int32 = \m,n -> is_integer(m) and is_integer(n) and -2^31 <= m and m <= n and n < 2^31
+
+function MI.random (x, f_, m, n) -- integers in [m,n] by f(m,n): Lua generator (math.random) or compatible
+  assert(is_nil(f_) or is_callable(f_), "invalid argument #2 (callable expected)")
+  assert(is_int32(m, n), "invalid arguments #3 and #4 (int32 m <= n expected, imatrix:random(f_, m, n))")
+  return MR.random(x, f_, m, n)
+end
+function MI.rand (x, m, n) -- integers in [m,n] by the Lua generator, as random(nil, m, n)
+  assert(is_int32(m, n), "invalid arguments #2 and #3 (int32 m <= n expected, imatrix:rand(m, n))")
+  return MR.random(x, nil, m, n)
+end
+MI.randn = \ -> error("randn undefined for imatrix, use rand(m, n)", 2)
 
 function MR.shuffle (x) -- random permutation (Knuth shuffle)
   local n = size(x)
@@ -2743,13 +2752,37 @@ function MC.eigen (x, vr_, vl_)
   return w, info, vr_, vl_
 end
 
+-- error-free transformations without FMA: a*b = p+e (Dekker, Veltkamp split), a+b = s+e (Knuth)
+local function two_prod (a, b)
+  local p = a*b
+  local t = 134217729*a ; local ah = t-(t-a) ; local al = a-ah -- 2^27+1
+        t = 134217729*b ; local bh = t-(t-b) ; local bl = b-bh
+  return p, ((ah*bh-p)+ah*bl+al*bh)+al*bl
+end
+local function two_sum (a, b)
+  local s = a+b ; local z = s-a
+  return s, (a-(s-z))+(b-z)
+end
+-- sum of the products x_i*y_i as computed in twice the working precision, then rounded (Dot2, Ogita,
+-- Rump and Oishi 2005): exact cancellation of ad-bc in the 2x2 determinants
+local function dot2 (...)
+  local p, s = two_prod(...)
+  for i=3,select('#', ...),2 do
+    local h, r = two_prod(select(i, ...))
+    local q ; p, q = two_sum(p, h)
+    s = s + (q + r)
+  end
+  return p + s
+end
+
 function MR.det (x)
   local nr, nc = x:sizes()
   assert(nr == nc, "matrix must be square")
-  if nr == 2 then -- fast stable 2x2 case
-    local w = x._dat[1]*x._dat[2]
-    local e = w - x._dat[1]*x._dat[2]
-    return (x._dat[0]*x._dat[3] - w) + e, 0
+  if nr == 2 then -- 2x2: ad-bc in twice the working precision (plain beyond 1e300: split overflow)
+    local d = x._dat
+    local r = dot2(d[0], d[3], -d[1], d[2])
+    if r-r ~= 0 then r = d[0]*d[3] - d[1]*d[2] end
+    return r, 0
   end
   local info = _C.mad_mat_det(x._dat, res, nr)
   return res[0], info
@@ -2758,10 +2791,13 @@ end
 function MC.det (x)
   local nr, nc = x:sizes()
   assert(nr == nc, "matrix must be square")
-  if nr == 2 then -- fast stable 2x2 case
-    local w = x._dat[1]*x._dat[2]
-    local e = w - x._dat[1]*x._dat[2]
-    return (x._dat[0]*x._dat[3] - w) + e, 0
+  if nr == 2 then -- 2x2: ad-bc in twice the working precision (plain beyond 1e300: split overflow)
+    local d = x._dat
+    local a, b, c, e = d[0], d[1], d[2], d[3]
+    local re = dot2(a.re, e.re, -a.im, e.im, -b.re, c.re, b.im, c.im)
+    local im = dot2(a.re, e.im,  a.im, e.re, -b.re, c.im, -b.im, c.re)
+    if re-re ~= 0 or im-im ~= 0 then return a*e - b*c, 0 end
+    return complex(re, im), 0
   end
   local info = _C.mad_cmat_det(x._dat, cres, nr)
   return cres[0], info

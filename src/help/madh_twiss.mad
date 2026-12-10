@@ -65,8 +65,10 @@ DESCRIPTION
     too.
   - The options chrom, coupling, trkopt, trkrdt and beamsize add columns,
     see their subtopics. chrom="5D" doubles the tracked damaps for its finite
-    differences (verification and debug), the chromaticities dq1, dq2, dq3
-    come from the normal form without it (mapdef >= 2, default).
+    differences, the only way to the chromatic functions (wx, wy, ddx, dmu);
+    its chromaticities dq1, dq2, dq3 by finite differences are for
+    verification and debug, they come from the normal form without it
+    (mapdef >= 2, default). In 6D: chrom="56D" or "6D", see subtopic chrom.
   - costp=number (true for 1e-8) searches the closed orbits with the finite
     differences jacobian of cofind instead of the damaps (nil or false).
   - With damaps, cofind stops on the predicted step copred=min(1e-12, cotol)
@@ -86,8 +88,13 @@ DESCRIPTION
     frame of the element (rolled by its tilt and dpsi), while the optical
     functions, trkopt, trkrdt and saveanf are in the frame of the sequence.
   - radint=true computes the synchrotron radiation integrals synch_1..synch_6,
-    synch_8 from the optics in the bends and the damping partition numbers
-    jx = 1 - I4/I2 and je = 2 + I4/I2 (Sands) of the header.
+    synch_8 from the optics in the bends (synch_6 = int k1^2 beta, synch_8 =
+    int k1^2 D^2: exact averages over each element with k1, combined bends
+    included, focusing h^2+k1; D = beta0 dx is the dispersion per delta, dx
+    of twiss being per pt) and the damping partition numbers of the
+    modes (Sands) of the header: jx = 1 - (I4-I4y)/I2, jy = 1 - I4y/I2,
+    je = 2 + I4/I2, jx+jy+je = 4, I4y the part of I4 carried by the dispersion
+    of mode 2 (rolled bends, coupling; 0 without them: jy = 1).
   - With radiate, the normalizing map is damped along the turn: the optical
     functions, the coupling, the RDTs and the synchrotron integrals use A
     normalized per mode (damping removed, same values for dir=-1), the rms
@@ -117,7 +124,40 @@ DESCRIPTION
   - The phase advances mu1, mu2, mu3 are in units of 2pi and cumulated from
     the start, the tunes q1, q2, q3 are their final values (0 when not
     computed, e.g. q3 in 4D), the planes of the modes follow their eigenvectors
-    (mode flips are followed for coupled lattices).
+    (mode flips are followed for coupled lattices). The phases are cumulated
+    at every slice whatever save, each step being the nearest turn (as
+    MAD-X), except in the focusing plane (x if k>0, y if k<0) of the body of
+    a pure straight quadrupole (gradient only: no angle, tilt, k1s, k2, k2s,
+    multipoles above knl[2]; not DKD asked; equal slices), where it is the
+    nearest turn around sqrt(|k|)*l/(2pi) over the slices of the step, k the
+    gradient times charge and edir at the momentum of the damap: exact steps
+    at any length, e.g. a quadrupole l=4, k1=1 in one slice from
+    beta11=beta22=1, alpha11=alpha22=0 gives mu1=0.636620 (4 rad), and
+    l=10 gives mu1=1.591549 (10 rad), without warning; a step not within
+    0.4 turn of a whole turn from this value keeps the rule below. Elsewhere
+    a step above half a turn in a slice loses one turn; for an uncoupled
+    plane it is detected with a warning naming the element and the least
+    equal nslice that keeps the steps below half a turn, once per command,
+    e.g. (one line) for a curved quadrupole l=4, k1=1, angle=0.02,
+    fastmap=true, straight_field=false in one slice (mu1=-0.363373):
+      warning: twiss: phase advance of a slice of 'qc' above half a turn, mu1
+      or mu2 short of one turn (nearest turn); raise its nslice (nslice=2
+      recommended)
+    With adaptive (see track), twiss runs again with this nslice until no
+    step is lost, without warning (here mu1=0.636627, as with nslice=2):
+    true sets it on the element for the run only, 'save' keeps it; only
+    raised, no effect under model DKD asked, slices given as weights or a
+    function keep the warning. Not checked: the coupled modes, and the steps
+    above one turn outside the quadrupoles above. The warning is once per
+    command; a continuation (mflow=) is a command and warns again. A
+    continuation is never run again; under adaptive=true the flow keeps the
+    raised slices for its continuations (the curved quadrupole above gives
+    0.636627 per pass after reset_si, without warning). Under adaptive, a
+    map that more slices do not change (genmap) is not run again, it warns
+    (one line):
+      warning: twiss: phase advance of a slice of 'ga' above half a turn, mu1
+      or mu2 short of one turn (nearest turn); its slices do not change the
+      step (thin map)
 
 RETURN VALUES
   The mtable (or nil if twiss did not complete) of type 'twiss', see the
@@ -191,8 +231,8 @@ DESCRIPTION
   of the orbit), ddx, ddpx, ddy, ddpy (second order dispersion), wx, wxp,
   wy, wyp (Montague functions, amplitude and phase). These extra rows are
   not saved. The chromaticities dq1, dq2, dq3 come then from these finite
-  differences, otherwise from the normal form for mapdef of order >= 2
-  (default), and are 0 for order 1. With cavities
+  differences (verification and debug), otherwise from the normal form for
+  mapdef of order >= 2 (default), and are 0 for order 1. With cavities
   (6D), the shifted orbits close at the RF fixed point and these columns are
   not chromatic functions (warning): use nocavity=true for them (5D optics).
 
@@ -388,11 +428,18 @@ DESCRIPTION
     alfap, etap, gammatr             the momentum compaction, the phase slip
                                      factor and gamma transition,
     synch_1..synch_6, synch_8        the synchrotron integrals (radint only),
-    jx, je                           the damping partition numbers (radint),
+    jx, jy, je                       the damping partition numbers (radint),
     ex, ey, et                       the equilibrium emittances of the modes
                                      with radiate (0 for an undamped mode, e.g.
                                      dir=-1), else those of the beam.
   With a list of deltap, the values are lists (one per deltap).
+  A value out of the domain of a function (map far from symplectic, e.g.
+  coarse integration) is set to 0 as for an unstable plane and named in a
+  warning, never NaN, e.g. an sbend l=4, k1=1, angle=0.01 in one slice from
+  beta11=beta22=1 gives dq2=0 with (one line):
+    warning: twiss: dq2 out of the domain of a function (invalid domain
+    sqrt(+0.0000E+00)), set to 0 as for an unstable plane (map far from
+    symplectic in rounding: integration too coarse?)
 
 SEE ALSO
   twiss chrom, synrad, beam.

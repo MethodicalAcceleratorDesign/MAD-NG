@@ -44,7 +44,12 @@ SYNOPSIS
     nslice=1,         -- number of slices (or weights, or generator)
     method=2,         -- order of the integration scheme (1 to 8), raised
                       -- per element by criteria (see DESCRIPTION)
-    model='TKT',      -- model of integration ('DKD' or 'TKT')
+    mthtol=1e-8,      -- error accepted by the rule of the method (or
+                      -- false: 3e-5)
+    mthquad=false,    -- pure quadrupole in the rule (true, 'orbit')
+    adaptive=false,   -- nslice raised where recommended (true, 'save')
+    model=false,      -- model of integration (false: by kind of element,
+                      -- 'KMK', 'TKT' or 'DKD')
     mapdef=false,     -- damap setup (or list of, true => {xy=1})
     secnmul=false,    -- maximum number of curved multipoles for sbends
     implicit=false,   -- slice implicit elements too (e.g. plots)
@@ -61,6 +66,7 @@ SYNOPSIS
     observe=1,        -- save only observed elements (every n turns, 0: all)
     reserve=0,        -- preallocate n rows (0: guess)
     savemap=false,    -- save damaps in column __map (1: matrix only)
+    cmap=true,        -- use C/C++ maps when available
     atentry=fnil,     -- action called when entering an element
     atslice=fnil,     -- action called after each element slice
     atexit=fnil,      -- action called when exiting an element
@@ -87,7 +93,8 @@ DESCRIPTION
     forms), see help 'track X0'. O0 is the reference orbit added to X0,
     O0=true searches for it first with cofind (coitr, cotol, costp, O1).
   - Objects hitting the aperture get the status 'lost' and are removed from
-    the tracking, see help 'aperture lost'.
+    the tracking, see help 'aperture lost'. Damaps out of the domain of a
+    function are lost as particles.
   - The actions atentry, atslice, atexit, ataper, atsave are called at the
     slices of the elements, the selectors savesel and apersel filter save and
     aper, see help 'track actions'. save and aper accept the names of the
@@ -101,35 +108,90 @@ DESCRIPTION
     at both ends of the slices. Damaps can only track damping radiation, see
     synrad.
   - Minimum method (error theory of the splitting, no minimum by kind of
-    element): a numeric method of the command is raised (an element method
-    or a named method is kept, nslice is never changed) to 4 when the kicks
+    element): a numeric method of the command is raised (an element method,
+    a named method or the model DKD asked are kept, nslice is never changed
+    unless adaptive; with a numeric method of the element or DKD asked, the
+    rule of the gradient below only warns, "gradient integrated too
+    coarsely ... method kept", with the nslice that meets the bound of the
+    method kept, which adaptive takes, except under DKD asked) to 4 when
+    the kicks
     hold a gradient or higher (beta quadratic, D linear in a straight body:
     the linear optics integrands of degree 2, 3 are exact at method 4;
     method 2 error l^2 (beta D)''/(24 beta D)); to 6 for a dipole kick > 1
     mrad per slice (path length theta^2 l/12; wiggler poles, AC dipole); to
-    the first of 2, 4, 6, 8 for k0, k0s of a quadrupole with gradient (exact
-    map), without angle or with angle and straight_field=true, with an
-    estimate of the error of the matrix of the element with its n slices below
-    3e-5: theta^2 (theta = |k0| l) times a coefficient of u = |k1| l^2, n and
-    the method (closed form; tilted kick or unequal slices: upper bound; with
-    angle, the entry angle sin(angle/2) is included); method 2 kept: kicks at
+    the first of 2, 4, 6, 8 for k0, k0s of a quadrupole with gradient (thick
+    map, exact for its quadratic part), without angle or with angle and
+    straight_field=true, with an estimate of the error of the matrix of the
+    element with its n
+    slices below mthtol: theta^2 (theta = |k0| l) times a coefficient of
+    u = |k1| l^2, n and the method (closed form; tilted kick or unequal
+    slices: upper bound; with angle, the entry angle sin(angle/2) is
+    included); method 2 kept: kicks at
     the nodes of Simpson (ends and middle of the slice), accuracy of method 4,
     method=2 on the element: kick in the
-    middle; if none is below 3e-5, the best one with a warning "dipole kick
-    integrated too coarsely" (recommended nslice, see below), see dynmap; a
-    quadrupole of model DKD without higher multipole keeps the method; then
-    to the first of 2, 4, 6, 8 with phi = sqrt(|G|)*l*w <= 0.02, 0.18, 0.5,
-    0.7 (G: local gradient of the kicks at 1 mm times the charge, wire: its
-    1/r field at the orbit, plus the focusing of the exact map, quadrupole
-    k1, solenoid (ks/2)^2; w: weight of the longest slice), 8 above 0.7 with
-    a warning "gradient integrated too coarsely".
-    track never changes nslice. At most one of the two warnings above is
-    emitted per command, for the first such element, and by a later command
-    only if the element, the method, its number of slices or the advice
-    differ. They recommend nslice=N, the smallest number of equal slices that
-    brings this element below the bound of the rule (gradient:
-    N = ceil(sqrt(|G|)*l/0.7), the bound is per slice, not an error of the
-    matrix; dipole kick: closed form of the error, N <= 1000 or
+    middle; if none is below mthtol, the best one with a warning "dipole kick
+    integrated too coarsely" (recommended nslice, see below), see dynmap;
+    then to the first m of 2, 4, 6, 8 with
+    phi = sqrt(|G|)*l*w <= b_m = (0.02, 0.18, 0.5, 0.7) times
+    (mthtol/3e-5)^(1/m) (default mthtol=1e-8: 3.7e-4, 0.024, 0.13, 0.26; G:
+    local gradient of the kicks at 1 mm times the charge, wire: its 1/r field
+    at the orbit, plus the focusing of the body map, quadrupole k1, solenoid
+    (ks/2)^2; w: weight of the longest slice), 8 above b_8 with a warning
+    "gradient integrated too coarsely".
+    Options of the rule (also cofind, twiss): mthtol is the error accepted
+    by the rule, 1e-8 by default; 1e-13 is stricter, false is the error 3e-5
+    of the release 1.2.0 (bounds 0.02, 0.18, 0.5, 0.7); the dipole kick of 1
+    mrad per slice is unchanged. mthquad=true adds the pure straight
+    quadrupole (non-paraxial terms of the drift at the amplitude 1 mm,
+    'orbit': plus the largest orbit at its entry; warning "non-paraxial terms
+    integrated too coarsely").
+  - model, on the command or on an element (the element wins):
+    false (default): the model of each kind of element, thick maps with
+    Yoshida kicks (TKT), except the pure straight quadrupole (no k0, no
+    multipole) with a numeric method of the command and none on the
+    element: the cheapest scheme of order not below the method that keeps
+    1e-9, relative to the length, on the orbit, the matrix and the order 2,
+    and 1e-5 on the first order of the non-paraxial terms of the drift on
+    the higher orders. At method 2, the single kick in the middle while it
+    holds on the last order tracked (particles and maps of order 1: the
+    matrix; maps of total order 2, variables and parameters: the order 2;
+    never from total order 3), from the largest position and angle at the
+    entry of the body; else 3 to 6 nodes of Gauss-Lobatto from sqrt(|k1|)*l
+    of the element, and above the angle of the orbit they hold, by cost: 3,
+    4 nodes, Yoshida 4, 5, 6 nodes, Yoshida 6, 8, the first that holds, else
+    the most accurate with the warning "non-paraxial terms integrated too
+    coarsely". The angle is the largest of the particles and maps in the
+    body (linear motion), the same in both directions of tracking; an
+    element treated once stays treated until the end of the command, and
+    the choice is common to all the particles and maps of the command.
+    'KMK': kicks around the thick maps where the kind has them (pure
+    straight quadrupole): the nodes of Gauss-Lobatto of the order of the
+    method of the element (2: single kick; 4, 6, 8: 3, 4, 5 nodes); without
+    method on the element, those of the method of the command while they
+    hold as above, else the least nodes on the phase, not fewer (no
+    Yoshida); the other kinds as false.
+    'TKT': Yoshida of the method around the thick maps (release 1.2.0).
+    'DKD': drifts and kicks, the method as it is: no rule raises it, adaptive
+    has no effect (model of benchmarks).
+    With model false, a method on the element fixes the scheme of the pure
+    quadrupole (2: single kick; 4, 6, 8: Yoshida of this order); mthquad
+    comes first.
+    Limits: on the orders 3 and above only the first order of the
+    non-paraxial terms is a criterion; their second order (degree 5 of the
+    map) stays of order 2 in the slice with the nodes. For the coefficients
+    of order 5 of an element, set a method of 4 or more on the element
+    (Yoshida: all the terms at the order of the method) and nslice; a
+    method of the command does not change the nodes.
+  - track never changes nslice, unless adaptive is set (see below). At most
+    one of the warnings about the integration (gradient, dipole kick,
+    non-paraxial terms) is emitted per command, for the first such element,
+    and by a later command only if the element, the method, its number of
+    slices or the advice differ. They
+    recommend nslice=N, the smallest number of equal slices that brings
+    this element below the bound of the rule (gradient:
+    N = ceil(sqrt(|G|)*l/b_8), the bound is per slice, not an error of the
+    matrix; non-paraxial terms: the least slices with which a scheme holds;
+    dipole kick: closed form of the error, N <= 1000 or
     "more than 1000 slices"), to set on the element (local) or on the command
     (global: a number nslice of the command is the minimum number of slices
     of all the elements, also of those with a smaller nslice). N is
@@ -138,19 +200,42 @@ DESCRIPTION
     weights replace the nslice of the command). The estimate of the dipole
     kick is of first order in the kick: a large kick may need more slices than
     recommended.
+    adaptive (also cofind, twiss) lets track take the N of these warnings:
+    true for the command (the element is unchanged), 'save' sets nslice=N
+    on the element of the user; real equal slices (mtable rows, atslice),
+    only raised, no effect under model DKD asked; slices given as weights or
+    a function are kept (their warning stays). The result is then that of
+    the element with nslice=N, without warning. twiss also takes the N of
+    its warning on the phase advance of a slice (see twiss).
+    Another warning, once per command and element as above, is emitted for
+    the curved thick bodies (not DKD) when a thick step reaches or exceeds
+    pi, |angle| w >= pi (w: longest thick step over the length: slice weight,
+    piece between sub-elements, step of the integrator): the path length is
+    folded by 2pi, y and t are wrong (x, px are right); it recommends the
+    smallest nslice that keeps each step strictly below pi (adaptive).
+    Attributes without effect are reported by a warning once per command
+    (first such element, computation unchanged): knl, ksl, dknl, dksl on AC
+    kickers, wire, nllens and beambeam (no multipole in their model), radiate
+    on them with a non-zero field (no radiation), straight_field=true on a
+    sbend (ignored, also in survey). Zero values give no message.
     Thick RF elements keep the method (Gauss-Legendre kicks integrate the
     phase; the drift-kick coupling goes with 1/(beta gamma)^2, see help
     symint); their multipoles follow the rules above on knl/pc, the crabcavity
-    the dipole kick rule.
-    Bends without multipoles, also of weak or zero field, are one exact map
-    per slice: the method does not matter (exact bodies regular at weak
-    field, exact drift without field, see help dynmap).
-    Examples of methods (protons 10 GeV, 1 slice): kicker 1 m 0.1/2 mrad -> 2/6
-    (2 mrad in 4 slices -> 2), sextupole 1 m k2 = 0.01/1/100/300 ->
-    4/4/6/8, quad 1 m k1=0.1+k2=1 -> 6, quad 0.2 m k1=0.01+k2=1 -> 4, sbend
-    2 m 0.1 rad k1=1e-4/0.05 -> 4/6, solenoid 2 m ks=0.05+knl2=0.001 -> 4,
-    ks=0.5+knl2=0.01 -> 8, wire 100 A at 1 cm -> 4, wiggler 10 poles 2 mrad
-    -> 6, pure quad/solenoid, cavity 1 m 400 MHz -> 2, crab 10 MV -> 6.
+    the dipole kick rule. A special method (simple, collim, teapot2..4) on a
+    thick RF element takes its own scheme, with kicks without phase in the
+    body (as option.nocavglk).
+    Thick bends (not DKD) without multipoles, also of weak or zero field,
+    are one exact map per slice: the method does not matter (exact bodies
+    regular at weak field, exact drift without field, see help dynmap).
+    Examples of methods (protons 10 GeV, 1 slice, mthtol=1e-8; false in
+    brackets): kicker 1 m 0.1/2 mrad -> 2/6 (2 mrad in 4 slices -> 2),
+    sextupole 1 m k2 = 0.01/1/100/300 -> 4/6/8/8 (4/4/6/8), quad 1 m
+    k1=0.1+k2=1 -> 8 (6), quad 0.2 m k1=0.01+k2=1 -> 4, sbend 2 m 0.1 rad
+    k1=1e-4/0.05 -> 4/8 (4/6), solenoid 2 m ks=0.05+knl2=0.001 -> 6 (4),
+    ks=0.5+knl2=0.01 -> 8, wire 100 A at 1 cm -> 6 (4), wiggler 10 poles 2
+    mrad -> 6, pure solenoid, cavity 1 m 400 MHz -> 2, crab 10 MV -> 6;
+    sextupole k2=100 and 300, quad k1=0.1+k2=1, sbend k1=0.05 and solenoid
+    ks=0.5+knl2=0.01 warn (nslice=2 or 3).
   - Tracking stops when nstep elements are tracked, at the end of the range
     after nturn turns, or when all objects are lost. The returned mflw can be
     passed back to track (mflow=mflw, nstep=n) to resume the tracking, see
@@ -173,8 +258,8 @@ ERRORS
   below max(no[pt],2)+po; and at the end, when pt changed (6D: RF elements,
   radiation, changenrj, genmap; compared to its entry value within eps) while
   t or pt have an order below the variables order (see help damap); and once
-  per command when an element has phi > 0.7 for method 8, or when no method
-  brings the dipole kick of a quadrupole below 3e-5; both recommend an
+  per command when an element has phi > b_8 for method 8, or when no method
+  brings the dipole kick of a quadrupole below mthtol; both recommend an
   nslice, local or global (see the minimum method in DESCRIPTION).
 
 EXAMPLES

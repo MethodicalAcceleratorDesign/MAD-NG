@@ -30,7 +30,7 @@ local M = {}
 
 local abs, sin, cos, huge in math
 
-local _C, vector                     in MAD
+local _C, vector, warn               in MAD
 local is_number, is_damap, is_matrix in MAD.typeid
 local ffalse                         in MAD.gfunc
 local errorf, printf                 in MAD.utility
@@ -42,7 +42,7 @@ local apmodel = { -- boundaries are inside (MAD-X loses particles beyond)
   square     = \x,y,ap -> x <= ap[1] and y <= ap[1],
   rectangle  = \x,y,ap -> x <= ap[1] and y <= ap[2],
 
-  circle     = \x,y,ap -> x^2 + y^2 <= ap[1]^2,
+  circle     = \x,y,ap -> x^2 + y^2 <= ap[1]^2, -- maper of the polygon (checkcircle for the aperture)
   ellipse    = \x,y,ap -> ((x/ap[1])^2 + (y/ap[2])^2 <= 1),
 
   rectcircle = \x,y,ap -> x <= ap[1] and y <= ap[2] and x^2 + y^2 <= ap[3]^2,
@@ -69,6 +69,10 @@ local function aperframe (elm, ap)
   local aoff = elm.aper_offset
   return tilt or elm.aper_tilt or 0, xoff or aoff and aoff[1] or 0, yoff or aoff and aoff[2] or 0
 end
+
+-- damaps out of the domain of a function already reported (lostpar, chk_dnan in madl_track.mad),
+-- one message per damap and track command (reset by track)
+M.dnanrep = setmetatable({}, {__mode='k'})
 
 local function lostpar (elm, mflw, i, islc)
   local npar, clw, spos, ds, sdir, turn, info, debug in mflw
@@ -102,6 +106,17 @@ local function lostpar (elm, mflw, i, islc)
       printf(", T=%s, etot=%s", tostring(mflw.T), tostring(elm.totalpath))
     end
     io.write("\n")
+  end
+
+  -- damap out of the domain of a function in this element (NaN coordinates as a particle, see
+  -- chk_dnan in madl_track.mad): message naming the element and the cause, once per damap
+  if is_damap(m) and _C.mad_tpsa_dcnt ~= 0 and not M.dnanrep[m] then
+    local v = m.x:get0()+m.px:get0()+m.y:get0()+m.py:get0()+m.t:get0()+m.pt:get0()
+    if v ~= v then
+      M.dnanrep[m] = true
+      warn("track: damap #%d lost in '%s' at %.3f m (turn %d): out of the domain of a function, %s",
+           m.id or i, elm.name, s, turn, require'ffi'.string(_C.mad_tpsa_dmsg))
+    end
   end
 
   -- information saved in lost particle/damap, and its row in the mtable (track)
@@ -151,6 +166,23 @@ local function checkaper (chkap)
   end
 end
 
+-- A circular aperture is invariant under a roll about its own centre.
+local function checkcircle (elm, mflw, ap, islc)
+  if is_number(ap) then ap = {ap} end
+  local _, dx, dy = aperframe(elm, ap)
+  local r2 = ap[1]^2
+  local i = 1
+  while i <= mflw.npar do
+    local p = mflw[i]
+    local x, y in p
+    if is_damap(p) then x, y = x:get0(), y:get0() end
+    x, y = x-dx, y-dy
+    if x*x + y*y <= r2 then i = i+1
+    else lostpar(elm, mflw, i, islc) end
+  end
+  return true
+end
+
 local function checkpoly (elm, mflw, ap, islc)
   local tilt, xoff, yoff = aperframe(elm, ap) -- x-y quantities: same frame for both edir and sdir
   local maper = ap.maper and apmodel[ap.maper.kind] or ffalse -- no shortcut by default
@@ -191,11 +223,11 @@ end
 local function checkbbox (elm, mflw, ap, islc)
   local i = 1
   while i <= mflw.npar do
-    local x, px, y, py, t, pt in mflw[i]
+    local p = mflw[i]
+    local x, px, y, py in p
 
-    if is_damap(mflw[i]) then
-      x, px, y, py, t, pt =
-      x:get0(), px:get0(), y:get0(), py:get0(), t:get0(), pt:get0()
+    if is_damap(p) then
+      x, px, y, py = x:get0(), px:get0(), y:get0(), py:get0()
     end
 
     if apmodel.bbox(abs(x),abs(px),abs(y),abs(py),ap) then
@@ -210,7 +242,7 @@ end
 local apcheck = setmetatable({
   square      = checkaper(apmodel.square     ),
   rectangle   = checkaper(apmodel.rectangle  ),
-  circle      = checkaper(apmodel.circle     ),
+  circle      = checkcircle,
   ellipse     = checkaper(apmodel.ellipse    ),
   rectcircle  = checkaper(apmodel.rectcircle ),
   rectellipse = checkaper(apmodel.rectellipse),

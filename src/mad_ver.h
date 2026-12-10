@@ -1,2 +1,2 @@
 #define MAD_VERSION      1.2.0
-#define MAD_VERSION_DATE 2026.11.24
+#define MAD_VERSION_DATE 2026.12.09

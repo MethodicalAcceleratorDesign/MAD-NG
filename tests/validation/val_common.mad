@@ -1,0 +1,241 @@
+--[=[
+ o-----------------------------------------------------------------------------o
+ |
+ | Validation data: common tools of the data scripts
+ |
+ | Methodical Accelerator Design - Copyright CERN 2016+
+ | Support: http://cern.ch/mad  - mad at cern.ch
+ | Authors: L. Deniau, laurent.deniau at cern.ch
+ | Contrib: -
+ |
+ o-----------------------------------------------------------------------------o
+ | You can redistribute this file and/or modify it under the terms of the GNU
+ | General Public License GPLv3 (or later), as published by the Free Software
+ | Foundation. This file is distributed in the hope that it will be useful, but
+ | WITHOUT ANY WARRANTY OF ANY KIND. See http://gnu.org/licenses for details.
+ o-----------------------------------------------------------------------------o
+
+  Purpose:
+  - The data scripts val_<chapter>.mad run the unit tests of utests/trackmaps.mad
+    with hooks on their measures and write the tables and the figures of the part
+    Validation of the manual: the numbers of the manual are those checked by the
+    tests, a test that fails stops the script (no table from a failed test).
+  - For a result <name>, in the output directory (first argument of the script,
+    default ../../doc/refman/source/val):
+      <name>.csv       table, first line = names of the columns
+      <name>.pdf .png  figure
+      <name>.ctx.rst   context (caption): version, setup, reference, criterion
+    (each table and each figure has its context).
+      <chapter>_coverage.rst  claims of the chapter, each with its test, its
+                       independent reference, its negative control and the cells
+                       that ran: Validated (reference and control) or Verified
+  - This module: output directory, access to the tests, csv, context, figures,
+    count of the checks per cell of the matrix of the directions and charges,
+    text of the cells that ran (never a constant), tests run (V.run), coverage.
+
+  Usage: cd tests/validation ; mad val_all.mad [outdir]   (or one val_<chapter>.mad)
+
+ o-----------------------------------------------------------------------------o
+]=]
+
+local plot, vector in MAD
+local max      in math
+
+local M = { dir = MAD.env.arg[1] or '../../doc/refman/source/val' }
+
+os.execute('mkdir -p "'..M.dir..'"')
+
+MAD.strict { TestTrackMaps=true } -- global of the unit tests
+package.path = '../utests/?.mad;'..package.path
+require 'trackmaps'
+
+M.test = TestTrackMaps      -- the tests
+M.val  = TestTrackMaps._val -- their cases, maps and hooks
+
+-- kind of the element of a case { name, constructor, ... }
+function M.kind (c) return c[2](1).kind end
+
+-- text read literally by RST inline markup: backslash, emphasis *, interpreted text `, substitution
+-- |x| and reference word_ (underscore ending a word) escaped by a backslash
+local function rst (s)
+  return (s:gsub('[\\*`|]', '\\%0'):gsub('_%f[^%w_]', '\\_'))
+end
+
+-- table: head = names of the columns, rows = lists of strings (quoted) and numbers (RST: each cell is
+-- read as inline text by csv-table, escaped by rst)
+function M.csv (name, head, rows)
+  local f = assert(io.open(M.dir..'/'..name..'.csv', 'w'))
+  local function line (r)
+    local t = {}
+    for i,v in ipairs(r) do
+      t[i] = type(v) == 'number' and string.format('%.3g', v) or '"'..rst(tostring(v))..'"'
+    end
+    f:write(table.concat(t, ','), '\n')
+  end
+  line(head) ; for _,r in ipairs(rows) do line(r) end
+  f:close()
+end
+
+-- context of a result: version of the code that made it, then the text (RST: escaped by rst, else *x* is
+-- read as emphasis, |x| as a substitution, word_ as a reference)
+function M.ctx (name, text)
+  local stamp = string.format('MAD-NG %s. ', MAD.env.version)
+  local f = assert(io.open(M.dir..'/'..name..'.ctx.rst', 'w'))
+  f:write(stamp, rst((text:gsub('%s+', ' '))), '\n')
+  f:close()
+end
+
+-- checks per cell of the matrix: charge, edir, sdir; r = measure over its bound; cm: C++ (true) or Lua
+-- (false) maps, nil if not known. m:cells() is the text of the cells that ran (the contexts state what
+-- was executed, not what the test intends)
+function M.matrix ()
+  local cells, order, beams, bord, sd, ed, cms = {}, {}, {}, {}, {}, {}, {}
+  local m = {}
+  function m:add (b, edir, sdir, r, cm)
+    local k = string.format('%d %d %d', b.charge, edir, sdir)
+    local c = cells[k]
+    if not c then c = { b.charge, edir, sdir, 0, 0 } ; cells[k] = c ; order[#order+1] = c end
+    c[4], c[5] = c[4]+1, max(c[5], r or 0)
+    local kb = string.format('%d %.10g %.10g', b.charge, b.mass, b.energy)
+    if not beams[kb] then beams[kb] = true ; bord[#bord+1] = { b.charge, b.mass, b.energy } end
+    sd[sdir], ed[edir] = true, true
+    if cm ~= nil then cms[cm] = true end
+  end
+  function m:count () return #order end -- number of cells run (the text of m:cells() is singular for one)
+  function m:write (name)
+    M.csv(name, {'charge', 'edir', 'sdir', 'checks', 'largest measure / bound'}, order)
+  end
+  local function parts ()
+    assert(#order > 0, 'no cell of the matrix recorded')
+    local function dirs (t)
+      local r = {} ; for _,v in ipairs{1,-1} do if t[v] then r[#r+1] = string.format('%+d', v) end end
+      return table.concat(r, ', ')
+    end
+    local ch, bq, qo = {}, {}, {} -- beams per charge: a cell is (charge, edir, sdir), it may hold several beams
+    for _,b in ipairs(bord) do
+      if not bq[b[1]] then bq[b[1]] = {} ; qo[#qo+1] = b[1] end
+      local l = bq[b[1]] ; l[#l+1] = string.format('mass %.4g GeV, %.4g GeV', b[2], b[3])
+    end
+    for _,q in ipairs(qo) do
+      local l = bq[q]
+      ch[#ch+1] = #l == 1 and string.format('%+d (%s)', q, l[1])
+                           or string.format('%+d (%d beams: %s)', q, #l, table.concat(l, '; '))
+    end
+    local mp = cms[true] and cms[false] and ', Lua and C++ maps' or cms[true] and ', C++ maps'
+                                                               or cms[false] and ', Lua maps' or ''
+    return string.format('track direction sdir = %s, sequence direction edir = %s, charge%s %s', dirs(sd), dirs(ed),
+                         #qo > 1 and 's' or '', table.concat(ch, ', ')), mp
+  end
+  function m:cells ()
+    local s, mp = parts()
+    return string.format('%s (%d cell%s run)%s', s, #order, #order > 1 and 's' or '', mp)
+  end
+  function m:cov (lbl) -- text of the coverage file: cells run out of the 16 of the matrix, listed below 16
+    local s, mp = parts()
+    s = string.format('%s: %s (%d of 16)', lbl or 'Cells', s, #order)
+    if #order < 16 then
+      local l = {}
+      for _,c in ipairs(order) do l[#l+1] = string.format('charge %+d, edir %+d, sdir %+d', c[1], c[2], c[3]) end
+      s = s..': '..table.concat(l, '; ')
+    end
+    return mp ~= '' and s..'. '..mp:sub(3) or s
+  end
+  return m
+end
+
+-- cells run by each test of utests/trackmaps.mad without a hook of its own (hook report.cell, called by
+-- the test at each check with its name): M.cells(name), nil if the test did not report
+local tcells = {}
+M.val.report.cell = function (t, b, edir, sdir, cm)
+  local m = tcells[t] ; if not m then m = M.matrix() ; tcells[t] = m end
+  m:add(b, edir, sdir, 0, cm)
+end
+function M.cells (t) return tcells[t] end
+
+-- tests run by the script, each passed (an assertion that fails stops the script): V.run(T, 'testA', ..)
+local ran = {}
+function M.run (T, ...)
+  for _,name in ipairs{...} do T[name](T) ; ran[name] = true end
+end
+
+-- tests run by the LuaUnit runner of utests/all.mad, as the unit tests run (output nil; a test that fails
+-- is run again with the text output, then stops the script): V.runlu('TestClass', 'testA', ..)
+function M.runlu (cls, ...)
+  local LU = MAD.utest.LuaUnit
+  for _,name in ipairs{...} do
+    local id = cls..'.'..name
+    if LU.run('-o', 'nil', id) ~= 0 then LU.run(id) ; error('test '..id..' failed') end
+    ran[name] = true
+  end
+end
+
+-- file <chapter>_coverage.rst, included by the chapter of the manual: one item per claim, classified from
+-- the execution. Entry: { 'claim', test=, ref=, ctl=, what=, cells=collector or cases=text, ctlcells=,
+-- kind=, runs=, tpre=, tpost= } (runs: the tests behind a label test, all must have run; tpre, tpost: text
+-- around a group of tests, 'the crossings of' TestTrackCross* '(63 tests)'). The cells of the test and of
+-- the control (ctlcells) default to those reported by report.cell; the cells of a control are written
+-- after those of the test (a control runs on fewer cells).
+-- Validated: an independent reference, and the test and its negative control ran (a control asserts that
+-- its injected error fails the criterion); Verified: no reference or no control, or kind = 'verification'
+-- (identity of code paths, Lua = C++, bit for bit). An entry whose test or control did not run stops the
+-- script.
+function M.coverage (name, entries)
+  local out = { [true]={}, [false]={} }
+  for _,e in ipairs(entries) do
+    for _,t in ipairs(e.runs or {e.test}) do assert(ran[t], 'coverage '..name..': '..t..' did not run') end
+    assert(not e.ctl or ran[e.ctl], 'coverage '..name..': control '..tostring(e.ctl)..' did not run')
+    local s = { rst(e[1]), e.tpre and ' Tests: '..rst(e.tpre)..' :literal:`'..e.test..'`'..rst(e.tpost or '')
+                                     or ' Test :literal:`'..e.test..'`' }
+    if e.ref then s[#s+1] = '; reference: '..rst(e.ref) end
+    if e.ctl then s[#s+1] = '; control :literal:`'..e.ctl..'`'..(e.what and ' ('..rst(e.what)..')' or '') end
+    local cells = e.cells or not e.cases and tcells[e.test]
+    if cells then s[#s+1] = '. '..rst(cells:cov()) elseif e.cases then s[#s+1] = '. '..rst(e.cases) end
+    local cc = e.ctlcells or e.ctl and e.ctl ~= e.test and tcells[e.ctl]
+    if cc then s[#s+1] = '. '..rst(cc:cov('Cells of the control')) end
+    local v = e.ref ~= nil and e.ctl ~= nil and e.kind ~= 'verification'
+    out[v][#out[v]+1] = '- '..table.concat(s)..'.'
+  end
+  local f = assert(io.open(M.dir..'/'..name..'_coverage.rst', 'w'))
+  if #out[true]  > 0 then f:write('**Validated.**\n\n', table.concat(out[true], '\n'), '\n\n') end
+  if #out[false] > 0 then f:write('**Verified, not validated.**\n\n', table.concat(out[false], '\n'), '\n') end
+  f:close()
+end
+
+-- figure <name>.pdf and <name>.png: curves = { { y=vector, label=, style= }, ... } against x
+-- (titles without '_', a subscript for gnuplot)
+-- log = 'xy' (default) or 'y'
+function M.figure (name, t)
+  local data, ys, legend, styles = { x=t.x }, {}, {}, {}
+  for i,c in ipairs(t.curves) do
+    local k = 'y'..i
+    data[k], ys[i], legend[k], styles[k] = c.y, k, c.label, c.style or 'linespoints'
+  end
+  local log = t.log or 'xy'
+  local pro = 'unset logscale\nset xtics autofreq\nset format x "% h"\nset key maxrows auto\n' -- settings stay
+            ..'set logscale '..log..'\nset format y "10^{%L}"\n'
+            ..(log == 'xy' and 'set format x "10^{%L}"\n' or '')..(t.prolog or '')
+  for _,ext in ipairs{'.pdf', '.png'} do
+    plot { data=data, x1y1={x=ys}, output=M.dir..'/'..name..ext, prolog=pro, title=t.title:gsub('_', ' '),
+           xlabel=t.xlabel, ylabel=t.ylabel, legend=legend, styles=styles, legendpos=t.legendpos or 'right top',
+           xrange=t.xrange, yrange=t.yrange }
+  end
+end
+
+-- vector of the values of the list t, zeros raised to the floor (log scale)
+function M.vec (t, floor)
+  local v = vector(#t)
+  for i=1,#t do v[i] = max(t[i], floor or 1e-99) end
+  return v
+end
+
+-- gnuplot closes the last file; wait for it (it runs behind the script, and the data files of the
+-- figures not yet drawn are removed when the script ends)
+function M.close ()
+  local mark = M.dir..'/.val_done'
+  os.remove(mark)
+  MAD.gplot:write('set output')
+  MAD.gplot:write('system "touch \''..mark..'\'"')
+  os.execute('for i in $(seq 600) ; do [ -f "'..mark..'" ] && break ; sleep 0.1 ; done ; rm -f "'..mark..'"')
+end
+
+return M

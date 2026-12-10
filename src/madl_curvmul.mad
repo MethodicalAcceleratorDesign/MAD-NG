@@ -34,10 +34,11 @@
  o-----------------------------------------------------------------------------o
 ]=]
 
-local min, max, ceil, log, sqrt in math
+local min, max, ceil, log, sqrt, pi in math
 
 local fabs, fchk, fval in MAD.gmath
 local eps in MAD.constant
+local warn in MAD
 
 -- locals ---------------------------------------------------------------------o
 
@@ -72,30 +73,57 @@ local ncmax = get_nc(nmul_max, 0)
 
 -- degrees of the curved field: damo and nmul, plus n such that the truncation c*(h*r)^n is below eps
 -- (measured: c ~ 1e-3 relative to the kick), with r the largest radius of the orbits in the element
--- (entry radius, slope, dispersion and curvature mismatch over its length, DKD: straight drifts)
-local function snm_auto (m, nmul, damo, eh, k0, dkd)
+-- (entry radius, slope, dispersion and curvature mismatch over its length, DKD: straight drifts, rs: orbit
+-- shift of the soft edges, bend_fringe, applied after this choice)
+local function snm_auto (m, nmul, damo, eh, k0, dkd, rs)
   local el, beta, chg = fabs(fval(m.el)), m.beam.beta, m.beam.charge
   local h, rm = fabs(fval(eh)), 0
   for i=1,m.npar do
     local x, px, y, py, pt = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py), fval(m[i].pt)
     local q  = m[i].beam and m[i].beam.charge or chg -- orbit curvature: k0*charge
     local dh = fabs(k0*q-fval(eh)) + (dkd and h or 0) -- DKD: orbit off by h l^2/2 even if k0 = h
-    local r = sqrt(x*x+y*y) + el*sqrt(px*px+py*py) + 0.5*el^2*(h*fabs(pt)/beta + dh)
+    local r = sqrt(x*x+y*y) + rs*fabs(k0*q) + el*sqrt(px*px+py*py) + 0.5*el^2*(h*fabs(pt)/beta + dh)
     rm = max(rm, r)
   end
   local hr = h*rm
   if hr >= 1 then return nmul_max end
   local n = hr > 0 and ceil(log(eps/1e-3)/log(hr)) or 0
+  -- curvature as a knob: the derivative of order j of h^n lowers its power by j, j up to the order of the
+  -- parameters (a knob of zero value keeps h^j only, exact)
+  if type(eh) ~= 'number' and fchk(eh, 0) and m.dapo > 0 then n = max(n, 1) + m.dapo - 1 end
   return max(damo, nmul-1) + n + 1
 end
 
-local function getanbnr (e, m, dkd)
+-- secnmul or strategy -2 below the automatic degree: the curved field is truncated, no longer derived
+-- from a potential, the map is not symplectic: warning once per command (first such element), not
+-- repeated by a later command for the same element and degrees (last warning kept)
+local snmw = {}
+
+local function snm_warn (e, m, snm, sna)
+  m.wsnm = true -- flag of the command
+  if snmw.knd == e.kind and snmw.nam == e.name and snmw.snm == snm and snmw.sna == sna then return end
+  snmw.knd, snmw.nam, snmw.snm, snmw.sna = e.kind, e.name, snm, sna
+  warn("%s '%s': secnmul=%d below the automatic degree %d, curved field truncated (no longer derived "..
+       "from a potential): the map is not symplectic (first such element, reported once)",
+       e.kind, e.name, snm, sna)
+end
+
+local function getanbnr (e, m, dkd, chk) -- chk: degree of the user checked (track)
   local nmul, damo, knl, ksl, eh, bfx, bfy, edir in m
 
   if nmul == 1 and not fchk(ksl[1],0) or e.kill_body then m.snm = 0 return end
 
-  local snm = min(nmul_max, m.snm == -1 and snm_auto(m, nmul, damo, eh, fval(knl[1])/max(fabs(fval(m.el)),1e-30), dkd) or
+  local k0  = (m.snm == -1 or chk) and fval(knl[1])/max(fabs(fval(m.el)),1e-30)
+  local fs  = fval(e.fshift or pi*pi/6) -- orbit shift of a soft edge over |k0 q| (fshift fh^2 b0, bend_fringe)
+  local f1  = fabs(2*fval(e.hgap or 0)*fval(e.fint or 0))^2*fabs(fs)
+  local f2  = fabs(2*fval(e.hgap or 0)*fval(e.fintx or e.fint or 0))^2*fabs(fval(e.fshiftx or fs))
+  local rs  = max(f1, f2)
+  local snm = min(nmul_max, m.snm == -1 and snm_auto(m, nmul, damo, eh, k0, dkd, rs) or
                             m.snm == -2 and     damo+1+ nmul    or m.snm)
+  if chk and m.snm ~= -1 and not m.wsnm then -- degree of the user: below the automatic degree?
+    local sna = min(nmul_max, snm_auto(m, nmul, damo, eh, k0, dkd, rs))
+    if snm < sna then snm_warn(e, m, snm, sna) end
+  end
   local nc = get_nc(snm,0)
 
   m.snm, eh = snm, edir*eh

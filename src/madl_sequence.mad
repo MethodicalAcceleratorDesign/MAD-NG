@@ -674,6 +674,12 @@ function flatten_asm (elm, flat, sref, idx, dir)
   local exi = elm { entexi=-1, l=0, lrad := elm.l, [1]=false, lnk_=ent }
   ent.lnk_ = exi
 
+  -- misalign written on the entry or the exit is written on both, as seq.A (local to the sequence), the
+  -- frames of the entry and of the exit closure stay consistent; other keys as any element
+  local nidx = getmetatable(ent).__newindex
+  local mm = { __newindex = \s,k,v -> do nidx(s,k,v) if k == 'misalign' then nidx(s.lnk_,k,v) end end }
+  ent:set_metamethods(mm) ; exi:set_metamethods(mm)
+
   if elm.l > 0
   then exi.at, exi.from = elm.l, ent -- elm.name.."{-2}"
   else exi.at, exi.from = 0    , "prev"
@@ -687,7 +693,14 @@ function flatten_asm (elm, flat, sref, idx, dir)
   if is_nil(elst[1]) then
     warn("empty assembly '%s' detected in sequence '%s'", elm.name, snam)
   else
+    local i0 = idx
     idx = flatten_line(elst, flat, sref, idx, dir)
+    for i=i0,idx-1 do -- the positions after it were reversed (build error without its cause)
+      if flat[i].kind == 'changedir' then
+        errorf("invalid changedir '%s' in assembly '%s' (an assembly is a rigid frame that does not "
+             .."reverse the beam: place the changedir outside the assembly)", flat[i].name, elm.name)
+      end
+    end
   end
   if cref and cref.misalign then
     local mis = cref.misalign
@@ -917,6 +930,9 @@ local function copy_mm (seq, name_)
     cdat[i] = cpe[e]
     cdat.spos[i], cdat.upos[i], cdat.ds[i], cdat.algn[i], cdat.elgn[i] =
     data.spos[i], data.upos[i], data.ds[i], data.algn[i], data.elgn[i]
+  end
+  for e,c in pairs(cpe) do -- assembly entry/exit: link to the copied twin (was the original one)
+    if e.lnk_ then c.lnk_ = cpe[e.lnk_] end
   end
 
   build_idx(cdat)
@@ -1228,12 +1244,15 @@ end
 
 local function misalign (seq, knd_, mis, rng_, sel_)
   assert(is_sequence(seq), "invalid argument #1 (sequence expected)")
-  if not is_string(knd_) and is_nil(sel_) then
+  local shifted = not is_string(knd_) and is_nil(sel_)
+  if shifted then
     knd_, mis, rng_, sel_ = nil, knd_, mis, rng_ -- right shift
   end
   local knd = knd_ or 'error'
   assert(knd == 'error' or knd == 'place',
                            "invalid argument #2 (misalignment kind expected)")
+  assert(is_nil(mis) or is_callable(mis) or is_mappable(mis), -- before the range: no silent no-op
+         "invalid argument #"..(shifted and 2 or 3).." (iterable or callable expected)")
   local data = knd == 'error' and seq.__dat.elgn or seq.__dat.algn
 
   -- case of single element

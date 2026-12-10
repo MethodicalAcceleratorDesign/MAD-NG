@@ -4805,6 +4805,63 @@ function TestMatrixLapack:testDet()
   end
 end
 
+-- 2x2: ad-bc in twice the working precision, exact when the result is representable (was ad-bc plain:
+-- 3.7e-9 relative for a = d = 1+2^-27, b = c = 1), real and complex, against the 3x3 block of LAPACK
+-- (control: plain rounding); huge entries (split overflow) give the plain ad-bc
+function TestMatrixLapack:testDet2x2Cancel()
+  local a, ref = 1+2^-27, 2^-26+2^-54
+  assertEquals( matrix{{a,1},{1,a}}:det(), ref )
+  assertEquals( matrix{{1,a},{a,1}}:det(), -ref )
+  assertTrue( matrix{{a,1,0},{1,a,0},{0,0,1}}:det() ~= ref ) -- control: plain rounding
+  local ca = complex(a, 0)
+  assertEquals( cmatrix{{ca,1},{1,ca}}:det(), complex(ref, 0) )
+  local cb = complex(1, 2^-27) -- cb^2-1 = -2^-54 + i 2^-26 exactly
+  assertEquals( cmatrix{{cb,1},{1,cb}}:det(), complex(-2^-54, 2^-26) )
+  assertEquals( matrix{{1e305,2},{3,1e-300}}:det(), 1e305*1e-300 - 6 )
+end
+
+-- imatrix: rand(m, n) and random(f_, m, n) give integers in [m, n] by the Lua generator math.random(m, n)
+-- (same draws for the same math.randomseed), or by a generator f(m, n) given by the user; every value
+-- reached; no interval, an empty, non-integer or out of int32 interval, and randn are errors
+-- (was: MAD generator truncated; before: always 0 for rand and random(), values of [0,1) truncated)
+function TestMatrixInPlaceII:testImatrixRand()
+  local imatrix in MAD
+  local randomseed, random in math
+  local r = {}
+  randomseed(123) ; for k=1,2000 do r[k] = random(-3, 5) end
+  randomseed(123) ; local i = imatrix(2000):rand(-3, 5)
+  randomseed(123) ; local j = imatrix(2000):random(nil, -3, 5)
+  local seen = {}
+  for k=1,2000 do
+    assertEquals( i[k], r[k] )
+    assertEquals( j[k], r[k] )
+    seen[i[k]] = true
+  end
+  for v=-3,5 do assertTrue( seen[v], 'value '..v..' never drawn' ) end
+  local c = imatrix(3):rand(7, 7) ; for k=1,3 do assertEquals( c[k], 7 ) end
+  local e = imatrix(500):rand(-2^31, 2^31-1)                          -- full int32 interval
+  for k=1,500 do assertTrue( e[k] >= -2^31 and e[k] < 2^31 ) end
+  -- generator of the user, compatible with math.random(m, n)
+  local cnt, args = 0, {}
+  local f = \m,n -> do cnt = cnt+1 ; args[1], args[2] = m, n ; return n - cnt % (n-m+1) end
+  local u = imatrix(2,3):random(f, 10, 13)
+  assertEquals( cnt, 6 ) ; assertEquals( args, {10, 13} )
+  for k=1,6 do assertEquals( u[k], 13 - k % 4 ) end
+  -- errors
+  local msg = 'invalid arguments #2 and #3 (int32 m <= n expected, imatrix:rand(m, n))'
+  assertErrorMsgContains( msg, \-> imatrix(2):rand() )
+  assertErrorMsgContains( msg, \-> imatrix(2):rand(5, 3) )                -- math.random(5, 3) gives 4
+  assertErrorMsgContains( msg, \-> imatrix(2):rand(0, 1.5) )              -- math.random(0, 1.5) accepts
+  assertErrorMsgContains( msg, \-> imatrix(2):rand(2^31, 2^31+5) )        -- int32 (was silent overflow)
+  assertErrorMsgContains( msg, \-> imatrix(2):rand(-2^31-1, 0) )
+  msg = 'invalid arguments #3 and #4 (int32 m <= n expected, imatrix:random(f_, m, n))'
+  assertErrorMsgContains( msg, \-> imatrix(2):random() )                  -- was always 0
+  assertErrorMsgContains( msg, \-> imatrix(2):random(f) )
+  assertErrorMsgContains( msg, \-> imatrix(2):random(nil, 5, 3) )
+  assertErrorMsgContains( 'invalid argument #2 (callable expected)', \-> imatrix(2):random(1, 2) )
+  assertErrorMsgContains( 'randn undefined for imatrix, use rand(m, n)', \-> imatrix(2):randn() )
+end
+
 function TestMatrixErr:testEigen()
   local msg = {
     "matrix must be square"                  ,

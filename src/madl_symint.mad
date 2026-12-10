@@ -178,7 +178,8 @@ end
 -- helper ---------------------------------------------------------------------o
 
 local function get_slc (elm, mflw, lw)
-  local slc = elm.nslice or mflw.nslice
+  local adp = mflw.adpslc -- slices raised by adaptive=true (command)
+  local slc = adp and adp[elm] or elm.nslice or mflw.nslice
 
   if is_function(slc) then
     slc = slc(elm, mflw, lw)
@@ -736,7 +737,7 @@ local function KMK10 (elm, mflw, lw, thick, kick)
 
   chckflw(elm, mflw)
 
-  -- nsl*(9 kicks + 7 thicks)
+  -- nsl*(9 kicks + 8 thicks)
       mflw.nlw = lw0 ; fsl(elm, mflw, lw0, off+sln)
   for i=1,nsl do
     local lwi = lwn or lw*slc[sln+i*dir] ; mflw.clw = mflw.clw + lwi
@@ -786,7 +787,7 @@ local function KMK12 (elm, mflw, lw, thick, kick)
 
   chckflw(elm, mflw)
 
-  -- nsl*(11 kicks + 9 thicks)
+  -- nsl*(11 kicks + 10 thicks)
       mflw.nlw = lw0 ; fsl(elm, mflw, lw0, off+sln)
   for i=1,nsl do
     local lwi = lwn or lw*slc[sln+i*dir] ; mflw.clw = mflw.clw + lwi
@@ -1016,6 +1017,63 @@ end
 
 local GLK2, GLK4, GLK6, GLK8 = glk_int(2), glk_int(4), glk_int(6), glk_int(8)
 
+-- Gauss-Lobatto integrator ---------------------------------------------------o
+
+-- n nodes (3..6) with kicks at both ends: n kicks k[1..n] around the n-1 thick maps d[1..n-1], quadrature
+-- of order 2n-2 of the kicks along the thick map, i.e. the map exact to first order in the kicks (pure
+-- quadrupole TKT: its kicks hold the non-paraxial drift only, see etrck quad_lobatto); n = 3 is Simpson
+-- (KMK4). Nodes and weights on (0,1): [Abramowitz72] p888 25.4.32, d and k symmetric by construction
+local lob_cf = {}
+
+do
+  local s5, s37, s7 = sqrt(1/5), sqrt(3/7), sqrt(7)
+  local a, b = sqrt(1/3-2*s7/21), sqrt(1/3+2*s7/21)
+  local c = { [3]={0, 1/2}, [4]={0, (1-s5)/2}, [5]={0, (1-s37)/2, 1/2}, [6]={0, (1-b)/2, (1-a)/2} } -- nodes
+  local w = { [3]={1/6, 4/6}, [4]={1/12, 5/12}, [5]={1/20, 49/180, 16/45},                        -- weights
+              [6]={1/30, (14-s7)/60, (14+s7)/60} }                                                -- (first half)
+  for n=3,6 do
+    local d, k, h, sd = {}, {}, #c[n], 0
+    for j=1,h-1 do d[j], d[n-j], sd = c[n][j+1]-c[n][j], c[n][j+1]-c[n][j], sd+2*(c[n][j+1]-c[n][j]) end
+    if n%2 == 0 then d[h] = 1-sd end -- thick map of the middle
+    for j=1,h do k[j], k[n+1-j] = w[n][j], w[n][j] end
+    lob_cf[n] = { n=n, d=d, k=k, cd=ffi.new('num_t[?]', n-1, d), ck=ffi.new('num_t[?]', n, k) }
+  end
+end
+
+local function LOB (elm, mflw, lw, thick, kick)
+  local cf = lob_cf[mflw.lobn] -- number of nodes, set by the caller (one function: same call site for all)
+  local n, d, k = cf.n, cf.d, cf.k
+  local nsl, lwn, slc, sln, dir = get_slc(elm, mflw, lw)
+  local fsl = mflw.atslice
+  local flw = xflw_(mflw, thick)
+  local off = (dir-1)/2
+  local lw0 = lwn or lw*slc[sln+dir]
+
+  chckflw(elm, mflw)
+
+  -- nsl*(n kicks + n-1 thicks)
+      mflw.nlw = lw0 ; fsl(elm, mflw, lw0, off+sln)
+  for i=1,nsl do
+    local lwi = lwn or lw*slc[sln+i*dir] ; mflw.clw = mflw.clw + lwi
+    ::redo::
+    if flw then
+      _C.mad_trk_slice_lob(flw, lwi, thick, kick, n, cf.cd, cf.ck)
+    else
+      for j=1,n-1 do
+       kick(elm, mflw, lwi * k[j], (2*j-n-1)*dir)
+      thick(elm, mflw, lwi * d[j], (2*j-n  )*dir)
+      end
+       kick(elm, mflw, lwi * k[n], (n-1)*dir)
+    end
+      mflw.nlw = lwn or slc[sln+(i+1)*dir] and lw*slc[sln+(i+1)*dir] -- next slice
+      fsl(elm, mflw, lwi, off+sln+i*dir)
+    if mflw.redo then
+      if mflw.debug >= 2 then printf("sympint: redo\n") end
+      goto redo
+    end
+  end
+end
+
 -- Runge-Kutta-Nystrom integrators --------------------------------------------o
 
 -- TODO...
@@ -1068,6 +1126,12 @@ M.KMK[ 5], M.KMK[ 6] = KMK6 , KMK6
 M.KMK[ 7], M.KMK[ 8] = KMK8 , KMK8
 M.KMK[ 9], M.KMK[10] = KMK10, KMK10
 M.KMK[11], M.KMK[12] = KMK12, KMK12
+
+-- LOB is a scheme for 2nd order thick maps with kicks of first order (QUAD), nodes in mflw.lobn
+M.LOB = LOB
+
+-- nodes of Gauss-Lobatto by number (3..6): thick maps d between the kicks k
+M.lobatto = lob_cf
 
 -- GLK is a scheme for fields running along the body (RF)
 M.GLK[1], M.GLK[2] = GLK2, GLK2

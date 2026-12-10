@@ -79,7 +79,7 @@ struct cflw { // must be identical to def of 3 variants in madl_etck.mad!!
 
   // fringes
   int frng, fmax;
-  MP e, h, a, fint, hgap, f1, f2;
+  MP e, h, a, fint, fsh, hgap, f1, f2;
 
   // patches, misalignments & tilt
   bool rot, trn;

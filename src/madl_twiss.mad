@@ -25,13 +25,14 @@
 
 local assert, error, table in _G
 
-local abs, min, max, sqrt, floor in math
+local abs, min, max, sqrt, floor, pi in math
 
-local command, track, cofind, option, warn, vector, matrix, range in MAD
+local command, track, cofind, option, warn, vector, matrix, range, _C in MAD
+local ffistr = require 'ffi'.string
 local normal, optfun, map2bet, bet2map, chr2bet, syn2bet, unroll,
       ofname, ofcname, ofhname, ofchname, msort, par2vec, pt2beta,
       tw2dp                                                       in MAD.gphys
-local sign, frac                                                  in MAD.gmath
+local sign, frac, fval                                            in MAD.gmath
 local chain, achain                                               in MAD.gfunc
 local tblcat, assertf, printf                                     in MAD.utility
 local lbool                                                       in MAD.gfunc
@@ -92,7 +93,7 @@ end
 
 local cvtlst = { 'deltap',
   'q1', 'q2', 'q3', 'dq1', 'dq2', 'dq3', 'alfap','etap','gammatr',
-  'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8', 'jx', 'je',
+  'synch_1','synch_2','synch_3','synch_4','synch_5','synch_6','synch_8', 'jx', 'jy', 'je',
   'ex', 'ey', 'et'
 }
 
@@ -101,6 +102,16 @@ local bsname = { 'sigx', 'sigpx', 'sigy', 'sigpy', 'sigt', 'sigpt' }
 local function check_chrom (chrom, mflw)
   assert(not chrom or mflw.npar == mflw.tpar,
          "twiss chrom requires valid nominal and off-momentum orbits (unstable/singular/lost particle)")
+end
+
+-- value of the summary computed with the TPSA functions in NaN mode (see exec1): out of the domain of a
+-- function (or NaN), 0 as for an unstable plane, named for the warning
+local function sum_val (tw, name, f)
+  local n = _C.mad_tpsa_dcnt
+  local v = f()
+  if _C.mad_tpsa_dcnt == n and v == v then return v end
+  tw.sumdom = tw.sumdom or {} ; tw.sumdom[#tw.sumdom+1] = name
+  return 0
 end
 
 local function fill_sum (mflw)
@@ -120,7 +131,7 @@ local function fill_sum (mflw)
 
   -- momentum compaction & phase slip factors, gamma transition
   local npar, ofun, chrm, rint, q1, q2, q3, dq1, dq2, dq3, nf0,
-        synch_1, synch_2, synch_3, synch_4, synch_5, synch_6, synch_8, jx, je,
+        synch_1, synch_2, synch_3, synch_4, synch_5, synch_6, synch_8, jx, jy, je,
         ex, ey, et, ems, alfap, etap, gammatr, bsiz, bsid, bsw, nrow in __twdat
   local beam, len = mflw.beam, mtbl.length
 
@@ -165,15 +176,15 @@ local function fill_sum (mflw)
       elseif mo >= 2 and is_nform(nf0[id].nf) then
         --print("dq(NF)")
         local nf, dq4 = nf0[id].nf, m.__dq4 -- with cavities: dq of the map without cavities
-        dq1[id] = dq4 and dq4[1] or nf:dq1{1}
-        dq2[id] = dq4 and dq4[2] or nf:dq2{1}
-        dq3[id] = nf:dq3{1}
+        dq1[id] = sum_val(__twdat, 'dq1', \-> dq4 and dq4[1] or nf:dq1{1})
+        dq2[id] = sum_val(__twdat, 'dq2', \-> dq4 and dq4[2] or nf:dq2{1})
+        dq3[id] = sum_val(__twdat, 'dq3', \-> nf:dq3{1})
       elseif mo >= 2 then
         --print("dq(OF)")
         local m0, mt, mt0 = nf0[id].nf.ar, {nq=of.nq, rank=of.rank}, nf0[id].mt -- planes of the end and the start
-        dq1[id] = optfun(m, "dmu1_", nil, nil, mt, m0, mt0)
-        dq2[id] = optfun(m, "dmu2_", nil, nil, mt, m0, mt0)
-        dq3[id] = q3[id]~=0 and optfun(m, "dmu3_", nil, nil, mt, m0, mt0) or 0
+        dq1[id] = sum_val(__twdat, 'dq1', \-> optfun(m, "dmu1_", nil, nil, mt, m0, mt0))
+        dq2[id] = sum_val(__twdat, 'dq2', \-> optfun(m, "dmu2_", nil, nil, mt, m0, mt0))
+        dq3[id] = q3[id]~=0 and sum_val(__twdat, 'dq3', \-> optfun(m, "dmu3_", nil, nil, mt, m0, mt0)) or 0
       end
 
       if q1[id] == 0 or abs(dq1[id]) < ofun_tol then dq1[id] = 0 end
@@ -200,9 +211,11 @@ local function fill_sum (mflw)
         synch_5[id] = of.synch_5
         synch_6[id] = of.synch_6
         synch_8[id] = of.synch_8
-        -- damping partition numbers (Sands): Jx = 1 - I4/I2, Je = 2 + I4/I2 (0 without bends)
-        local r = (of.synch_2 or 0) ~= 0 and of.synch_4/of.synch_2 -- nil: thin lattice
-        jx[id], je[id] = r and 1-r or 0, r and 2+r or 0
+        -- damping partition numbers (Sands) of the modes: Jx = 1 - I4x/I2, Jy = 1 - I4y/I2, Je = 2 + I4/I2
+        -- (0 without bends), I4y the part of I4 of mode 2 (coupling, rolled bends: syn2bet), I4x = I4 - I4y
+        local r  = (of.synch_2 or 0) ~= 0 and of.synch_4/of.synch_2 -- nil: thin lattice
+        local ry = r and (of.synch_4y or 0)/of.synch_2
+        jx[id], jy[id], je[id] = r and 1-(r-ry) or 0, r and 1-ry or 0, r and 2+r or 0
       end
 
       -- emittances: equilibrium (radiate): J = l2*(J + <dJ>), excitation in the initial frame
@@ -254,17 +267,96 @@ local function fill_sum (mflw)
   end
 end
 
+-- least equal slices of e with steps below half a turn at uniform phase, from the least true step s of one of
+-- its slices (turns, s in (1/2,1)): n > 2 s ns; nil: slices not a number (weights, function) or above 1000
+local function lost_nslice (e, mflw, s)
+  local adp = mflw.adpslc
+  local ns = adp and adp[e] or e.nslice or mflw.nslice
+  if not is_number(ns) then return nil end
+  ns = max(ns, mflw.nslc)
+  local n = max(floor(2*s*ns)+1, ns+1)
+  return n <= 1000 and n or nil
+end
+
+local function lost_warn (e, n, same) -- same: more slices do not change the step (thin map)
+  warn("twiss: phase advance of a slice of '%s' above half a turn, mu1 or mu2 short of one turn "
+     .."(nearest turn); %s", e.name, same and "its slices do not change the step (thin map)"
+                                     or "raise its nslice"..(n and " (nslice="..n.." recommended)" or ""))
+end
+
+-- number of equal slices of e (as symint get_slc), nil: weights or function
+local function nslice_of (e, mflw)
+  local adp = mflw.adpslc
+  local s = adp and adp[e] or e.nslice or mflw.nslice
+  return is_number(s) and max(s, mflw.nslc) or nil
+end
+
+-- position of the action islc in the slices of e (0 at the entry, nsl at the exit)
+local function slice_pos (e, mflw, islc)
+  if islc >= 0 then return islc end
+  if islc == -1 or islc == -3 then return 0 end
+  return nslice_of(e, mflw) -- exit, ending (nil: weights)
+end
+
+-- turns of the phase of the step (span slices of e) in its focusing plane, for a pure straight quadrupole
+-- body only (focusing k = k1 charge edir / P constant along the step, see gphys qrt.turns); nil: other
+-- elements, multipoles beyond the gradient, tilt, angle, DKD asked, slices as weights (detection kept)
+local nz = \x -> x ~= nil and fval(x) ~= 0
+local function quad_turns (e, mflw, m, span)
+  if not span or span <= 0 or e.kind ~= 'quadrupole' or e.kill_body or (e.model or mflw.model) == 'DKD'
+     or nz(e.angle) or nz(e.tilt) or nz(e.k1s) or nz(e.k2) or nz(e.k2s) then return end
+  local nsl, l, knl, ksl, dknl, dksl = nslice_of(e, mflw), fval(e.l), e.knl, e.ksl, e.dknl, e.dksl
+  if not nsl or not (l > 0) then return end
+  for _,t in ipairs{knl or {}, ksl or {}, dknl or {}, dksl or {}} do
+    for i=3,#t do if nz(t[i]) then return end end
+  end
+  local b  = m.beam or mflw.beam
+  local pt = fval(m.pt:get0())
+  local k  = (fval(e.k1 or 0) + (fval(knl and knl[2] or 0) + fval(dknl and dknl[2] or 0))/l) * b.charge * mflw.edir
+  local t  = sqrt(abs(k)/sqrt(1+2/b.beta*pt+pt*pt))*l*span/(nsl*2*pi)
+  if k > 0 then return t, nil elseif k < 0 then return nil, t end
+end
+
 -- optical functions (and chromatic) of the damaps of the flow at its current point
-local function ofun_update (mflw)
-  local ofun, chrm, npar, cdpt in mflw.__twdat
+local function ofun_update (mflw, elm, islc)
+  local tw = mflw.__twdat
+  local ofun, chrm, npar, cdpt in tw
   check_chrom(chrm, mflw)
+
+  -- slices of the element of the step (forward: elm, from the previous point or its entry; backward: the
+  -- element of the previous point, to here or its entry)
+  local pos = islc and slice_pos(elm, mflw, islc)
+  local fwd = mflw.sdir > 0
+  local se  = fwd and elm or tw.ofelm
+  local span
+  if pos and se then
+    if tw.ofelm == elm and tw.ofeidx == mflw.eidx then -- same pass (implicit drifts share the index)
+      span = tw.ofpos and (fwd and pos-tw.ofpos or tw.ofpos-pos)
+    else span = fwd and pos or tw.ofpos end
+  end
 
   -- map to beta0 block
   for i=1,mflw.npar do
     local m = mflw[i]
-    ofun[m.id].roll = mflw.frot -- frame of the element
-    map2bet(m, ofun[m.id])
+    local of = ofun[m.id]
+    of.roll = mflw.frot -- frame of the element
+    if se then of.foc1, of.foc2 = quad_turns(se, mflw, m, span) end
+    map2bet(m, of)
+    if of.lost then -- phase step above half a turn in an uncoupled plane (see map2bet): once per command
+      local s = of.lost ; of.lost = nil
+      if not tw.lostwrn then -- the step ends here forward, at the previous update backward (exit first)
+        local e = mflw.sdir < 0 and tw.ofelm or elm
+        local n = lost_nslice(e, mflw, s)
+        tw.lostwrn = true
+        if n and mflw.adaptive and not tw.cont and (e.model or mflw.model) ~= 'DKD' then
+          tw.adapt = {e, n, s} -- twiss run again with n slices of e (exec), no warning
+        else
+          lost_warn(e, n)
+        end
+      end
+    end
   end
+  tw.ofelm, tw.ofpos, tw.ofeidx = elm, pos, mflw.eidx
 
   -- chromatic functions
   if chrm then
@@ -288,7 +380,7 @@ local function fill_row (elm, mflw, lw, islc)
 
   -- optical functions of this point (twissact computes them only where twiss needs them)
   local tw = mflw.__twdat
-  if tw.nofun ~= tw.nact then ofun_update(mflw) ; tw.nofun = tw.nact end
+  if tw.nofun ~= tw.nact then ofun_update(mflw, elm, islc) ; tw.nofun = tw.nact end
 
 -- printf("tw_fill: islc=%2d, nrow=%4d, elm=%s\n", islc, nrow, elm.name)
 
@@ -395,7 +487,7 @@ local function twissact (elm, mflw, lw, islc)
 
   -- optical functions (backward: the physical entry is reached last, update for syn2bet)
   if std or fst and tw.rint and mflw.sdir < 0 then
-    ofun_update(mflw) ; tw.nofun = tw.nact
+    ofun_update(mflw, elm, islc) ; tw.nofun = tw.nact
   end
 
   -- synchrotron integrals
@@ -768,7 +860,7 @@ local twheader = {
   'chrom', 'coupling', 'radint', 'trkopt', 'trkrdt', 'length',
   -- see also cvtlst above
   'q1', 'q2', 'q3', 'dq1', 'dq2', 'dq3', 'alfap', 'etap', 'gammatr',
-  'synch_1', 'synch_2', 'synch_3', 'synch_4', 'synch_5', 'synch_6', 'synch_8', 'jx', 'je',
+  'synch_1', 'synch_2', 'synch_3', 'synch_4', 'synch_5', 'synch_6', 'synch_8', 'jx', 'jy', 'je',
   'ex', 'ey', 'et',
 }
 
@@ -831,6 +923,7 @@ local function twiss_init (self, mflw)
   __twdat.synch_6 = table.new(n,0)
   __twdat.synch_8 = table.new(n,0)
   __twdat.jx      = table.new(n,0)
+  __twdat.jy      = table.new(n,0)
   __twdat.je      = table.new(n,0)
   __twdat.ex      = table.new(n,0)
   __twdat.ey      = table.new(n,0)
@@ -1030,7 +1123,7 @@ end
 
 local _id = {} -- identity (unique)
 
-local function exec (self)
+local function exec1 (self)
   local mflw
 
   assert(not (self.dpder and (self.trkrdt or self.saveanf or self.savemap)),
@@ -1044,6 +1137,9 @@ local function exec (self)
     mflw.info  = self.info  or mflw.info
     mflw.debug = self.debug or mflw.debug
     assert(is_integer(mflw.nstep), "invalid number of steps (integer expected)")
+    if mflw.__twdat then -- continued: a new command (warning once), not run again under adaptive (warning)
+      mflw.__twdat.cont, mflw.__twdat.lostwrn = true, nil
+    end
   else
     mflw = make_mflow(self) -- the real work is done here!
     mflw.__twss = _id
@@ -1063,12 +1159,76 @@ local function exec (self)
   check_chrom(mflw.__twdat.chrm, mflw)
 
   -- finalise twiss calculation (tunes, chromas, etc)
+  -- the TPSA functions give NaN instead of a domain error, as in track (e.g. 1/sqrt of the damping per mode
+  -- of a map far from symplectic in rounding: coarse integration), with a warning; restored after
   if not ei and mtbl then
-    fill_sum(mflw)
-    if self.dpder then tw2dp(mflw.mtbl) end
+    local dnan = _C.mad_tpsa_dnan
+    _C.mad_tpsa_dnan, _C.mad_tpsa_dcnt = 1, 0
+    local ok, err = pcall(function () fill_sum(mflw) ; if self.dpder then tw2dp(mflw.mtbl) end end)
+    local dcnt = _C.mad_tpsa_dcnt
+    _C.mad_tpsa_dnan, _C.mad_tpsa_dcnt = dnan, 0
+    if not ok then error(err, 0) end
+    -- never a NaN in the header: 0 as for an unstable plane, named (sum_val and this check)
+    local dom = mflw.__twdat.sumdom or {}
+    for i=2,#cvtlst do -- skip deltap
+      local k = cvtlst[i]
+      local v = mtbl[k]
+      if is_number(v) then
+        if v ~= v then mtbl[k], dom[#dom+1] = 0, k end
+      elseif is_iterable(v) then
+        for j=1,#v do if v[j] ~= v[j] then v[j], dom[#dom+1] = 0, k end end
+      end
+    end
+    if #dom > 0 then
+      warn("twiss: %s out of the domain of a function%s, set to 0 as for an unstable plane (map far from "
+         .."symplectic in rounding: integration too coarse?)", table.concat(dom, ", "),
+           dcnt ~= 0 and " ("..ffistr(_C.mad_tpsa_dmsg)..")" or "")
+    elseif dcnt ~= 0 then
+      warn("twiss: a function of the summary out of its domain (%s), no value of the summary changed",
+           ffistr(_C.mad_tpsa_dmsg))
+    end
   end
 
   return mflw.mtbl, mflw, ei
+end
+
+-- option adaptive (USER 2026-12-08): a phase step of a slice above half a turn (ofun_update) gives the least
+-- equal slices of its element below half a turn; the twiss is run again with them, until no step is lost:
+-- true, set on the element for the run and restored after (the element unchanged), 'save', kept on the element.
+-- Only raised (n > slices), never under DKD asked, slices given as weights or a function kept (the warning);
+-- stopped with the warning when more slices do not change the step (thin map), its slices restored
+local twvars = {'atsave', 'atentry', 'atslice', 'atexit', 'chrom', 'deltap', 'radiate', 'O0', 'nocavity'}
+
+local function exec (self)
+  if self.mflow or not self.adaptive then return exec1(self) end
+  local var, old, stp, back = {}, {}, {}, {} -- variables of the command changed by a run, own nslice of the
+  for _,k in ipairs(twvars) do var[k] = self:raw_get(k) end -- elements raised, their lost step, restored
+  local ok, mtbl, mflw, ei
+  repeat
+    ok, mtbl, mflw, ei = pcall(exec1, self)
+    local adp = ok and mflw and mflw.__twdat and mflw.__twdat.adapt
+    if adp then
+      local e, n, s = adp[1], adp[2], adp[3]
+      if old[e] == nil then old[e] = { e:raw_get 'nslice' } end
+      if stp[e] and s > stp[e]-1e-9 then -- more slices did not change the step (thin map): warning, no run
+        lost_warn(e, nil, true) ; back[e], adp = true, nil
+      else
+        stp[e], e.nslice = s, n
+        for _,k in ipairs(twvars) do self:raw_set(k, var[k]) end
+      end
+    end
+  until not adp
+  for e,v in pairs(old) do -- true: element unchanged, the slices kept by the flow for its continuations
+    if back[e] then e:raw_set('nslice', v[1])                    -- (mflow=); 'save': kept on the element;
+    elseif self.adaptive ~= 'save' then                          -- slices that did not help: restored
+      if ok and mflw then
+        local t = mflw.adpslc ; if not t then t = {} ; mflw.adpslc = t end ; t[e] = e:raw_get 'nslice'
+      end
+      e:raw_set('nslice', v[1])
+    end
+  end
+  if not ok then error(mtbl, 0) end
+  return mtbl, mflw, ei
 end
 
 -- attributes set to nil will use the default from track by inheritance
@@ -1097,9 +1257,12 @@ local twiss = command 'twiss' {
   nstep=nil,         -- number of elements to track for last phase        (trck)
   nslice=nil,        -- number of slices (or len-frac) for each element   (trck)
   method=nil,        -- method or order for integration (1 to 8)          (trck)
-  model=nil,         -- model for integration ('DKD' or 'TKT')            (trck)
+  model=nil,         -- model for integration ('DKD', 'TKT' or 'KMK')     (trck)
   mapdef=2,          -- always use damap formalism (true => {xy=1})       (twss)
   secnmul=nil,       -- maximum number of curved multipoles for bends     (trck)
+  mthtol=nil,        -- error accepted by the automatic method            (trck)
+  mthquad=nil,       -- pure quadrupole in the automatic method           (trck)
+  adaptive=nil,      -- nslice raised where recommended (true, 'save')    (trck)
   implicit=nil,      -- slice implicit elements too                       (trck)
   misalign=nil,      -- consider misalignment errors                      (trck)
   aperture=nil,      -- default aperture                                  (trck)

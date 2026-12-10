@@ -4516,6 +4516,170 @@ function TestMTable:testWriteReadRange () -- range with non integer step
   assertEquals({u.rng, u.r[1], u.r[2]}, {t.rng, t.r[1], t.r[2]})
 end
 
+-- logranges written and read back (USER 2026-12-05, write then read = identity; were removed from the
+-- columns, header %?): type %ll of the column and of the header field, value written as a range
+-- (start..stop[..step], step omitted for e, the default). Checked: columns number, range and logrange,
+-- range and logranges in the header (default step, from size), same types and values at the default
+-- numfmt for decimal values, and for a step from a size at 17 digits (at 10 digits: rounded as a number)
+function TestMTable:testWriteReadLogrange ()
+  local range, logrange, nlogrange, option in MAD
+  local is_range, is_logrange in MAD.typeid
+  local t = mtable 'tlr' { 'x', 'r', 'lr', hr=range(1,10,2), hl=logrange(1,1000,10), he=logrange(2,50),
+                           hn=nlogrange(1e-3,1e3,13) }
+  t.header = {'name', 'hr', 'hl', 'he', 'hn'}
+  t = t + {1.5, range(0,1,0.25), logrange(1,100,10)} + {2, range(-3,3), logrange(1e-6,1e-2,10)}
+        + {3, range(5,1,-1), nlogrange(1e-3,1e3,13)}
+  local fnam = rundir('logrange.tfs')
+  for _,fmt in ipairs{false, '% -.17g'} do
+    local f0 = option.numfmt ; if fmt then option.numfmt = fmt end
+    local ok, err = pcall(t.write, t, fnam)
+    option.numfmt = f0
+    assertTrue(ok, err)
+    local u = mtable:read(fnam)
+    local msg = ' numfmt '..tostring(fmt)
+    assertTrue(is_range(u.hr) and is_logrange(u.hl) and is_logrange(u.he) and is_logrange(u.hn), msg)
+    assertEquals({u.hr, u.hl, u.he}, {t.hr, t.hl, t.he}, msg)
+    assertEquals(u.hn == t.hn, fmt ~= false, msg)                  -- step from size: rounded at 10 digits
+    assertEquals(#u, #t, msg)
+    for i=1,#t do
+      assertTrue(is_number(u.x[i]) and is_range(u.r[i]) and is_logrange(u.lr[i]), msg..' row '..i)
+      assertEquals({u.x[i], u.r[i]}, {t.x[i], t.r[i]}, msg..' row '..i)
+      assertEquals(u.lr[i] == t.lr[i], i < 3 or fmt ~= false, msg..' row '..i)
+    end
+  end
+end
+
+-- columns not written by write (table, cdata other than complex, range, logrange) and header fields
+-- written as %? (tostring, read back as strings: testWriteReadUnknownType): one warning per write with
+-- their names and types
+-- (USER 2026-12-05, was silent); those whose name starts with _ (private binary cdata in the slots)
+-- silently. Checked: tpsa, matrix and table columns and a matrix header field warned once, _x and _hm
+-- not; the tables of twiss (coupling, chrom, savemap), track (damap, savemap) and survey: no warning
+function TestMTable:testWriteNotWrittenWarn ()
+  local damap, matrix, beam, sequence, twiss, track, survey in MAD
+  local quadrupole, sbend, marker in MAD.element
+  local ffi = require 'ffi'
+  local function nwarn (f) local n = ffi.C.mad_warn_count ; f() ; return ffi.C.mad_warn_count - n end
+  local X = damap {nv=6, mo=2}
+  local t = mtable 'tnw' { 'a', 'x', '_x', 'm', 'o', _hm=matrix(2), hm=matrix(2) }
+  t.header = {'name', '_hm', 'hm'}
+  t = t + {1, X.x, X.px, matrix(2), {1,2}} + {2, X.y, X.py, matrix(2), {3}}
+  local fnam = rundir('notwritten.tfs')
+  assertEquals(nwarn(\-> t:write(fnam)), 1)
+  local f = assert(io.open(fnam)) ; local s = f:read('*a') ; f:close()
+  assertEquals(s:match('\n%* ([^\n]-)%s*\n'), 'a')                    -- only the column a written
+  local p = mtable 'tnp' { 'a', '_x' } + {1, X.x} + {2, X.y}
+  assertEquals(nwarn(\-> p:write(fnam)), 0)
+  local seq = sequence 'tnwseq' { l=10, refer='entry', quadrupole 'qf' {at=1, l=1, k1=0.3},
+                                  sbend 'b' {at=3, l=2, angle=0.1}, quadrupole 'qd' {at=6, l=1, k1=-0.3},
+                                  marker 'm' {at=9} }
+  local bm = beam { particle='proton', energy=10 }
+  local tw = twiss { sequence=seq, beam=bm, coupling=true, chrom=true, savemap=true }
+  local tr = track { sequence=seq, beam=bm, X0=X, savemap=true }
+  local sv = survey { sequence=seq }
+  for _,m in ipairs{tw, tr, sv} do assertEquals(nwarn(\-> m:write(fnam)), 0, m.type) end
+end
+
+-- strings with a backslash or a control character: written with the marker \! and decimal escapes
+-- (one physical line) in a file marked by the line @ tfsesc first (only then, else the format of 1.2.0),
+-- read back identical; %q escapes of files with origin "MAD n" decoded, literal backslashes of foreign
+-- files kept
+function TestMTable:testEscapedStrings ()
+  local fn = rundir('escaped.tfs')
+  local value = 'a\\b\t1\n"\r\0\\'
+  local t = mtable 'esc' {'v', hs=value, ht={value}}
+  t.header = {'name','hs','ht'}
+  t = t + {value}
+  t:write(fn)
+  local u = mtable:read(fn)
+  assertEquals({u.v[1],u.hs,u.ht[1]}, {value,value,value})
+  -- the file declares its escapes on its first line; a table without such string has no mark (1.2.0 format)
+  local f = assert(io.open(fn)) ; local l1 = f:read('*l') ; f:close()
+  assertEquals(l1:sub(1,8), '@ tfsesc')
+  local p = mtable 'plain' {'v', hs='a b'} ; p.header = {'name','hs'} ; p = p + {'x"y'} ; p:write(fn)
+  f = assert(io.open(fn)) ; local all = f:read('*a') ; f:close()
+  assertNil(all:find('tfsesc', 1, true))
+  assertEquals(mtable:read(fn).v[1], 'x"y')
+  -- Historical MAD files use Lua %q (a newline can span two physical lines).
+  local f = assert(io.open(fn,'w'))
+  f:write('@ origin %s "MAD 1.2.0"\n* v\n$ %s\n', string.format('%q',value),'\n')
+  f:close()
+  assertEquals(mtable:read(fn).v[1],value)
+  -- A foreign file may contain a literal backslash followed by digits.
+  f = assert(io.open(fn,'w'))
+  f:write('* v\n$ %s\n"C:\\123"\n')
+  f:close()
+  assertEquals(mtable:read(fn).v[1],'C:\\123')
+end
+
+-- A file without the mark of the escapes (line @ tfsesc first) never decodes \!: a foreign file is read
+-- literally, as 1.1.14 and 1.2.0 read it, even a value starting with \! (the per-string marker of the
+-- development version removed these two characters without message); a file of MAD (origin "MAD n") keeps
+-- such a value literal too; one warning per read if a value starts with \!; the mark added as first line
+-- decodes a transitory file (escaped per string). Checked: fails without the bang test of tfs_lines.
+function TestMTable:testForeignLiteral ()
+  local ffi = require 'ffi'
+  local function nwarn (f) local n = ffi.C.mad_warn_count ; f() ; return ffi.C.mad_warn_count - n end
+  local fn, u = rundir('foreign.tfs')
+  local function put (s) local f = assert(io.open(fn,'w')) ; f:write(s) ; f:close() end
+  put('@ hs %s "\\!h"\n* v\n$ %s\n"\\!literal"\n"C:\\123"\n"a\\b"\n')
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 1)
+  assertEquals({u.v[1],u.v[2],u.v[3],u.hs}, {'\\!literal','C:\\123','a\\b','\\!h'})
+  put('* v\n$ %s\n"C:\\123"\n') -- no value starting with \!: no warning
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 0)
+  assertEquals(u.v[1], 'C:\\123')
+  local body = '@ origin %s "MAD 1.2.0_P OSX 64"\n@ hs %s "\\!a\\092b"\n* v\n$ %s\n"\\!a\\009b"\n"x\\\\y"\n'
+  put(body) -- transitory file of MAD without mark: literal, warned; the %q escapes of MAD decoded
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 1)
+  assertEquals({u.v[1],u.v[2],u.hs}, {'\\!a\\009b','x\\y','\\!a\\092b'})
+  put('@ tfsesc %s "\\!"\n'..body) -- the same with the mark: decoded, no warning
+  assertEquals(nwarn(function() u = mtable:read(fn) end), 0)
+  assertEquals({u.v[1],u.v[2],u.hs}, {'a\tb','x\\y','a\\b'})
+  assertNil(u.tfsesc) -- the mark is not a header field
+end
+
+-- ranges and logranges in the same column: each value written with its kind, read back as written
+function TestMTable:testMixedRanges ()
+  local range, logrange in MAD
+  local t = mtable 'mixed' {'id','a','b','c'}
+          + {1,nil,logrange(1,16,2),range(1,16,2)}
+          + {2,logrange(1,16,2),range(1,16,2),logrange(1,16,2)}
+  local path = rundir('mixedranges.tfs')
+  t:write(path)
+  local u = mtable:read(path)
+  assertEquals({u.a[2][3],u.b[2][3],u.c[2][3]}, {4,5,4})
+end
+
+-- values of unsupported type written by tostring as type %? (header field; column values, e.g. functions,
+-- quoted: one token) are read back as strings with one warning per read naming them, the rest of the
+-- file read normally (USER 2026-12-05: read failed on the whole file); private names (_) silently.
+-- Checked: header matrix hm and column of functions f warned once at write and once at read, _hp and _p
+-- not; the other header fields and columns (number, nil then number, string with a space) identical
+function TestMTable:testWriteReadUnknownType ()
+  local matrix in MAD
+  local is_string in MAD.typeid
+  local ffi = require 'ffi'
+  local function nwarn (f) local n = ffi.C.mad_warn_count ; f() ; return ffi.C.mad_warn_count - n end
+  local t = mtable 'tuk' { 'a', 'f', 'u', 's', '_p', hm=matrix(2), hn=3, hs='ab', _hp=matrix(1) }
+  t.header = {'name', 'hm', 'hn', 'hs', '_hp'}
+  t = t + {1, print, nil, "x y", math.cos} + {2, math.sin, 3, "z", nil}
+  local fnam, u = rundir('unknowntype.tfs')
+  assertEquals(nwarn(\-> t:write(fnam)), 1)
+  assertEquals(nwarn(function() u = mtable:read(fnam) end), 1)
+  assertEquals({u.name, u.hn, u.hs, u:nrow(), u:ncol()}, {'tuk', 3, 'ab', 2, 5})
+  local f = assert(io.open(fnam)) ; local s = f:read('*a') ; f:close() -- as written (tostring of the module)
+  assertEquals({u.hm, u._hp}, {s:match('\n@ hm%s+%%%?%s+([^\n]-)\n'), s:match('\n@ _hp%s+%%%?%s+([^\n]-)\n')})
+  assertTrue(is_string(u.hm) and #u.hm > 0)
+  assertEquals({u.a[1], u.a[2], u.u[1], u.u[2], u.s[1], u.s[2]}, {1, 2, nil, 3, 'x y', 'z'})
+  assertEquals({u.f[1], u.f[2], u._p[1], u._p[2]}, {tostring(print), tostring(math.sin), tostring(math.cos), nil})
+  local p = mtable 'tukp' { 'a', '_p', _hp=matrix(1) } + {1, print} + {2, nil}
+  p.header = {'name', '_hp'}
+  assertEquals(nwarn(\-> p:write(fnam)), 0)
+  assertEquals(nwarn(function() u = mtable:read(fnam) end), 0)
+  assertEquals({u._p[1], u.a[2]}, {tostring(print), 2})
+  assertTrue(is_string(u._hp) and #u._hp > 0)
+end
+
 function TestMTable:testIndexOfSharedElem () -- element present twice
   local sequence, track, beam in MAD
   local marker in MAD.element
