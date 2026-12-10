@@ -1944,9 +1944,9 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
   }
 
   // soft edge at the order k0 fh^2: orbit shift of the soft edge, generator csh px/pz, exact flow
-  // (see bend_fringe in madl_dynmap.mad); fsec = pi^2/6 for a tanh profile (1.5 for the ramp of SAD)
-  const num_t fsec = M_PI*M_PI/6;
-  P csh = -fsec*sqr(fh)*b0;
+  // (see bend_fringe in madl_dynmap.mad); fsh: attribute fshift (fshiftx), int s (theta - f) ds / fh^2,
+  // pi^2/6 for a tanh profile (default), 1.5 for the linear ramp of SAD, 0: no shift
+  P csh = -R(m.fsh)*sqr(fh)*b0;
 
   FOR (i,m.npar) {
     M p(m,i);
@@ -3015,7 +3015,7 @@ void mad_trk_spdtest (int n, int k)
 
     .k1=0, .ks=0, .volt=0, .freq=0, .lag=0, .sa=0, .ca=1, .nbsl=0,
 
-    .frng=0, .fmax=2, .e=0, .h=0, .a=0, .fint=0, .hgap=0, .f1=0, .f2=0,
+    .frng=0, .fmax=2, .e=0, .h=0, .a=0, .fint=0, .fsh=0, .hgap=0, .f1=0, .f2=0,
 
     .rot=false, .trn=false,
     .dx=0, .dy=0, .ds=0, .dthe=0, .dphi=0, .dpsi=0, .tlt=0,
