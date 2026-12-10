@@ -34,7 +34,7 @@
  o-----------------------------------------------------------------------------o
 ]=]
 
-local min, max, ceil, log, sqrt in math
+local min, max, ceil, log, sqrt, pi in math
 
 local fabs, fchk, fval in MAD.gmath
 local eps in MAD.constant
@@ -73,15 +73,16 @@ local ncmax = get_nc(nmul_max, 0)
 
 -- degrees of the curved field: damo and nmul, plus n such that the truncation c*(h*r)^n is below eps
 -- (measured: c ~ 1e-3 relative to the kick), with r the largest radius of the orbits in the element
--- (entry radius, slope, dispersion and curvature mismatch over its length, DKD: straight drifts)
-local function snm_auto (m, nmul, damo, eh, k0, dkd)
+-- (entry radius, slope, dispersion and curvature mismatch over its length, DKD: straight drifts, rs: orbit
+-- shift of the soft edges, bend_fringe, applied after this choice)
+local function snm_auto (m, nmul, damo, eh, k0, dkd, rs)
   local el, beta, chg = fabs(fval(m.el)), m.beam.beta, m.beam.charge
   local h, rm = fabs(fval(eh)), 0
   for i=1,m.npar do
     local x, px, y, py, pt = fval(m[i].x), fval(m[i].px), fval(m[i].y), fval(m[i].py), fval(m[i].pt)
     local q  = m[i].beam and m[i].beam.charge or chg -- orbit curvature: k0*charge
     local dh = fabs(k0*q-fval(eh)) + (dkd and h or 0) -- DKD: orbit off by h l^2/2 even if k0 = h
-    local r = sqrt(x*x+y*y) + el*sqrt(px*px+py*py) + 0.5*el^2*(h*fabs(pt)/beta + dh)
+    local r = sqrt(x*x+y*y) + rs*fabs(k0*q) + el*sqrt(px*px+py*py) + 0.5*el^2*(h*fabs(pt)/beta + dh)
     rm = max(rm, r)
   end
   local hr = h*rm
@@ -113,10 +114,12 @@ local function getanbnr (e, m, dkd, chk) -- chk: degree of the user checked (tra
   if nmul == 1 and not fchk(ksl[1],0) or e.kill_body then m.snm = 0 return end
 
   local k0  = (m.snm == -1 or chk) and fval(knl[1])/max(fabs(fval(m.el)),1e-30)
-  local snm = min(nmul_max, m.snm == -1 and snm_auto(m, nmul, damo, eh, k0, dkd) or
+  local fh  = 2*fval(e.hgap or 0)*max(fabs(fval(e.fint or 0)), fabs(fval(e.fintx or e.fint or 0)))
+  local rs  = (pi*pi/6)*(fh*fh) -- orbit shift of a soft edge over |k0 q| (pi^2/6 fh^2 b0, bend_fringe)
+  local snm = min(nmul_max, m.snm == -1 and snm_auto(m, nmul, damo, eh, k0, dkd, rs) or
                             m.snm == -2 and     damo+1+ nmul    or m.snm)
   if chk and m.snm ~= -1 and not m.wsnm then -- degree of the user: below the automatic degree?
-    local sna = min(nmul_max, snm_auto(m, nmul, damo, eh, k0, dkd))
+    local sna = min(nmul_max, snm_auto(m, nmul, damo, eh, k0, dkd, rs))
     if snm < sna then snm_warn(e, m, snm, sna) end
   end
   local nc = get_nc(snm,0)
