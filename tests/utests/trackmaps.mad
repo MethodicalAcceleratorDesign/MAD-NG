@@ -1496,6 +1496,272 @@ function TestTrackMaps:testLorentzRF ()
   return cmin
 end
 
+-- Hamiltonian flows -------------------------------------------------------------o
+
+-- maps of the bodies vs the flows of their Hamiltonians (exppb), in a block: the main chunk is at the limit of
+-- the locals of LuaJIT; ham: cases and helpers for the data scripts (tests/validation/val_hamiltonian.mad)
+local ham = {}
+do
+  -- exact Hamiltonians of the bodies (independent of s) in the canonical variables of the maps, 1+delta =
+  -- sqrt(1 + 2 pt/beta + pt^2), pz = sqrt((1+delta)^2 - px^2 - py^2), f = q edir (the direction of the sequence
+  -- flips the magnetic field and the curvature h, as the Lorentz force above):
+  --   drift      H = pt/beta - pz
+  --   multipoles H = pt/beta - pz + f Re sum (kn + i ks) (x + i y)^(n+1)/(n+1)!  (dH/dx = f by, dH/dy = -f bx)
+  --   sbend      H = pt/beta - (1 + h x) pz + f k0 (x + h x^2/2)               (uniform field, curved frame)
+  --   solenoid   H = pt/beta - sqrt((1+delta)^2 - (px + a y)^2 - (py - a x)^2), a = f bs/2
+  --   thin       H = f Re sum (knl + i ksl) (x + i y)^(n+1)/(n+1)!            (kick, no length)
+  --   thin bend  H = edir angle x (1 - pz), knl[1] = angle/q                  (thin limit of the sbend body)
+  -- returned times the length: the map of the body is exp(:sdir l H:) (exppb: px <- px - dH/dx for a positive
+  -- time). Controls: kf scales the strengths, lf the length; para: paraxial thin bend, pz -> 1+delta
+  local function cpot (x, y, kn, ks) -- Re sum_n (kn[n] + i ks[n]) (x + i y)^n/n!, Horner
+    local n, re, im = max(#kn, #ks), 0, 0
+    for i=n,1,-1 do
+      local a, b = re + (kn[i] or 0), im + (ks[i] or 0)
+      re, im = (a*x - b*y)/i, (a*y + b*x)/i
+    end
+    return re
+  end
+
+  local function hamil (c, z, b, edir, kf, lf, para)
+    local f, h, beta = b.charge*edir*(kf or 1), (c.h or 0)*edir, b.beta
+    local x, px, y, py, pt = z.x, z.px, z.y, z.py, z.pt
+    local dp2 = 1 + 2*pt/beta + pt^2
+    if c.thin  then return f*cpot(x, y, c.knl, c.ksl) end
+    if c.tbend then return c.ang*edir*x*(1 - sqrt(para and dp2 or dp2 - px^2 - py^2)) end
+    local l = L*(lf or 1)
+    if c.bs then
+      local a = f*c.bs/2
+      return l*(pt/beta - sqrt(dp2 - (px + a*y)^2 - (py - a*x)^2))
+    end
+    local H = pt/beta - (1 + h*x)*sqrt(dp2 - px^2 - py^2)
+    if c.kn then H = H + f*cpot(x, y, c.kn, c.ks)
+    elseif c.h then H = H + f*c.k0(b)*(x + h*x^2/2) end
+    return l*H
+  end
+
+  -- bodies whose reference orbit is the axis (no term of degree 1 in H on the axis); exact: models whose map of
+  -- the body is exact (no integrator), the others follow the law of their method
+  local hb = 0.075/L
+  local hcases = {
+    { 'drift', \b -> E.drift     { l=L }, exact={TKT=true, DKD=true} },
+    { 'sbend', \b -> E.sbend     { l=L, angle=hb*L, k0=hb/b.charge }, h=hb, k0=\b -> hb/b.charge,
+               exact={TKT=true} },
+    { 'sol'  , \b -> E.solenoid  { l=L, ks=0.5 }, bs=0.5, exact={TKT=true, DKD=true} },
+    { 'thin' , \b -> E.multipole { knl={1e-2, 0.3, 2, 30}, ksl={-5e-3, 0.1} }, thin=true,
+               knl={1e-2, 0.3, 2, 30}, ksl={-5e-3, 0.1}, exact={TKT=true, DKD=true} },
+  }
+  for _,c in ipairs(fields) do -- straight multipoles without dipole of the Lorentz test
+    if c.kn and (c.kn[1] or 0) == 0 and (c.ks[1] or 0) == 0 then hcases[#hcases+1] = c end
+  end
+
+  local hN, hstop = 11, 2*100*eps*6 -- order of the flows, stop of the Lie series (twice 100 eps na)
+  local horb = { {x=0, px=0, y=0, py=0, t=0, pt=0}, Xs } -- orbits: axis, orbit of the maps
+
+  -- flow exp(:sdir l H:) on the axis, damap of order hN: exact up to the degree hN-1 (no term of degree 1 in H,
+  -- a bracket does not lower the degree, the degree d needs H up to the degree d+1)
+  local function hflow (c, b, edir, sdir, kf, lf, para)
+    local id = damap{nv=6, mo=hN}
+    return id:exppb(sdir*hamil(c, id, b, edir, kf, lf, para))
+  end
+
+  local function hconv (F, mo) local M = damap{nv=6, mo=mo} ; F:convert(M) ; return M end
+
+  -- references of the flow F around the orbit X: terms of F up to the degree hN-1 (exact), translated to X
+  -- (composition with X + z); returns a function of the order mo giving the reference and its uncertainty: the
+  -- terms of the degree hN-1 (truncation of the translation, 0 on the axis), the residual of the group property
+  -- F(sdir) o F(-sdir) - I on the axis, maps of order 5 (degrees up to 4: the composition of maps without
+  -- constant term, or polynomial, needs no higher degree), and the stop of the Lie series
+  local function hrefs (F, Fi, X)
+    local G, Gt, v = F:cutord(hN), F:cutord(hN-1), {X.x, X.px, X.y, X.py, X.t, X.pt}
+    if X.x ~= 0 or X.px ~= 0 or X.y ~= 0 or X.py ~= 0 or X.t ~= 0 or X.pt ~= 0 then
+      G, Gt = G:translate(v), Gt:translate(v)
+    end
+    local FFi = hconv(F, 5):compose(hconv(Fi, 5))
+    return function (mo)
+      local R, I = hconv(G, mo), damap{nv=6, mo=mo}
+      local rt, rg = dist(R, hconv(Gt, mo)), dist(hconv(FFi, mo), I)
+      return R, rt + rg + hstop, rt, rg
+    end
+  end
+
+  -- map of order mo around X through the element alone
+  local function hbody (c, b, edir, sdir, model, method, nslice, cm, mo, X)
+    local e = c[2](b) ; e.method, e.model = method, model
+    local seq = sequence 'seq' { l=max(e.l, 1), refer='entry', dir=edir, e 'b' { at=0 } }
+    local _, m = track { sequence=seq, beam=b, dir=sdir, nslice=nslice, fringe=false, cmap=cm, save=false,
+                         range='b', X0=damap{nv=6, mo=mo}:set0{X.x, X.px, X.y, X.py, X.t, X.pt} }
+    return m[1]
+  end
+
+  local function hnorm (m) local n = 0 ; for i=1,6 do n = max(n, m[i]:norm()) end ; return n end
+
+  -- law of the errors e(n) of a method of order p against the slices 1, 2, 4, 8, 16, resolution 100 r(n)
+  -- (assertOrder), r(n) = uncertainty of the reference plus the rounding of the map, n 2^(p/2+1) eps |map| (n
+  -- slices of 2^(p/2+1) maps, testOrder): k last slice of the leading run of errors above 100 r(n). The first
+  -- halving is not used (at 1 slice the next term of the error, n^-(p+2), is not negligible: degree 1 of the
+  -- quadrupole off axis, method 6, 1 to 2 slices: order 5.2, then 5.8 to 6.1): with k >= 3 the observed order of
+  -- the slices k-1, k is p within 0.5 (whole map; per degree at least p - 0.5); with k <= 2 the errors are below
+  -- 100 r(n) from 4 slices on (the error of the method is below the resolution). Returns ok, k, q
+  local function hlaw (e, r, p, two)
+    local k, ok = 0, true
+    for i=1,#e do if e[i] >= 100*r[i] then k = i else break end end
+    if k >= 3 then
+      local q = log(e[k-1]/e[k])/log(2)
+      return (two and abs(q-p) < 0.5 or not two and q >= p-0.5), k, q
+    end
+    for i=3,#e do ok = ok and e[i] < 100*r[i] end
+    return ok, k
+  end
+
+  -- flows of the cases, both track directions (each computed once per case, beam, edir and control)
+  local hmemo = {}
+  local function hflows (c, b, edir, sdir, ctl)
+    local key = string.format('%s %d %.10g %d %s', c[1], b.charge, b.energy, edir, tostring(ctl))
+    local t = hmemo[key]
+    if not t then
+      local kf, lf
+      if ctl then if c[1] == 'drift' then lf = 1+1e-6 else kf = 1+1e-6 end end
+      t = { [1]=hflow(c, b, edir, 1, kf, lf), [-1]=hflow(c, b, edir, -1, kf, lf) } ; hmemo[key] = t
+    end
+    return t[sdir], t[-sdir]
+  end
+
+  -- the checks of a cell: exact bodies, e = |map - flow| <= r + |map(1 slice) - map(2 slices)|; integrated
+  -- bodies: law of the method (hlaw) on the whole map and per degree, maps of order 4. Control: the flow of the
+  -- strengths times 1 + 1e-6 (the length for the drift); a check whose reference changes by less than its
+  -- uncertainty is not counted (dodecapole on the axis: its field enters the degrees 5 and above); returns the
+  -- number of counted checks that pass (whole map for the integrated bodies), and of counted checks
+  local hmeth = {2, 4, 6, 8}
+  local function hcheck (c, b, edir, sdir, cfg, ctl)
+    local F, Fi = hflows(c, b, edir, sdir)
+    local F1, F1i ; if ctl then F1, F1i = hflows(c, b, edir, sdir, true) end
+    local npass, nchk = 0, 0
+    for io,X in ipairs(horb) do
+      local ref, refc = hrefs(F, Fi, X), ctl and hrefs(F1, F1i, X)
+      for _,model in ipairs{'TKT','DKD'} do
+        if c.exact and c.exact[model] then
+          for mo=1,4 do
+            local R, r, rt, rg = ref(mo)
+            if ctl then local R0 = R ; R, r, rt, rg = refc(mo) ; if dist(R, R0) <= r then goto nextmo end end
+            for _,p in ipairs{2, 8} do for _,cm in ipairs{true,false} do
+              local m1 = hbody(c, b, edir, sdir, model, p, 1, cm, mo, X)
+              local m2 = hbody(c, b, edir, sdir, model, p, 2, cm, mo, X)
+              local e, tol = max(dist(m1, R), dist(m2, R)), r + dist(m1, m2)
+              local hook = ctl and report.hamexactctl or report.hamexact
+              if hook then hook(c, b, edir, sdir, cm, io, model, p, mo, e, tol, r, rt, rg) end
+              nchk = nchk+1 ; if e <= tol then npass = npass+1 end
+              if not ctl then
+                assertTrue(e <= tol, string.format('%s%s orbit %d %s method=%d mo=%d %s: map vs flow %.1e, '
+                                                   ..'bound %.1e', c[1], cfg, io, model, p, mo, cm and 'C++' or 'Lua',
+                                                   e, tol))
+              end
+            end end
+            ::nextmo::
+          end
+        else
+          local mo = 4
+          local R, r, rt, rg = ref(mo)
+          if ctl then local R0 = R ; R, r, rt, rg = refc(mo) ; if dist(R, R0) <= r then goto nextmodel end end
+          for _,p in ipairs(ctl and {8} or hmeth) do for _,cm in ipairs{true,false} do
+            local e, eo, rn = {}, {}, {}
+            for o=0,mo do eo[o] = {} end
+            for i,n in ipairs(slices) do
+              local m = hbody(c, b, edir, sdir, model, p, n, cm, mo, X)
+              e[i], rn[i] = dist(m, R), r + n*2^(p/2+1)*eps*hnorm(m)
+              for o=0,mo do eo[o][i] = dist_o(m, R, o) end
+            end
+            local ok, k, q = hlaw(e, rn, p, true)
+            local qo = {}
+            for o=0,mo do
+              local oko, ko, qq = hlaw(eo[o], rn, p)
+              qo[o] = qq or false
+              if not ctl then
+                assertTrue(oko, string.format('%s%s orbit %d %s method=%d %s degree %d: observed order %s, errors %s',
+                                              c[1], cfg, io, model, p, cm and 'C++' or 'Lua', o, tostring(qq),
+                                              table.concat(eo[o], ' ')))
+              end
+            end
+            local hook = ctl and report.hamlawctl or report.hamlaw
+            if hook then hook(c, b, edir, sdir, cm, io, model, p, e, rn, k, q, qo, r, rt, rg) end
+            nchk = nchk+1 ; if ok then npass = npass+1 end
+            if not ctl then
+              assertTrue(ok, string.format('%s%s orbit %d %s method=%d %s: observed order %s, errors %s, r %.1e',
+                                           c[1], cfg, io, model, p, cm and 'C++' or 'Lua', tostring(q),
+                                           table.concat(e, ' '), rn[#rn]))
+            end
+          end end
+        end
+        ::nextmodel::
+      end
+    end
+    return npass, nchk
+  end
+
+  -- thin bend (multipole with knl[1] q = angle): half rotation, kick, half rotation, against the exact flow of
+  -- the thin bend H = edir angle x (1 - pz): error of order angle^3 (symmetric splitting), maps of order 4,
+  -- angles 0.04 to 0.005, all above the resolution; control: against the paraxial thin bend (pz -> 1+delta, the
+  -- neglected kinematic term angle x (px^2 + py^2)/2) the error is of order 1
+  local hang = {0.04, 0.02, 0.01, 0.005}
+  local function htbend (b, edir, sdir, cfg, para)
+    local npass, nchk, refs = 0, 0, {}
+    for i,a in ipairs(hang) do
+      local c = { 'thin bend', \b -> E.multipole { knl={a/b.charge}, angle=a }, tbend=true, ang=a }
+      refs[i] = { c, hflow(c, b, edir, sdir, nil, nil, para), hflow(c, b, edir, -sdir, nil, nil, para) }
+    end
+    for io,X in ipairs(horb) do for _,cm in ipairs{true,false} do
+      local e, rn = {}, {}
+      for i,t in ipairs(refs) do
+        local R, r = hrefs(t[2], t[3], X)(4)
+        local m = hbody(t[1], b, edir, sdir, 'TKT', 2, 1, cm, 4, X)
+        e[i], rn[i] = dist(m, R), r + 4*eps*hnorm(m) -- rounding of the thin bend: 4 maps
+      end
+      local ok, k, q = hlaw(e, rn, 3, true)
+      ok = ok and k == #hang
+      local hook = para and report.hamtbctl or report.hamtb
+      if hook then hook(b, edir, sdir, cm, io, e, rn, q) end
+      nchk = nchk+1 ; if ok then npass = npass+1 end
+      if not para then
+        assertTrue(ok, string.format('thin bend%s orbit %d %s: observed order %s, errors %s', cfg, io,
+                                     cm and 'C++' or 'Lua', tostring(q), table.concat(e, ' ')))
+      end
+    end end
+    return npass, nchk
+  end
+
+  -- maps of the bodies vs the flows exp(:sdir l H:) of their exact Hamiltonians (exppb on the axis, translated to
+  -- the orbit), maps of order 1 to 4 (exact bodies) and 4 degree by degree (integrated bodies), on the axis and
+  -- off axis, over the matrix, Lua and C++
+  function TestTrackMaps:testHamiltonian ()
+    for _,c in ipairs(hcases) do
+      matrix_of(function (ib, b, edir, sdir, cfg) hcheck(c, b, edir, sdir, cfg) end)
+      hmemo = {}
+    end
+    matrix_of(function (ib, b, edir, sdir, cfg) htbend(b, edir, sdir, cfg) end)
+  end
+
+  -- control: the strengths of the Hamiltonian times 1 + 1e-6 (the length for the drift) fail the checks of the
+  -- exact bodies and the law of the method 8 of the integrated bodies, in every cell; the paraxial thin bend
+  -- fails the law of order 3
+  function TestTrackMaps:testHamiltonianControl ()
+    for _,c in ipairs(hcases) do
+      matrix_of(function (ib, b, edir, sdir, cfg)
+        local np, nc = hcheck(c, b, edir, sdir, cfg, true)
+        assertTrue(nc > 0 and np == 0, string.format('%s%s: wrong strength not seen in %d of %d checks', c[1], cfg,
+                                                     np, nc))
+      end)
+      hmemo = {}
+    end
+    matrix_of(function (ib, b, edir, sdir, cfg)
+      local np, nc = htbend(b, edir, sdir, cfg, true)
+      assertTrue(np == 0, string.format('thin bend%s: paraxial flow not seen in %d of %d checks', cfg, np, nc))
+    end)
+  end
+
+  ham.cases, ham.orbits, ham.angles, ham.N = hcases, horb, hang, hN
+  ham.flow, ham.refs, ham.body, ham.law, ham.hamil = hflow, hrefs, hbody, hlaw, hamil
+end
+
+
 -- fringes of the quadrupole against a soft edge -------------------------------o
 
 -- one edge (entrance side=1: field for s > 0, or exit side=-1: mirror s -> -s) of the gradient g(s) = k1 P(T),
@@ -4259,7 +4525,7 @@ TestTrackMaps._val = {
   gscale=gscale, misT=misT, patches=patches, seq_run=seq_run, seq_dist=seq_dist, mis_pair=mis_pair,
   ray_jumps=ray_jumps, parents=parents, pieces_dist=pieces_dist, assemblies=assemblies, asm_seq=asm_seq,
   asm_flat=asm_flat, seq_reversal=seq_reversal, thin=thin, lthin=lthin, thin_err=thin_err,
-  frm_cmp=frm_cmp, frm_mis=frm_mis, frm_att=frm_att, matrix_of=matrix_of, beams1=getbeams1,
+  frm_cmp=frm_cmp, frm_mis=frm_mis, frm_att=frm_att, matrix_of=matrix_of, beams1=getbeams1, ham=ham,
 }
 
 -- control: the uncertainty of the differences is below 1e-5 of the derivative of the main strengths, a
