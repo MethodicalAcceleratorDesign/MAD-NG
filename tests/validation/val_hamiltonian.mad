@@ -22,6 +22,9 @@
     testHamiltonianControl (utests/trackmaps.mad). Second reference, beside the
     Runge-Kutta of the Lorentz force (val_lorentz): the Hamiltonian instead of
     the force, the Lie series of the damap arithmetic instead of an integrator.
+  - Lie operations (unit tests testLieOperations and testLieOperationsControl):
+    identities of factor_map, logpb, exppb, fld2vec, vec2fld and liebra on the
+    maps of real bodies and of a ring, orders 2 to 6, over the matrix.
 
   Physics:
   - For a body whose fields do not depend on s, the map from the entry to the
@@ -78,6 +81,24 @@
     kick, half rotation of H = edir angle x (1 - pz): its error is of order
     angle^3; against the paraxial H = edir angle x (1 - (1+delta)) it is of
     order angle (the kinematic term angle x (px^2 + py^2)/2).
+  - Lie operations. A map M without order 0 (the map of the deviations around
+    an orbit) factorises as M = exp(:g:) R (factor_map, dir 1; R exp(:g:),
+    dir -1), R its linear part and g = logpb(N) the generator of N = M R^-1,
+    tangent to the identity: g has no degree below 2, so each :g: raises the
+    degree, the series of exppb and logpb stop after mo terms and the
+    factorisation is exact in the truncated algebra. fld2vec gives H with
+    vec2fld(H) = g, H of the degree d+1 for the degree d of g: the round trip
+    returns the degrees of g below mo (the degree mo needs H of the degree
+    mo+1, truncated), and returns any H without order 0. liebra is <a,b> =
+    a.grad b - b.grad a; it satisfies the Jacobi identity (fields of degree
+    >= 2: nested brackets of degree >= 4, checked from the order 4) and is
+    the lowest term of the commutator of the flows: for F, G homogeneous of
+    degrees a, c >= 2, exp(:F:) exp(:G:) exp(:-F:) exp(:-G:) = I - <F,G> +
+    terms of degree > a+c-1 (brackets of three fields or more). Maps:
+    quadrupole, sextupole, octupole, sector bend, solenoid around the orbit of
+    the maps (method 8, 2 slices, order 0 removed) and one turn of a ring of 8
+    FODO cells with sector bends, sextupoles and octupoles (design orbit on
+    the axis for every charge, q k0 = h).
 
   Criterion (derived, nothing tuned):
   - Uncertainty r of the reference: the terms of the degree N - 1 of the flow
@@ -105,6 +126,16 @@
     of the integrated bodies; a check whose reference changes by less than r
     is not counted (dodecapole on the axis: its field enters the degrees 5 and
     above, not the maps of order 4). The paraxial thin bend fails the order 3.
+  - Lie operations: identities exact in the truncated algebra, checked at the
+    rounding. A coefficient of a product sums at most N(mo) products (N(mo) =
+    (mo+6)!/(mo! 6!) monomials of order <= mo), each rounded at eps of its
+    size, so |residual| <= N(mo) eps S, S the 1-norm of the computation
+    evaluated with the |coefficients| (no cancellation): the compositions and
+    the Lie series of exppb (a series without subtraction) with |M|, |R|,
+    |R^-1|, |g|; the brackets as |a|.grad|b| + |b|.grad|a|; the round trips
+    (linear operations) with the sums of the 1-norms. Control: the reference
+    perturbed by 1e-6 of its size (the first term for Jacobi) fails every
+    check where 1e-6 of the reference is above the bound.
 
   Output:
   - hamiltonian_exact.csv     one line per exact body and model: largest
@@ -121,6 +152,10 @@
                               the methods 2 to 8
   - hamiltonian_thinbend_law.pdf (.png)  thin bend: error against the angle for
                               the exact and the paraxial flows
+  - hamiltonian_lie.csv       Lie operations: one line per identity, checks,
+                              largest |residual| / bound, control
+  - hamiltonian_lie_order.pdf (.png)  Lie operations: largest |residual| /
+                              bound against the order
   - hamiltonian_coverage.rst  claims, tests, references, controls, cells
   - <name>.ctx.rst            context of each table and figure (caption)
 
@@ -288,6 +323,75 @@ a x (px^2 + py^2)/2); slopes through the smallest angle.]], X.x, X.px, X.y, X.py
   table.concat(ang, ', ')))
 end
 
+-- Lie operations -------------------------------------------------------------------------o
+
+local lkinds = {
+  { 'factor'    , 'M = exp(:g:) R and M = R exp(:g:) (factor_map: logpb, exppb)' },
+  { 'fld2vec'   , 'vec2fld(fld2vec(g)) = g, degrees below mo' },
+  { 'vec2fld'   , 'fld2vec(vec2fld(H)) = H, H of the body without order 0' },
+  { 'liebra'    , '<a,b> = a.grad b - b.grad a' },
+  { 'jacobi'    , '<a,<b,c>> + <b,<c,a>> + <c,<a,b>> = 0' },
+  { 'commutator', 'exp(:F:) exp(:G:) exp(:-F:) exp(:-G:) = I - <F,G> at the degree a+c-1' },
+}
+local lst, lmat, lnmat, nlie, nliec = {}, V.matrix(), V.matrix(), 0, 0
+for _,k in ipairs(lkinds) do lst[k[1]] = { n=0, w=0, wo={}, nc=0, wc=math.huge, mo={} } end
+R.report.lie = function (kd, name, b, edir, sdir, cm, mo, e, tol)
+  local s, w = lst[kd], e/tol
+  s.n, nlie, s.mo[mo] = s.n+1, nlie+1, true
+  if w > s.w then s.w, s.at = w, string.format('%s, order %d', name, mo) end
+  s.wo[mo] = max(s.wo[mo] or 0, w)
+  lmat:add(b, edir, sdir, w, cm)
+end
+R.report.liectl = function (kd, name, b, edir, sdir, cm, mo, e, tol)
+  local s = lst[kd] ; s.nc, nliec, s.wc = s.nc+1, nliec+1, min(s.wc, e/tol)
+  lnmat:add(b, edir, sdir, e/tol, cm)
+end
+V.run(T, 'testLieOperations')        -- an assertion that fails stops the script
+V.run(T, 'testLieOperationsControl')
+R.report.lie, R.report.liectl = nil, nil
+
+local lrows, lwmax = {}, 0
+for i,k in ipairs(lkinds) do
+  local s, ords = lst[k[1]], {}
+  for mo=2,6 do if s.mo[mo] then ords[#ords+1] = mo end end
+  lrows[i] = { k[1], k[2], ('%d'):format(s.n), ords[1]..' to '..ords[#ords], s.w, s.at, ('%d'):format(s.nc), s.wc }
+  lwmax = max(lwmax, s.w)
+end
+V.csv('hamiltonian_lie', {'identity', 'what', 'checks', 'orders', 'largest |residual| / bound', 'at',
+                          'control checks, all failed', 'smallest |residual| / bound of the control'}, lrows)
+do
+  local x, curves = MAD.vector(5), {}
+  for mo=2,6 do x[mo-1] = mo end
+  for _,k in ipairs(lkinds) do
+    local y = MAD.vector(5) ; for mo=2,6 do y[mo-1] = lst[k[1]].wo[mo] or 0/0 end -- NaN: not checked
+    curves[#curves+1] = { y=y, label=k[1] }
+  end
+  local one = MAD.vector(5):fill(1)
+  curves[#curves+1] = { y=one, label='bound N(mo) eps S', style='lines' }
+  V.figure('hamiltonian_lie_order', { x=x, curves=curves, log='y', xrange={1.8, 6.2}, yrange={1e-8, 10},
+           legendpos='right bottom', prolog='set xtics (2, 3, 4, 5, 6)\nset format x "%g"\n',
+           title='Lie operations on maps of bodies and of a ring', xlabel='order of the maps',
+           ylabel='largest |residual| / (N(mo) eps S)' })
+end
+local lsetup = [[
+Lie operations on real maps: quadrupole, sextupole, octupole, sector bend (q k0 = h), solenoid of the tables above,
+length 1.5 m, around the orbit of the maps, method 8, 2 slices, order 0 removed (map of the deviations), and one turn of
+a ring of 8 FODO cells of 5.4 m (quadrupoles k1 = +-0.3, sextupoles k2 = 1.5 and -2.5, sector bends of angle 2 pi/16
+with q k0 = h, octupoles k3 = 20: design orbit on the axis), maps of order 2 to 6. Generators g of factor_map (dir 1);
+Jacobi on the triples (quadrupole, sextupole, octupole), (sextupole, bend, ring), (solenoid, octupole, ring),
+(quadrupole, solenoid, bend); liebra and commutator on the pairs (sextupole, octupole), (quadrupole, ring), (bend,
+solenoid), homogeneous parts of degrees a, c >= 2 with a+c-1 <= mo. Bound: N(mo) eps S, N(mo) = (mo+6)!/(mo! 6!) the
+number of products summed in a coefficient, S the 1-norm of the computation with the |coefficients| (no
+cancellation). ]]
+V.ctx('hamiltonian_lie', lsetup..string.format([[
+Identities exact in the truncated algebra: %d checks, largest |residual| / bound %.3g; control (reference perturbed by
+1e-6 of its size, the first term for Jacobi, counted when 1e-6 of the reference is above the bound): %d checks, all
+failed. %s.]], nlie, lwmax, nliec, lmat:cells()))
+V.ctx('hamiltonian_lie_order', lsetup..string.format([[
+Largest |residual| / bound per identity and order of the maps over the matrix (%s); a ratio below 1 passes; a ratio 0
+(exact result: vec2fld at the orders 3 and 4) is not drawn on the log scale.]],
+  lmat:cells()))
+
 -- contexts -------------------------------------------------------------------------------o
 
 local setup = string.format([[
@@ -349,6 +453,11 @@ V.coverage('hamiltonian', {
   ..'order angle^3 (symmetric splitting).', test='testHamiltonian', ref='flow of the thin bend by exppb',
     ctl='testHamiltonianControl', what='against the paraxial thin bend the observed order falls to 1', cells=tbmat,
     ctlcells=nmat },
+  { 'The Lie operations of the damaps (factor_map, logpb, exppb, fld2vec, vec2fld, liebra) satisfy their identities '
+  ..'on maps of bodies and of a ring, orders 2 to 6: factorisation M = exp(:g:) R both ways, round trips, Jacobi, '
+  ..'liebra as the lowest term of the commutator of the flows.', test='testLieOperations', ref='identities exact in '
+  ..'the truncated algebra, bound N(mo) eps S of the rounding', ctl='testLieOperationsControl', what='the reference '
+  ..'perturbed by 1e-6 of its size fails every counted check', cells=lmat, ctlcells=lnmat },
 })
 
 V.close()
