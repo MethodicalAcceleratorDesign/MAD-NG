@@ -2180,6 +2180,92 @@ function TestTrackMaps:testFringeSoftEdgeBend ()
   end)
 end
 
+-- dipole of soft edges, whole magnet: sbend h = 1 m^-1, 60 deg, faces e1 = 17 deg, e2 = 30 deg, field b0 = h
+-- (k0 = h/q) times tanh profiles of the distances to the pole faces, lam_in and lam_out = lam_in/2, curved frame in
+-- the body and straight outside, Runge-Kutta (order 8, 200 steps over 14 lam_in) against the sbend with
+-- fringe=bend, fint = 1/4, fintx = lam_out/(4 lam_in), hgap = lam_in (2 fint hgap = lam/2 per face). Theory: each
+-- soft edge displaces the orbit by -(pi^2/6) fh^2 b0 (2.6e-4 at lam_in = 2.5 cm), cancelled neither in a bend nor
+-- between unequal edges: without the orbit shift of the soft edge the residual is of order 2 in lam; with it
+-- the residual left is of order 3 (curvature and edge angles within the fringe: x, px and t; the profile alone
+-- leaves lam^4, its third moment being null). Checks: orbit residual below 1e-5 at lam_in = 2.5 cm (6.2e-6) and
+-- order 2.5 or more over the halving of lam (2.8 to 3.0); backward (sdir = -1) from the end point of the
+-- Runge-Kutta back to the start, same bounds. pt = 1e-3, all the charges, Lua and C++ (edir: trackcross).
+local function bw_lorentz (c, reg, beta)
+  local sqrt, tanh, sin, cos in MAD.gmath
+  local b0, h, L, e1, e2, li, lo = c.b0, c.h, c.L, c.e1, c.e2, c.li, c.lo
+  local rho, S1, C1, S2, C2 = 1/h, sin(e1), cos(e1), sin(e2), cos(e2)
+  local function gp (d, lam) local T = tanh(d/lam) ; return (1+T)/2, (1-T*T)/(2*lam) end
+  return function (s, z)
+    local x, px, y, py, pt = z[1], z[2], z[3], z[4], z[6]
+    local X, Z, xa, sa, Xe, Ze, xe, se, f
+    if reg == 'B' then -- positions in the frames of the entry and exit faces, local axes
+      f = h*s     ; X , Z , xa, sa = (rho+x)*cos(f) - rho, (rho+x)*sin(f), {cos(f), sin(f)}, {-sin(f), cos(f)}
+      f = h*(s-L) ; Xe, Ze, xe, se = (rho+x)*cos(f) - rho, (rho+x)*sin(f), {cos(f), sin(f)}, {-sin(f), cos(f)}
+    else
+      X , Z , xa, sa = x, s  , {1,0}, {0,1}
+      Xe, Ze, xe, se = x, s-L, {1,0}, {0,1}
+    end
+    local gi, gi1 = 1, 0 ; if s < L/2 then gi, gi1 = gp(-X*S1 + Z*C1, li) end
+    local go, go1 = 1, 0 ; if s > L/2 then go, go1 = gp(-(Xe*S2 + Ze*C2), lo) end
+    local by = b0*gi*go -- By and y grad By (horizontal field to the order y)
+    local gx = b0*(gi1*go*(-S1*xa[1] + C1*xa[2]) - gi*go1*(S2*xe[1] + C2*xe[2]))
+    local gs = b0*(gi1*go*(-S1*sa[1] + C1*sa[2]) - gi*go1*(S2*se[1] + C2*se[2]))
+    local bx, bs = y*gx, y*gs
+    local pz = sqrt(1 + 2*pt/beta + pt*pt - px*px - py*py)
+    local xp, yp, tp = px/pz, py/pz, (1/beta + pt)/pz
+    local hh = reg == 'B' and h or 0
+    local hs = 1 + hh*x
+    local r = z:same()
+    r[1], r[2] = hs*xp, hh*pz + hs*(yp*bs - by)
+    r[3], r[4] = hs*yp, hs*(bx - xp*bs)
+    r[5], r[6] = 1/beta - hs*tp, 0*pt
+    return r
+  end
+end
+
+local function bw_rk (c, beta, X)
+  local S, n = 14*c.li, 200
+  local z = damap{nv=6, mo=1}:set0(X)
+  z = rkint.integrate(bw_lorentz(c, 'A', beta), -S, 0, z, {order=8, nstep=n})
+  z = rkint.integrate(bw_lorentz(c, 'B', beta), 0, c.L, z, {order=8, nstep=math.ceil(n*c.L/S)})
+  return rkint.integrate(bw_lorentz(c, 'C', beta), c.L, c.L+S, z, {order=8, nstep=n})
+end
+
+function TestTrackMaps:testBendSoftEdgeWhole ()
+  local X = {x=0, px=0, y=0, py=0, t=0, pt=1e-3}
+  for ib,b in ipairs(getbeams()) do
+    local d = {}
+    for i,li in ipairs{0.025, 0.0125} do
+      local c = { b0=1, h=1, L=pi/3, e1=17*pi/180, e2=30*pi/180, li=li, lo=li/2 }
+      local S, R, X1 = 14*li, bw_rk(c, b.beta, X), {}
+      for j=1,6 do X1[names[j]] = R[j]:get0() end
+      local seq = sequence { l=c.L+2*S, refer='entry',
+                             E.sbend { l=c.L, angle=c.h*c.L, k0=c.b0/b.charge, e1=c.e1, e2=c.e2, fringe=fringe.bend,
+                                       fint=1/4, fintx=c.lo/(4*li), hgap=li, method=8, nslice=8, at=S } }
+      for _,cm in ipairs{true,false} do
+        local _, f = track { sequence=seq, beam=b, X0=damap{nv=6, mo=1}:set0(X ), cmap=cm, save=false }
+        local _, g = track { sequence=seq, beam=b, X0=damap{nv=6, mo=1}:set0(X1), cmap=cm, save=false, dir=-1 }
+        local df, db = 0, 0
+        for j=1,6 do
+          df = max(df, abs(f[1][j]:get0() - X1[names[j]]))
+          db = max(db, abs(g[1][j]:get0() - X [names[j]]))
+        end
+        d[cm] = d[cm] or {}
+        d[cm][i] = {df, db}
+      end
+    end
+    for _,cm in ipairs{true,false} do
+      for k,dn in ipairs{'sdir=1', 'sdir=-1'} do
+        local msg = string.format('charge=%d %s %s', b.charge, dn, cm and 'C++' or 'Lua')
+        local d1, d2 = d[cm][1][k], d[cm][2][k]
+        assertTrue(d1 <= 1e-5, string.format('%s: orbit residual %.2e at lam_in = 2.5 cm, bound 1e-5', msg, d1))
+        assertTrue(order(d1, d2) >= 2.5, string.format('%s: orbit residual of order %.2f, theory 3', msg, order(d1, d2)))
+        rcell('testBendSoftEdgeWhole', b, 1, k == 1 and 1 or -1, cm)
+      end
+    end
+  end
+end
+
 -- solenoid fringe against a soft edge: one edge of the solenoid b(s) = ks P(T), P = (1+T)/2, ks = 0.5/|q|, field
 -- of Maxwell to the degree 3 (Bs = b - r^2 b2/4, Br = -r b1/2 + r^3 b3/16: exact for the maps of order 3 on the
 -- axis), Runge-Kutta in the kinetic momenta (canonical = kinetic outside, A = Bs/2 (-y, x) inside the body),
