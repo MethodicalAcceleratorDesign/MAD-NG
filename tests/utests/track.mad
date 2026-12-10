@@ -64,6 +64,12 @@ local marker, drift, kicker, multipole, sbend, rbend,
 local fringe                                                    in element.flags
 
 local abs, ceil, max, sqrt in math
+-- largest of the values with a NaN kept: math.max(nan, x) is x in LuaJIT, a NaN would pass a check d <= tol
+local function nmax (d, n, ...)
+  if d == d and not (n <= d) then d = n end
+  if select('#', ...) > 0 then return nmax(d, ...) end
+  return d
+end
 
 local toolbox = require 'toolbox'
 local dat = toolbox.data('track.dat')
@@ -861,7 +867,7 @@ function TestTrackCmap:testMixedBeamFields ()
           if rn == 'proton' and pn == 'test_double' then -- control: the beam of the command instead of its own
             local c, d = run(bm), 0
             for _,v in ipairs{'x', 'px', 'y', 'py', 't', 'pt'} do
-              local e = c[v]-b[v] ; d = max(d, is_number(e) and abs(e) or e:norm())
+              local e = c[v]-b[v] ; d = nmax(d, is_number(e) and abs(e) or e:norm())
             end
             assertTrue(d > 1e-14, kind..': control, beam of the command not seen')
           end
@@ -1419,7 +1425,7 @@ function TestTrackBack:testChangeNrjInvariants ()
   end
   local function dif (a, c)
     local d = 0
-    for i=1,3 do local v = a[i]-c[i] ; d = max(d, is_number(v) and abs(v) or v:norm()) end
+    for i=1,3 do local v = a[i]-c[i] ; d = nmax(d, is_number(v) and abs(v) or v:norm()) end
     return d
   end
   for _,par in ipairs(pars) do for _,g in ipairs{1.07, 2.13, 1000} do
@@ -1479,7 +1485,7 @@ function TestTrackBack:testChangedirTotalpath ()
       end
       local a, b, c = run(cdir()), run(s2), run(cdir(1+1e-10))
       local d, dc, s = 0, 0, 0
-      for i=1,6 do d, dc, s = max(d, (a[i]-b[i]):norm()), max(dc, (c[i]-b[i]):norm()), max(s, b[i]:norm()) end
+      for i=1,6 do d, dc, s = nmax(d, (a[i]-b[i]):norm()), nmax(dc, (c[i]-b[i]):norm()), nmax(s, b[i]:norm()) end
       assertTrue(d <= 64*eps*s, string.format('%s: changedir sandwich %.1e (bound %.1e)', msg, d, 64*eps*s))
       assertTrue(dc > 64*eps*s, msg..': k1 x (1+1e-10) not seen')
     end end
@@ -1707,7 +1713,7 @@ function TestTrackBack:testGradientWedge ()
   end
   local function dif (a, b)
     local d = 0
-    for _,v in ipairs{'x','px','y','py','t'} do d = max(d, (a[v]-b[v]):norm()) end
+    for _,v in ipairs{'x','px','y','py','t'} do d = nmax(d, (a[v]-b[v]):norm()) end
     return d
   end
   for _,c in ipairs{ {0.3, 30, fringe.bend}, {0.3, 30, fringe.comb}, {-0.2, 45, fringe.comb},
@@ -1893,7 +1899,7 @@ function TestTrackBack:testLinmapMatrix ()
   local function cpy (p) return {x=p.x, px=p.px, y=p.y, py=p.py, t=p.t, pt=p.pt} end
   local function dist (A, B) -- largest difference of the 4x4 transverse blocks, largest coefficient
     local d, s = 0, 0
-    for i=1,4 do for j=1,4 do d, s = max(d, abs(A:get(i,j)-B:get(i,j))), max(s, abs(B:get(i,j))) end end
+    for i=1,4 do for j=1,4 do d, s = nmax(d, abs(A:get(i,j)-B:get(i,j))), nmax(s, abs(B:get(i,j))) end end
     return d, s
   end
   for ib,bm in ipairs(bms) do
@@ -2637,7 +2643,7 @@ function TestTrackBack:testRFGaussLegendre ()
   local ky = {'x','px','y','py','t','pt'}
   local function dif (a, b)
     local d = 0
-    for _,k in ipairs(ky) do local e = a[k]-b[k] ; d = max(d, is_number(e) and abs(e) or e:norm()) end
+    for _,k in ipairs(ky) do local e = a[k]-b[k] ; d = nmax(d, is_number(e) and abs(e) or e:norm()) end
     return d
   end
   for _,c in ipairs{ {450, 4e-15}, {1.938272, 1e-8} } do
@@ -2681,7 +2687,7 @@ function TestTrackBack:testBendBodyWeakField ()
     return f[1]
   end
   local D = \ -> damap{nv=6, mo=2}:set0(X0)
-  local function dif (a, b) local d = 0 for _,k in ipairs(ky) do d = math.max(d, (a[k]-b[k]):norm()) end return d end
+  local function dif (a, b) local d = 0 for _,k in ipairs(ky) do d = nmax(d, (a[k]-b[k]):norm()) end return d end
   for _,c in ipairs{ {'sbend', {angle=1e-9}}, {'sbend', {angle=1e-6, k0=2e-6}}, {'sbend', {angle=1e-2, k0=1e-8}},
                      {'sbend', {angle=1e-2, k0=0}}, {'rbend', {angle=1e-8, true_rbend=true}},
                      {'rbend', {angle=1e-4, k0=0, true_rbend=true}} } do
@@ -3500,7 +3506,7 @@ function TestTrackRad:testDampingCorrectionSignificance ()
   end
   for _,c in ipairs{ {2e-3, true}, {0.1, false} } do
     local a, b, d = run(c[1], false), run(c[1], true), 0
-    for _,k in ipairs{'x','px','y','py','t','pt'} do d = max(d, (a[k]-b[k]):norm()) end
+    for _,k in ipairs{'x','px','y','py','t','pt'} do d = nmax(d, (a[k]-b[k]):norm()) end
     assertEquals(d == 0, c[2], 'angle '..c[1])
   end
 end
@@ -3674,7 +3680,7 @@ function TestTrackRad:testDampingCmap ()
   }
   local function dif (a, b)
     local d = 0
-    for i=1,6 do d = max(d, (a[i]-b[i]):norm()) end
+    for i=1,6 do d = nmax(d, (a[i]-b[i]):norm()) end
     return d
   end
   local function run (bm, mk, w, f, edir, sdir, cm, X, rad)
@@ -4298,7 +4304,7 @@ function TestTrackEdir:testGenmapThinLens ()
   local function dif (a, b)
     local d = 0
     for _,k in ipairs(co6) do
-      d = max(d, is_damap(a) and (a[k]-b[k]):norm() or abs(a[k]-b[k]))
+      d = nmax(d, is_damap(a) and (a[k]-b[k]):norm() or abs(a[k]-b[k]))
     end
     return d
   end
@@ -5934,10 +5940,10 @@ function TestTrackReview:testCurvedFieldParity ()
     local b = run(e(1e-300), mo, cmap) ; assertTrue(not snp)
     local d = 0
     for _,v in ipairs{'x','px','y','py','t'} do
-      if mo == 0 then d = max(d, abs(a[v]-b[v])) else
+      if mo == 0 then d = nmax(d, abs(a[v]-b[v])) else
         for k=1,a[v]:mlen() do
           local ca, cb = a[v]:get(k), b[v]:get(k)
-          d = max(d, abs(ca-cb)/max(abs(ca),1))
+          d = nmax(d, abs(ca-cb)/max(abs(ca),1))
         end
       end
     end
@@ -5994,7 +6000,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     for o=0,mo do
       local d, n = 0, 0
       for k=1,5 do for i=(nc[o-1] or 0)+1,nc[o] do
-        d, n = max(d, abs(get(a,co[k],i)-get(r,co[k],i))), max(n, abs(get(r,co[k],i)))
+        d, n = nmax(d, abs(get(a,co[k],i)-get(r,co[k],i))), nmax(n, abs(get(r,co[k],i)))
       end end
       t[o] = d/n
     end
@@ -6096,7 +6102,7 @@ function TestTrackReview:testQuadrupoleFastMapAuto ()
     c.X0 = u
     local b, x0, d = run(c, {dir=-sdir}), X, 0
     if mo > 0 then x0 = damap{nv=6, mo=mo} ; x0:set0(X) end
-    for _,v in ipairs(co) do for i=1,len(u) do d = max(d, abs(get(b,v,i)-get(x0,v,i))) end end
+    for _,v in ipairs(co) do for i=1,len(u) do d = nmax(d, abs(get(b,v,i)-get(x0,v,i))) end end
     assertTrue(d < 1e-13, 'tracked back'..msg..' '..d) -- measured: 9e-16
     if ib == 2 then -- dipole field of the proton
       c.X0, c.k0 = nil, nil
@@ -6145,7 +6151,7 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
     local t = {}
     for o=0,mo do
       local d = 0
-      for k=1,6 do for i=(nc[o-1] or 0)+1,nc[o] do d = max(d, abs(get(a,co[k],i)-get(r,co[k],i))) end end
+      for k=1,6 do for i=(nc[o-1] or 0)+1,nc[o] do d = nmax(d, abs(get(a,co[k],i)-get(r,co[k],i))) end end
       t[o] = d
     end
     return t
@@ -6169,7 +6175,7 @@ function TestTrackReview:testQuadrupoleDipoleSimpson ()
     c.X0 = u
     local b, x0, d = run(c, {dir=-sdir}), X, 0
     if mo > 0 then x0 = damap{nv=6, mo=mo} ; x0:set0(X) end
-    for _,v in ipairs(co) do for i=1,len(u) do d = max(d, abs(get(b,v,i)-get(x0,v,i))) end end
+    for _,v in ipairs(co) do for i=1,len(u) do d = nmax(d, abs(get(b,v,i)-get(x0,v,i))) end end
     assertTrue(d < 1e-13, 'tracked back'..msg..' '..d)
   end end end end end end
   assertTrue(worst[1] < 0.05 and worst[2] < 0.05, 'error over the one of the method 2') -- measured: 0.013 (orbit: 0.68)
