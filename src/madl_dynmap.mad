@@ -2494,6 +2494,17 @@ function M.bend_fringe_knob (elm, m, fi, hg, fint, fintx)
        elm.kind, elm.name, a)
 end
 
+-- orbit shift of a soft dipole edge, exact flow of the generator c px/pz (see bend_fringe)
+local function bend_fringe_shift (p, c, beta)
+  local px, py, pt = p.px, p.py, p.pt
+  local dpp = 1 + 2/beta*pt + (pt*pt)
+  local  pz = sqrt(dpp - (px*px) - (py*py))
+  local  cz = c/((pz*pz)*pz)
+  p.x = p.x + cz*(dpp - (py*py))
+  p.y = p.y + cz*px*py
+  p.t = p.t - cz*px*(1/beta + pt)
+end
+
 function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- checked
   if not fchk(m.knl[1] or 0, minang) then return end -- no multipole (e.g. separator)
   m.atdebug(elm, m, 'bend_fringe:0')
@@ -2513,11 +2524,21 @@ function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- 
 -- printf("lw=% d, sdir=% d, el=% -.4f, fh=% -.5e, b0=% -.5e\n",
 --         lw, sdir, el, fh, b0)
 
+  -- soft edge at the order k0 fh^2: a soft edge displaces the orbit with respect to the hard edge by
+  -- dx = b0/(1+delta) int s (f - theta) ds (second moment, -pi^2 fh^2/6 entering a tanh profile of
+  -- fh = 2 fint hgap = lambda/2, + leaving it), generator csh px/pz (drift around the edge), exact flow
+  -- x,y,t += csh d(px/pz)/d(px,py,pt), momenta unchanged; it cancels between two equal edges of a
+  -- straight dipole only. Applied after the map above (forward), its inverse first (backward).
+  local fsec = pi*pi/6 -- int s (theta - f) ds / fh^2 for a tanh profile (1.5 for the linear ramp of SAD)
+
   for i=1,m.npar do
-    local x, px, y, py, t, pt, beam in m[i]
-    if not fchk(y, minlen) then goto continue end -- no effect: every term has a factor y
+    local beam = m[i].beam
     local beta = beam and beam.beta or beta
     local   b0 = beam and k0w*beam.charge or b0
+    local  csh = not hard and -(fsec*(fh*fh))*b0 or 0
+    if not hard and sdir == -1 then bend_fringe_shift(m[i], -csh, beta) end -- inverse of the shift first
+    local x, px, y, py, t, pt in m[i]
+    if fchk(y, minlen) then -- no effect otherwise: every term below has a factor y
     local  dpp = 1 + 2/beta*pt + (pt*pt)
     local tfac = -(1/beta + pt)
 
@@ -2588,7 +2609,8 @@ function bend_fringe (elm, m, lw) -- [FRINGE_DIPOLE]                         -- 
       m[i].y  = y - y2*ky/2
     end
     end
-    ::continue::
+    end
+    if not hard and sdir == 1 then bend_fringe_shift(m[i], csh, beta) end -- soft-edge shift last
   end
 
   m.atdebug(elm, m, 'bend_fringe:1')

@@ -1943,9 +1943,22 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
     return;
   }
 
+  // soft edge at the order k0 fh^2: orbit shift of the soft edge, generator csh px/pz, exact flow
+  // (see bend_fringe in madl_dynmap.mad); fsec = pi^2/6 for a tanh profile (1.5 for the ramp of SAD)
+  const num_t fsec = M_PI*M_PI/6;
+  P csh = -fsec*sqr(fh)*b0;
+
   FOR (i,m.npar) {
     M p(m,i);
-    if (!fchk(p.y, minlen)) continue; // no effect: every term has a factor y
+    if (m.sdir == -1) { // inverse of the shift first
+      T dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
+      T  pz = sqrt(dpp - sqr(p.px) - sqr(p.py));
+      T  cz = -csh/(sqr(pz)*pz);
+      p.x += cz*(dpp - sqr(p.py));
+      p.y += cz*p.px*p.py;
+      p.t -= cz*p.px*(1/m.beta + p.pt);
+    }
+    if (fchk(p.y, minlen)) { // no effect otherwise: every term below has a factor y
     T   dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
     T  relp = invsqrt(dpp);
     T  tfac = -1/m.beta - p.pt;
@@ -1995,6 +2008,15 @@ inline void bend_fringe (cflw<M> &m, num_t lw, const V &k0l) // k0l: integrated 
       p.py += (4*c3*y2 + b0*tan(fi0))*p.y;
       p.t  -= (0.5*kz  + c3*y2*sqr(relp)*tfac)*y2;
       p.y  -= y2*ky/2;
+    }
+    }
+    if (m.sdir == 1) { // soft-edge shift last
+      T dpp = 1 + 2/m.beta*p.pt + sqr(p.pt);
+      T  pz = sqrt(dpp - sqr(p.px) - sqr(p.py));
+      T  cz = csh/(sqr(pz)*pz);
+      p.x += cz*(dpp - sqr(p.py));
+      p.y += cz*p.px*p.py;
+      p.t -= cz*p.px*(1/m.beta + p.pt);
     }
   }
   mdump(1);
